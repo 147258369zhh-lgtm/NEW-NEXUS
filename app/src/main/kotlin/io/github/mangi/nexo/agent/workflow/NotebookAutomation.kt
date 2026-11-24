@@ -1,0 +1,266 @@
+package io.github.mangi.nexo.agent.workflow
+
+import android.content.Context
+import android.util.Log
+import androidx.work.CoroutineWorker
+import androidx.work.Data
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import io.github.mangi.nexo.agent.permission.AgentPermissionPolicy
+import io.github.mangi.nexo.agent.runtime.AgentRunController
+import io.github.zhh_lgtm.nexo.approval.AgentPermissionMode
+import io.github.mangi.nexo.fork.tasks.AgentTaskDatabase
+import io.github.mangi.nexo.fork.tasks.AgentTaskWorkScheduler
+import io.github.mangi.nexo.fork.tasks.AutomationRepository
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal enum class NotebookAutoMode { OFF, ON_SAVE, DAILY }
+
+internal data class NotebookAutoSettings(
+    val mode: NotebookAutoMode = NotebookAutoMode.OFF,
+    val minuteOfDay: Int = 21 * 60,
+    val allowReminders: Boolean = false,
+    val enabledSince: Long = 0,
+)
+
+internal data class NotebookAutoResult(val summary: String, val reminders: List<String>) {
+    fun encode(revision: Long) = "$revision\n" + JSONObject().put("summary", summary).put("reminders", JSONArray(reminders)).toString()
+
+    companion object {
+        fun decode(raw: String): NotebookAutoResult? = runCatching {
+            val data = JSONObject(raw.substringAfter('\n'))
+            val items = data.getJSONArray("reminders")
+            NotebookAutoResult(data.getString("summary"), List(items.length()) { items.getString(it) })
+        }.getOrNull()
+    }
+}
+
+internal data class NotebookAutoPlan(val summary: String, val archive: Boolean, val reminders: List<String>, val folder: String? = null) {
+    companion object {
+        fun parse(text: String, source: String): NotebookAutoPlan {
+            val data = JSONObject(text.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim())
+            val summary = data.getString("summary").trim().take(1200)
+            val archive = data.getBoolean("archive")
+            val reminders = data.optJSONArray("reminders")
+            val quotes = if (reminders == null) emptyList() else (0 until minOf(reminders.length(), 5)).mapNotNull { i ->
+                reminders.optString(i).trim().takeIf { it.length in 3..180 && source.contains(it) && ExplicitReminder.containsMatchIn(it) }
+            }.distinct()
+            return NotebookAutoPlan(summary, archive, quotes, data.opt("folder").let { it as? String }?.trim()?.takeIf { it.length in 1..80 })
+        }
+    }
+}
+
+internal object NotebookAutomation {
+    private const val DAILY = "nexo_notebook_daily"
+    internal const val NOTE_ID = "note_id"
+    private const val QUEUE_TAG = "nexo_notebook_on_save"
+    private const val PREFS = "nexo_notebook_automation"
+    private val configGate = Mutex()
+
+    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun read(context: Context): NotebookAutoSettings {
+        val values = prefs(context).all
+        val mode = NotebookAutoMode.entries.firstOrNull { it.name == values["mode"] } ?: NotebookAutoMode.OFF
+        return NotebookAutoSettings(mode, (values["minute"] as? Int ?: 1260).coerceIn(0, 1439),
+            values["reminders"] == true, values["since"] as? Long ?: 0L)
+    }
+
+    suspend fun update(context: Context, value: NotebookAutoSettings): NotebookAutoSettings = withContext(Dispatchers.IO) {
+        configGate.withLock {
+            val previous = read(context)
+            val current = value.copy(enabledSince = when {
+                value.mode == NotebookAutoMode.OFF -> 0
+                previous.mode != NotebookAutoMode.OFF -> previous.enabledSince
+                else -> System.currentTimeMillis()
+            })
+            val manager = WorkManager.getInstance(context)
+            check(prefs(context).edit().putString("mode", current.mode.name).putInt("minute", current.minuteOfDay)
+                .putBoolean("reminders", current.allowReminders).putLong("since", current.enabledSince)
+                .apply { if (previous.mode != current.mode || previous.minuteOfDay != current.minuteOfDay) remove("daily_done") }
+                .commit()) { "无法保存记事本设置" }
+            if (current.mode == NotebookAutoMode.DAILY) {
+                manager.enqueueUniquePeriodicWork(DAILY, ExistingPeriodicWorkPolicy.KEEP,
+                    PeriodicWorkRequestBuilder<NotebookAutoWorker>(15, TimeUnit.MINUTES).build())
+            } else manager.cancelUniqueWork(DAILY)
+            if (current.mode != NotebookAutoMode.ON_SAVE) manager.cancelAllWorkByTag(QUEUE_TAG)
+            current
+        }
+    }
+
+    /** Called after the recording commits, or when the writer finishes editing. */
+    suspend fun onSaved(context: Context, id: String) = withContext(Dispatchers.IO) {
+        if (read(context).mode != NotebookAutoMode.ON_SAVE) return@withContext
+        try {
+            WorkManager.getInstance(context).enqueueUniqueWork("$QUEUE_TAG:$id", ExistingWorkPolicy.REPLACE,
+                OneTimeWorkRequestBuilder<NotebookAutoWorker>().setInputData(Data.Builder().putString(NOTE_ID, id).build())
+                    .setInitialDelay(5, TimeUnit.SECONDS).addTag(QUEUE_TAG).build())
+        } catch (_: IllegalStateException) { Log.w("NotebookAutomation", "Could not queue automatic organization") }
+        Unit
+    }
+
+    fun dueDate(context: Context, settings: NotebookAutoSettings, now: ZonedDateTime): LocalDate? {
+        val today = now.toLocalDate()
+        return today.takeIf { now.hour * 60 + now.minute >= settings.minuteOfDay && prefs(context).getString("daily_done", null) != today.toString() }
+    }
+
+    suspend fun markDay(context: Context, settings: NotebookAutoSettings, day: LocalDate) = configGate.withLock {
+        if (read(context) == settings) prefs(context).edit().putString("daily_done", day.toString()).apply()
+    }
+}
+
+/** Only literal, unambiguous reminder times can become active tasks. */
+private val ExplicitReminder = Regex("提醒我|提醒自己|设置提醒|设个提醒|(?i:remind me)")
+private val ReminderNegation = Regex("不要|不用|无需|不必|取消|(?i:do not remind|don.t remind)")
+private val AbsoluteDate = Regex("(?<!\\d)(\\d{4})[-/年](\\d{1,2})[-/月](\\d{1,2})(?:日|号)?")
+private val RelativeDate = Regex("今天|明天|后天")
+private val ReminderClock = Regex("(?:(凌晨|上午|中午|下午|傍晚|晚上)\\s*)?(?<!\\d)(\\d{1,2})(?:[:：](\\d{2})|[点時时](?:(\\d{1,2})分?|半)?)")
+
+private const val CHINESE_CLOCK_DIGITS = "零一二三四五六七八九"
+private val ChineseClock = Regex("([零一二两三四五六七八九十]{1,3})(?=[点時时])")
+private val ChineseMinute = Regex("([零一二两三四五六七八九十]{1,3})(?=分)")
+
+private fun normalizeChineseReminderClock(quote: String): String {
+    fun convert(value: String): String {
+        val digits = value.replace('两', '二')
+        fun digit(char: Char) = CHINESE_CLOCK_DIGITS.indexOf(char)
+        if ('十' !in digits) return when (digits.length) {
+            1 -> digit(digits[0]).toString()
+            2 -> if (digits[0] == '零') digit(digits[1]).toString() else value
+            else -> value
+        }
+        if (digits.count { it == '十' } != 1) return value
+        val parts = digits.split('十')
+        if (parts.any { it.length > 1 }) return value
+        return ((parts[0].firstOrNull()?.let(::digit) ?: 1) * 10 + (parts[1].firstOrNull()?.let(::digit) ?: 0)).toString()
+    }
+    return ChineseMinute.replace(ChineseClock.replace(quote) { convert(it.value) }) { convert(it.value) }
+}
+
+private val QuotedText = Regex("[“”「」『』`]")
+
+/** A reminder must occupy a complete clause in the source, so the model cannot omit words such as “不要”. */
+internal fun notebookReminderClause(source: String, quote: String): Boolean =
+    !QuotedText.containsMatchIn(quote) && source.lineSequence().flatMap { it.split('。', '；', ';', '！', '？').asSequence() }
+        .any { it.trim().trimEnd('。', '；', ';', '！', '？') == quote.trim().trimEnd('。', '；', ';', '！', '？') }
+
+internal fun notebookReminderTime(quote: String, createdAt: Long, now: ZonedDateTime): Long? {
+    if (!ExplicitReminder.containsMatchIn(quote) || ReminderNegation.containsMatchIn(quote)) return null
+    val absolute = AbsoluteDate.findAll(quote).toList()
+    val relative = RelativeDate.findAll(quote).toList()
+    if (absolute.size + relative.size != 1) return null
+    return runCatching {
+        val base = Instant.ofEpochMilli(createdAt).atZone(now.zone).toLocalDate()
+        val date = absolute.singleOrNull()?.let { LocalDate.of(it.groupValues[1].toInt(), it.groupValues[2].toInt(), it.groupValues[3].toInt()) }
+            ?: base.plusDays(when (relative.single().value) { "明天" -> 1; "后天" -> 2; else -> 0 })
+        val clocks = ReminderClock.findAll(normalizeChineseReminderClock(quote)).toList()
+        val clock = clocks.singleOrNull() ?: return null
+        var hour = clock.groupValues[2].toInt()
+        val dayPart = clock.groupValues[1]
+        val colonMinute = clock.groupValues[3].toIntOrNull()
+        if (dayPart in setOf("上午", "凌晨") && hour > 12) return null
+        if (dayPart in setOf("中午", "下午", "傍晚", "晚上") && hour == 0) return null
+        // A bare “8点” could mean morning or evening; explicit 24h notation or a day part disambiguates.
+        if (dayPart.isEmpty() && colonMinute == null && hour in 1..12) return null
+        if (dayPart in setOf("中午", "下午", "傍晚", "晚上") && hour in 1..11) hour += 12
+        if (dayPart == "凌晨" && hour == 12) hour = 0
+        val minute = colonMinute ?: clock.groupValues[4].toIntOrNull() ?: if (clock.value.endsWith("半")) 30 else 0
+        val local = date.atTime(LocalTime.of(hour, minute))
+        val offset = now.zone.rules.getValidOffsets(local).singleOrNull() ?: return null
+        local.toInstant(offset).toEpochMilli().takeIf { it > now.toInstant().toEpochMilli() }
+    }.getOrNull()
+}
+
+internal class NotebookAutoWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        val ctx = applicationContext
+        val settings = NotebookAutomation.read(ctx)
+        val id = inputData.getString(NotebookAutomation.NOTE_ID)
+        if (settings.mode != if (id == null) NotebookAutoMode.DAILY else NotebookAutoMode.ON_SAVE) return@withContext Result.success()
+        val day = if (id == null) NotebookAutomation.dueDate(ctx, settings, ZonedDateTime.now()) ?: return@withContext Result.success() else null
+        try {
+            gate.withLock {
+                if (settings != NotebookAutomation.read(ctx)) return@withLock Result.success()
+                if (day != null && NotebookAutomation.dueDate(ctx, settings, ZonedDateTime.now()) != day) return@withLock Result.success()
+                val repository = NotebookRepository(ctx)
+                val candidates = repository.autoCandidates(settings.enabledSince, id)
+                var failed = false
+                for (note in candidates) {
+                    if (settings != NotebookAutomation.read(ctx)) return@withLock Result.success()
+                    try { organize(repository, note, settings) }
+                    catch (error: CancellationException) { throw error }
+                    catch (_: Exception) { failed = true; Log.w("NotebookAutomation", "One notebook item could not be organized") }
+                }
+                if (failed && runAttemptCount < 2) Result.retry()
+                else {
+                    // If the batch filled, the next daily tick may continue draining the backlog.
+                    if (day != null && candidates.size < NOTEBOOK_AUTO_BATCH) NotebookAutomation.markDay(ctx, settings, day)
+                    Result.success()
+                }
+            }
+        } catch (error: CancellationException) { throw error }
+        catch (_: Exception) { if (runAttemptCount < 2) Result.retry() else Result.failure() }
+    }
+
+    private suspend fun organize(repository: NotebookRepository, note: NotepadEntry, settings: NotebookAutoSettings) {
+        val ctx = applicationContext
+        val ai = NotebookAi(ctx, repository)
+        val audio = if (note.source.startsWith("recording:")) "${note.source.substringAfter(':')}.wav".takeIf { it in note.attachments } else null
+        // Long audio remains available for manual transcription and keeps the worker within its execution window.
+        val transcript = if (audio != null && note.transcripts[audio].isNullOrBlank() &&
+            repository.attachment(audio).length() in 45L..(3L * io.github.mangi.nexo.agent.voice.SpeechRecorder.MAX_BYTES + 44)) {
+            try { ai.transcribe(audio) }
+            catch (error: CancellationException) { throw error }
+            catch (_: Exception) { null }
+        } else null
+        val source = (note.title + "\n" + note.text + "\n" + note.transcripts.values.joinToString("\n") + "\n" + transcript.orEmpty()).take(12_000)
+        val controller = AgentRunController()
+        val plan = try {
+            if (audio != null && transcript == null && note.transcripts[audio].isNullOrBlank() && note.text.trim() == "[录音](notepad:$audio)") {
+                NotebookAutoPlan("原始录音已保存，尚无可整理的转写。", false, emptyList())
+            } else {
+                val folders = if (note.folderId == null) repository.folders().first().map { it.name }.take(40) else emptyList()
+                ai.planAutomatic(source, folders, controller)
+            }
+        } finally { controller.cancel() }
+        if (settings != NotebookAutomation.read(ctx)) return
+        repository.applyAutoPlan(note, plan, audio, transcript) {
+            if (settings != NotebookAutomation.read(ctx)) return@applyAutoPlan null
+            val canSchedule = settings.allowReminders && AgentPermissionPolicy.effectiveMode() == AgentPermissionMode.FULL_ACCESS
+            val now = ZonedDateTime.now(ZoneId.systemDefault())
+            val labels = plan.reminders.map { quote ->
+                val time = notebookReminderTime(quote, note.createdAt, now).takeIf { notebookReminderClause(source, quote) }
+                if (canSchedule && time != null) {
+                    val key = UUID.nameUUIDFromBytes("notebook:${note.id}:$time:$quote".toByteArray(Charsets.UTF_8)).toString()
+                    if (AutomationRepository(AgentTaskDatabase.get(ctx)).createNotebookReminder(key, quote, time, now.zone.id)) {
+                        "已加入定时任务 · $quote"
+                    } else "待确认 · $quote"
+                } else "待确认 · $quote"
+            }
+            if (labels.any { it.startsWith("已加入定时任务") }) AgentTaskWorkScheduler.refreshNextDeadline(ctx)
+            NotebookAutoResult(plan.summary, labels)
+        }
+    }
+
+    companion object { private val gate = Mutex() }
+}
+
+internal const val NOTEBOOK_AUTO_BATCH = 5

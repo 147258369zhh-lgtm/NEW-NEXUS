@@ -33,8 +33,14 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Nexus"
+rootProject.name = "Nexo"
 include(":app")
 include(":kernel-api")
 include(":application-api")
 include(":plugin-runtime")
+include(":run-metrics")
+include(":agent-memory")
+include(":agent-voice")
+include(":agent-run")
+include(":agent-approval")
+include(":tool-permissions")

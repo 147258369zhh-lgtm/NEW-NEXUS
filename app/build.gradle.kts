@@ -1,4 +1,6 @@
 import java.security.MessageDigest
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.type.ArtifactTypeDefinition
 
 plugins {
     alias(libs.plugins.android.application)
@@ -7,10 +9,14 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
-val releaseStoreFile = System.getenv("NEXUS_RELEASE_STORE_FILE")
-val releaseStorePassword = System.getenv("NEXUS_RELEASE_STORE_PASSWORD")
-val releaseKeyAlias = System.getenv("NEXUS_RELEASE_KEY_ALIAS")
-val releaseKeyPassword = System.getenv("NEXUS_RELEASE_KEY_PASSWORD")
+ksp {
+    arg("room.schemaLocation", layout.projectDirectory.dir("schemas").asFile.path)
+}
+
+val releaseStoreFile = System.getenv("NEXO_RELEASE_STORE_FILE")
+val releaseStorePassword = System.getenv("NEXO_RELEASE_STORE_PASSWORD")
+val releaseKeyAlias = System.getenv("NEXO_RELEASE_KEY_ALIAS")
+val releaseKeyPassword = System.getenv("NEXO_RELEASE_KEY_PASSWORD")
 val hasReleaseSigning = listOf(
     releaseStoreFile,
     releaseStorePassword,
@@ -25,24 +31,24 @@ java {
 }
 
 // CI 对非发版构建传入提交号，按 SemVer 构建元数据追加为 +<sha>，不影响版本先后；本地与发版构建不传
-val buildMetadata = providers.gradleProperty("nexus.buildMetadata").orNull?.takeIf { it.isNotBlank() }
+val buildMetadata = providers.gradleProperty("nexo.buildMetadata").orNull?.takeIf { it.isNotBlank() }
 require(buildMetadata == null || buildMetadata.matches(Regex("[0-9A-Za-z.-]+"))) {
-    "nexus.buildMetadata 只能包含字母、数字、点和连字符"
+    "nexo.buildMetadata 只能包含字母、数字、点和连字符"
 }
 val buildMetadataSuffix = buildMetadata?.let { "+$it" }.orEmpty()
 
 android {
-    namespace = "io.github.mangi.eta"
+    namespace = "io.github.mangi.nexo"
     compileSdk = 37
     ndkVersion = libs.versions.ndk.get()
 
     defaultConfig {
-        // Nexus is a separate product and intentionally cannot overwrite an Eta install.
-        applicationId = "io.github.zhh_lgtm.nexus"
+        // 独立的 Nexo 安装身份；不覆盖其他版本的数据或权限。
+        applicationId = "io.github.zhh_lgtm.nexo"
         minSdk = 33
         targetSdk = 37
-        versionCode = 2026111701
-        versionName = "0.7.8"
+        versionCode = 2026112310
+        versionName = "0.7.21"
 
         ndk {
             // 同时过滤本地与依赖 AAR 的原生库，确保 APK 仅包含 ARM64。
@@ -91,7 +97,7 @@ android {
         }
         create("performance") {
             initWith(getByName("release"))
-            // Same package and signing key as the installed development build: update in place.
+            // 后续同签名的 Nexo 性能版可以原地更新。
             signingConfig = if (hasReleaseSigning) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
             versionNameSuffix = "-smooth" + buildMetadataSuffix
             isDebuggable = false
@@ -120,7 +126,7 @@ android {
         }
         jniLibs {
             useLegacyPackaging = true
-            keepDebugSymbols += setOf("**/libproot_exec.so", "**/libproot_loader.so", "**/libeta_pty.so")
+            keepDebugSymbols += setOf("**/libproot_exec.so", "**/libproot_loader.so", "**/libnexo_pty.so")
         }
         resources {
             // 合并 Xposed 模块声明，避免 release 裁剪后模块入口失效
@@ -143,6 +149,10 @@ android {
         unitTests.isIncludeAndroidResources = true
         // Robolectric 在高版本 JDK 下需要访问内部 API，参数只作用于测试 JVM。
         unitTests.all {
+            // Robolectric sandboxes and native resources accumulate across test classes.
+            // Recycle workers to let the complete suite finish under a bounded heap.
+            it.forkEvery = 50
+            it.maxHeapSize = "2g"
             it.jvmArgs(
                 "--add-opens=java.base/java.lang=ALL-UNNAMED",
                 "--add-opens=java.base/java.util=ALL-UNNAMED",
@@ -159,11 +169,30 @@ android {
     }
 }
 
+val verifyRaTeXRuntime = tasks.register("verifyRaTeXRuntime") {
+    group = "verification"
+    description = "Verifies the RaTeX AAR resolved by each application variant."
+}
+
 androidComponents {
     onVariants { variant ->
+        val variantName = variant.name.replaceFirstChar { it.uppercaseChar() }
+        val ratexRuntime = variant.runtimeConfiguration.incoming.artifactView {
+            attributes.attribute(ArtifactTypeDefinition.ARTIFACT_TYPE_ATTRIBUTE, "aar")
+            componentFilter { component ->
+                component is ModuleComponentIdentifier &&
+                    component.group == "io.github.erweixin" && component.module == "ratex-android"
+            }
+        }.files
+        val verifyVariantRaTeX = registerAarSha256Check(
+            "verify${variantName}RaTeXRuntime", ratexRuntime,
+            "1b2b314e1c12b378a3ff1eeff788a4ef4afe94b744f862a3694783ab34cb2270",
+        )
+        verifyRaTeXRuntime.configure { dependsOn(verifyVariantRaTeX) }
+        tasks.matching { it.name == "pre${variantName}Build" }.configureEach { dependsOn(verifyVariantRaTeX) }
         // 文件名只取 versionName：构建类型标记与 CI 构建元数据都由 versionNameSuffix 带出
         variant.outputs.forEach { output ->
-            output.outputFileName.set(output.versionName.map { "Nexus-v$it.apk" })
+            output.outputFileName.set(output.versionName.map { "Nexo-v$it.apk" })
         }
     }
 }
@@ -171,6 +200,12 @@ androidComponents {
 dependencies {
     implementation(project(":kernel-api"))
     implementation(project(":application-api"))
+    implementation(project(":run-metrics"))
+    implementation(project(":agent-memory"))
+    implementation(project(":agent-voice"))
+    implementation(project(":agent-run"))
+    implementation(project(":agent-approval"))
+    implementation(project(":tool-permissions"))
     implementation(project(":plugin-runtime"))
     coreLibraryDesugaring(libs.desugar.jdk.libs.nio)
     implementation(libs.jsoup)
@@ -196,9 +231,9 @@ dependencies {
     implementation(libs.intellij.markdown)
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.ui.compose)
-    // Bounded native SVG and TeX rasterization; no per-message WebView or document engine.
+    // Native SVG drawing and RaTeX layout rendered on Canvas; no per-message WebView.
     implementation("com.caverock:androidsvg-aar:1.4")
-    implementation("ru.noties:jlatexmath-android:0.2.0")
+    implementation(libs.ratex.android)
     implementation(libs.hidden.api.bypass)
     // Native QR capture/decoding; no Google services or additional browser engine.
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
@@ -234,6 +269,7 @@ dependencies {
 
     // Coroutines：显式引入，避免依赖传递版本不确定
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.collections.immutable)
 
     testImplementation(libs.junit)
     testImplementation(libs.json)
@@ -244,19 +280,30 @@ dependencies {
 val sherpaVerifiedArtifact = configurations.detachedConfiguration(
     dependencies.create("com.k2fsa.sherpa:sherpa-onnx-static-link-onnxruntime:2.0.1@aar"),
 )
-val verifySherpaRuntime = tasks.register("verifySherpaRuntime") {
-    inputs.files(sherpaVerifiedArtifact)
-    doLast {
-        // Read the resolved input through TaskInputs. Capturing the detached configuration
-        // object inside the action prevents Gradle configuration-cache serialization.
-        val artifact = inputs.files.singleFile
-        val digest = MessageDigest.getInstance("SHA-256")
-        artifact.inputStream().buffered().use { input ->
-            val buffer = ByteArray(256 * 1024)
-            while (true) { val count = input.read(buffer); if (count < 0) break; digest.update(buffer, 0, count) }
-        }
-        val actual = digest.digest().joinToString("") { "%02x".format(it) }
-        check(actual == "07e042d97f3a6bd5b7fe74d4eef0513dc01a714b16c15a903250095aba43a575") { "Sherpa runtime SHA-256 mismatch" }
-    }
-}
+val verifySherpaRuntime = registerAarSha256Check(
+    "verifySherpaRuntime", sherpaVerifiedArtifact,
+    "07e042d97f3a6bd5b7fe74d4eef0513dc01a714b16c15a903250095aba43a575",
+)
 tasks.named("preBuild") { dependsOn(verifySherpaRuntime) }
+
+fun registerAarSha256Check(taskName: String, artifactFiles: FileCollection, expected: String) =
+    tasks.register(taskName) {
+        group = "verification"
+        inputs.files(artifactFiles)
+        inputs.property("expectedSha256", expected)
+        doLast {
+            // Read through task inputs so the action does not capture a Gradle Configuration.
+            val artifact = inputs.files.singleFile
+            val digest = MessageDigest.getInstance("SHA-256")
+            artifact.inputStream().buffered().use { input ->
+                val buffer = ByteArray(256 * 1024)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    digest.update(buffer, 0, count)
+                }
+            }
+            val actual = digest.digest().joinToString("") { "%02x".format(it) }
+            check(actual == expected) { "${artifact.name} SHA-256 mismatch: $actual" }
+        }
+    }

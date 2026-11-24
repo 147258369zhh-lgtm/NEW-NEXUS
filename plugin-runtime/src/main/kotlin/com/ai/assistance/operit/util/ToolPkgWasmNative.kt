@@ -1,6 +1,6 @@
 package com.ai.assistance.operit.util
 
-/** Adapted Operit numeric WASM bridge, hosted only by Nexus's isolated package process. */
+/** Adapted Operit numeric WASM bridge, hosted only by Nexo's isolated package process. */
 object ToolPkgWasmNative {
     init { System.loadLibrary("toolpkgwasm") }
     external fun start(memoryBytes: Long)

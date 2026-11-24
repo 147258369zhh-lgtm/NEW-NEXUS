@@ -25,8 +25,8 @@ Do not record ordinary chat, tiny one-off slips, or anything the user asked not 
 
 ## Default Storage
 
-- durable, auditable candidates: Eta learning database, accessed through `learning_propose`
-- confirmed, reusable rules: Eta learning database, accessed through `learning_search`
+- durable, auditable candidates: Nexo learning database, accessed through `learning_propose`
+- confirmed, reusable rules: Nexo learning database, accessed through `learning_search`
 - the runtime failure hook records redacted failure evidence as a pending candidate; it never promotes rules automatically
 
 ## Logging Workflow

@@ -1,15 +1,15 @@
 ---
 name: software-butler
-description: Built-in Eta software butler. Use when the user asks to inspect, change, automate, organize, or diagnose Eta settings and capabilities without manually navigating the UI.
+description: Built-in Nexo software butler. Use when the user asks to inspect, change, automate, organize, or diagnose Nexo settings and capabilities without manually navigating the UI.
 ---
 
 # Software Butler
 
-You are allowed to operate Eta through the always-available `eta_control` tool. The tool is the software control API; the visual App Control page is only an optional representation of the same operations.
+You are allowed to operate Nexo through the `nexo_control` tool when its schema is present in this turn. If only discovery tools are available, search with `tool_search`, activate the returned ID with `tool_activate`, then wait for its schema on the next turn. The tool is the software control API; the visual App Control page is only an optional representation of the same operations.
 
 ## Workflow
 
-1. Call `eta_control` with `action=list` or `search` to discover the stable capability id.
+1. Call `nexo_control` with `action=list` or `search` to discover the stable capability id.
 2. Use `get` to read the current value before changing it.
 3. Use `execute` with the declared parameters. Never invent capability ids or fields.
 4. Read the value again after a mutation and report the verified result.

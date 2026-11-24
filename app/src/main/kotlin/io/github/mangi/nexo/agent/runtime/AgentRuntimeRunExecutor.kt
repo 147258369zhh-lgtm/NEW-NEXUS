@@ -1,0 +1,1356 @@
+package io.github.mangi.nexo.agent.runtime
+
+import io.github.zhh_lgtm.nexo.toolpermissions.AgentToolPolicy
+import io.github.mangi.nexo.agent.model.beforeChildToolCall
+
+import android.content.Context
+import androidx.core.os.trace
+import io.github.mangi.nexo.agent.accessibility.AgentAccessibilityKeeper
+import io.github.mangi.nexo.agent.accessibility.AgentAccessibilityService
+import io.github.mangi.nexo.agent.accessibility.AccessibilityRunGate
+import io.github.mangi.nexo.agent.browser.BrowserSessionRegistry
+import io.github.mangi.nexo.agent.capability.NexoCapabilityDirectory
+import io.github.mangi.nexo.agent.capability.NexoCapabilityPolicyAdapter
+import io.github.mangi.nexo.agent.capability.NexoExecutionGate
+import io.github.mangi.nexo.agent.capability.NexoLazyToolCatalog
+import io.github.mangi.nexo.agent.packages.PackageRunSnapshot
+import io.github.mangi.nexo.agent.capability.NexoToolDiscoveryCatalog
+import io.github.mangi.nexo.agent.model.AgentConversationCodec
+import io.github.mangi.nexo.agent.model.AgentConversationToolCatalog
+import io.github.mangi.nexo.agent.model.AgentContextLink
+import io.github.mangi.nexo.agent.model.AgentContextSnapshot
+import io.github.mangi.nexo.agent.tool.ConversationHistoryTool
+import io.github.mangi.nexo.data.db.NexoDatabase
+import io.github.mangi.nexo.agent.model.AgentModelClient
+import io.github.mangi.nexo.agent.model.AgentRunBudgetGuard
+import io.github.mangi.nexo.agent.model.AgentRunExtensions
+import io.github.mangi.nexo.agent.model.AgentModelExecutionException
+import io.github.mangi.nexo.agent.model.AgentModelFailure
+import io.github.mangi.nexo.agent.model.AgentModelFallbackPolicy
+import io.github.mangi.nexo.agent.model.ContextBudgetPolicy
+import io.github.mangi.nexo.agent.model.ModelCandidateRouteRequest
+import io.github.mangi.nexo.agent.model.ModelFallbackProgress
+import io.github.mangi.nexo.agent.model.AgentHttpClient
+import io.github.mangi.nexo.agent.memory.AgentMemoryContext
+import io.github.mangi.nexo.agent.memory.AgentMemoryContextBuilder
+import io.github.mangi.nexo.agent.memory.ConversationMemoryPins
+import io.github.mangi.nexo.agent.memory.MemoryAutomationCapture
+import io.github.mangi.nexo.agent.memory.MemoryAutomationSettingsStore
+import io.github.mangi.nexo.agent.memory.MemorySearchTool
+import io.github.zhh_lgtm.nexo.memory.SubjectMemory
+import io.github.mangi.nexo.agent.roleplay.CharacterMemoryTools
+import io.github.mangi.nexo.agent.roleplay.RoleplayRunContext
+import io.github.mangi.nexo.agent.prompt.PromptRunScope
+import io.github.mangi.nexo.agent.subagent.AgentSubagentToolCatalog
+import io.github.mangi.nexo.agent.subagent.SubagentExecutor
+import io.github.mangi.nexo.agent.mcp.McpToolExecutor
+import io.github.mangi.nexo.agent.mcp.RoutingToolExecutor
+import io.github.mangi.nexo.agent.capability.ApiToolExecutor
+import io.github.mangi.nexo.agent.overlay.AgentOverlayVisibilityPolicy
+import io.github.mangi.nexo.agent.skill.SkillCompatibilityChecker
+import io.github.mangi.nexo.agent.skill.SkillContext
+import io.github.mangi.nexo.agent.skill.SkillCoordination
+import io.github.mangi.nexo.agent.skill.SkillRuntime
+import io.github.mangi.nexo.agent.skill.SelectedSkillResolver
+import io.github.mangi.nexo.agent.skill.PublicGitHubSkillSource
+import io.github.mangi.nexo.agent.tool.AgentLocalTools
+import io.github.mangi.nexo.agent.tool.AgentToolRequirements
+import io.github.mangi.nexo.agent.tool.AgentToolCapabilities
+import io.github.mangi.nexo.agent.tool.PendingSkillConflictCapabilityParser
+import io.github.mangi.nexo.agent.tool.ToolExecutionDecision
+import io.github.mangi.nexo.agent.voice.NexoAssistantOverlayService
+import io.github.mangi.nexo.core.AndroidAgentLogger
+import io.github.mangi.nexo.core.safeLogType
+import io.github.mangi.nexo.data.repository.AgentMemoryRepository
+import io.github.zhh_lgtm.nexo.memory.AgentMemoryScope
+import io.github.mangi.nexo.data.repository.RuntimeConfigRepository
+import io.github.mangi.nexo.fork.learning.AgentLearningTools
+import kotlinx.coroutines.runBlocking
+import io.github.zhh_lgtm.nexo.kernel.api.intersect
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * 单次 Runtime run 的阻塞执行器。
+ *
+ * 它只拥有模型、工具和终态提交，不持有 Service、Messenger、Compose 或 WindowManager 状态。
+ * 所有外部副作用都通过窄回调交回宿主。
+ */
+internal class AgentRuntimeRunExecutor(
+    context: Context,
+    private val currentPermissions: () -> AgentRuntimePolicy.Permissions,
+    private val snapshotRequest: (AgentRuntimeWire.RunRequest) -> AgentRuntimeWire.RunRequest,
+    private val guiControl: GuiControlCoordinator,
+    private val onAcceptedEvent: (AgentEvent, EntrySurfaceGuard?) -> Unit,
+    private val persistArtifacts: (
+        AgentRuntimeWire.RunRequest,
+        AgentRuntimeWire.RunResult,
+        List<AgentEvent>,
+    ) -> Unit,
+    private val modelTaskProvider: (AgentModelClient.ModelConfig) -> io.github.mangi.nexo.agent.model.AgentProviderClient =
+        io.github.mangi.nexo.agent.model.ProviderClientFactory::getClient,
+) {
+    data class Outcome(
+        val result: AgentRuntimeWire.RunResult,
+        val entrySurfaceGuard: EntrySurfaceGuard?,
+        val completedRequest: AgentRuntimeWire.RunRequest? = null,
+        val response: AgentModelClient.ModelResponse.Text? = null,
+        val shouldUpdateHost: Boolean,
+    )
+
+    private val appContext = context.applicationContext
+
+    fun execute(
+        session: AgentRuntimeSession,
+        request: AgentRuntimeWire.RunRequest,
+    ): Outcome {
+        if (request.operation == AgentRuntimeWire.OP_MODEL_TASK) return executeModelTask(session, request)
+        val runController = session.controller
+        val canonicalRun = session.executionRequest ?: NexoRunMapper.fromLegacy(request).request
+        val runBudgetGuard = AgentRunBudgetGuard(canonicalRun.budget,
+            approveSoftLimit = { RunBudgetConfirmation.awaitSoft(runController, it) },
+            approveHardLimit = { RunBudgetConfirmation.await(runController, it) })
+        val grantStartedAt = System.currentTimeMillis()
+        fun grantExpiresAt(): Long {
+            val duration = runBudgetGuard.effectiveBudget().hardDurationMs ?: 60L * 60_000L
+            return if (duration >= Long.MAX_VALUE - grantStartedAt) Long.MAX_VALUE else grantStartedAt + duration
+        }
+        val archivedEvents = AgentRunArchiveStore.createEventBuffer(request.handoff)
+        val experienceEvents = mutableListOf<AgentEvent>()
+        val usedSkillIds = linkedSetOf<String>()
+        var experienceTruncated = false
+        var selectedSkillPolicy: AgentToolPolicy? = null
+        var entrySurfaceGuard: EntrySurfaceGuard? = null
+        var toolExecutor: AutoCloseable? = null
+        var toolsBinding: AgentRunController.ResourceBinding? = null
+        var guiRun: GuiControlCoordinator.RunControl? = null
+        var browserBinding: AutoCloseable? = null
+        var response: AgentModelClient.ModelResponse.Text? = null
+        var cancelled = false
+        var checkpointRecorder: AgentRunCheckpointRecorder? = null
+        var executionDeadline: AutoCloseable? = null
+        var packageHooks: AgentRunExtensions = AgentRunExtensions.NONE
+        var recoveredInput: RecoveredRunInputStore.Prepared? = null
+        val timing = AgentRunTiming(AndroidAgentLogger)
+
+        // 失败清理需要在 try 外拿到会话 id。
+        var memoryConversationId: String? = null
+        var learningIsolation = AgentToolPolicy.UNRESTRICTED
+        var executionPhase = "prepare"
+        MemoryAutomationCapture.activeRuns.incrementAndGet()
+        val result = try {
+            if (request.operation == AgentRuntimeWire.OP_RESUME_INPUT) {
+                recoveredInput = RecoveredRunInputStore(appContext).use { it.claimExecution(appContext, request.prompt, request.runId) }
+                recoveredInput?.takeIf { it.exact }?.let { recovery ->
+                    require(recovery.providerId == request.config.providerId && recovery.model == request.config.model) {
+                        "原工具结果恢复需要原模型绑定；当前模型已变化，本轮未启动模型请求或重放工具"
+                    }
+                }
+            }
+            val approvalStore = io.github.mangi.nexo.agent.approval.ApprovalLearningStore(appContext)
+            val permissionState = runBlocking { io.github.mangi.nexo.data.datastore.SettingsDataStore.agentPermissionState() }
+            val savedPolicy = approvalStore.rememberedPolicy(canonicalRun.runId.value)
+                ?: recoveredInput?.originalRunId?.let(approvalStore::rememberedPolicy)
+            val savedTools = savedPolicy?.let { stored ->
+                fun strings(name: String): List<String>? = stored.optJSONArray(name)?.let { list ->
+                    (0 until list.length()).map(list::getString)
+                }
+                AgentToolPolicy(strings("allowed_tools"), strings("denied_tools").orEmpty())
+            } ?: request.toolPolicy
+            val approvalPolicy = io.github.zhh_lgtm.nexo.approval.RunPolicySnapshot(
+                canonicalRun.runId.value, savedPolicy?.optLong("captured_at") ?: System.currentTimeMillis(),
+                savedPolicy?.optLong("captured_revision") ?: permissionState.revision,
+                savedPolicy?.optString("mode")?.let { io.github.zhh_lgtm.nexo.approval.AgentPermissionMode.fromWireValue(it) }
+                    ?: permissionState.mode, request.toolPolicy.intersect(savedTools).intersect(AgentBoundaryStore.load()),
+            )
+            approvalPolicy.persistRestriction = { approvalStore.rememberPolicy(approvalPolicy) }
+            approvalStore.rememberPolicy(approvalPolicy)
+            io.github.zhh_lgtm.nexo.approval.ActiveRunPolicies.register(approvalPolicy)
+            val approvalSession = io.github.mangi.nexo.agent.approval.RunApprovalSession(appContext,
+                recoveredInput?.messages?.lastOrNull { it.role == "user" }?.content ?: request.prompt,
+                canonicalRun.projectId ?: "conversation:${AgentConversationIdentity.fromHandoff(request.handoff, request.runId)}")
+            val currentModel = java.util.concurrent.atomic.AtomicReference(request.config)
+            runController.bindApprovalPolicy(approvalPolicy,
+                reviewer = { input -> io.github.mangi.nexo.agent.approval.IndependentApprovalReviewer.review(currentModel.get(), input, runController) },
+                session = approvalSession)
+            fun currentRunToolPolicy() = request.toolPolicy.intersect(approvalPolicy.toolPolicy).intersect(learningIsolation)
+                .intersect(AgentBoundaryStore.load()).intersect(selectedSkillPolicy ?: AgentToolPolicy.UNRESTRICTED)
+            val authorizedModes = java.util.concurrent.ConcurrentHashMap<String, io.github.zhh_lgtm.nexo.approval.AgentPermissionMode>()
+            MemoryAutomationSettingsStore.touch(appContext)
+            runController.throwIfCancelled()
+            executionDeadline = runBudgetGuard.watch(runController)
+            session.beginExecution()
+            session.prepareInput(request)
+            val setupConversationId = AgentConversationIdentity.fromHandoff(request.handoff, request.runId)
+            check(runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                io.github.mangi.nexo.data.repository.ConversationBranchSetupCoordinator.ensure(appContext, setupConversationId)
+            }) { appContext.getString(io.github.mangi.nexo.R.string.branch_setup_required) }
+            runController.throwIfCancelled()
+            val contextWindow = request.config.knownContextWindow
+            checkpointRecorder = AgentRunCheckpointRecorder.create(appContext, request)
+            entrySurfaceGuard = EntrySurfaceGuard.from(
+                handoff = request.handoff,
+                logger = AndroidAgentLogger,
+                nexoVoiceSurfaceDismissal = {
+                    NexoAssistantOverlayService.dismissForForegroundOperation(appContext)
+                },
+            )
+            val skillIndexService = SkillRuntime.createIndexService(appContext)
+            val skillLoader = SkillRuntime.createLoader(appContext)
+            val skillResourceReader = SkillRuntime.createResourceReader(appContext)
+            val skillPackageInstaller = SkillRuntime.createPackageInstaller(appContext)
+            val githubSkillSource = PublicGitHubSkillSource(
+                cacheRoot = appContext.cacheDir,
+                baseClient = AgentHttpClient.client,
+            )
+            var skillContext = SkillContext(
+                installedSkills = skillIndexService.listInstalledSkills()
+                    .filter { SkillCompatibilityChecker.evaluate(it).available },
+            )
+            val memoryEnabled = runBlocking { AgentMemoryRepository.isEnabled() }
+            val uiPayload = request.handoff
+                ?.takeIf { it.source == AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE }
+                ?.let { AgentUiHandoffPayload.from(it.payload) }
+            val packageSubject = RuntimePackageActions.subject(request.handoff)
+            val conversationId = uiPayload?.conversationId?.takeIf { it.isNotBlank() }
+                ?: packageSubject?.takeIf { it.kind == io.github.mangi.nexo.data.model.ConversationSubject.Kind.CHAT }?.id
+            memoryConversationId = conversationId
+            val meetingId = request.handoff?.takeIf { it.source == AgentRuntimeWire.MEETING_HANDOFF_SOURCE }
+                ?.payload?.trim()?.takeIf { it.isNotBlank() } ?: packageSubject?.takeIf { it.kind == io.github.mangi.nexo.data.model.ConversationSubject.Kind.MEETING }?.id
+            val taskId = request.handoff?.takeIf { it.source == "scheduled_task" }
+                ?.payload?.trim()?.takeIf { it.isNotBlank() }
+            val workflowScopeId = conversationId ?: meetingId ?: taskId
+            val exactWorkflowInput = recoveredInput?.takeIf { it.exact && it.uncertainTools.isEmpty() && it.workflowMode != null }
+            if (exactWorkflowInput != null) check(exactWorkflowInput.workflowMode == canonicalRun.mode.name) {
+                "WORKFLOW_MODE_CHANGED_DURING_INPUT_RECOVERY"
+            }
+            val safeInputReplay = exactWorkflowInput != null && if (canonicalRun.mode == io.github.zhh_lgtm.nexo.kernel.api.RunMode.GOAL) {
+                val scope = checkNotNull(conversationId) { "GOAL_SCOPE_MISMATCH" }
+                val saved = io.github.mangi.nexo.agent.workflow.GoalPlanNotepadStore.get(appContext).executionSnapshot(scope)
+                exactWorkflowInput.workflowGoalRevision?.let {
+                    check(it == io.github.mangi.nexo.agent.workflow.goalRevisionKey(saved.goal)) { "GOAL_CHANGED_DURING_INPUT_RECOVERY" }
+                    true
+                } ?: false // Legacy questions lack a trusted goal revision; allow read-only recovery.
+            } else true
+            val explicitWorkflowResume = WorkflowContinuationCheck.isExplicit(request.prompt)
+            val workflowReviewOnly = recoveredInput?.workflowReviewOnly == true ||
+                io.github.mangi.nexo.agent.workflow.WorkflowRunPolicy.reviewOnly(request.prompt)
+            val workflowPolicy = conversationId?.takeIf { uiPayload != null && (request.operation == AgentRuntimeWire.OP_CHAT || safeInputReplay) }
+                ?.let { scope ->
+                    val store = io.github.mangi.nexo.agent.workflow.GoalPlanNotepadStore.get(appContext)
+                    if (WorkflowContinuationCheck.requiresLedger(canonicalRun.mode, explicitWorkflowResume,
+                            workflowReviewOnly, recoveredInput != null) { store.executionSnapshot(scope) }) {
+                        WorkflowContinuationCheck.verify {
+                            val state = store.executionSnapshot(scope)
+                            val plan = if (canonicalRun.mode == io.github.zhh_lgtm.nexo.kernel.api.RunMode.GOAL) state.plan else state.checklist
+                            val receipts = io.github.mangi.nexo.agent.workflow.WorkflowStepRecovery.requiredReceipts(plan)
+                            val ledger = io.github.mangi.nexo.data.repository.NexoExecutionStore.get(appContext)
+                            val sessionId = NexoRunMapper.canonicalSessionId(scope)
+                            plan?.executionRunId?.let(NexoRunMapper::canonicalRunId)?.takeUnless { it == canonicalRun.runId }
+                                ?.let { ledger.closeSettledWorkflowOrphan(sessionId, it, canonicalRun.runId, System.currentTimeMillis()) }
+                            ledger.requireGoalEditSettled(sessionId, emptyList(), excludingRoot = canonicalRun.runId,
+                                requiredToolReceipts = receipts)
+                        }
+                    }
+                    io.github.mangi.nexo.agent.workflow.WorkflowRunPolicy(canonicalRun.mode, canonicalRun.runId.value, scope,
+                        workflowReviewOnly, resumeAllowed = recoveredInput != null || explicitWorkflowResume) {
+                        store.executionSnapshot(scope)
+                    }.also { policy ->
+                        if (policy.mode in setOf(io.github.zhh_lgtm.nexo.kernel.api.RunMode.PLAN, io.github.zhh_lgtm.nexo.kernel.api.RunMode.GOAL) && safeInputReplay) {
+                            store.resumeChecklistInput(policy, NexoRunMapper.canonicalRunId(requireNotNull(recoveredInput).originalRunId).value)
+                        }
+                    }
+                }
+            runController.workflowPolicy = workflowPolicy
+            val decisionRule = "只有缺少会改变结果的用户决定，或不回答就无法安全推进时，才调用 request_user_input。给出2–3个真实选项，允许自己填写；若只能填写，直接给输入框。单独调用该工具，不要和后续动作放在同一批。不要只在聊天里问了就结束，也不要把普通回答用作权限审批。"
+            val workflowModeInstruction = when (uiPayload?.workflowMode?.uppercase()) {
+                "PLAN" -> if (recoveredInput != null && !safeInputReplay) "旧记录无法可靠恢复计划，仅读取与说明，不能继续之前的副作用操作。" else """计划模式：先用工具目录定位能力，必要时用选择框问清重要问题；保存清单并标记步骤 running 后，才做实质搜索、阅读、分析或生成。用 plan_manage {"action":"status"} 读取版本；用户明确让你继续已有清单时使用 adopt，保留已完成的步骤。已中断的写入步骤只读核对，不能重做；验证成功用当前回执标 done，无法证明就保持 blocked。新任务用 replace 建立本轮清单（步骤 ID、效果类型、验收方式、依赖）。明确要求只看计划、先别执行、等用户确认时，传 review_only=true 并停止。否则直接按清单做：每次先把一个依赖满足的步骤 progress 标为 running，再执行该步；验证后以实际结果标 done，提交对应工具回执标签 eN。必须用 action="progress"、status="running"/"done"/"blocked"，绝不能把状态当 action。每次变更使用上次返回的 revision；修正失败时先读工具给出的当前版本和状态，不原样重试。纯文本步骤可把可交付文本放在 detail 中。无法继续时标 blocked 并说明原因。不得伪造打勾，不得将写入归类为只读。$decisionRule"""
+                "GOAL" -> if (recoveredInput != null && !safeInputReplay) "旧记录无法可靠恢复目标，仅读取与说明，不能继续之前的副作用操作。" else if (workflowPolicy?.reviewOnly == true) "本轮只供审阅：只读调研并给出建议与验收方案，不许启动、恢复或完成目标。$decisionRule" else """持久目标：先用 goal_manage status；没有目标就归纳用户的意图：写成简洁的交付目标，保留关键约束，不照抄聊天记录；把可验收结果单列为完成条件。不要擅自改写用户已编辑的目标。目标的关联计划先用 plan_manage status。新目标用 replace 创建步骤，提交 goal_manage start_planning 和 start_running 后，每次用 plan_manage progress 先标一个无依赖阻塞的步骤 running，再执行；用本步骤回执标 done。继续已有目标必须先用 plan_manage adopt 接回检查点，不得换掉完成和待核对的步骤。标记 recovery_verification 的步骤只能只读验证，不能重做；证据不足则标 blocked。全部步骤完成后才能进入验收。旧目标不会自动执行；只有本轮明确要求继续才能启动或恢复旧目标，否则说明当前状态，请用户明确继续或另开会话。每轮继续推进同一目标；不要因给出进度回复而收工。无法推进时记录等待用户、预算暂停或失败原因。先进入 verifying，再逐条重新只读验收当前版本后调用 complete；completion.evidence 按完成条件的顺序提交各自相关且互不重复的实际工具回执 ID，只有同一份证据的紧密关联条件可以在建立目标时合并。结果不可信时重新核对，不要把纯自述当成果。纯文本成果可在标明写入效果的运行步骤内存入会话记事本并引用保存回执；验收阶段只读核对。若用户明确继续但旧目标仍显示运行中，先核对上次结果，再 pause 并 resume；不要盲目重放。$decisionRule"""
+                else -> decisionRule.takeIf { uiPayload != null || meetingId != null }
+            }
+            // A scheduled task can read a user-selected subject without becoming that conversation
+            // or gaining its tool permissions. Use the trusted saved definition, not prompt text.
+            val taskMemorySubject = taskId?.let { id ->
+                runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                    io.github.mangi.nexo.fork.tasks.AgentTaskDatabase.get(appContext).agentTaskDao().definition(id)
+                        ?.let { io.github.mangi.nexo.fork.tasks.AutomationSpec.parse(it.policyJson).memorySubject }
+                        ?.let { io.github.mangi.nexo.fork.tasks.AutomationSpec.subjectTarget(it) }
+                }
+            }
+            val subjectMemory = SubjectMemory.access(
+                conversationId = conversationId ?: taskMemorySubject?.takeIf { it.type.path == "conversation" }?.id,
+                meetingId = meetingId ?: taskMemorySubject?.takeIf { it.type.path == "meeting" }?.id,
+                taskId = taskId,
+            )
+            val runMemoryScope = if (taskId == null) subjectMemory.owner else AgentMemoryScope.task(taskId)
+            val roleplayContext = conversationId?.let { id ->
+                runBlocking { RoleplayRunContext.resolve(appContext, id, contextWindow, memoryEnabled) }
+            }
+            val skillDraftCommand = uiPayload != null && roleplayContext == null && meetingId == null &&
+                request.operation == AgentRuntimeWire.OP_CHAT && request.images.isEmpty() &&
+                (workflowPolicy == null || workflowPolicy.mode == io.github.zhh_lgtm.nexo.kernel.api.RunMode.CHAT) &&
+                    workflowPolicy?.reviewOnly != true && io.github.mangi.nexo.agent.skill.SkillEvolution.isDraftCommand(request.prompt)
+            if (roleplayContext != null) learningIsolation = AgentToolPolicy(disallowedTools = listOf("learning_*"))
+            // 提示词注入的作用域由请求与本次 run 的实际对象共同确定；请求已给出的标识优先。
+            val promptScope = request.promptScope.copy(projectId = "").withDefaults(
+                conversationId = conversationId,
+                characterId = roleplayContext?.characterId,
+                meetingRoomId = meetingId,
+                automationId = taskId,
+            )
+            if (request.operation == AgentRuntimeWire.OP_REWRITE_REPLY) {
+                require(roleplayContext != null) { "只有角色会话可以改写角色回复" }
+                val target = request.rewriteTargetMessageId?.takeIf { it.isNotBlank() && it.length <= 256 }
+                    ?: throw IllegalArgumentException("缺少有效的角色回复目标")
+                require(runBlocking {
+                    NexoDatabase.get(appContext).conversationDao().hasAssistantMessage(conversationId, target)
+                }) { "角色回复目标不存在或不属于当前会话" }
+            }
+            val characterMemoryTools = roleplayContext?.let { roleplay ->
+                CharacterMemoryTools(appContext, roleplay.memoryKey) {
+                    runBlocking { AgentMemoryRepository.isEnabled() }
+                }
+            }
+            val memoryScopes = subjectMemory.readable
+            // Record the user's message independently of whether the model returns a reply.
+            // Capture is idempotent per run; rewrites, synthetic prompts and roleplay are excluded.
+            if (!skillDraftCommand && roleplayContext == null && uiPayload != null && subjectMemory.subject != null &&
+                request.operation == AgentRuntimeWire.OP_CHAT) {
+                try {
+                    runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                        val messageId = uiPayload.promptMessageId(request.runId)
+                        MemoryAutomationCapture.capture(appContext, if (uiPayload.promptSupplement == null) request.runId else messageId,
+                            "${runMemoryScope.key}/message:$messageId",
+                            (listOf(request.prompt) + uiPayload.supplements.map { it.text }).joinToString("\n"), memoryScopes,
+                            allowExplicitNote = !uiPayload.workflowMode.equals("PLAN", ignoreCase = true),
+                            humanTurn = request.prompt,
+                            confirmedConclusion = request.history.lastOrNull()?.takeIf {
+                                it.role == "assistant" && !it.contextSummary && it.toolCallsJson.isBlank() && it.contentJson.isBlank()
+                            }?.content)
+                    }
+                } catch (failure: Exception) {
+                    if (failure is kotlinx.coroutines.CancellationException) throw failure
+                    AndroidAgentLogger.warn("Memory capture unavailable: type=${failure.safeLogType()}")
+                }
+            }
+            skillContext = skillContext.copy(installedSkills = runBlocking {
+                skillContext.installedSkills.filter { skill ->
+                    if (!skill.id.startsWith("auto-")) true else io.github.mangi.nexo.agent.skill.SkillEvolution.runtimeRecipe(appContext, skill.id)?.let { recipe ->
+                        recipe.scope == "global" || recipe.scope in memoryScopes.map { it.key }
+                    } == true
+                }
+            })
+            val requestedSkillIds = uiPayload?.selectedSkillIds.orEmpty()
+            val selectedSkills = SelectedSkillResolver.resolve(skillContext.installedSkills, requestedSkillIds)
+            require(selectedSkills.error == null) {
+                when (selectedSkills.error) {
+                    "SELECTED_SKILL_SELECTION_INVALID" -> appContext.getString(io.github.mangi.nexo.R.string.chat_skill_selection_invalid)
+                    else -> appContext.getString(io.github.mangi.nexo.R.string.chat_skill_unavailable)
+                }
+            }
+            if (requestedSkillIds.isNotEmpty()) {
+                skillContext = skillContext.copy(
+                    installedSkills = selectedSkills.skills,
+                    selectedSkillIds = selectedSkills.skills.map { it.id },
+                )
+            }
+            val skillCoordination = SkillCoordination.plan(
+                skillContext.installedSkills,
+                request.prompt,
+                explicitlySelectedIds = skillContext.selectedSkillIds,
+            )
+            require(!skillContext.selectedSkillIds.isNotEmpty() || !skillCoordination.requiresConfirmation) {
+                appContext.getString(io.github.mangi.nexo.R.string.chat_skill_conflict)
+            }
+            val memoryContext = if (roleplayContext != null) AgentMemoryContext.DISABLED else {
+                runCatching {
+                    trace("Nexo/runtime memory context") {
+                        runBlocking {
+                            io.github.mangi.nexo.agent.memory.TaskMemoryContextLoader.build(
+                                appContext, memoryScopes, request.prompt, request.config.contextWindow)
+                        }
+                    }
+                }.getOrElse { throwable ->
+                    if (throwable is kotlinx.coroutines.CancellationException || throwable is AgentRunCancelledException ||
+                        throwable is AgentRunPauseException) throw throwable
+                    runController.throwIfStopped()
+                    AndroidAgentLogger.warnThrottled("agent_memory_context_failed") {
+                        "Agent memory context unavailable: type=${throwable.safeLogType()}"
+                    }
+                    AgentMemoryContextBuilder.empty(request.config.contextWindow)
+                }
+            }
+            val memorySearch = MemorySearchTool(appContext, memoryScopes)
+            if (request.config.terminalTools) {
+                // 启动探测由 App 拥有。首轮只做短等待，避免 Root 授权弹窗把普通会话
+                // 卡住数十秒；探测完成后，后续工具目录轮次会取得最新能力。
+                runBlocking {
+                    val settled = kotlinx.coroutines.withTimeoutOrNull(2_000) {
+                        while (io.github.mangi.nexo.agent.device.RootAccess.state.value.isChecking) {
+                            runController.throwIfCancelled()
+                            kotlinx.coroutines.delay(100)
+                        }
+                        true
+                    } != null
+                    if (!settled) {
+                        AndroidAgentLogger.info("Root probe still running; continuing with current capabilities")
+                    }
+                }
+            }
+            val pendingSkillConflict = PendingSkillConflictCapabilityParser.parse(request.history)
+            val (mcpSnapshot, apiSnapshot, a2aSnapshot, packageSnapshot, dshSnapshot) =
+                RuntimeToolSnapshots.load(appContext, request, runController, conversationId, meetingId)
+            val browserKey = AgentConversationIdentity.fromHandoff(request.handoff, request.runId)
+            browserBinding = BrowserSessionRegistry.acquireRun(browserKey, request.runId)
+            guiRun = guiControl.openRun(request.runId, runController) { status ->
+                acceptEvent(
+                    session, AgentEvent.GuiControlChanged(status), archivedEvents,
+                    entrySurfaceGuard, checkpointRecorder,
+                )
+            }
+            val accessibilityGate = AccessibilityRunGate(
+                controller = runController,
+                gui = checkNotNull(guiRun),
+                serviceAvailable = AgentAccessibilityService::isAvailable,
+                requestRecovery = { AgentAccessibilityKeeper.ensureEnabledForGuiOperation(appContext) },
+                onEvent = { event ->
+                    acceptEvent(session, event, archivedEvents, entrySurfaceGuard, checkpointRecorder)
+                },
+            )
+            val executor = AgentLocalTools(
+                context = appContext,
+                logger = AndroidAgentLogger,
+                browserRunId = request.runId,
+                executionSelection = runBlocking(kotlinx.coroutines.Dispatchers.IO + RuntimeInvocationScope.coroutineContext()) {
+                    runController.throwIfCancelled()
+                    io.github.mangi.nexo.agent.terminal.LinuxEnvironmentSettingsRepository.executionSelection(appContext)
+                        .also { runController.throwIfCancelled() }
+                },
+                browserSession = BrowserSessionRegistry.get(browserKey),
+                guiControl = guiRun,
+                automationWritesAllowed = { request.handoff?.source != "scheduled_task" },
+                browserToolsEnabled = {
+                    request.config.browserTools && currentPermissions().browserTools
+                },
+                terminalToolsEnabled = {
+                    request.config.terminalTools && currentPermissions().terminalTools
+                },
+                deviceDirectToolsEnabled = {
+                    request.config.deviceDirectTools && currentPermissions().deviceDirectTools
+                },
+                deviceSensitiveReadToolsEnabled = {
+                    request.config.deviceSensitiveReadTools &&
+                        currentPermissions().deviceSensitiveReadTools
+                },
+                deviceSensitiveActionToolsEnabled = {
+                    request.config.deviceSensitiveActionTools &&
+                        currentPermissions().deviceSensitiveActionTools
+                },
+                memoryToolsEnabled = {
+                    runBlocking { AgentMemoryRepository.isEnabled() }
+                },
+                memoryWritable = roleplayContext == null,
+                memoryScope = AgentMemoryScope.GLOBAL,
+                runMemoryScope = runMemoryScope,
+                workflowScopeId = conversationId ?: meetingId ?: taskId,
+                artifactSubjectType = when {
+                    meetingId != null -> "meeting"
+                    conversationId != null -> "conversation"
+                    taskId != null -> "task"
+                    else -> null
+                },
+                artifactSubjectId = meetingId ?: conversationId ?: taskId,
+                screenshotExcludedPackages = {
+                    entrySurfaceGuard?.consumeScreenshotExcludedPackages().orEmpty()
+                },
+                beforeGuiAcquisition = accessibilityGate::prepare,
+                beforeToolExecution = { toolName ->
+                    val requiresAccessibility =
+                        AgentToolRequirements.requiresAccessibility(toolName)
+                    if (
+                        !requiresAccessibility &&
+                        !AgentOverlayVisibilityPolicy.requiresEntrySurfaceDismissal(toolName)
+                    ) {
+                        ToolExecutionDecision.Allow
+                    } else {
+                        val accessibility = if (requiresAccessibility) {
+                            AgentAccessibilityService.isAvailable()
+                        } else {
+                            null
+                        }
+                        when {
+                            accessibility == false -> ToolExecutionDecision.Reject(
+                                code = "ACCESSIBILITY_DISCONNECTED",
+                                message = "无障碍在取得屏幕操作权后断开，本次未执行；请重新观察，恢复等待将释放操作权。",
+                            )
+                            entrySurfaceGuard?.dismissOnce() == false ->
+                                ToolExecutionDecision.Reject(
+                                    code = "ENTRY_SURFACE_NOT_READY",
+                                    message = "入口窗口关闭未完成；本次工具未执行，请勿在当前任务中重复调用",
+                                )
+                            else -> ToolExecutionDecision.Allow
+                        }
+                    }
+                },
+                skillIndexService = skillIndexService,
+                skillLoader = skillLoader,
+                skillResourceReader = skillResourceReader,
+                githubSkillSource = githubSkillSource,
+                skillPackageInstaller = skillPackageInstaller,
+                runAvailableSkillIds = skillContext.installedSkills.mapTo(mutableSetOf()) { it.id },
+                pendingSkillConflict = pendingSkillConflict,
+                virtualDisplayEnabled = { currentPermissions().virtualDisplay },
+            )
+            toolExecutor = executor
+            val bindings = mcpSnapshot.bindings() + apiSnapshot.bindings(appContext) + a2aSnapshot.bindings(appContext) +
+                packageSnapshot.bindings(appContext) + dshSnapshot.bindings(appContext)
+            val externalTools = JSONArray().also { tools ->
+                bindings.forEach { binding ->
+                    for (i in 0 until binding.schemas.length()) tools.put(binding.schemas.getJSONObject(i))
+                }
+            }
+            val runHosts = io.github.mangi.nexo.agent.capability.NexoRunHosts(NexoCapabilityDirectory.get(appContext),
+                bindings,
+                localHosts = listOf(executor.linuxHost(NexoCapabilityDirectory.get(appContext))),
+                captureResult = { call, result -> io.github.mangi.nexo.data.repository.RunArtifactCapture.externalResult(appContext, call, result,
+                    when { meetingId != null -> "meeting"; conversationId != null -> "conversation"; taskId != null -> "task"; else -> null },
+                    meetingId ?: conversationId ?: taskId) },
+                beforeDispatch = { call ->
+                    val code = when {
+                        System.currentTimeMillis() >= grantExpiresAt() -> "GRANT_EXPIRED"
+                        !currentRunToolPolicy().isAllowed(call.name) ->
+                            "TOOL_NOT_ALLOWED_BY_RUNTIME_POLICY"
+                        authorizedModes[call.id]?.let { it != runBlocking { io.github.mangi.nexo.agent.permission.AgentPermissionPolicy.effectiveMode(runController) } } == true ->
+                            "APPROVAL_POLICY_CHANGED"
+                        else -> null
+                    }
+                    code?.let { AgentModelClient.ToolResult(JSONObject().put("ok", false).put("code", it)
+                        .put("message", "等待期间工具授权已变化，本次未执行").toString()) }
+                })
+            runController.bindHostSnapshot { JSONArray(runHosts.snapshot()) }
+            val routingExecutor = RoutingToolExecutor(
+                local = executor,
+                providers = listOf(
+                    runHosts,
+                ),
+            )
+            toolExecutor = routingExecutor
+            toolsBinding = runController.register(routingExecutor::close)
+            timing.preparationFinished(skillContext.installedSkills.size)
+            val historyTool = conversationId?.let { id ->
+                ConversationHistoryTool {
+                    val checkpoint = runBlocking { NexoDatabase.get(appContext).conversationDao().contextCheckpoint(id) }
+                    val journal = AgentConversationCodec.decodeTranscript(checkpoint?.journalJson)
+                        .ifEmpty { AgentConversationCodec.decodeTranscript(checkpoint?.historyJson) }
+                    journal + session.transcript
+                }
+            }
+            val subagentAllowed = {
+                request.config.subagentTools && currentPermissions().subagentTools
+            }
+            var additionalToolSchemas = emptyMap<String, JSONObject>()
+            fun authorizeToolCall(call: AgentModelClient.ToolCall, controller: AgentRunController = runController): AgentModelClient.ToolResult? {
+                controller.throwIfCancelled()
+                if (controller.approvalPolicy == null) controller.bindApprovalPolicy(approvalPolicy,
+                    runController.approvalReviewer, approvalSession)
+                if (call.name == "skills_read") {
+                    val identifier = runCatching {
+                        JSONObject(call.argumentsJson.ifBlank { "{}" }).optString("skillId")
+                    }.getOrDefault("")
+                    skillCoordination.blockFor(identifier)?.let { blocked ->
+                        return AgentModelClient.ToolResult(
+                            JSONObject()
+                                .put("ok", false)
+                                .put("code", blocked.code)
+                                .put("message", blocked.message)
+                                .toString(),
+                        )
+                    }
+                }
+                if (!runHosts.isAvailable(call.name)) return AgentModelClient.ToolResult(JSONObject().put("ok", false)
+                    .put("code", "HOST_TOOL_UNAVAILABLE").put("message", "该外部工具已停用或连接配置已变化").toString())
+                if (!currentRunToolPolicy().isAllowed(call.name)) {
+                    return AgentModelClient.ToolResult(JSONObject().put("ok", false)
+                        .put("code", "TOOL_NOT_ALLOWED_BY_RUNTIME_POLICY").put("message", "工具不在本次运行权限范围内").toString())
+                }
+                val arguments = runCatching { JSONObject(call.argumentsJson.ifBlank { "{}" }) }.getOrNull()
+                    ?: return AgentModelClient.ToolResult(JSONObject().put("ok", false)
+                        .put("code", "INVALID_ARGUMENT").put("message", "工具参数必须是 JSON object").toString())
+                if ((recoveredInput?.uncertainTools?.isNotEmpty() == true ||
+                        (recoveredInput != null && !safeInputReplay && canonicalRun.mode != io.github.zhh_lgtm.nexo.kernel.api.RunMode.CHAT)) &&
+                    call.name != "request_user_input" &&
+                    runHosts.descriptor(call.name, arguments)?.effectClass != io.github.zhh_lgtm.nexo.kernel.api.EffectClass.READ) {
+                    return AgentModelClient.ToolResult(JSONObject().put("ok", false).put("code", "RECOVERY_EFFECT_VERIFICATION_REQUIRED")
+                        .put("message", "中断批次含执行状态未知的操作，本次恢复仅核对资料和整理答复；需用户检查后另行明确下达操作，未重放副作用").toString())
+                }
+                recoveredInput?.settledReplayDenial(
+                    call,
+                    runHosts.descriptor(call.name, arguments)?.effectClass
+                        ?: io.github.mangi.nexo.agent.capability.NexoToolEffectClassifier.classify(call.name),
+                )?.let { return it }
+                // Execution-side hard stop: an inbound A2A call that already settled before an
+                // owner approval must never run a second time, even with identical arguments.
+                if (controller.isSettledA2ACall(
+                        call.name,
+                        runHosts.descriptor(call.name, arguments)?.effectClass
+                            ?: io.github.mangi.nexo.agent.capability.NexoToolEffectClassifier.classify(call.name),
+                        io.github.mangi.nexo.agent.capability.A2AToolCallIdentity.canonicalArgumentsDigest(call.argumentsJson),
+                    )
+                ) {
+                    return AgentModelClient.ToolResult(
+                        JSONObject()
+                            .put("ok", false)
+                            .put("code", "A2A_ALREADY_SETTLED")
+                            .put("status", "already_settled")
+                            .put("message", "该调用在本机审批前已经执行；为避免重复副作用，本次未再次执行。")
+                            .toString(),
+                    )
+                }
+                if (!runHosts.isAvailable(call.name, arguments)) return AgentModelClient.ToolResult(JSONObject().put("ok", false)
+                    .put("code", "HOST_TOOL_UNAVAILABLE").put("message", "所选 Linux 环境未就绪、权限已变化或连接不可用，本次未执行").toString())
+                val authorization = runBlocking(RuntimeInvocationScope.coroutineContext()) {
+                    NexoExecutionGate.authorize(
+                        context = appContext, request = request, toolName = call.name, arguments = arguments,
+                        controller = controller, grantExpiresAt = grantExpiresAt(),
+                        inputSchema = runHosts.schema(call.name) ?: additionalToolSchemas[call.name],
+                        toolDescriptor = runHosts.descriptor(call.name, arguments), toolHostId = runHosts.hostId(call.name, arguments),
+                        workflowScopeId = conversationId ?: meetingId ?: taskId,
+                    )
+                }
+                if (authorization is io.github.zhh_lgtm.nexo.application.api.CapabilityAuthorization.Denied) {
+                    return AgentModelClient.ToolResult(JSONObject().put("ok", false)
+                        .put("code", authorization.code).put("message", authorization.reason).toString())
+                }
+                controller.throwIfCancelled()
+                if (selectedSkillPolicy?.isAllowed(call.name) == false) {
+                    return AgentModelClient.ToolResult(JSONObject().put("ok", false).put("code", "SKILL_POLICY_REVOKED").toString())
+                }
+                authorizedModes[call.id] = runBlocking { io.github.mangi.nexo.agent.permission.AgentPermissionPolicy.effectiveMode(controller) }
+                return null
+            }
+            val subagentExecutor = SubagentExecutor(
+                conversationKey = browserKey,
+                parentController = runController,
+                promptScope = promptScope,
+                configProvider = { profileName, explicitProviderId, explicitModelId, explicitReasoningEffort, estimatedInputTokens ->
+                    val resolved = runBlocking {
+                        RuntimeConfigRepository.subagentRuntimeConfig(
+                            primaryConfig = if (request.operation == AgentRuntimeWire.OP_PACKAGE_ACTION)
+                                requireNotNull(RuntimeConfigRepository.currentRuntimeConfig()) { "请先配置模型，插件模型调用未启动" } else request.config,
+                            profileName = profileName,
+                            explicitProviderId = explicitProviderId,
+                            explicitModelId = explicitModelId,
+                            explicitReasoningEffort = explicitReasoningEffort,
+                            allowCandidateRouting = true,
+                            estimatedInputTokens = estimatedInputTokens,
+                        )
+                    }
+                    resolved.copy(
+                        config = AgentRuntimePolicy.constrain(resolved.config, currentPermissions()),
+                    )
+                },
+                capabilitiesProvider = { AgentToolCapabilities.capture(appContext) },
+                baseToolExecutor = AgentModelClient.ToolExecutor { call ->
+                    routingExecutor.execute(call)
+                },
+                authorizeChildTool = { call, childController ->
+                    runBudgetGuard.beforeChildToolCall(runController)
+                    childController.workflowPolicy = workflowPolicy
+                    authorizeToolCall(call, childController)
+                },
+                childExecutionFactory = session::openChildExecution,
+                skillContext = skillContext,
+                memoryContext = memoryContext,
+                memoryContextForTask = { query, window ->
+                    if (roleplayContext != null) AgentMemoryContext.DISABLED else runBlocking {
+                        io.github.mangi.nexo.agent.memory.TaskMemoryContextLoader.build(appContext, memoryScopes, query, window)
+                    }
+                },
+                mcpTools = externalTools,
+                executionContext = executor.terminalExecutionContext,
+                metricsScope = session.telemetry?.scope,
+                inheritedToolPolicy = currentRunToolPolicy(),
+                currentToolPolicy = ::currentRunToolPolicy,
+                capabilityDirectory = runHosts,
+                toolAvailable = runHosts::isAvailable,
+                allowHighRiskTools = request.handoff?.source != "a2a",
+                extensionsFactory = { child, native, model -> io.github.mangi.nexo.agent.packages.PackageHookChain.load(appContext, child,
+                    conversationId ?: meetingId, model, native = native,
+                    readAllowed = { name, args -> runHosts.descriptor(name, args)?.effectClass == io.github.zhh_lgtm.nexo.kernel.api.EffectClass.READ }) },
+                onProgress = { progressEvent ->
+                    acceptEvent(
+                        session,
+                        progressEvent,
+                        archivedEvents,
+                        entrySurfaceGuard,
+                        checkpointRecorder,
+                    )
+                },
+            )
+            val subagentSettings = runBlocking { RuntimeConfigRepository.subagentSettings() }
+            val subagentParallelism = subagentSettings.resolvedMaxParallelAgents
+            val runTools = JSONArray().also { tools ->
+                for (i in 0 until externalTools.length()) tools.put(externalTools.getJSONObject(i))
+                if (subagentAllowed()) AgentSubagentToolCatalog.appendSchemas(tools, maxParallelAgents = subagentParallelism)
+                if (historyTool != null) tools.put(AgentConversationToolCatalog.schema())
+                if (characterMemoryTools != null && memoryEnabled) CharacterMemoryTools.appendSchemas(tools)
+                if (memoryEnabled && roleplayContext == null) tools.put(MemorySearchTool.schema())
+            }
+            additionalToolSchemas = buildMap {
+                for (index in 0 until runTools.length()) {
+                    val function = runTools.getJSONObject(index).getJSONObject("function")
+                    put(function.getString("name"), function.getJSONObject("parameters"))
+                }
+            }
+            fun a2aToolEffect(call: AgentModelClient.ToolCall): io.github.zhh_lgtm.nexo.kernel.api.EffectClass {
+                val args = runCatching { JSONObject(call.argumentsJson.ifBlank { "{}" }) }.getOrNull()
+                return args?.let { runHosts.descriptor(call.name, it)?.effectClass }
+                    ?: io.github.mangi.nexo.agent.capability.NexoToolEffectClassifier.classify(call.name)
+            }
+            fun a2aToolDigest(call: AgentModelClient.ToolCall): String =
+                io.github.mangi.nexo.agent.capability.A2AToolCallIdentity.canonicalArgumentsDigest(call.argumentsJson)
+            fun recordSettledA2AToolCall(call: AgentModelClient.ToolCall) {
+                if (!runController.isRemoteA2AInbound) return
+                // Any returned ToolResult means the executor was entered. Failures and unknown
+                // results can still have changed state, so they count as settled too. The call
+                // waiting at the approval gate throws before returning and is never recorded.
+                runController.recordSettledA2AToolCall(call.name, a2aToolEffect(call), a2aToolDigest(call))
+            }
+            fun executeRoutedToolCall(call: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
+                val denied = authorizeToolCall(call)
+                packageHooks.permissionChecked(call, denied == null)
+                if (denied == null) packageHooks.toolStarting(call)
+                if (denied != null) return denied
+                if (call.name in AgentSubagentToolCatalog.names) {
+                    return if (!subagentAllowed()) {
+                        AgentModelClient.ToolResult(
+                            JSONObject()
+                                .put("ok", false)
+                                .put("code", "SUBAGENT_DISABLED")
+                                .put("message", "Subagent 权限已关闭")
+                                .toString(),
+                        )
+                    } else if (call.name == AgentSubagentToolCatalog.PROFILE_TOOL_NAME) {
+                        subagentExecutor.executeProfileManagement(call)
+                    } else {
+                        subagentExecutor.execute(call.round, call)
+                    }
+                }
+                if (call.name == AgentConversationToolCatalog.READ_HISTORY && historyTool != null) {
+                    return historyTool.execute(call)
+                }
+                if (call.name in CharacterMemoryTools.NAMES && characterMemoryTools != null) {
+                    return characterMemoryTools.execute(call)
+                }
+                if (call.name in AgentLearningTools.NAMES) {
+                    return AgentModelClient.ToolResult(
+                        JSONObject().put("ok", false).put("code", "LEARNING_DISABLED")
+                            .put("message", "旧经验工具已停用，请使用记忆工具或 Skill").toString())
+                }
+                if (call.name == "memory_search" && roleplayContext == null && memoryEnabled) {
+                    return memorySearch.execute(call)
+                }
+                return routingExecutor.execute(call).also { result ->
+                    if (call.name == "skills_read") runCatching { JSONObject(result.content) }.getOrNull()
+                        ?.takeIf { it.optBoolean("ok") }?.optString("id")?.takeIf(String::isNotBlank)?.let { id ->
+                            usedSkillIds.add(id)
+                            val recipe = runBlocking { io.github.mangi.nexo.agent.skill.SkillEvolution.runtimeRecipe(appContext, id) }
+                            val declaredTools = runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                                skillIndexService.findInstalledSkill(id)
+                            }?.declaration?.allowedTools.orEmpty()
+                            val allowedTools = (
+                                recipe?.tools?.lines()?.filter(String::isNotBlank).orEmpty() +
+                                    declaredTools
+                                ).distinct()
+                            if (allowedTools.isNotEmpty()) {
+                                val skillPolicy = AgentToolPolicy(
+                                    allowedTools + SkillCoordination.controlTools(),
+                                )
+                                selectedSkillPolicy = selectedSkillPolicy?.union(skillPolicy) ?: skillPolicy
+                            }
+                        }
+                    if (call.name == "memory_write") {
+                        runCatching { JSONObject(result.content) }.getOrNull()
+                            ?.takeIf { it.optBoolean("ok") }
+                            ?.let {
+                                ConversationMemoryPins.recordOwnWrite(conversationId, it.optString("revision"))
+                                if (taskId == null) io.github.mangi.nexo.fork.tasks.AutomationTriggers.signal(appContext,
+                                    io.github.mangi.nexo.fork.tasks.AutomationTrigger.MEMORY_UPDATED, request.runId + ":" + it.optString("revision"))
+                            }
+                    }
+                }
+            }
+            val routedRunToolExecutor = AgentModelClient.ToolExecutor { call ->
+                try {
+                    executeRoutedToolCall(call).also {
+                        recordSettledA2AToolCall(call)
+                        val payload = runCatching { JSONObject(it.content) }.getOrNull()
+                        approvalStore.executionResult(canonicalRun.runId.value, call.name, a2aToolDigest(call),
+                            if (payload?.optBoolean("ok", true) == false) payload.optString("code", "failed") else "returned")
+                    }
+                } catch (pause: AgentRunPauseException) {
+                    // The approval gate aborts before the pending call starts. This is the only
+                    // executor exception that proves the call was not already in flight.
+                    throw pause
+                } catch (failure: Throwable) {
+                    // A thrown executor may have performed an external effect before returning.
+                    // Preserve it in the local settle ledger before the AgentLoop converts it to a
+                    // tool error and lets the model continue.
+                    recordSettledA2AToolCall(call)
+                    runCatching { approvalStore.executionResult(canonicalRun.runId.value, call.name, a2aToolDigest(call), "uncertain_or_failed") }
+                    throw failure
+                }
+            }
+            val runToolExecutor = AgentModelClient.ToolExecutor { call ->
+                RuntimeInvocationScope.withController(runController) {
+                    RuntimeInvocationScope.withNestedTools(AgentModelClient.ToolExecutor { nested ->
+                        runBudgetGuard.beforeToolCall()
+                        routedRunToolExecutor.execute(nested)
+                    }) {
+                        val invoke = { packageHooks.executeTool(call) { routedRunToolExecutor.execute(call) } }
+                        val invocation = RuntimeInvocationScope.toolInvocation
+                        if (call.name == "nexo_control" && invocation?.callId == call.id && invocation.hasLazyDiscovery) {
+                            RuntimeInvocationScope.withWorkshopPublisher({ record ->
+                                val tool = PackageRunSnapshot.toolName(record.id, record.tools.single())
+                                when {
+                                    System.currentTimeMillis() >= grantExpiresAt() ||
+                                        !currentRunToolPolicy().isAllowed(tool) ||
+                                        !currentRunToolPolicy().allowsToolDiscovery(NexoToolDiscoveryCatalog.NAMES) -> "run_policy"
+                                    else -> PackageRunSnapshot.registerPublishedWorkshop(appContext, runHosts, record)
+                                }
+                            }, invoke)
+                        } else invoke()
+                    }
+                }
+            }
+            if (request.operation == AgentRuntimeWire.OP_CHAT) packageHooks = io.github.mangi.nexo.agent.packages.PackageHookChain.load(appContext,
+                runController, conversationId ?: meetingId, request.config.model,
+                native = AgentModelClient.ToolExecutor { call ->
+                    runBudgetGuard.beforeToolCall()
+                    io.github.mangi.nexo.agent.packages.PackageHookToolReceipts.execute(call, runToolExecutor) { event ->
+                        acceptEvent(session, event, archivedEvents, entrySurfaceGuard, checkpointRecorder)
+                    }
+                },
+                readAllowed = { name, args -> runHosts.descriptor(name, args)?.effectClass == io.github.zhh_lgtm.nexo.kernel.api.EffectClass.READ })
+            val lazyToolCatalog = if (
+                request.config.supportsTools && !request.config.isEmbeddedLocalTextModel()
+            ) {
+                NexoLazyToolCatalog(
+                    directory = runHosts,
+                    toolAllowed = { toolName ->
+                        currentRunToolPolicy().isAllowed(toolName) && runHosts.isAvailable(toolName)
+                    },
+                    discoveryAllowed = {
+                        currentRunToolPolicy().allowsToolDiscovery(NexoToolDiscoveryCatalog.NAMES)
+                    },
+                    authorize = { descriptor ->
+                        NexoCapabilityPolicyAdapter.authorize(
+                            descriptor = descriptor,
+                            capabilities = AgentToolCapabilities.capture(appContext),
+                            taskId = canonicalRun.runId.value,
+                            highRiskApproved = request.handoff?.source != "a2a",
+                            validUntil = grantExpiresAt(),
+                            resolvedHostId = runHosts.hostId(descriptor.id),
+                        )
+                    },
+                    additionalSchemas = runTools,
+                    registeredSchema = runHosts::modelSchema,
+                    validUntil = grantExpiresAt(),
+                    validUntilProvider = ::grantExpiresAt,
+                    initialToolIds = if (request.operation == AgentRuntimeWire.OP_CHAT && request.handoff == null &&
+                        request.modelSessionId == AgentRuntimeWire.SOFTWARE_BUTLER_SESSION_ID
+                    ) setOf("nexo_control") else emptySet(),
+                )
+            } else {
+                null
+            }
+            val fallbackProgress = ModelFallbackProgress()
+            val compactionConfig = runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                val meetingRoomId = request.promptScope.meetingRoomId.takeIf(String::isNotBlank)
+                val conversationId = request.promptScope.conversationId.takeIf(String::isNotBlank)
+                    ?: request.handoff?.takeIf { it.source == AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE }
+                        ?.let { AgentUiHandoffPayload.from(it.payload).conversationId }
+                        ?.takeIf(String::isNotBlank)
+                val scopedBinding = meetingRoomId?.let {
+                    io.github.mangi.nexo.fork.meeting.MeetingRepository.roomCompactionBinding(appContext, it)
+                } ?: conversationId?.let {
+                    io.github.mangi.nexo.fork.conversations.ConversationExtensionRepository
+                        .compactionBinding(appContext, it)
+                }
+                RuntimeConfigRepository.compactionRuntimeConfig(request.config, scopedBinding)
+            }
+            fun completeWith(config: AgentModelClient.ModelConfig, retryInOrder: Boolean = false): AgentModelClient.ModelResponse.Text {
+                recoveredInput?.takeIf { it.mcpContinuationId != null }?.let { recovery ->
+                    check(canonicalRun.mode == io.github.zhh_lgtm.nexo.kernel.api.RunMode.CHAT || safeInputReplay) {
+                        "WORKFLOW_CONTEXT_UNVERIFIED_FOR_MCP_RECOVERY"
+                    }
+                    val continuationId = requireNotNull(recovery.mcpContinuationId)
+                    val origin = recovery.mcpOriginRunId ?: recovery.originalRunId
+                    val originalCall = io.github.mangi.nexo.agent.mcp.McpContinuationRecovery.recoveryCall(
+                        appContext, continuationId, origin, recovery.toolCallId)
+                    check(originalCall.id == recovery.toolCallId && originalCall.name == recovery.toolName) { "MCP续传工具归属不匹配" }
+                    val blocked = authorizeToolCall(originalCall, runController)
+                    check(blocked == null) { "MCP续传未获得当前工具授权，未发送续传请求；已保存用户回答" }
+                    runBudgetGuard.beforeToolCall()
+                    acceptEvent(session, AgentEvent.ToolStarted(1, originalCall.id, originalCall.name, "从已保存的MCP请求状态续传"),
+                        archivedEvents, entrySurfaceGuard, checkpointRecorder)
+                    val actual = RuntimeInvocationScope.withController(runController) {
+                        RuntimeInvocationScope.withToolInvocation(RuntimeInvocationScope.ToolInvocation(originalCall.id, originalCall.name,
+                            config.providerId, config.model, AgentConversationCodec.encodeTranscriptForStorage(recovery.messages))) {
+                            val resumed = io.github.mangi.nexo.agent.mcp.McpContinuationRecovery.resume(appContext,
+                                continuationId, origin, recovery.toolCallId, requireNotNull(recovery.mcpInputRequestId),
+                                recovery.mcpInputPage, recovery.answerResult)
+                            io.github.mangi.nexo.data.repository.RunArtifactCapture.externalResult(appContext, originalCall, resumed,
+                                when { meetingId != null -> "meeting"; conversationId != null -> "conversation"; taskId != null -> "task"; else -> null },
+                                meetingId ?: conversationId ?: taskId)
+                        }
+                    }
+                    var continued = io.github.mangi.nexo.agent.model.AgentToolBatchRecovery.completeInterrupted(recovery.messages +
+                        AgentModelClient.ConversationMessage("tool", actual.content, toolCallId = recovery.toolCallId))
+                    if (actual.images.isNotEmpty() && config.supportsImageInput) continued = continued +
+                        AgentConversationCodec.fromJsonObject(AgentConversationCodec.userMessage("MCP续传返回的真实工具观察图片", actual.images))
+                    recoveredInput = recovery.copy(messages = continued, mcpContinuationId = null)
+                    acceptEvent(session, AgentEvent.ToolFinished(1, originalCall.id, originalCall.name,
+                        "MCP续传已返回真实工具结果", actual.images.size, actual.images.sumOf { it.bytes },
+                        success = runCatching { JSONObject(actual.content).optBoolean("ok", true) }.getOrDefault(true),
+                        artifacts = actual.artifacts), archivedEvents, entrySurfaceGuard, checkpointRecorder)
+                }
+                currentModel.set(config)
+                session.telemetry?.modelAttempt(config)
+                return AgentModelClient.complete(
+                    config = config,
+                    compactionConfig = compactionConfig,
+                    metricsScope = session.telemetry?.scope,
+                    sessionId = request.effectiveModelSessionId,
+                    operationId = request.runId,
+                    initialUserMessageId = uiPayload?.promptMessageId(request.runId) ?: "user-${request.runId}",
+                    initialSupplementIndex = uiPayload?.lastSupplementIndex ?: request.handoff?.payload
+                        ?.let { AgentExternalArchivePayload.from(it)?.supplements?.maxOfOrNull { supplement -> supplement.index } } ?: 0,
+                    roleplayContext = roleplayContext,
+                    rewriteReply = request.operation == AgentRuntimeWire.OP_REWRITE_REPLY,
+                    compactOnly = request.operation == AgentRuntimeWire.OP_COMPACT,
+                    compactionSelection = request.compactionSelection,
+                    onContextSnapshot = { snapshot ->
+                        // 压缩会把历史里的记忆写入摘要掉，下一轮需要重新注入最新记忆。
+                        ConversationMemoryPins.forget(conversationId)
+                        val committed = linkContext(snapshot, request, conversationId, workflowScopeId)
+                        AgentRunCheckpointStore.saveContext(appContext, request.runId, committed)
+                        session.updateContext(committed)
+                    },
+                    onTranscript = { transcript ->
+                        AgentRunCheckpointStore.saveTranscript(appContext, request.runId, transcript)
+                        session.updateTranscript(transcript)
+                    },
+                    capabilitiesProvider = { AgentToolCapabilities.capture(appContext) },
+                    workflowModeInstruction = workflowModeInstruction,
+                    prompt = if (recoveredInput != null) "" else request.prompt,
+                    assistantScreenContext = request.assistantScreenContext,
+                    toolExecutor = runToolExecutor,
+                    images = request.images,
+                    history = recoveredInput?.messages ?: request.history,
+                    runController = runController,
+                    skillContext = skillContext,
+                    memoryContext = memoryContext,
+                    additionalTools = runTools,
+                    lazyToolCatalog = lazyToolCatalog.takeUnless { config.isEmbeddedLocalTextModel() },
+                    toolFilter = { schemas ->
+                        currentRunToolPolicy().filterSchemas(schemas).let { parentFiltered ->
+                            val selected = (selectedSkillPolicy ?: AgentToolPolicy.UNRESTRICTED).filterSchemas(parentFiltered)
+                            JSONArray().also { visible -> for (i in 0 until selected.length()) {
+                                val schema = selected.getJSONObject(i)
+                                val name = schema.getJSONObject("function").getString("name")
+                                if (runHosts.isAvailable(name)) visible.put(schema)
+                            } }
+                        }
+                    },
+                    executionContext = executor.terminalExecutionContext,
+                    initialRound = if (retryInOrder) fallbackProgress.lastRound + 1 else 1,
+                    resumeToolResult = recoveredInput != null,
+                    promptScope = promptScope,
+                    runBudget = canonicalRun.budget,
+                    budgetGuard = runBudgetGuard,
+                    extensions = packageHooks,
+                    maxParallelAgents = subagentParallelism,
+                    captureModelMedia = { round, files ->
+                        RuntimeInvocationScope.withController(runController) {
+                            io.github.mangi.nexo.data.repository.RunArtifactCapture.modelResult(appContext, request.runId, round, files,
+                                when { meetingId != null -> "meeting"; conversationId != null -> "conversation"; taskId != null -> "task"; else -> null },
+                                meetingId ?: conversationId ?: taskId)
+                        }
+                    },
+                ) { event ->
+                    if (event is AgentEvent.ToolStarted || event is AgentEvent.ToolFinished) {
+                        if (experienceEvents.size >= 100) {
+                            experienceTruncated = true
+                            experienceEvents.removeAt(0)
+                        }
+                        experienceEvents.add(event)
+                    }
+                    fallbackProgress.accept(event)
+                    timing.accept(event)
+                    acceptEvent(
+                        session,
+                        event,
+                        archivedEvents,
+                        entrySurfaceGuard,
+                        checkpointRecorder,
+                    )
+                }
+            }
+            executionPhase = "execute"
+            val completedResponse = trace("Nexo/runtime execution") {
+                if (skillDraftCommand) {
+                    runController.throwIfCancelled()
+                    val text = runBlocking { io.github.mangi.nexo.agent.skill.SkillEvolution.requestDraft(
+                        appContext, request.runId, runMemoryScope.key, request.prompt,
+                    ) }
+                    AgentModelClient.ModelResponse.Text(text, transcript = listOf(AgentModelClient.ConversationMessage("assistant", text)))
+                } else {
+                    val requiresWorkflowTools = workflowPolicy?.mode in setOf(
+                        io.github.zhh_lgtm.nexo.kernel.api.RunMode.PLAN,
+                        io.github.zhh_lgtm.nexo.kernel.api.RunMode.GOAL,
+                    )
+                    if (requiresWorkflowTools && !request.config.supportsTools) {
+                        throw AgentModelFailure("WORKFLOW_TOOLS_REQUIRED", false, "计划和持久目标需要支持工具调用的模型，请切换模型后重试。")
+                    }
+                    if (request.operation == AgentRuntimeWire.OP_PACKAGE_ACTION) RuntimePackageActions.execute(request, runToolExecutor,
+                        runBudgetGuard, runController, runHosts::contains) { event -> acceptEvent(session, event, archivedEvents, entrySurfaceGuard, checkpointRecorder) }
+                    else {
+                        fun canRetry(failure: AgentModelExecutionException): Boolean =
+                            request.operation == AgentRuntimeWire.OP_CHAT && recoveredInput == null &&
+                                request.handoff?.source in setOf(AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE,
+                                    AgentRuntimeWire.MEETING_HANDOFF_SOURCE, "scheduled_task") &&
+                                packageHooks === AgentRunExtensions.NONE && !runController.isCancelled &&
+                                fallbackProgress.canRestart && failure.transcript.isEmpty() &&
+                                AgentModelFallbackPolicy.canTryNextOrderedModel(failure.cause)
+
+                        fun tryInitialModel(): AgentModelClient.ModelResponse.Text {
+                            val initialFailure = try {
+                                return completeWith(request.config)
+                            } catch (failure: AgentModelExecutionException) {
+                                if (!canRetry(failure)) throw failure
+                                failure
+                            }
+                            val requestRequirements = ModelCandidateRouteRequest(
+                                estimatedInputTokens = ContextBudgetPolicy.estimateTextTokens(request.prompt) +
+                                    ContextBudgetPolicy.estimateTextTokens(request.config.systemPrompt) +
+                                    ContextBudgetPolicy.estimateMessages(request.history) +
+                                    ContextBudgetPolicy.estimateImages(request.images.size),
+                                requiredTools = requiresWorkflowTools || request.config.supportsTools,
+                                requiredVision = request.images.isNotEmpty() || request.config.supportsImageInput &&
+                                    request.history.any { it.contentJson.contains("image", ignoreCase = true) },
+                            )
+                            val remaining = try {
+                                runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                                    RuntimeConfigRepository.orderedFallbackConfigs(request.config, requestRequirements)
+                                }
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (failure: Exception) {
+                                AndroidAgentLogger.warn("Ordered fallback unavailable: type=${failure.safeLogType()}")
+                                throw initialFailure
+                            }
+                            var lastFailure = initialFailure
+                            for ((index, alternate) in remaining.withIndex()) {
+                                if (!canRetry(lastFailure)) throw lastFailure
+                                val failureKind = AgentModelFallbackPolicy.classify(lastFailure.cause)
+                                acceptEvent(
+                                    session,
+                                    AgentEvent.ModelRetryScheduled(fallbackProgress.lastRound, index + 1, remaining.size, 0,
+                                        "fallback_${failureKind.name.lowercase()}"),
+                                    archivedEvents, entrySurfaceGuard, checkpointRecorder,
+                                )
+                                val alternateWithinRun = alternate.copy(
+                                    contextWindow = listOfNotNull(alternate.knownContextWindow, request.config.knownContextWindow).minOrNull(),
+                                    systemPrompt = request.config.systemPrompt,
+                                    hostedWebSearchEnabled = alternate.hostedWebSearchEnabled && request.config.hostedWebSearchEnabled,
+                                )
+                                try {
+                                    return completeWith(alternateWithinRun, retryInOrder = true)
+                                } catch (failure: AgentModelExecutionException) {
+                                    lastFailure = failure
+                                }
+                            }
+                            throw lastFailure
+                        }
+                        tryInitialModel()
+                    }
+                }
+            }
+            executionPhase = "finalize"
+            response = completedResponse
+            if (!skillDraftCommand && !experienceTruncated && !runController.isCancelled && roleplayContext == null && request.operation == AgentRuntimeWire.OP_CHAT) {
+                runCatching { runBlocking { io.github.mangi.nexo.agent.skill.SkillEvolution.capture(
+                    appContext, request.runId, runMemoryScope.key, request.prompt, experienceEvents) } }
+                    .onFailure { AndroidAgentLogger.warn("Skill experience capture unavailable: type=${it.safeLogType()}") }
+            }
+            AgentRuntimeWire.RunResult(
+                runId = request.runId,
+                ok = true,
+                content = completedResponse.content,
+                reasoningContent = completedResponse.reasoningContent,
+                transcript = completedResponse.transcript,
+                contextSnapshot = completedResponse.contextSnapshot
+                    ?.let { linkContext(it, request, conversationId, workflowScopeId) },
+                operation = request.operation,
+                rewriteTargetMessageId = request.rewriteTargetMessageId,
+            )
+        } catch (throwable: Throwable) {
+            // 失败时历史是否完整落盘不确定，放弃固定的记忆快照；记忆未变时重新注入的内容逐字节相同。
+            ConversationMemoryPins.forget(memoryConversationId)
+            cancelled = runController.abortFailure == null && (runController.isCancelled || throwable is AgentRunCancelledException)
+            if (!cancelled) {
+                AndroidAgentLogger.warnThrottled("runtime_${executionPhase}_${throwable.safeLogType()}") {
+                    "Agent runtime failed: phase=$executionPhase type=${throwable.safeLogType()}"
+                }
+            }
+            val modelFailure = throwable as? AgentModelExecutionException
+            // try 内的会话标识在 catch 作用域不可见；UI 入口可由 handoff 重建同一身份。
+            val failureScopeId = memoryConversationId
+                ?: request.handoff
+                    ?.takeIf { it.source == AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE }
+                    ?.let { AgentUiHandoffPayload.from(it.payload).conversationId }
+                    ?.takeIf { it.isNotBlank() }
+            val pause = (runController.abortFailure as? AgentRunPauseException)?.pause
+                ?: (throwable as? AgentRunPauseException)?.pause
+            val failedPolicy = runController.workflowPolicy
+            if (failedPolicy != null && failedPolicy.mode != io.github.zhh_lgtm.nexo.kernel.api.RunMode.CHAT) {
+                val code = (throwable as? AgentModelFailure)?.code ?: (modelFailure?.cause as? AgentModelFailure)?.code
+                    ?: (runController.abortFailure as? AgentModelFailure)?.code.orEmpty()
+                runCatching {
+                    io.github.mangi.nexo.agent.workflow.GoalPlanNotepadStore.get(appContext).interrupt(
+                        failedPolicy, if (cancelled) "用户停止了本次运行" else throwable.message.orEmpty(),
+                        budget = "BUDGET" in code, input = code == "WORKFLOW_INPUT_UNANSWERED")
+                }.onFailure { AndroidAgentLogger.warnThrottled("workflow_interruption_save_failed") { "Unable to save workflow interruption" } }
+            }
+            val message = if (cancelled) {
+                "已停止"
+            } else {
+                pause?.let { (runController.abortFailure as? AgentRunPauseException)?.message } ?: throwable.message
+                    ?: throwable.javaClass.simpleName
+            }
+            if (cancelled) {
+                AndroidAgentLogger.info("Agent runtime stopped")
+            } else {
+                val requestFailure = modelFailure?.cause as? AgentModelFailure
+                AndroidAgentLogger.error(
+                    "Agent runtime failed: type=${throwable.safeLogType()}, " +
+                        "model_code=${requestFailure?.code.orEmpty()}, " +
+                        "cause_type=${requestFailure?.cause?.safeLogType().orEmpty()}",
+                    throwable,
+                )
+                val event = AgentEvent.RunFailed(message)
+                runCatching {
+                    acceptEvent(
+                        session,
+                        event,
+                        archivedEvents,
+                        entrySurfaceGuard,
+                        checkpointRecorder,
+                    )
+                }.onFailure { checkpointFailure ->
+                    AndroidAgentLogger.error(
+                        "Agent runtime failure checkpoint failed: " +
+                            "type=${checkpointFailure.safeLogType()}"
+                    )
+                    session.emit(event)
+                }
+            }
+            AgentRuntimeWire.RunResult(
+                runId = request.runId,
+                ok = false,
+                content = "",
+                error = message,
+                failureCode = pause?.let { "A2A_${it.kind}" } ?: (runController.abortFailure as? AgentModelFailure)?.code ?: (modelFailure?.cause as? AgentModelFailure)?.code ?: (throwable as? AgentModelFailure)?.code,
+                reasoningContent = modelFailure?.reasoningContent.orEmpty(),
+                // A pause ends the run before an answer exists, but the entry surface still needs
+                // the incremental messages already produced by this turn. The transcript is local
+                // runtime state; callers decide how to store it and never publish it to a peer.
+                transcript = modelFailure?.transcript?.takeIf { it.isNotEmpty() }
+                    ?: session.transcript,
+                contextSnapshot = modelFailure?.contextSnapshot
+                    ?.let { linkContext(it, request, failureScopeId, failureScopeId) } ?: session.contextSnapshot,
+                operation = request.operation,
+                rewriteTargetMessageId = request.rewriteTargetMessageId,
+                pause = pause,
+            )
+        } finally {
+            if (recoveredInput != null) runCatching { RecoveredRunInputStore(appContext).use { it.finish(request.runId, response != null) } }
+            val usedSkillsSucceeded = io.github.mangi.nexo.agent.skill.SkillRunQuality.outcome(response != null,
+                runController.isCancelled, experienceEvents)
+            runCatching {
+                io.github.mangi.nexo.agent.skill.SkillUsageStore(appContext).recordRun(
+                    skillIds = usedSkillIds,
+                    successful = usedSkillsSucceeded,
+                    runId = request.runId,
+                )
+            }
+            runCatching { runBlocking { io.github.mangi.nexo.agent.skill.SkillEvolution.recordUse(appContext, request.runId, usedSkillIds.toList(),
+                usedSkillsSucceeded) } }
+            MemoryAutomationCapture.activeRuns.decrementAndGet()
+            runCatching { MemoryAutomationSettingsStore.touch(appContext) }
+            runCatching { toolsBinding?.close() }
+            runCatching { toolExecutor?.close() }
+            runCatching { guiRun?.close() }
+            runCatching { browserBinding?.close() }
+            runCatching { executionDeadline?.close() }
+            runCatching { packageHooks.close() }
+        }
+
+        if (cancelled && session.isTerminal) {
+            runCatching {
+                persistArtifacts(snapshotRequest(request), result, AgentRunArchiveStore.snapshot(archivedEvents))
+            }.onFailure { throwable ->
+                AndroidAgentLogger.error(
+                    "Agent runtime cancelled result persistence failed: " +
+                        "type=${throwable.safeLogType()}"
+                )
+            }
+            return Outcome(
+                result = result,
+                entrySurfaceGuard = entrySurfaceGuard,
+                shouldUpdateHost = true,
+            )
+        }
+
+        val completedRequest = runCatching { snapshotRequest(request) }
+            .getOrElse { throwable ->
+                AndroidAgentLogger.error(
+                    "Agent runtime request snapshot failed: type=${throwable.safeLogType()}"
+                )
+                request
+            }
+        val committed = trace("Nexo/runtime settlement") {
+            session.complete(result) { publishResult ->
+                runCatching { checkpointRecorder?.seal() }
+                    .onFailure { throwable ->
+                        AndroidAgentLogger.error(
+                            "Agent runtime checkpoint seal failed: type=${throwable.safeLogType()}"
+                        )
+                    }
+                runCatching { persistArtifacts(completedRequest, publishResult, AgentRunArchiveStore.snapshot(archivedEvents)) }
+                    .onFailure { throwable ->
+                        AndroidAgentLogger.error(
+                            "Agent runtime artifact persistence failed: type=${throwable.safeLogType()}"
+                        )
+                    }
+            }
+        }
+        return Outcome(
+            result = session.terminalResult ?: result,
+            entrySurfaceGuard = entrySurfaceGuard,
+            completedRequest = completedRequest.takeIf { committed },
+            response = response.takeIf { committed && session.terminalResult?.ok == true },
+            shouldUpdateHost = committed,
+        )
+    }
+
+    private fun acceptEvent(
+        session: AgentRuntimeSession,
+        event: AgentEvent,
+        archivedEvents: MutableList<AgentEvent>?,
+        entrySurfaceGuard: EntrySurfaceGuard?,
+        checkpointRecorder: AgentRunCheckpointRecorder?,
+    ) {
+        if (event is AgentEvent.PluginUiFrame) { session.emit(event); return }
+        checkpointRecorder?.accept(event)
+        if (!session.emit(event)) return
+        AgentRunArchiveStore.record(archivedEvents, event)
+        if (event is AgentEvent.ModelRetryScheduled) {
+            AndroidAgentLogger.warn("Agent runtime event: ${event.toLogLine()}")
+        } else if (event !is AgentEvent.AssistantBlockDelta) {
+            AndroidAgentLogger.debug { "Agent runtime event: ${event.toLogLine()}" }
+        }
+        runCatching { onAcceptedEvent(event, entrySurfaceGuard) }
+            .onFailure { throwable ->
+                AndroidAgentLogger.warnThrottled("runtime_event_projection_failed") {
+                    "Agent runtime event projection failed: type=${throwable.safeLogType()}"
+                }
+            }
+    }
+
+    /**
+     * 四层上下文关联只写标识与游标；作用域无法确定时不写关联，恢复时沿用旧的安全策略。
+     * 事件、摘要与工作集正文仍存于原有 store，本链接不复制数据。
+     */
+    private fun linkContext(
+        snapshot: AgentContextSnapshot,
+        request: AgentRuntimeWire.RunRequest,
+        conversationId: String?,
+        workflowScopeId: String?,
+    ): AgentContextSnapshot {
+        val linked = snapshot.copy(operationId = request.runId)
+        val scope = workflowScopeId?.takeIf { it.isNotBlank() } ?: return linked
+        val workflow = runCatching {
+            io.github.mangi.nexo.agent.workflow.GoalPlanNotepadStore.get(appContext).snapshot(scope)
+        }.getOrNull() ?: return linked
+        return linked.copy(
+            link = AgentContextLink.create(
+                runId = request.runId,
+                ledgerRunId = NexoRunMapper.canonicalRunId(request.runId).value,
+                conversationId = conversationId?.takeIf { it.isNotBlank() } ?: scope,
+                scopeId = scope,
+                compactedThrough = snapshot.coveredUserTurns,
+                messages = snapshot.messages,
+                checkpointRef = AgentContextLink.runtimeCheckpointRef(request.runId),
+                mode = workflow.mode.name,
+                goalId = workflow.goal?.goalId?.value,
+                goalRevision = workflow.goal?.revision ?: 0,
+                planRevision = workflow.plan?.revision ?: 0,
+            ),
+        )
+    }
+
+    private fun executeModelTask(session: AgentRuntimeSession, request: AgentRuntimeWire.RunRequest): Outcome {
+        val controller = session.controller
+        var response: AgentModelClient.ModelResponse.Text? = null
+        val result = try {
+            val kind = RuntimeModelTasks.kind(request)
+            require(request.history.isEmpty()) { "MODEL_TASK_HISTORY_NOT_ALLOWED" }
+            require(request.images.isEmpty() || kind == RuntimeModelTaskKind.NOTEPAD && request.config.supportsImageInput && request.images.size <= 4) { "MODEL_TASK_IMAGES_NOT_ALLOWED" }
+            require(request.prompt.length in 1..64_000 && request.config.systemPrompt.length in 1..16_000) { "MODEL_TASK_INPUT_INVALID" }
+            controller.throwIfCancelled()
+            session.beginExecution()
+            session.prepareInput(request)
+            val config = RuntimeModelTasks.restrictedConfig(request.config, request.config.systemPrompt)
+            val budget = (session.executionRequest?.budget ?: NexoRunMapper.fromLegacy(request).request.budget)
+                .intersect(io.github.zhh_lgtm.nexo.kernel.api.RunBudget(hardDurationMs = kind.timeoutMs))
+            val guard = AgentRunBudgetGuard(budget)
+            val messages = JSONArray().put(JSONObject().put("role", "system").put("content", config.systemPrompt))
+                .put(if (request.images.isEmpty()) JSONObject().put("role", "user").put("content", request.prompt)
+                    else AgentConversationCodec.userMessage(request.prompt, request.images))
+            val transcript = JSONArray()
+            fun event(value: AgentEvent) { acceptEvent(session, value, null, null, null) }
+            session.telemetry?.modelAttempt(config)
+            event(AgentEvent.RunStarted(0, 0, 0, false))
+            val loop = io.github.mangi.nexo.agent.model.AgentLoop(config, messages, JSONArray(),
+                io.github.mangi.nexo.agent.model.BudgetedAgentProvider.wrap(modelTaskProvider(config)),
+                AgentModelClient.ToolExecutor { error("MODEL_TASK_TOOLS_FORBIDDEN") }, controller,
+                io.github.mangi.nexo.agent.model.AgentTraceFormatter(), ::event,
+                sessionId = request.effectiveModelSessionId, transcript = transcript, systemCount = 1, operationId = request.runId,
+                onContextSnapshot = session::updateContext, onTranscript = session::updateTranscript,
+                purpose = kind.purpose, metricsScope = session.telemetry?.scope, budgetGuard = guard)
+            val completed = guard.watch(controller).use { loop.run().also { guard.checkDuration(); controller.throwIfCancelled() } }
+            response = AgentModelClient.ModelResponse.Text(completed.content, contextSnapshot = loop.contextSnapshot(),
+                reasoningContent = completed.reasoningContent,
+                transcript = AgentConversationCodec.transcript(transcript, 0, completed.sensitiveToolCallIds))
+            AgentRuntimeWire.RunResult(request.runId, true, completed.content, reasoningContent = completed.reasoningContent,
+                transcript = response.transcript, contextSnapshot = response.contextSnapshot, operation = request.operation)
+        } catch (failure: Exception) {
+            val cancelled = controller.isUserCancelled || failure is AgentRunCancelledException
+            val error = if (cancelled) "已停止" else failure.message ?: "MODEL_TASK_FAILED"
+            if (!cancelled) runCatching { acceptEvent(session, AgentEvent.RunFailed(error), null, null, null) }
+            AgentRuntimeWire.RunResult(request.runId, false, "", error, transcript = session.transcript,
+                failureCode = (controller.abortFailure as? AgentModelFailure)?.code ?: (failure as? AgentModelFailure)?.code,
+                contextSnapshot = session.contextSnapshot, operation = request.operation)
+        }
+        if (session.isTerminal) return Outcome(session.terminalResult ?: result, null, shouldUpdateHost = false)
+        val committed = session.complete(result) { outcome ->
+            runCatching { persistArtifacts(request, outcome, emptyList()) }.onFailure {
+                AndroidAgentLogger.error("Model task result persistence failed: type=${it.safeLogType()}")
+            }
+        }
+        return Outcome(session.terminalResult ?: result, null, completedRequest = request.takeIf { committed },
+            response = response.takeIf { committed && session.terminalResult?.ok == true }, shouldUpdateHost = false)
+    }
+}

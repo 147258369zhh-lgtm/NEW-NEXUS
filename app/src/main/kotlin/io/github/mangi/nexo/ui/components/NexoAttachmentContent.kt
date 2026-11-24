@@ -1,0 +1,274 @@
+package io.github.mangi.nexo.ui.components
+
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.media.MediaExtractor
+import android.media.MediaCodecList
+import android.media.MediaFormat
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.platform.LocalView
+import android.net.Uri
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import io.github.mangi.nexo.data.repository.NexoArtifactAccess
+import io.github.mangi.nexo.data.repository.NexoArtifactMedia
+import io.github.mangi.nexo.ui.markdown.MarkdownImage
+import io.github.mangi.nexo.ui.markdown.MarkdownImageBlock
+import java.io.File
+import java.io.InputStream
+import java.util.UUID
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import top.yukonga.miuix.kmp.basic.*
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+/** Created only after the caller validates a sent path or resolves a verified ledger record. */
+internal data class NexoAttachmentSource(
+    val uri: String,
+    val label: String,
+    val mime: String,
+    val byteCount: Long? = null,
+    val artifactId: String? = null,
+    val validate: () -> Boolean = { true },
+) {
+    fun input(context: Context): InputStream {
+        check(validate()) { "文件已不可读取" }
+        val parsed = Uri.parse(uri)
+        return when (parsed.scheme?.lowercase()) {
+            "file", "content" -> context.contentResolver.openInputStream(parsed) ?: error("无法读取文件")
+            "http", "https" -> {
+                val response = AttachmentNetwork.client.newCall(okhttp3.Request.Builder().url(uri).build()).execute()
+                if (!response.isSuccessful) { response.close(); error("文件请求失败") }
+                object : java.io.FilterInputStream(response.body.byteStream()) {
+                    override fun close() { try { super.close() } finally { response.close() } }
+                }
+            }
+            "data" -> {
+                require(uri.length <= 18 * 1024 * 1024 && uri.startsWith("data:image/", true)) { "不支持的内嵌文件" }
+                val comma = uri.indexOf(','); require(comma > 0)
+                val bytes = if (uri.substring(0, comma).endsWith(";base64", true)) android.util.Base64.decode(uri.substring(comma + 1), android.util.Base64.DEFAULT)
+                    else Uri.decode(uri.substring(comma + 1)).toByteArray(Charsets.UTF_8)
+                require(bytes.size <= 12 * 1024 * 1024)
+                bytes.inputStream()
+            }
+            else -> error("不支持的文件地址")
+        }
+    }
+    suspend fun export(context: Context, destination: Uri) = withContext(Dispatchers.IO) {
+        try {
+            val output = context.contentResolver.openOutputStream(destination, "wt") ?: error("无法保存文件")
+            output.use { sink -> input(context).use { stream ->
+                val buffer = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val count = stream.read(buffer); if (count < 0) break
+                    total += count
+                    if (uri.startsWith("http://") || uri.startsWith("https://")) require(total <= 256L * 1024 * 1024) { "网络文件超过保存限额" }
+                    sink.write(buffer, 0, count)
+                }
+            } }
+        } catch (failure: Throwable) { runCatching { context.contentResolver.delete(destination, null, null) }; throw failure }
+    }
+    private suspend fun shareUri(context: Context): Uri = withContext(Dispatchers.IO) {
+        if (artifactId != null) return@withContext NexoArtifactAccess(context).prepareShare(artifactId)
+        val root = File(context.cacheDir, "workspace-share").apply { check(isDirectory || mkdirs()) }
+        val expiry = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+        root.listFiles()?.filter { it.isFile && it.lastModified() < expiry }?.forEach { it.delete() }
+        val file = File(root, "${UUID.randomUUID()}-${safeAttachmentName(label)}")
+        try {
+            file.outputStream().use { output -> input(context).use { stream ->
+                val buffer = ByteArray(64 * 1024); var bytes = 0L
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val count = stream.read(buffer); if (count < 0) break
+                    bytes += count; check(bytes <= 256L * 1024 * 1024) { "分享上限 256 MiB，可保存到文件" }
+                    output.write(buffer, 0, count)
+                }
+            } }
+            FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+        } catch (failure: Throwable) { file.delete(); throw failure }
+    }
+    suspend fun launch(context: Context, share: Boolean = false) {
+        val uri = shareUri(context)
+        withContext(Dispatchers.Main) {
+            if (!share && mime == "application/vnd.android.package-archive" && !context.packageManager.canRequestPackageInstalls()) {
+                // The system owns this permission. The card remains available for the next explicit click.
+                context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                Toast.makeText(context, "允许此来源后，返回并再次点打开交给系统安装器", Toast.LENGTH_LONG).show()
+                return@withContext
+            }
+            val intent = if (share) Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri)
+                else Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            intent.clipData = ClipData.newRawUri(label, uri)
+            context.startActivity((if (share) Intent.createChooser(intent, null) else intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+}
+
+internal fun safeAttachmentName(label: String): String = label.substringAfterLast('/').substringAfterLast('\\')
+    .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim('.', ' ').take(160).ifBlank { "Nexo-file" }
+
+@Composable
+internal fun rememberArtifactSource(uri: String, artifactId: String, mime: String, fallbackLabel: String): NexoAttachmentSource {
+    val context = LocalContext.current
+    val record by produceState<io.github.zhh_lgtm.nexo.application.api.ArtifactRecord?>(null, artifactId) {
+        value = withContext(Dispatchers.IO) { NexoArtifactAccess(context).record(artifactId) }
+    }
+    return remember(uri, artifactId, mime, record) { NexoAttachmentSource(uri, record?.label ?: fallbackLabel, mime,
+        artifactId = artifactId.takeIf { record != null }, validate = { record == null || NexoArtifactAccess(context).readableUri(artifactId) == uri }) }
+}
+
+@Composable
+internal fun NexoAttachmentContent(source: NexoAttachmentSource, modifier: Modifier = Modifier, durationMs: Long? = null,
+    width: Int? = null, height: Int? = null, onOpenImage: (() -> Unit)? = null) {
+    val kind = NexoArtifactMedia.kind(source.mime, source.label)
+    when (kind) {
+        NexoArtifactMedia.Kind.IMAGE -> Column(modifier) {
+            MarkdownImageBlock(MarkdownImage(0, source.uri, source.label), onInternalOpen = onOpenImage)
+            // This always retains a save/open route, including undecodable or oversized images.
+            NexoFileCard(source, allowPreview = false, compact = true)
+        }
+        NexoArtifactMedia.Kind.AUDIO, NexoArtifactMedia.Kind.VIDEO -> NexoPlayableAttachment(source, kind == NexoArtifactMedia.Kind.VIDEO, modifier, durationMs, width, height)
+        else -> NexoFileCard(source, modifier)
+    }
+}
+
+private object VideoFrames {
+    private val limit = Semaphore(1)
+    private val cache = object : android.util.LruCache<String, Bitmap>(4 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+    }
+    suspend fun load(context: Context, source: NexoAttachmentSource): Bitmap? = withContext(Dispatchers.IO) {
+        cache.get(source.uri)?.let { return@withContext it }
+        limit.withPermit {
+            cache.get(source.uri)?.let { return@withPermit it }
+            currentCoroutineContext().ensureActive()
+            if (!source.validate()) return@withPermit null
+            runCatching {
+                MediaMetadataRetriever().use { retriever ->
+                    retriever.setDataSource(context, Uri.parse(source.uri))
+                    val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()?.coerceAtLeast(1) ?: 640
+                    val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()?.coerceAtLeast(1) ?: 360
+                    val scale = minOf(1f, 720f / maxOf(width, height))
+                    retriever.getScaledFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, (width * scale).toInt().coerceAtLeast(1), (height * scale).toInt().coerceAtLeast(1))
+                }
+            }.getOrNull()?.also { currentCoroutineContext().ensureActive(); cache.put(source.uri, it) }
+        }
+    }
+}
+
+/** Same on-demand player and lifecycle release for sent files and output artifacts. */
+@Composable
+private fun NexoPlayableAttachment(source: NexoAttachmentSource, video: Boolean, modifier: Modifier, durationMs: Long?, width: Int?, height: Int?) {
+    val context = LocalContext.current
+    val playback = rememberNexoMediaPlayback(source.uri, durationMs)
+    val scope = rememberCoroutineScope()
+    val hostView = LocalView.current
+    var visible by remember(source.uri) { mutableStateOf(false) }
+    var capacityFailure by remember(source.uri) { mutableStateOf<String?>(null) }
+    var checking by remember(source.uri) { mutableStateOf(false) }
+    val frame by produceState<Bitmap?>(null, source.uri, video, visible) {
+        if (video && visible && value == null) value = VideoFrames.load(context, source)
+    }
+    val actions = rememberNexoMediaFileActions(source)
+    LaunchedEffect(visible) { if (!visible) playback.pause() }
+    fun toggle() {
+        if (checking) return
+        if (playback.player != null && playback.failure == null) { playback.toggle(); return }
+        scope.launch {
+            checking = true
+            try {
+                capacityFailure = probeMediaDecoder(context, source, video)
+                if (capacityFailure == null) playback.toggle()
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { capacityFailure = "文件已不可读取，可从原文件位置恢复" }
+            finally { checking = false }
+        }
+    }
+    val fullscreen = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) result.data?.extras?.mediaSnapshot()?.let { state ->
+            scope.launch {
+                val accessible = withContext(Dispatchers.IO) { runCatching { source.validate() }.getOrDefault(false) }
+                if (accessible) playback.restore(if (visible) state else state.copy(play = false), prepare = visible)
+            }
+        }
+    }
+    fun openFullscreen() {
+        val snapshot = playback.snapshot()
+        val intent = NexoVideoSession.create(context, NexoVideoSession.Request(
+            source, playback.duration.takeIf { it > 0 }, snapshot, frame,
+        ))
+        playback.release() // Only the visible player owns a video decoder.
+        try { fullscreen.launch(intent) }
+        catch (_: Exception) {
+            NexoVideoSession.clear(intent.getStringExtra(NexoVideoSession.KEY))
+            playback.restore(snapshot)
+            Toast.makeText(context, "无法打开全屏播放器", Toast.LENGTH_SHORT).show()
+        }
+    }
+    Column(modifier.onGloballyPositioned { coordinates ->
+        val bounds = coordinates.boundsInWindow()
+        visible = coordinates.isAttached && bounds.width > 0 && bounds.height > 0 && bounds.right > 0 && bounds.bottom > 0 && bounds.left < hostView.rootView.width && bounds.top < hostView.rootView.height
+    }.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = .7f)).padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(source.label, style = MiuixTheme.textStyles.footnote1, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (video) {
+            val ratio = if (width != null && height != null && width > 0 && height > 0) width.toFloat() / height
+                else frame?.let { it.width.toFloat() / it.height } ?: 16f / 9f
+            Box(Modifier.fillMaxWidth().heightIn(max = 320.dp).aspectRatio(ratio.coerceIn(.2f, 5f)), contentAlignment = Alignment.Center) {
+                NexoVideoSurface(playback, frame, source.label)
+                if (!playback.playRequested) NexoMediaPill("播放视频", ::toggle, icon = Icons.Rounded.PlayArrow, enabled = !checking, selected = true)
+            }
+        }
+        NexoPlaybackControls(playback, checking, ::toggle, onFullscreen = if (video) ::openFullscreen else null,
+            onSave = actions.save, onShare = actions.share, saving = actions.saving)
+        (capacityFailure ?: playback.failure)?.let {
+            Text(it, style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.error)
+            NexoMediaPill("外部打开", actions.open, icon = Icons.Rounded.OpenInNew)
+        }
+    }
+}
+
+/** Track MIME and device codecs are probed together; failed probes defer to the player, never claim success. */
+private suspend fun probeMediaDecoder(context: Context, source: NexoAttachmentSource, video: Boolean): String? = withContext(Dispatchers.IO) {
+    check(source.validate()) { "文件已不可读取" }
+    val extractor = MediaExtractor()
+    try {
+        extractor.setDataSource(context, Uri.parse(source.uri), null)
+        val codecs = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+        val prefix = if (video) "video/" else "audio/"
+        val tracks = (0 until extractor.trackCount).map { extractor.getTrackFormat(it) }.filter { it.getString(MediaFormat.KEY_MIME)?.startsWith(prefix) == true }
+        if (tracks.isEmpty()) return@withContext null // Some supported containers are handled by ExoPlayer's extractors.
+        val supported = tracks.any { format -> format.getString(MediaFormat.KEY_MIME) == "audio/raw" || codecs.findDecoderForFormat(format) != null }
+        if (supported) null else "设备没有匹配的${if (video) "视频" else "音频"}解码器，可保存或外部打开"
+    } catch (cancelled: CancellationException) { throw cancelled }
+    catch (_: Exception) { null }
+    finally { extractor.release() }
+}
+
+private object AttachmentNetwork {
+    val client = okhttp3.OkHttpClient.Builder().connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS).callTimeout(30, java.util.concurrent.TimeUnit.SECONDS).build()
+}

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="package_widget_name">NEXA plugin</string>
-    <string name="package_widget_description">A widget from an enabled NEXA package</string>
+    <string name="package_widget_name">Nexo plugin</string>
+    <string name="package_widget_description">A widget from an enabled Nexo package</string>
     <color name="package_widget_background">#FBFBFD</color>
     <color name="package_widget_text">#202124</color>
     <color name="package_widget_secondary">#64676D</color>

@@ -1,0 +1,50 @@
+package io.github.mangi.nexo.data.repository
+
+import android.content.Context
+import io.github.mangi.nexo.agent.model.AgentModelFailure
+import io.github.mangi.nexo.data.model.Model
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+
+@RunWith(RobolectricTestRunner::class)
+class ProviderConnectionHealthTest {
+    private val context: Context = RuntimeEnvironment.getApplication()
+
+    @Test
+    fun catalogAndEachModelHaveIndependentEvidence() {
+        val providerId = "test/relay"
+        val first = Model(id = "id-a", modelId = "a", displayName = "A")
+        val second = Model(id = "id-b", modelId = "b", displayName = "B")
+        val firstKey = ModelHealthKey(providerId, first.id)
+        val secondKey = ModelHealthKey(providerId, second.id)
+        ProviderConnectionHealthStore.clear(context, providerId)
+
+        ProviderConnectionHealthStore.recordCatalogSuccess(context, providerId)
+        assertEquals(ProviderHealthState.CATALOG_AVAILABLE, ProviderConnectionHealthStore.records.value[providerId]?.state)
+        assertNull(ProviderConnectionHealthStore.modelRecords.value[firstKey])
+        ProviderConnectionHealthStore.recordModel(context, providerId, first, true, "基础文本已验证")
+        ProviderConnectionHealthStore.recordModel(context, providerId, second, false, "检测失败")
+        ProviderConnectionHealthStore.recordCatalogFailure(context, providerId)
+        assertTrue(ProviderConnectionHealthStore.modelRecords.value.getValue(firstKey).verified)
+        assertFalse(ProviderConnectionHealthStore.modelRecords.value.getValue(secondKey).verified)
+
+        ProviderConnectionHealthStore.clearModel(context, providerId, first.id)
+        assertNull(ProviderConnectionHealthStore.modelRecords.value[firstKey])
+        assertEquals(ProviderHealthState.FAILED, ProviderConnectionHealthStore.records.value[providerId]?.state)
+        ProviderConnectionHealthStore.clear(context, providerId)
+        assertNull(ProviderConnectionHealthStore.modelRecords.value[secondKey])
+        assertNull(ProviderConnectionHealthStore.records.value[providerId])
+    }
+
+    @Test
+    fun healthDiagnosticDoesNotEchoUpstreamErrorText() {
+        val error = AgentModelFailure("HTTP_401", false, "Bearer example-secret https://example.com?key=secret")
+        assertEquals("鉴权失败（HTTP 401）", connectionHealthFailure(error))
+    }
+}

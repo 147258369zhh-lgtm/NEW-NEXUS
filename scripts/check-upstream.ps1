@@ -18,7 +18,7 @@ $baselineCommit = [string]$manifest.baselineCommit
 $baselineRoot = Join-Path $Workspace ([string]$manifest.baselineSnapshot)
 $headers = @{
     Accept = "application/vnd.github+json"
-    "User-Agent" = "Eta-No-Git-Upstream-Check"
+    "User-Agent" = "Nexo-No-Git-Upstream-Check"
     "X-GitHub-Api-Version" = "2022-11-28"
 }
 

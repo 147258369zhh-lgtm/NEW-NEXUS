@@ -112,7 +112,7 @@
     <string name="prompt_injection_discard">Discard</string>
     <string name="prompt_injection_transfer_title">Move templates between devices</string>
     <string name="prompt_injection_transfer_note">Files contain templates and scope bindings only. Provider credentials and conversations are never exported.</string>
-    <string name="prompt_injection_native_json">NEXA native JSON</string>
+    <string name="prompt_injection_native_json">Nexo native JSON</string>
     <string name="prompt_injection_export_json">Export all as JSON</string>
     <string name="prompt_injection_export_json_summary">Full backup of templates and scope bindings.</string>
     <string name="prompt_injection_import_json">Import JSON</string>
@@ -144,7 +144,7 @@
     <string name="prompt_injection_export_txt">TXT</string>
     <string name="prompt_injection_export_picker_title">Choose a template to export</string>
     <string name="prompt_injection_export_picker_note">Each file contains one template. Use JSON to move the whole library.</string>
-    <string name="prompt_injection_format_native">NEXA native backup</string>
+    <string name="prompt_injection_format_native">Nexo native backup</string>
     <string name="prompt_injection_format_pro">Small PRO preset</string>
     <string name="prompt_injection_format_sillytavern">SillyTavern preset</string>
     <string name="prompt_injection_format_json">Generic JSON</string>

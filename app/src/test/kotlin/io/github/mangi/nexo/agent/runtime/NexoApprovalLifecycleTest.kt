@@ -1,0 +1,323 @@
+package io.github.mangi.nexo.agent.runtime
+
+import android.app.Application
+import io.github.mangi.nexo.agent.capability.NexoExecutionGate
+import io.github.mangi.nexo.agent.control.NexoAppControlConfirmation
+import io.github.mangi.nexo.agent.control.NexoControlException
+import io.github.mangi.nexo.agent.control.NexoAppControlTool
+import io.github.mangi.nexo.agent.model.AgentModelClient
+import io.github.mangi.nexo.data.repository.NexoExecutionStore
+import io.github.zhh_lgtm.nexo.application.api.CapabilityAuthorization
+import io.github.zhh_lgtm.nexo.kernel.api.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[36],application=Application::class)
+class NexoApprovalLifecycleTest {
+    @Test fun outerCancellationIsNotReportedAsTheApprovalTimeout() = runBlocking {
+        NexoExecutionStore(context).use { store ->
+            val request = legacy()
+            val canonical = NexoRunMapper.fromLegacy(request).request
+            val recorder = NexoExecutionRecorder(store, canonical)
+            val controller = AgentRunController()
+            recorder.bindController(controller)
+            recorder.start()
+            val failure = runCatching {
+                withTimeout(25) {
+                    NexoExecutionGate.authorize(context, request, "terminal", JSONObject(), controller,
+                        System.currentTimeMillis() + 60_000)
+                }
+            }.exceptionOrNull()
+            assertTrue(failure is TimeoutCancellationException)
+            val resolution = store.timeline(canonical.runId).single { it.event.type == RunEventType.APPROVAL_RESOLVED }
+            assertEquals("APPROVAL_CANCELLED", resolution.fact.errorCode)
+            assertEquals(RunState.CANCELLED, store.items(canonical.runId).single().state)
+            assertNull(NexoAppControlConfirmation.pending.value)
+            assertFalse(controller.waitingForApproval)
+            recorder.finish(AgentRuntimeWire.RunResult(request.runId, false, "", "fixture stopped"), true)
+        }
+    }
+
+    @Test fun failedApprovalResolutionCannotAuthorizeExecutionAndReleasesTheVisibleRequest() = runBlocking {
+        NexoExecutionStore(context).use { store ->
+            val request = legacy()
+            val canonical = NexoRunMapper.fromLegacy(request).request
+            val recorder = NexoExecutionRecorder(store, canonical)
+            val controller = AgentRunController()
+            recorder.bindController(controller)
+            recorder.start()
+            store.writableDatabase.execSQL("""CREATE TRIGGER fail_resolution BEFORE INSERT ON execution_events
+                WHEN NEW.type='APPROVAL_RESOLVED' BEGIN SELECT RAISE(ABORT,'fixture disk error'); END""")
+            var executed = false
+            val execution = async(Dispatchers.Default) { runCatching {
+                val authorization = NexoExecutionGate.authorize(context, request, "terminal", JSONObject(), controller,
+                    System.currentTimeMillis() + 60_000)
+                if (authorization == CapabilityAuthorization.Allowed) executed = true
+            } }
+            try {
+                val approval = withTimeout(3_000) { NexoAppControlConfirmation.pending.filterNotNull().first() }
+                NexoAppControlConfirmation.approve(approval.id)
+                assertTrue(withTimeout(3_000) { execution.await() }.isFailure)
+                assertFalse(executed)
+                assertNull(NexoAppControlConfirmation.pending.value)
+                assertFalse(controller.waitingForApproval)
+                assertEquals(RunState.WAITING_AUTH, store.find(canonical.runId)?.state)
+                recorder.finish(AgentRuntimeWire.RunResult(request.runId, false, "", "recording failed"), false)
+                assertEquals(RunState.INTERRUPTED, store.items(canonical.runId).single().state)
+            } finally {
+                controller.cancel()
+                execution.cancelAndJoin()
+            }
+        }
+    }
+
+    @Test fun approvingWhileUserPausedSettlesApprovalWithoutResumingExecution() = runBlocking {
+        NexoExecutionStore(context).use { store ->
+            val request = legacy()
+            val canonical = NexoRunMapper.fromLegacy(request).request
+            val recorder = NexoExecutionRecorder(store, canonical)
+            val controller = AgentRunController()
+            recorder.bindController(controller)
+            recorder.start()
+            val resolved = CompletableDeferred<Unit>()
+            val observer = controller.observeApprovals {
+                if (it.phase == RunApprovalPhase.APPROVED) resolved.complete(Unit)
+            }
+            val execution = async(Dispatchers.Default) {
+                NexoExecutionGate.authorize(context, request, "terminal", JSONObject(), controller,
+                    System.currentTimeMillis() + 60_000)
+            }
+            try {
+                val approval = withTimeout(3_000) { NexoAppControlConfirmation.pending.filterNotNull().first() }
+                controller.pause()
+                assertEquals(RunState.WAITING_AUTH, store.find(canonical.runId)?.state)
+                NexoAppControlConfirmation.approve(approval.id)
+                withTimeout(3_000) { resolved.await() }
+                assertEquals(RunState.PAUSED, store.find(canonical.runId)?.state)
+                assertFalse(controller.waitingForApproval)
+                assertFalse(execution.isCompleted)
+                controller.resume()
+                assertEquals(CapabilityAuthorization.Allowed, withTimeout(3_000) { execution.await() })
+                assertEquals(RunState.RUNNING, store.find(canonical.runId)?.state)
+                assertEquals(listOf(RunEventType.RUN_PAUSED, RunEventType.RUN_RESUMED),
+                    store.timeline(canonical.runId).map { it.event.type }.filter {
+                        it in setOf(RunEventType.RUN_PAUSED, RunEventType.RUN_RESUMED)
+                    })
+            } finally {
+                controller.cancel()
+                execution.cancelAndJoin()
+                observer.close()
+                recorder.finish(AgentRuntimeWire.RunResult(request.runId, false, "", "fixture stopped"), true)
+            }
+        }
+    }
+
+    @Test fun guiPauseAndResumeCommitBeforePublishingTheirStateAndDetachAtTerminal() {
+        NexoExecutionStore(context).use { store ->
+            val canonical = NexoRunMapper.fromLegacy(legacy()).request
+            val recorder = NexoExecutionRecorder(store, canonical)
+            val controller = AgentRunController()
+            recorder.bindController(controller)
+            recorder.start()
+            val gui = GuiControlCoordinator()
+            gui.openRun("approval-run", controller).use { run ->
+                run.withAction {}
+                assertTrue(gui.pauseForUser("approval-run"))
+                assertEquals(RunState.PAUSED, store.find(canonical.runId)?.state)
+                assertTrue(gui.resumeForUser())
+                assertEquals(RunState.RUNNING, store.find(canonical.runId)?.state)
+                store.writableDatabase.execSQL("""CREATE TRIGGER fail_pause BEFORE INSERT ON execution_events
+                    WHEN NEW.type='RUN_PAUSED' BEGIN SELECT RAISE(ABORT,'fixture disk error'); END""")
+                assertThrows(Exception::class.java) { gui.pauseForUser("approval-run") }
+                assertFalse(controller.isPaused)
+                assertFalse(gui.state.value.userPaused)
+                assertEquals(RunState.RUNNING, store.find(canonical.runId)?.state)
+                store.writableDatabase.execSQL("DROP TRIGGER fail_pause")
+            }
+            recorder.finish(AgentRuntimeWire.RunResult("approval-run", true, "fixture"), false)
+            val terminal = store.find(canonical.runId)
+            controller.pause(); controller.resume()
+            assertEquals(terminal, store.find(canonical.runId))
+        }
+    }
+
+    @Test fun nestedAppControlApprovalUsesTheToolInvocationOwnerAndRestoresScope()= runBlocking {
+        NexoExecutionStore(context).use { store ->
+            val canonical=NexoRunMapper.fromLegacy(legacy()).request
+            val recorder=NexoExecutionRecorder(store,canonical);val controller=AgentRunController()
+            recorder.bindController(controller);recorder.start()
+            val execution=async(Dispatchers.Default) {
+                assertNull(RuntimeInvocationScope.controller)
+                try { RuntimeInvocationScope.withController(controller) {
+                    NexoAppControlTool.execute(context,JSONObject().put("action","execute")
+                        .put("id","mcp_server.delete")
+                        .put("parameters",JSONObject().put("serverId","approval-test-fixture")))
+                } } finally { assertNull(RuntimeInvocationScope.controller) }
+            }
+            try {
+                val approval=withTimeout(3_000) { NexoAppControlConfirmation.pending.filterNotNull().first() }
+                assertEquals("mcp_server.delete",approval.capabilityId)
+                assertEquals(RunState.WAITING_AUTH,store.find(canonical.runId)?.state)
+                NexoAppControlConfirmation.cancel(approval.id)
+                assertFalse(JSONObject(withTimeout(3_000) { execution.await() }).getBoolean("ok"))
+                assertEquals(RunState.RUNNING,store.find(canonical.runId)?.state)
+                val resolved=store.timeline(canonical.runId).single { it.event.type==RunEventType.APPROVAL_RESOLVED }
+                assertEquals("APPROVAL_REJECTED",resolved.fact.errorCode)
+            } finally {
+                execution.cancelAndJoin()
+                NexoAppControlConfirmation.pending.value?.let { NexoAppControlConfirmation.cancel(it.id) }
+                recorder.finish(AgentRuntimeWire.RunResult("approval-run",false,"","fixture"),false)
+            }
+        }
+    }
+
+    @Test fun quietRunMustNotRequestElevationOrHideARealApproval() = runBlocking {
+        val request = legacy().copy(quietProgress = true)
+        val controller = AgentRunController()
+        val forbidden = JSONObject(RuntimeInvocationScope.withController(controller) {
+            NexoAppControlTool.execute(context, JSONObject().put("action", "execute")
+                .put("id", "settings.agent_permission").put("parameters", JSONObject().put("mode", "full_access")))
+        })
+        assertFalse(forbidden.getBoolean("ok"))
+        assertEquals("PERMISSION_MODE_LOCAL_USER_ONLY", forbidden.getString("code"))
+        assertNull(NexoAppControlConfirmation.pending.value)
+        val execution = async(Dispatchers.Default) {
+            NexoExecutionGate.authorize(context, request, "terminal", JSONObject(), controller,
+                System.currentTimeMillis() + 60_000)
+        }
+        try {
+            val approval = withTimeout(3_000) { NexoAppControlConfirmation.pending.filterNotNull().first() }
+            NexoAppControlConfirmation.cancel(approval.id)
+            assertFalse(withTimeout(3_000) { execution.await() } == CapabilityAuthorization.Allowed)
+        } finally {
+            controller.cancel()
+            execution.cancelAndJoin()
+        }
+    }
+
+    private val context get()=RuntimeEnvironment.getApplication()
+    private fun legacy()=AgentRuntimeWire.RunRequest("approval-run","fixture",
+        AgentModelClient.ModelConfig(baseUrl="https://fixture.invalid",apiKey="MODEL_SECRET",model="fixture",systemPrompt=""),
+        images=emptyList())
+
+    @Test fun visibleApprovalSharesItsIdWithDurableWaitAndLiveSnapshot()= runBlocking {
+        NexoExecutionStore(context).use { store ->
+            val request=legacy();val canonical=NexoRunMapper.fromLegacy(request).request
+            val recorder=NexoExecutionRecorder(store,canonical);val controller=AgentRunController()
+            recorder.bindController(controller);recorder.start()
+            val run=RuntimeRunRegistry.Run(request,AgentRuntimeSession(request.runId,controller))
+            run.prepared(request)
+            val execution=async(Dispatchers.Default) {
+                NexoExecutionGate.authorize(context,request,"terminal",JSONObject().put("command","PRIVATE_COMMAND"),
+                    controller,System.currentTimeMillis()+60_000)
+            }
+            try {
+                val approval=withTimeout(3_000) { NexoAppControlConfirmation.pending.filterNotNull().first() }
+                assertEquals(RunState.WAITING_AUTH,store.find(canonical.runId)?.state)
+                assertEquals(AgentRuntimeWire.RunPhase.WaitingForAuthorization,run.snapshot().phase)
+                val requested=store.timeline(canonical.runId).single { it.event.type==RunEventType.APPROVAL_REQUIRED }
+                assertTrue(requested.fact.key.contains(approval.id))
+                assertTrue(NexoAppControlConfirmation.approve(approval.id))
+                assertEquals(CapabilityAuthorization.Allowed,withTimeout(3_000) { execution.await() })
+                val resolved=store.timeline(canonical.runId).single { it.event.type==RunEventType.APPROVAL_RESOLVED }
+                assertEquals(requested.event.itemId,resolved.event.itemId)
+                assertEquals(true,resolved.fact.success)
+                assertEquals(RunState.RUNNING,store.find(canonical.runId)?.state)
+                assertFalse(controller.waitingForApproval)
+                assertFalse(store.timeline(canonical.runId).toString().contains("PRIVATE_COMMAND"))
+                assertFalse(store.timeline(canonical.runId).toString().contains("MODEL_SECRET"))
+            } finally {
+                execution.cancelAndJoin()
+                NexoAppControlConfirmation.pending.value?.let { NexoAppControlConfirmation.cancel(it.id) }
+                recorder.finish(AgentRuntimeWire.RunResult(request.runId,false,"","fixture stopped"),false)
+            }
+        }
+    }
+
+    @Test fun timeoutClosesApprovalItemWithoutExecutingOrLeavingWaitingState()= runBlocking {
+        NexoExecutionStore(context).use { store ->
+            val request=legacy();val canonical=NexoRunMapper.fromLegacy(request).request
+            val recorder=NexoExecutionRecorder(store,canonical);val controller=AgentRunController()
+            recorder.bindController(controller);recorder.start()
+            val failure=runCatching {
+                NexoExecutionGate.authorize(context,request,"terminal",JSONObject(),controller,
+                    System.currentTimeMillis()+60_000,approvalTimeoutMillis=25)
+            }.exceptionOrNull()
+            assertTrue(failure is NexoControlException)
+            assertEquals("CONFIRMATION_TIMEOUT",(failure as NexoControlException).code)
+            val resolved=store.timeline(canonical.runId).single { it.event.type==RunEventType.APPROVAL_RESOLVED }
+            assertEquals("APPROVAL_TIMED_OUT",resolved.fact.errorCode)
+            assertEquals(false,resolved.fact.success)
+            assertEquals(RunState.RUNNING,store.find(canonical.runId)?.state)
+            assertFalse(controller.waitingForApproval)
+            assertNull(NexoAppControlConfirmation.pending.value)
+            recorder.finish(AgentRuntimeWire.RunResult(request.runId,false,"","timed out"),false)
+        }
+    }
+
+    @Test fun cancellationSettlesOnlyThisRunsApprovalAndRetainsCanonicalCancel()= runBlocking {
+        NexoExecutionStore(context).use { store ->
+            val request=legacy();val canonical=NexoRunMapper.fromLegacy(request).request
+            val recorder=NexoExecutionRecorder(store,canonical);val controller=AgentRunController()
+            recorder.bindController(controller);recorder.start()
+            val execution=async(Dispatchers.Default) { runCatching {
+                NexoExecutionGate.authorize(context,request,"terminal",JSONObject(),controller,System.currentTimeMillis()+60_000)
+            } }
+            try {
+                withTimeout(3_000) { NexoAppControlConfirmation.pending.filterNotNull().first() }
+                controller.cancel()
+                val result=runCatching { withTimeout(3_000) { execution.await() } }
+                assertTrue(result.isFailure || result.getOrNull()?.isFailure==true)
+                assertNull(NexoAppControlConfirmation.pending.value)
+                assertFalse(controller.waitingForApproval)
+                val resolved=store.timeline(canonical.runId).single { it.event.type==RunEventType.APPROVAL_RESOLVED }
+                assertEquals("APPROVAL_CANCELLED",resolved.fact.errorCode)
+                recorder.finish(AgentRuntimeWire.RunResult(request.runId,false,"","stopped"),true)
+                assertEquals(RunState.CANCELLED,store.find(canonical.runId)?.state)
+            } finally { execution.cancelAndJoin() }
+        }
+    }
+
+    @Test fun resolvingOneOfTwoPendingWaitsCannotResumeTheOther() {
+        NexoExecutionStore(context).use { store ->
+            val canonical=NexoRunMapper.fromLegacy(legacy()).request
+            val recorder=NexoExecutionRecorder(store,canonical);val controller=AgentRunController()
+            recorder.bindController(controller);recorder.start()
+            val first=controller.beginApproval("terminal")
+            val second=controller.beginApproval("app_state_control")
+            first.resolve(RunApprovalPhase.APPROVED)
+            assertEquals(RunState.WAITING_AUTH,store.find(canonical.runId)?.state)
+            assertTrue(controller.waitingForApproval)
+            second.resolve(RunApprovalPhase.REJECTED)
+            first.close();second.close()
+            assertEquals(RunState.RUNNING,store.find(canonical.runId)?.state)
+            assertEquals(2,store.timeline(canonical.runId).count { it.event.type==RunEventType.APPROVAL_RESOLVED })
+            recorder.finish(AgentRuntimeWire.RunResult("approval-run",true,"fixture"),false)
+        }
+    }
+
+    @Test fun failedWaitRecordPreventsTheConfirmationUIFromOpening()= runBlocking {
+        NexoExecutionStore(context).use { store ->
+            val request=legacy();val canonical=NexoRunMapper.fromLegacy(request).request
+            val recorder=NexoExecutionRecorder(store,canonical);val controller=AgentRunController()
+            recorder.bindController(controller);recorder.start()
+            store.writableDatabase.execSQL("""CREATE TRIGGER fail_approval BEFORE INSERT ON execution_events
+                WHEN NEW.type='APPROVAL_REQUIRED' BEGIN SELECT RAISE(ABORT,'fixture disk error'); END""")
+            assertTrue(runCatching { NexoExecutionGate.authorize(context,request,"terminal",JSONObject(),controller,
+                System.currentTimeMillis()+60_000) }.isFailure)
+            assertNull(NexoAppControlConfirmation.pending.value)
+            assertFalse(controller.waitingForApproval)
+            assertEquals(RunState.RUNNING,store.find(canonical.runId)?.state)
+            recorder.finish(AgentRuntimeWire.RunResult(request.runId,false,"","fixture"),false)
+        }
+    }
+}

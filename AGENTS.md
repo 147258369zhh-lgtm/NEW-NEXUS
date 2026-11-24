@@ -1,4 +1,4 @@
-# Nexus Repository Instructions
+# Nexo Repository Instructions
 
 ## Git
 
@@ -8,9 +8,9 @@
 
 ## Product identity
 
-- The product name is Nexus.
-- The Android applicationId is `io.github.zhh_lgtm.nexus` unless the user explicitly changes it.
-- Nexus must remain installable beside legacy Eta and must not overwrite Eta.
+- The product name is Nexo.
+- The Android applicationId is `io.github.zhh_lgtm.nexo` unless the user explicitly changes it.
+- Nexo must remain installable beside legacy Eta and must not overwrite Eta.
 - Legacy Eta data may only move through an exported, validated, preferably encrypted migration package imported through Android SAF. Never read another application's private data directory as an implicit migration shortcut.
 
 ## Architecture gates

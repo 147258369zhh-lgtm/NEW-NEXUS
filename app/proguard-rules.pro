@@ -24,7 +24,7 @@
 # 允许入口类混淆时，需要同步改写 java_init.list，避免 release 裁剪后模块失效。
 -dontwarn io.github.libxposed.annotation.**
 -adaptresourcefilecontents META-INF/xposed/java_init.list
--keep,allowoptimization,allowobfuscation class io.github.mangi.eta.ModuleMain {
+-keep,allowoptimization,allowobfuscation class io.github.mangi.nexo.ModuleMain {
     public <init>();
 }
 
@@ -73,8 +73,13 @@
 # first TTS audio chunk. Preserve the small Java/Kotlin bridge surface used by ASR and TTS.
 -keep class com.google.mediapipe.tasks.audio.** { *; }
 
+# RaTeX exports these JNI entry points by class and method name.
+-keepclasseswithmembernames class io.ratex.RaTeXEngine {
+    native <methods>;
+}
+
 # llama.cpp resolves its JNI methods and callback descriptors by exact Java names.
-# Keep this frozen compatibility surface even after future refactors of Eta's adapter.
+# Keep this frozen compatibility surface even after future refactors of Nexo's adapter.
 -keep class com.iris.localai.engine.llama.LlamaNative { *; }
 -keep interface com.iris.localai.engine.llama.PieceSink { *; }
 -keep interface com.iris.localai.engine.llama.LoadProgressListener { *; }
@@ -88,19 +93,19 @@
 # 配置 key 是字符串常量并通过静态调用访问，不需要保留类名或成员名。
 
 # ── Release 日志策略 ────────────────────────────────────────────────────────
-# 仅删除 Eta 自有代码中的 Android VERBOSE/DEBUG 调用；INFO/WARN/ERROR 必须保留，
+# 仅删除 Nexo 自有代码中的 Android VERBOSE/DEBUG 调用；INFO/WARN/ERROR 必须保留，
 # 第三方依赖的日志策略由依赖自身决定。
--maximumremovedandroidloglevel 3 class io.github.mangi.eta.** { *; }
+-maximumremovedandroidloglevel 3 class io.github.mangi.nexo.** { *; }
 
 # XposedModule.log 不是 android.util.Log，R8 无法通过上面的规则识别。
 # debug supplier 是纯观察 API；禁止在 supplier 内执行任何业务副作用。
--assumenosideeffects interface io.github.mangi.eta.core.AgentLogger {
+-assumenosideeffects interface io.github.mangi.nexo.core.AgentLogger {
     public abstract void debug(kotlin.jvm.functions.Function0);
 }
--assumenosideeffects class io.github.mangi.eta.core.AndroidAgentLogger {
+-assumenosideeffects class io.github.mangi.nexo.core.AndroidAgentLogger {
     public void debug(kotlin.jvm.functions.Function0);
 }
--assumenosideeffects class io.github.mangi.eta.core.ModuleLogger {
+-assumenosideeffects class io.github.mangi.nexo.core.ModuleLogger {
     public void debug(kotlin.jvm.functions.Function0);
 }
 
@@ -110,7 +115,7 @@
 # Nimbus 内嵌 Gson 携带此 CLASS 级静态检查注解，运行时不依赖它。
 -dontwarn com.google.errorprone.annotations.CanIgnoreReturnValue
 
-# Commons Compress detects these optional codecs at runtime. Nexus model imports use
+# Commons Compress detects these optional codecs at runtime. Nexo model imports use
 # ZIP, gzip, bzip2 and XZ; neither optional codec is installed or advertised.
 -dontwarn com.github.luben.zstd.ZstdInputStream
 -dontwarn org.brotli.dec.BrotliInputStream
@@ -122,17 +127,17 @@
 -keep class com.k2fsa.sherpa.onnx.** { *; }
 
 # app_process 通过固定类名启动受控的一方应用与虚拟屏操作入口。
--keep class io.github.mangi.eta.agent.phone.PhoneCommandMain {
+-keep class io.github.mangi.nexo.agent.phone.PhoneCommandMain {
     public static void main(java.lang.String[]);
 }
--keep class io.github.mangi.eta.agent.virtualdisplay.VirtualDisplayCommandMain {
+-keep class io.github.mangi.nexo.agent.virtualdisplay.VirtualDisplayCommandMain {
     public static void main(java.lang.String[]);
 }
--keep class io.github.mangi.eta.agent.accessibility.AccessibilityRecoveryCommandMain {
+-keep class io.github.mangi.nexo.agent.accessibility.AccessibilityRecoveryCommandMain {
     public static void main(java.lang.String[]);
 }
 # Plugin runtime is called from WebView through reflection by Android's
 # @JavascriptInterface bridge. Keep the bridge and its annotated members.
--keepclassmembers class io.github.mangi.eta.agent.capability.ToolPackageWebBridge {
+-keepclassmembers class io.github.mangi.nexo.agent.capability.ToolPackageWebBridge {
     @android.webkit.JavascriptInterface <methods>;
 }

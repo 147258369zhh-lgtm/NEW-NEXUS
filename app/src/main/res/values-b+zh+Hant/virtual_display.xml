@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vd_auto">自動執行</string>
+    <string name="vd_view_only">僅預覽</string>
+    <string name="vd_unavailable">虛擬螢幕暫不可用</string>
+    <string name="vd_display_paused">系統已暫停畫面</string>
+    <string name="vd_no_frame">還沒有收到畫面</string>
+    <string name="vd_moving">正在移到主螢幕…</string>
+    <string name="vd_move_unknown">轉移結果未確認</string>
+    <string name="vd_move_unavailable">未能轉移原頁面；不會重新開啟應用程式。</string>
+    <string name="vd_back_preview">返回面板</string>
+    <string name="vd_wait_for_control">等待 Agent 停穩…</string>
+    <string name="vd_display_number">畫面 %1$d</string>
+    <string name="vd_input_rejected">操作未傳送，請確認接管狀態後重試。</string>
+    <string name="vd_input_unknown">操作結果未確認，請先檢查畫面。</string>
+    <string name="vd_retry">重試連線</string>
+    <string name="vd_resume_auto">繼續自動</string>
+    <string name="vd_enlarge_preview">放大預覽</string>
+    <string name="vd_more">更多</string>
+    <string name="vd_less">收合</string>
+    <string name="vd_move_to_main">移到手機主螢幕</string>
+    <string name="vd_settings_missing">需要已授權的 Root 或已連線的 LSPosed。</string>
+    <string name="vd_settings_ready">已具備連線條件；應用程式能否操作以實際執行狀態為準。</string>
+    <string name="vd_settings_disabled">關閉時不會啟用背景虛擬螢幕。</string>
+    <string name="vd_wait_for_window">等待應用程式視窗…</string>
+    <string name="vd_paused">已暫停</string>
+    <string name="vd_launch_unknown">應用程式啟動結果未確認</string>
+</resources>

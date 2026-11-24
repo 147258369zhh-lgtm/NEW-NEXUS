@@ -1,0 +1,498 @@
+package io.github.mangi.nexo.ui.screens.metrics
+
+import io.github.zhh_lgtm.nexo.metrics.AgentMetricStatus
+import io.github.zhh_lgtm.nexo.metrics.AgentMetricsActivity
+import io.github.zhh_lgtm.nexo.metrics.AgentRunMetrics
+import io.github.zhh_lgtm.nexo.metrics.MetricModel
+import io.github.zhh_lgtm.nexo.metrics.MetricOverview
+import io.github.zhh_lgtm.nexo.metrics.MetricRun
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.font.FontWeight
+import io.github.mangi.nexo.R
+import io.github.mangi.nexo.application.metrics.RunMetricsActions
+import io.github.mangi.nexo.agent.runtime.*
+import io.github.mangi.nexo.data.repository.ProviderRepository
+import io.github.mangi.nexo.ui.components.*
+import java.text.DateFormat
+import java.text.NumberFormat
+import java.time.LocalDate
+import java.util.Date
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.basic.*
+import io.github.mangi.nexo.ui.components.NexoSettingsSmallTitle as SmallTitle
+import io.github.mangi.nexo.ui.components.NexoIconButton as IconButton
+import io.github.mangi.nexo.ui.components.NexoTextField as TextField
+import io.github.mangi.nexo.ui.components.NexoSettingsArrowPreference as ArrowPreference
+import top.yukonga.miuix.kmp.preference.*
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import io.github.mangi.nexo.ui.components.NexoWindowDialog as WindowDialog
+
+@Composable
+internal fun AgentMetricsScreen(onBack: () -> Unit, onOpenRun: (String) -> Unit, onOpenPrices: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var failed by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(true) }
+    var reload by remember { mutableIntStateOf(0) }
+    val snapshots by remember(context, reload) {
+        RunMetricsActions.queries(context).overview().onEach { loading = false; failed = false }
+            .catch { failed = true; loading = false }
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val timingSummaries by remember(context) { RunMetricsActions.queries(context).requestTimingSummaries().catch { emit(emptyList()) } }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val providerSettings by remember(context) { flow { emitAll(ProviderRepository.providersFlow()) }.catch { emit(emptyList()) } }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val providerNames = remember(providerSettings) { providerSettings.associate { it.id to it.name } }
+    fun providerName(id: String) = providerNames[id] ?: id
+    var source by rememberSaveable { mutableStateOf<String?>(null) }
+    var model by rememberSaveable { mutableStateOf<String?>(null) }
+    var provider by rememberSaveable { mutableStateOf<String?>(null) }
+    var status by rememberSaveable { mutableStateOf<String?>(null) }
+    var period by rememberSaveable { mutableIntStateOf(4) }
+    var customStartText by rememberSaveable { mutableStateOf("") }
+    var customEndText by rememberSaveable { mutableStateOf("") }
+    var selectedDay by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedEndDay by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedWindowStart by rememberSaveable { mutableStateOf<Long?>(null) }
+    var selectedWindowEnd by rememberSaveable { mutableStateOf<Long?>(null) }
+    var filtersOpen by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(selectedTab) { if (selectedTab !in 0..2) selectedTab = 0 }
+    val overviewListState = rememberLazyListState()
+    val relayState = remember { RelayMetricsState() }
+    val relayStations = remember(providerSettings) { configuredRelayStations(providerSettings) }
+    LaunchedEffect(providerSettings) { relayState.reconcile(providerSettings) }
+    var selectedRelayId by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedRelay = relayStations.firstOrNull { it.id == selectedRelayId } ?: relayStations.firstOrNull()
+    val historyListState = rememberLazyListState()
+    val managementListState = rememberLazyListState()
+    val allLabel = stringResource(R.string.metrics_filter_all)
+    val statuses = listOf(AgentMetricStatus.RUNNING, AgentMetricStatus.SUCCEEDED, AgentMetricStatus.FAILED, AgentMetricStatus.CANCELLED, AgentMetricStatus.INTERRUPTED, AgentMetricStatus.LEGACY)
+    val today = LocalDate.now()
+    val customStart = remember(customStartText) { customStartText.takeIf(String::isNotBlank)?.let { runCatching { LocalDate.parse(it) }.getOrNull() } }
+    val customEnd = remember(customEndText) { customEndText.takeIf(String::isNotBlank)?.let { runCatching { LocalDate.parse(it) }.getOrNull() } }
+    val invalidCustom = period == 3 && ((customStartText.isNotBlank() && customStart == null) ||
+        (customEndText.isNotBlank() && customEnd == null) || customStart != null && customEnd != null && customStart.isAfter(customEnd))
+    val configuration = LocalConfiguration.current
+    val resources = LocalResources.current
+    val sourceLabels = remember(resources, configuration) { metricSourceResources.associateWith(resources::getString) }
+    val filters = MetricScreenFilters(source, model, provider, status, period, today, customStart, customEnd, invalidCustom)
+    // Sorting records, grouping the per-model ledger and building charts must not stall a tap.
+    val projected by produceState<Pair<MetricScreenFilters, MetricScreenData>?>(null,
+        snapshots, filters, providerNames, sourceLabels) {
+        value = filters to withContext(Dispatchers.Default) {
+            projectMetricScreen(snapshots, filters, providerNames, sourceLabels)
+        }
+    }
+    val projection = projected?.takeIf { it.first == filters }?.second
+    val projectionReady = projection != null && !loading && !failed
+    val data = projection ?: MetricScreenData.Empty
+    val options = projected?.second ?: MetricScreenData.Empty
+    val (sources, models, historicalProviders) = options
+    val providers = remember(historicalProviders, relayStations) { (historicalProviders + relayStations.map { it.id }).distinct().sorted() }
+    val (_, _, _, filtered, selectedModels, usages, approvalUsages,
+        modelDistribution, sourceDistribution, timeline, modelsByRun, ids) = data
+    val day = selectedDay?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+    val endDay = selectedEndDay?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: day
+    val windowStart = selectedWindowStart
+    val windowEnd = selectedWindowEnd
+    val shown = remember(filtered, windowStart, windowEnd, day, endDay) {
+        if ((windowStart == null || windowEnd == null) && day == null) filtered
+        else filtered.filter { run ->
+            if (windowStart != null && windowEnd != null) metricRunStartedInWindow(run, windowStart, windowEnd)
+            else day == null || AgentMetricsActivity.knownDate(run.startedAt)?.let {
+                !it.isBefore(day) && (endDay == null || !it.isAfter(endDay))
+            } == true
+        }
+    }
+    LaunchedEffect(source, model, provider, status) { selectedDay = null; selectedEndDay = null; selectedWindowStart = null; selectedWindowEnd = null }
+    val activeFilters = listOf(source, model, provider, status).count { it != null }
+
+    MiuixScaffoldPage(title = stringResource(R.string.route_agent_metrics), onBack = onBack,
+        listState = when (selectedTab) {
+            1 -> historyListState
+            2 -> managementListState
+            else -> overviewListState
+        },
+        aboveContent = {
+            NexoSegmentedTabs(
+                tabs = listOf(
+                    "运行统计", "运行监测", "管理",
+                ),
+                selectedTabIndex = selectedTab.coerceIn(0, 2),
+                onTabSelected = { selectedTab = it },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        },
+        actions = {
+            IconButton(onClick = { filtersOpen = true }) { Icon(Icons.Rounded.Tune, contentDescription = "筛选运行记录") }
+        },
+        overlay = {
+            WindowDialog(show = filtersOpen, title = "筛选", onDismissRequest = { filtersOpen = false }) {
+                Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+                    val sourceLabels = listOf(allLabel) + sources.map { metricSourceLabel(it) }
+                    val sourceIndex = sources.indexOf(source) + 1
+                    DialogChoicePreference("来源", sourceLabels[sourceIndex], sourceLabels, sourceIndex) { source = sources.getOrNull(it - 1) }
+                    val providerLabels = listOf(allLabel) + providers.map(::providerName)
+                    val providerIndex = providers.indexOf(provider) + 1
+                    DialogChoicePreference("服务商", providerLabels[providerIndex], providerLabels, providerIndex) {
+                        provider = providers.getOrNull(it - 1)
+                        model = null
+                    }
+                    val choices = models.filter { provider == null || it.providerId == provider }
+                    val modelLabels = listOf(allLabel) + choices.map { it.name.ifBlank { it.modelId } }
+                    val modelIndex = choices.indexOfFirst { "${it.providerId}:${it.modelId}" == model } + 1
+                    DialogChoicePreference("模型", modelLabels[modelIndex], modelLabels, modelIndex) {
+                        model = choices.getOrNull(it - 1)?.let { value -> "${value.providerId}:${value.modelId}" }
+                    }
+                    val statusLabels = listOf(allLabel) + statuses.map { metricStatusLabel(it) }
+                    val statusIndex = statuses.indexOf(status) + 1
+                    DialogChoicePreference("结果", statusLabels[statusIndex], statusLabels, statusIndex) {
+                        status = statuses.getOrNull(it - 1)
+                    }
+                    if (period == 3) {
+                        TextField(
+                            value = customStartText,
+                            onValueChange = { customStartText = it.take(10); selectedDay = null; selectedEndDay = null; selectedWindowStart = null; selectedWindowEnd = null },
+                            label = "开始日期（YYYY-MM-DD）",
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        TextField(
+                            value = customEndText,
+                            onValueChange = { customEndText = it.take(10); selectedDay = null; selectedEndDay = null; selectedWindowStart = null; selectedWindowEnd = null },
+                            label = "结束日期（YYYY-MM-DD）",
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if ((customStartText.isNotBlank() && customStart == null) ||
+                            (customEndText.isNotBlank() && customEnd == null) ||
+                            (customStart != null && customEnd != null && customStart.isAfter(customEnd))
+                        ) {
+                            Text("请输入有效日期，并确保开始日期不晚于结束日期。", color = MiuixTheme.colorScheme.error,
+                                style = MiuixTheme.textStyles.footnote1, modifier = Modifier.padding(horizontal = 4.dp))
+                        }
+                    }
+                }
+                MiuixDialogActions(confirmText = "完成", cancelText = "重置", onCancel = {
+                    source = null; model = null; provider = null; status = null
+                    period = 4; customStartText = ""; customEndText = ""; selectedDay = null; selectedEndDay = null; selectedWindowStart = null; selectedWindowEnd = null
+                }, onConfirm = { filtersOpen = false })
+            }
+            WindowDialog(show = confirmClear, title = "清除已完成记录", summary = stringResource(R.string.metrics_clear_note), onDismissRequest = { if (!clearing) confirmClear = false }) {
+                MiuixDialogActions(confirmText = "清除", destructive = true, confirmEnabled = !clearing, cancelEnabled = !clearing, onCancel = { confirmClear = false }, onConfirm = {
+                    clearing = true
+                    scope.launch {
+                        try { RunMetricsActions.clear(context); confirmClear = false }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { failed = true; confirmClear = false }
+                        finally { clearing = false }
+                    }
+                })
+            }
+        }) {
+        if (selectedTab == 0) item("overview") {
+            AgentMetricsOverview(filtered, selectedModels, usages, costAvailable = projectionReady)
+        }
+        if (selectedTab == 0 && selectedRelay != null) item("relay_totals") { relayState.Overview(selectedRelay) }
+        if (selectedTab == 0) item("request_timing") {
+            val timing = remember(timingSummaries, ids, provider, model) {
+                timingSummaries.filter { it.recordId in ids && (provider == null || it.providerId == provider) && (model == null || "${it.providerId}:${it.modelId}" == model) }
+            }
+            AgentRequestTimingCard(timing)
+        }
+        if (selectedTab == 1) item("monitoring") { AgentMetricsMonitoring(filtered, usages, approvalUsages) }
+        item("load_status") {
+            if (loading || projection == null && !failed) BasicComponent(title = "正在加载运行记录")
+            if (failed) ArrowPreference(title = "记录加载失败，点击重试", onClick = { loading = true; reload++ })
+            if (activeFilters > 0) ArrowPreference(title = "已启用 $activeFilters 项筛选", onClick = { filtersOpen = true })
+        }
+        if (selectedTab != 2) {
+            item("range") {
+                MetricsRangeSelector(period) { period = it; selectedDay = null; selectedEndDay = null; selectedWindowStart = null; selectedWindowEnd = null }
+                if (period == 3) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            customStart?.toString() ?: "未设置开始日期",
+                            Modifier.weight(1f), style = MiuixTheme.textStyles.footnote1,
+                            color = if (customStartText.isNotBlank() && customStart == null) MiuixTheme.colorScheme.error
+                            else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                        Text(
+                            customEnd?.toString() ?: "未设置结束日期",
+                            Modifier.weight(1f), style = MiuixTheme.textStyles.footnote1,
+                            color = if (customEndText.isNotBlank() && customEnd == null) MiuixTheme.colorScheme.error
+                            else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                    }
+                }
+            }
+        }
+        if (selectedTab == 0) {
+            item("activity_heatmap") { AgentMetricsHeatmap(timeline, tokenMode = true) { start, end ->
+                selectedWindowStart = start; selectedWindowEnd = end; selectedTab = 1
+            } }
+            item("distribution") {
+                SmallTitle("使用分布")
+                Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AgentMetricDistributionCard("模型 Token 分布", modelDistribution)
+                    AgentMetricDistributionCard("来源 Token 分布", sourceDistribution)
+                }
+            }
+            item("trends") {
+                SmallTitle("使用趋势")
+                AgentAdaptiveTrendCard(timeline, tokenMode = true, onSelectWindow = { start, end ->
+                    selectedWindowStart = start; selectedWindowEnd = end; selectedTab = 1
+                })
+            }
+        }
+        if (selectedTab == 1) {
+            item("monitoring_heatmap") { AgentMetricsHeatmap(timeline) { start, end ->
+                selectedWindowStart = start; selectedWindowEnd = end
+            } }
+            item("run_timeline") {
+                AgentAdaptiveTrendCard(timeline, tokenMode = false, onSelectWindow = { start, end -> selectedWindowStart = start; selectedWindowEnd = end })
+            }
+            item("history") {
+                SmallTitle(if(selectedWindowStart != null && selectedWindowEnd != null) {
+                    val format = java.time.format.DateTimeFormatter.ofPattern("M/d HH:mm")
+                    val zone = java.time.ZoneId.systemDefault()
+                    "${java.time.Instant.ofEpochMilli(selectedWindowStart!!).atZone(zone).format(format)} — ${java.time.Instant.ofEpochMilli(selectedWindowEnd!!).atZone(zone).format(format)} · ${shown.size} 次运行"
+                } else day?.let { "${if (endDay == day) it.toString() else "$it — $endDay"} · ${shown.size} 次运行" } ?: "运行记录 · ${shown.size}")
+                if (day != null || selectedWindowStart != null) ArrowPreference(title = "查看全部日期", onClick = { selectedDay = null; selectedEndDay = null; selectedWindowStart = null; selectedWindowEnd = null })
+            }
+            if (shown.isEmpty() && projectionReady) item("empty") {
+                Text("暂无符合条件的记录", Modifier.padding(horizontal = 24.dp, vertical = 16.dp), style = MiuixTheme.textStyles.body2)
+            }
+            items(shown, key = { it.recordId }) { record ->
+                val runModels = modelsByRun[record.recordId].orEmpty()
+                AgentRunMetricsCard(
+                    record = record,
+                    models = runModels,
+                    providerName = runModels.firstOrNull()?.providerId?.let(::providerName).orEmpty(),
+                    costLabel = "",
+                    onClick = { onOpenRun(record.recordId) },
+                    modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp),
+                )
+            }
+        }
+        if (selectedTab == 2) {
+            item("relay_management") {
+                relayState.Manage(relayStations, selectedRelay, scope, onSelected = { selectedRelayId = it }) { providerId ->
+                    provider = providerId
+                    model = null
+                    selectedTab = 0
+                }
+            }
+            item("management") {
+                SmallTitle("统计管理")
+                NexoSettingsCard(Modifier.padding(horizontal = 16.dp)) {
+                    ArrowPreference(title = "模型计价", summary = "设置单价后用于新运行的费用估算", startAction = { PreferenceIcon(Icons.Rounded.Payments) }, onClick = onOpenPrices)
+                    AgentCnyRateControls()
+                    AgentMetricsExportControls(remember(filtered) { filtered.map { it.recordId } }, enabled = projectionReady && !clearing)
+                    ArrowPreference(title = "清除已完成记录", enabled = !clearing && data.hasCompleted, onClick = { confirmClear = true })
+                }
+                Text(stringResource(R.string.metrics_retention_note), Modifier.padding(horizontal = 24.dp, vertical = 10.dp), style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            }
+        }
+    }
+}
+
+internal data class MetricScreenFilters(
+    val source: String?, val model: String?, val provider: String?, val status: String?,
+    val period: Int, val today: LocalDate, val customStart: LocalDate? = null, val customEnd: LocalDate? = null,
+    val invalidCustom: Boolean = false,
+)
+
+internal data class MetricScreenData(
+    val sources: List<String>,
+    val models: List<MetricModel>,
+    val providers: List<String>,
+    val filtered: List<MetricRun>,
+    val selectedModels: List<MetricModel>,
+    val usages: List<AgentRunMetrics>,
+    val approvalUsages: List<AgentRunMetrics>?,
+    val modelDistribution: List<MetricDistribution>,
+    val sourceDistribution: List<MetricDistribution>,
+    val timeline: MetricTimeline,
+    val modelsByRun: Map<String, List<MetricModel>>,
+    val ids: Set<String>,
+    val hasCompleted: Boolean,
+) {
+    companion object {
+        val Empty = MetricScreenData(emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList(),
+            null, emptyList(), emptyList(), MetricTimeline("按天", emptyList()), emptyMap(), emptySet(), false)
+    }
+}
+
+internal fun projectMetricScreen(
+    snapshots: List<MetricOverview>,
+    filters: MetricScreenFilters,
+    providerNames: Map<String, String> = emptyMap(),
+    sourceLabels: Map<Int, String> = emptyMap(),
+): MetricScreenData {
+    val (source, model, provider, status, period, today, customStart, customEnd, invalidCustom) = filters
+    val records = snapshots.map { it.run }
+    val modelRecords = snapshots.flatMap(::metricScopedModels)
+    val sources = records.map { it.source }.distinct().sorted()
+    val models = modelRecords.distinctBy { "${it.providerId}:${it.modelId}" }
+    val providers = modelRecords.map { it.providerId }.filter { it.isNotBlank() }.distinct().sorted()
+    val matchingModels = modelRecords.filter { (provider == null || provider == it.providerId) && (model == null || model == "${it.providerId}:${it.modelId}") }
+    val matchingIds = matchingModels.map { it.recordId }.toSet()
+    val matchingRecords = records.filter { (source == null || source == it.source) &&
+        (model == null && provider == null || it.recordId in matchingIds) &&
+        (status == null || status == it.status) }
+    val dates = matchingRecords.associate { it.recordId to AgentMetricsActivity.knownDate(it.startedAt) }
+    val dated = dates.values.filterNotNull()
+    val actualStart = dated.minOrNull()
+    val actualEnd = dated.maxOrNull()
+    val anchor = today
+    val requestedStart = when(period) { 0 -> anchor; 1 -> anchor.minusDays(6); 2 -> anchor.minusDays(29); 3 -> customStart; else -> null }
+    val requestedEnd = if(period == 3) customEnd else if(period == 4) null else today
+    val rangeStart = listOfNotNull(requestedStart, actualStart).maxOrNull()
+    val rangeEnd = listOfNotNull(requestedEnd, actualEnd).minOrNull()
+    val filtered = matchingRecords.filter { run ->
+        val date = dates[run.recordId]
+        !invalidCustom && if(date == null) period == 4 else
+            (rangeStart == null || !date.isBefore(rangeStart)) && (rangeEnd == null || !date.isAfter(rangeEnd))
+    }
+    val ids = filtered.map { it.recordId }.toSet()
+    val selectedModels = matchingModels.filter { it.recordId in ids }
+    val modelsByRun = selectedModels.groupBy { it.recordId }
+    val metricsByRun = modelsByRun.mapValues { (_, entries) -> entries.map { it.metrics } }
+    val usages = filtered.flatMap { metricsByRun[it.recordId] ?: listOf(it.metrics) }
+    // Root approval phases are repeated on parent model snapshots: count the root once, then its child scopes.
+    val approvalUsages = if (provider != null || model != null) null else filtered.map { it.metrics } +
+        snapshots.filter { it.run.recordId in ids }.flatMap { overview -> overview.children.map { it.metrics } }
+    val modelDistribution = selectedModels.groupBy { Triple(it.providerId, it.modelId, it.name) }.map { (key, values) ->
+        MetricDistribution(key.third.ifBlank { key.second }, metricKnownSum(values.map { it.metrics }) { it.reportedTotalTokens() },
+            "${(providerNames[key.first] ?: key.first)} · ${values.sumOf { it.metrics.requestAttempts }} 请求", values.any { !it.metrics.usageComplete })
+    }
+    val sourceDistribution = filtered.groupBy { it.source }.map { (source, runs) ->
+        val samples = runs.flatMap { metricsByRun[it.recordId] ?: listOf(it.metrics) }
+        MetricDistribution(sourceLabels[metricSourceResource(source)].orEmpty(), metricKnownSum(samples) { it.reportedTotalTokens() },
+            "${runs.size} 次运行 · ${samples.sumOf { it.requestAttempts }} 请求", samples.any { !it.usageComplete })
+    }
+    val timeline = adaptiveMetricTimeline(filtered, metricsByRun)
+    return MetricScreenData(sources, models, providers, filtered, selectedModels, usages, approvalUsages,
+        modelDistribution, sourceDistribution, timeline, modelsByRun, ids, records.any { it.status != AgentMetricStatus.RUNNING })
+}
+
+internal fun metricDateInPeriod(
+    date: LocalDate?,
+    period: Int,
+    customStart: LocalDate?,
+    customEnd: LocalDate?,
+    today: LocalDate,
+): Boolean {
+    // A run with an unknown start date cannot be proven to fall in a bounded window; it stays
+    // visible only under the unfiltered period.
+    if (date == null) return period == 4
+    val start = when (period) {
+        0 -> today
+        1 -> today.minusDays(6)
+        2 -> today.minusDays(29)
+        3 -> customStart
+        else -> null
+    }
+    val end = if (period == 3) customEnd else today
+    return (start == null || !date.isBefore(start)) && (end == null || !date.isAfter(end))
+}
+
+internal fun metricWindowDays(
+    period: Int,
+    earliestDay: LocalDate?,
+    today: LocalDate,
+    customStart: LocalDate?,
+    customEnd: LocalDate?,
+): Int = when (period) {
+    0 -> 1
+    1 -> 7
+    2 -> 30
+    3 -> {
+        val start = customStart ?: earliestDay
+        val end = customEnd ?: today
+        start?.let { (end.toEpochDay() - it.toEpochDay() + 1).toInt().coerceAtLeast(1) } ?: 1
+    }
+    else -> earliestDay?.let { (today.toEpochDay() - it.toEpochDay() + 1).toInt().coerceAtLeast(1) } ?: 1
+}
+
+@Composable
+private fun MetricsRangeSelector(selected: Int, onSelected: (Int) -> Unit) {
+    val colors = MiuixTheme.colorScheme
+    NexoSettingsCard(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            ,
+        colors = CardDefaults.defaultColors(colors.surfaceContainer, colors.onSurface),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("统计周期", Modifier.weight(1f), style = MiuixTheme.textStyles.body2, fontWeight = FontWeight.SemiBold)
+                Text(
+                    when (selected) { 0 -> "今天"; 1 -> "最近 7 天"; 2 -> "最近 30 天"; 3 -> "自定义范围"; else -> "全部留存记录" },
+                    style = MiuixTheme.textStyles.footnote2,
+                    color = colors.onSurfaceVariantSummary,
+                )
+            }
+            NexoSegmentedTabs(
+                tabs = listOf("今天", "7 天", "30 天", "自定义", "全部"),
+                selectedTabIndex = selected,
+                onTabSelected = onSelected,
+            )
+        }
+    }
+}
+
+@Composable internal fun metricNumber(value: Long?): String = value?.let { NumberFormat.getIntegerInstance().format(it) } ?: stringResource(R.string.metrics_unknown)
+private val metricSourceResources = intArrayOf(R.string.metrics_source_chat, R.string.metrics_source_meeting,
+    R.string.metrics_source_voice, R.string.metrics_source_schedule, R.string.metrics_source_legacy, R.string.metrics_source_external)
+
+@Composable internal fun metricSourceLabel(source: String): String = stringResource(metricSourceResource(source))
+
+private fun metricSourceResource(source: String): Int = when (source) {
+    AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE -> R.string.metrics_source_chat
+    AgentRuntimeWire.MEETING_HANDOFF_SOURCE -> R.string.metrics_source_meeting
+    AgentRuntimeWire.NEXO_VOICE_HANDOFF_SOURCE -> R.string.metrics_source_voice
+    "scheduled_task" -> R.string.metrics_source_schedule
+    "legacy" -> R.string.metrics_source_legacy
+    else -> R.string.metrics_source_external
+}
+@Composable internal fun metricStatusLabel(status: String): String = stringResource(when (status) {
+    AgentMetricStatus.RUNNING -> R.string.metrics_status_running
+    AgentMetricStatus.SUCCEEDED -> R.string.metrics_status_succeeded
+    AgentMetricStatus.FAILED -> R.string.metrics_status_failed
+    AgentMetricStatus.CANCELLED -> R.string.metrics_status_cancelled
+    AgentMetricStatus.INTERRUPTED -> R.string.metrics_status_interrupted
+    else -> R.string.metrics_status_legacy
+})
+
+
+
+
+
+

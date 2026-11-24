@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vd_auto">自动执行</string>
+    <string name="vd_view_only">仅预览</string>
+    <string name="vd_unavailable">虚拟屏暂不可用</string>
+    <string name="vd_display_paused">系统已暂停画面</string>
+    <string name="vd_no_frame">还没有收到画面</string>
+    <string name="vd_moving">正在移到主屏…</string>
+    <string name="vd_move_unknown">移交结果未确认</string>
+    <string name="vd_move_unavailable">未能移交原页面；不会重新打开应用。</string>
+    <string name="vd_back_preview">返回面板</string>
+    <string name="vd_wait_for_control">等待 Agent 停稳…</string>
+    <string name="vd_display_number">画面 %1$d</string>
+    <string name="vd_input_rejected">操作未发送，请确认接管状态后重试。</string>
+    <string name="vd_input_unknown">操作结果未确认，请先检查画面。</string>
+    <string name="vd_retry">重试连接</string>
+    <string name="vd_resume_auto">继续自动</string>
+    <string name="vd_enlarge_preview">放大预览</string>
+    <string name="vd_more">更多</string>
+    <string name="vd_less">收起</string>
+    <string name="vd_move_to_main">移到手机主屏</string>
+    <string name="vd_settings_missing">需要已授权的 Root 或已连接的 LSPosed。</string>
+    <string name="vd_settings_ready">已具备连接条件；应用是否可操作以实际运行状态为准。</string>
+    <string name="vd_settings_disabled">关闭时不会启用后台虚拟屏。</string>
+    <string name="vd_wait_for_window">等待应用窗口…</string>
+    <string name="vd_paused">已暂停</string>
+    <string name="vd_launch_unknown">应用启动结果未确认</string>
+</resources>

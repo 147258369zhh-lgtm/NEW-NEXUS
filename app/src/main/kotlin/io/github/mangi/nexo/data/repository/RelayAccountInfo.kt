@@ -1,0 +1,141 @@
+package io.github.mangi.nexo.data.repository
+
+import io.github.mangi.nexo.agent.model.AgentHttpClient
+import io.github.mangi.nexo.data.model.ProviderAuthModes
+import io.github.mangi.nexo.data.model.ProviderSetting
+import io.github.mangi.nexo.data.model.ProviderSourceTypes
+import io.github.mangi.nexo.data.model.ProviderTypes
+import io.github.mangi.nexo.data.model.runtimeProviderType
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Request
+import okhttp3.Response
+import org.json.JSONObject
+import java.io.IOException
+import java.math.BigDecimal
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+
+/** Explicit manual refresh only, with no cross-origin redirects or remote executable templates. */
+internal object RelayAccountInfo {
+    const val ACTUAL_COST_LABEL = "此 Key 站方累计实扣"
+    data class Field(val label: String, val value: String)
+    data class Result(
+        val source: String,
+        val balances: List<Field> = emptyList(),
+        val usage: List<Field> = emptyList(),
+        val note: String? = null,
+    ) {
+        val hasData: Boolean get() = balances.isNotEmpty() || usage.isNotEmpty()
+    }
+    private data class Reply(val status: Int, val json: JSONObject?)
+    private val client by lazy {
+        AgentHttpClient.client.newBuilder().followRedirects(false).followSslRedirects(false)
+            .retryOnConnectionFailure(false).callTimeout(6, TimeUnit.SECONDS).build()
+    }
+    fun supports(provider: ProviderSetting): Boolean = provider.sourceType == ProviderSourceTypes.CUSTOM &&
+        provider.runtimeProviderType == ProviderTypes.OPENAI_COMPATIBLE && provider.authMode == ProviderAuthModes.API_KEY
+
+    internal fun endpoints(base: String): List<HttpUrl> {
+        val url = base.trim().toHttpUrlOrNull() ?: return emptyList()
+        if (!url.isHttps || url.username.isNotEmpty() || url.password.isNotEmpty() || url.query != null || url.fragment != null) return emptyList()
+        val path = url.encodedPath.trimEnd('/').removeSuffix("/chat/completions").removeSuffix("/responses")
+            .removeSuffix("/models").removeSuffix("/v1")
+        return listOf("$path/v1/usage", "$path/api/usage/token/").map { url.newBuilder().encodedPath(it).build() }
+    }
+
+    suspend fun query(provider: ProviderSetting): Result {
+        val targets = endpoints(provider.baseUrl)
+        if (!supports(provider) || !provider.isEnabled || provider.apiKey.isBlank() || targets.isEmpty()) {
+            return Result("未查询", note = "需要已启用的提供商、HTTPS 地址和 API Key")
+        }
+        var denied = false
+        var unavailable = false
+        for ((index, url) in targets.withIndex()) {
+            val reply = read(url, provider.apiKey)
+            denied = denied || reply.status in setOf(401, 403)
+            unavailable = unavailable || reply.status == 0 || reply.status == 429 || reply.status >= 500
+            reply.json?.let { body -> parse(body, sub2 = index == 0)?.let { return it } }
+        }
+        return Result("暂无站方用量", note = when {
+            denied -> "站方拒绝当前 Key 查询；不代表推理也不可用"
+            unavailable -> "站方接口暂不可用，请稍后重试"
+            else -> "未返回已知的 Sub2API 或 New API 用量格式"
+        })
+    }
+
+    internal fun parse(root: JSONObject, sub2: Boolean): Result? {
+        fun JSONObject.amount(key: String): String? = (opt(key) as? Number)?.toString()
+            ?.takeIf { it.length <= 48 }?.toBigDecimalOrNull()
+            ?.takeIf { it.abs() <= BigDecimal("1e24") && it.scale() in -24..24 }?.stripTrailingZeros()?.toPlainString()
+        if (!sub2) {
+            val data = root.optJSONObject("data") ?: return null
+            if (!(root.optBoolean("code") || root.optBoolean("success")) || data.optString("object") != "token_usage") return null
+            val balances = buildList {
+                if (data.optBoolean("unlimited_quota")) add(Field("Key 额度", "不限"))
+                else data.amount("total_available")?.let { add(Field("Key 剩余", "$it 额度单位")) }
+                data.optJSONObject("user_quota")?.amount("total_available")?.let { add(Field("账户剩余", "$it 额度单位")) }
+            }
+            val usage = listOfNotNull(data.amount("total_used")?.let { Field("Key 已用", "$it 额度单位") })
+            return Result("New API · 站方返回", balances, usage,
+                note = "未返回额度值".takeIf { balances.isEmpty() && usage.isEmpty() })
+        }
+        val mode = root.optString("mode")
+        if (mode !in setOf("unrestricted", "quota_limited") || root.opt("isValid") !is Boolean) return null
+        val quota = root.optJSONObject("quota")
+        fun JSONObject.unit(): String = optString("unit").takeIf { it in setOf("USD", "CNY", "EUR") } ?: "站方单位"
+        val balances = buildList {
+            quota?.amount("remaining")?.let { add(Field("Key 剩余", "$it ${quota.unit()}")) }
+            if (mode == "unrestricted") root.amount("balance")?.let { add(Field("钱包余额", "$it ${root.unit()}")) }
+            if (isEmpty()) root.amount("remaining")?.let { add(Field("站方剩余", "$it ${root.unit()}")) }
+        }
+        val usage = buildList {
+            quota?.amount("used")?.let { add(Field("Key 已用", "$it ${quota.unit()}")) }
+            val reportedUsage = root.optJSONObject("usage")
+            reportedUsage?.optJSONObject("today")?.let { today ->
+                today.amount("requests")?.let { add(Field("今日请求", it)) }
+                today.amount("total_tokens")?.let { add(Field("今日 Token", it)) }
+            }
+            reportedUsage?.optJSONObject("total")?.let { total ->
+                total.amount("requests")?.let { add(Field("累计请求", it)) }
+                total.amount("total_tokens")?.let { add(Field("累计 Token", it)) }
+                total.amount("actual_cost")?.let { add(Field(ACTUAL_COST_LABEL, "$it ${root.unit()}")) }
+            }
+            root.optJSONArray("model_stats")?.length()?.let { add(Field("有用量记录的模型", it.toString())) }
+        }
+        val note = when {
+            !root.optBoolean("isValid") -> "站方标记当前 Key 无效"
+            root.optJSONObject("subscription") != null -> "站方返回订阅账户"
+            balances.isEmpty() && usage.isEmpty() -> "当前 Key 没有可显示的余额或用量"
+            else -> null
+        }
+        return Result("Sub2API · 站方返回", balances, usage, note)
+    }
+
+    private suspend fun read(url: HttpUrl, token: String): Reply = suspendCancellableCoroutine { continuation ->
+        val request = try {
+            Request.Builder().url(url).header("Accept", "application/json").header("Authorization", "Bearer $token").get().build()
+        } catch (_: IllegalArgumentException) {
+            continuation.resume(Reply(0, null))
+            return@suspendCancellableCoroutine
+        }
+        val call = client.newCall(request)
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) { continuation.resume(Reply(0, null)) }
+            override fun onResponse(call: Call, response: Response) {
+                val reply = response.use {
+                    Reply(it.code, if (it.isSuccessful) runCatching {
+                        val source = it.body.source()
+                        require(!source.request(256 * 1024L + 1))
+                        JSONObject(source.readUtf8())
+                    }.getOrNull() else null)
+                }
+                continuation.resume(reply)
+            }
+        })
+    }
+}

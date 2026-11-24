@@ -1,0 +1,85 @@
+package io.github.mangi.nexo.ui.voice
+
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import io.github.mangi.nexo.R
+import io.github.mangi.nexo.data.model.SpeechCredentialField
+import io.github.mangi.nexo.ui.components.MiuixScaffoldPage
+import io.github.mangi.nexo.ui.components.NexoSettingsCard as Card
+import io.github.mangi.nexo.ui.components.NexoSettingsSmallTitle as SmallTitle
+
+/** 自有 OSS 配置只做保存不做整体校验，允许先存存储配置再补齐识别配置。 */
+@Composable
+internal fun SpeechOssScreen(onBack: () -> Unit, onOpenConnections: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val store = remember { SpeechSettingsStore(context, scope) }
+    SpeechLifecycle { store.stop() }
+    val settings = store.settings
+
+    MiuixScaffoldPage(
+        title = stringResource(R.string.speech_oss_title),
+        onBack = onBack,
+        modifier = Modifier.imePadding(),
+    ) {
+        if (!store.loaded) {
+            item(key = "loading") { SpeechLoadingState(store.message) }
+            return@MiuixScaffoldPage
+        }
+        item(key = "note") {
+            SpeechNote(stringResource(R.string.speech_oss_note))
+        }
+        item(key = "storage") {
+            SmallTitle(stringResource(R.string.speech_group_storage))
+            Card(
+                modifier = Modifier
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 8.dp),
+            ) {
+                SpeechFieldColumn {
+                    SpeechField(
+                        label = stringResource(R.string.speech_oss_region),
+                        value = settings.oss.region,
+                        onChange = { store.edit(settings.copy(oss = settings.oss.copy(region = it.trim()))) },
+                    )
+                    SpeechField(
+                        label = "Endpoint",
+                        value = settings.oss.endpoint,
+                        onChange = { store.edit(settings.copy(oss = settings.oss.copy(endpoint = it.trim()))) },
+                    )
+                    SpeechField(
+                        label = "Bucket",
+                        value = settings.oss.bucket,
+                        onChange = { store.edit(settings.copy(oss = settings.oss.copy(bucket = it.trim()))) },
+                    )
+                    SpeechField(
+                        label = stringResource(R.string.speech_oss_prefix),
+                        value = settings.oss.prefix,
+                        onChange = { store.edit(settings.copy(oss = settings.oss.copy(prefix = it.trim()))) },
+                    )
+                }
+            }
+        }
+        item(key = "credentials") {
+            SmallTitle(stringResource(R.string.speech_group_credentials))
+            Card(
+                modifier = Modifier
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 8.dp),
+            ) {
+                io.github.mangi.nexo.ui.components.NexoSettingsArrowPreference(title = "OSS 服务凭据",
+                    summary = "AccessKey 只在服务连接中填写", onClick = onOpenConnections)
+            }
+        }
+        item(key = "save") {
+            SpeechSaveBlock(store)
+        }
+    }
+}

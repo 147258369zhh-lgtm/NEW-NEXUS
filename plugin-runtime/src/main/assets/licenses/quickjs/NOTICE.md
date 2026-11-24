@@ -9,14 +9,14 @@ Their license is in `LICENSE-LGPL-3.0.txt`; its incorporated GPL terms are in
 The 31 scripts under `app/src/main/assets/packages/operit/` are from the same
 Operit revision and retain that project's LGPL-3.0 license.
 `app/src/main/assets/packages/operit-http.js` is the original Operit OkHttp3
-JavaScript facade, connected to Nexus's bounded REST transport.
+JavaScript facade, connected to Nexo's bounded REST transport.
 
 QuickJS is vendored at Bellard upstream revision
 `e585640ffa2cf88ce7c2d587583c6fe15928ec2f` under its MIT license in
 `src/main/cpp/quickjs/LICENSE`. The source archive SHA-256 is
 `56d9d9d7e206ea77a1a0badc560536e455d50639db6c0cc6e6ca8a8c5a12d47f`.
 
-Nexus adaptations: pinned/offline native build, runtime memory/stack limits,
+Nexo adaptations: pinned/offline native build, runtime memory/stack limits,
 restricted host dispatch in an isolated Android service. No upstream Java
 reflection bridge is exposed to packages. Sources and build instructions are
 distributed with this repository so this library can be modified and rebuilt.
@@ -24,11 +24,11 @@ distributed with this repository so this library can be modified and rebuilt.
 The unmodified `JsComposeDslBridge.kt` context/state/modifier/node bridge is from
 the same Operit revision under LGPL-3.0, imported SHA-256
 `9e87eebc203e0b1d5a881f9daf1a3fbf7e19515b3b731d392a0c0aacbaa3ec06`.
-Nexus supplies the isolated invocation adapter and Miuix renderer without
+Nexo supplies the isolated invocation adapter and Miuix renderer without
 exposing the original unrestricted Java bridge to UI scripts.
 
 The numeric ToolPkg WASM JNI bridge is also adapted from the same Operit
-revision under LGPL-3.0. Nexus adds opaque handle ownership, an invocation-local
+revision under LGPL-3.0. Nexo adds opaque handle ownership, an invocation-local
 bounded allocation pool, instruction metering and cancellation. WASI, native
 host imports, JIT and native AOT modules are not enabled.
 

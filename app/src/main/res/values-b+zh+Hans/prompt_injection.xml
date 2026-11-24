@@ -112,7 +112,7 @@
     <string name="prompt_injection_discard">放弃</string>
     <string name="prompt_injection_transfer_title">在设备之间迁移模板</string>
     <string name="prompt_injection_transfer_note">文件只包含模板与范围绑定，不会导出提供商凭据或会话内容。</string>
-    <string name="prompt_injection_native_json">NEXA 原生 JSON</string>
+    <string name="prompt_injection_native_json">Nexo 原生 JSON</string>
     <string name="prompt_injection_export_json">导出全部为 JSON</string>
     <string name="prompt_injection_export_json_summary">完整备份模板与范围绑定。</string>
     <string name="prompt_injection_import_json">导入 JSON</string>
@@ -144,7 +144,7 @@
     <string name="prompt_injection_export_txt">TXT</string>
     <string name="prompt_injection_export_picker_title">选择要导出的模板</string>
     <string name="prompt_injection_export_picker_note">每个文件包含一个模板；迁移整个模板库请使用 JSON。</string>
-    <string name="prompt_injection_format_native">NEXA 原生备份</string>
+    <string name="prompt_injection_format_native">Nexo 原生备份</string>
     <string name="prompt_injection_format_pro">小 PRO 预设</string>
     <string name="prompt_injection_format_sillytavern">SillyTavern 预设</string>
     <string name="prompt_injection_format_json">通用 JSON</string>

@@ -1,5 +1,5 @@
-name: 配置 Nexus 构建环境
-description: 安装 JDK、Gradle 与 Android SDK，供 PR Check 和 Nexus Build 共用
+name: 配置 Nexo 构建环境
+description: 安装 JDK、Gradle 与 Android SDK，供 PR Check 和 Nexo Build 共用
 
 runs:
   using: composite

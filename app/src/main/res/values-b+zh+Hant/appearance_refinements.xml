@@ -2,6 +2,11 @@
     <string name="appearance_press_feedback">按壓回彈</string>
     <string name="appearance_press_feedback_summary">小按鈕按下時提供柔和的回彈回饋</string>
     <string name="appearance_glass_group">玻璃材質</string>
+    <string name="appearance_glass_style">玻璃質感</string>
+    <string name="appearance_glass_style_clear">全透晶玻</string>
+    <string name="appearance_glass_style_clear_summary">極低霧度，鏡面高光稜邊與通透光學折射</string>
+    <string name="appearance_glass_style_frosted">柔霧毛玻璃</string>
+    <string name="appearance_glass_style_frosted_summary">緻密細膩磨砂與溫潤透底，閱讀對比度更佳</string>
     <string name="appearance_glass_density">玻璃濃度</string>
     <string name="appearance_glass_density_summary">低濃度更通透，高濃度更便於閱讀</string>
     <string name="appearance_glass_softness">背景柔化</string>

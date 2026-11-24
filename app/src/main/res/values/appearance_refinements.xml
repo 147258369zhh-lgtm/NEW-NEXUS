@@ -2,6 +2,11 @@
     <string name="appearance_press_feedback">Press rebound</string>
     <string name="appearance_press_feedback_summary">Soft spring feedback on compact controls</string>
     <string name="appearance_glass_group">Glass material</string>
+    <string name="appearance_glass_style">Glass style</string>
+    <string name="appearance_glass_style_clear">Clear glass</string>
+    <string name="appearance_glass_style_clear_summary">Ultra-clear transparency with crisp specular edges</string>
+    <string name="appearance_glass_style_frosted">Frosted glass</string>
+    <string name="appearance_glass_style_frosted_summary">Fine diffused frost with soft tint for high readability</string>
     <string name="appearance_glass_density">Glass density</string>
     <string name="appearance_glass_density_summary">Lower is clearer; higher improves reading contrast</string>
     <string name="appearance_glass_softness">Background softness</string>

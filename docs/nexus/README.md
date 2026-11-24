@@ -1,6 +1,39 @@
-# Nexus 大改计划包
+# Nexo 大改计划包
 
 本目录承接 `ARCHITECTURE_OVERHAUL_MASTER_PLAN_2026-11-10.md`，把大改拆成可以直接执行和验收的文档。
+
+## 2026-11-23 最新交接
+
+- [步骤续跑、索引与 Skill 进化交付](103_WORKFLOW_CHECKPOINTS_AND_SKILL_ROLLOUT_2026-11-23.md)：本次桌面 APK、回归证据、续跑和发布边界。
+- [Runtime 第三批：目标停稳保存与续跑对账](102_RUNTIME_GOAL_DRAIN_AND_CONTINUATION_2026-11-23.md)：会话停稳、入队保护、续跑前核对，以及待补的检查点与索引。
+- [Runtime 第二批：恢复、目标编辑与预算](101_RUNTIME_RECOVERY_GOAL_BUDGET_2026-11-23.md)：追问恢复防重、目标版本和预算边界。
+- [计划、目标与 Skill 进化底座](100_WORKFLOW_AND_SKILL_FOUNDATION_2026-11-23.md)：工作流模式边界和 Skill 候选改进。
+
+## 2026-11-22 交接
+
+- [运行统计模块化试点](97_RUN_METRICS_MODULARIZATION_2026-11-22.md)：独立统计核心、接口、兼容边界与后续拆分顺序。
+
+- [代码质量与性能整改回执](96_CODE_QUALITY_AND_PERFORMANCE_REMEDIATION_2026-11-22.md)：`.14` 已原地装机，逐项记录整改、证据和仍未验收的项目。
+- [整改前源代码审计](95_CODE_QUALITY_AND_PERFORMANCE_AUDIT_2026-11-22.md)：Lint、会话、工程边界与性能瓶颈判断。
+
+## 2026-11-21 交接
+
+- [会话、语音和服务连接](77_COMPOSER_VOICE_AND_CONNECTIONS_2026-11-21.md)：底栏、共用语音、账号只填一次、图片策略和真机验收状态。
+- [真机帧统计与第一批凭据复用](76_PHONE_PERF_AND_SHARED_CREDENTIALS_2026-11-21.md)：上一安装版的手机初查基线。
+- [Vertex AI 与每任务静默运行](75_VERTEX_AND_QUIET_AUTOMATION_2026-11-21.md)：Gemini 增加 Vertex 通道，自动任务进度逐任务可静默。
+- [Eta 更新、生图与旧名清理](74_ETA_IMAGE_AND_COMPATIBILITY_2026-11-21.md)：六路生图、旧名兼容以及上游对照基线。
+
+## 2026-11-18 交接
+
+- [原生公式、会话分层与质量基线](73_NATIVE_MATH_AND_ARCHITECTURE_BASELINE_2026-11-18.md)：RaTeX、会话持久化边界、本地模型取消恢复及验证证据。
+- [Eta 近期更新适配与源码相似度](72_ETA_UPDATES_AND_SOURCE_COMPARISON_2026-11-18.md)：前一批功能适配、比较口径和相似度数据。
+- [本地模型与记忆核查](66_LOCAL_MODEL_MEMORY_AUDIT_2026-11-18.md)：0.7.16 已覆盖安装；真实 MiniCPM 推理、首字速度限制、记忆积压与统计修复、72 项定向测试证据。
+- [记事本第一版提案（已批准）](67_记事本改造方案_待审阅_2026-11-18.md)：保留当时品牌笔记调研与审阅原稿，最新需求看 70。
+- [第一版记事本实施与安装](68_NOTEBOOK_IMPLEMENTATION_2026-11-18.md)：历史 0.7.17 实施与验证记录。
+- [Nexo 产品与源码命名统一](69_NEXO_SOURCE_RENAME_2026-11-18.md)：0.7.18 产物、兼容边界、322 项定向通过与全量测试尚有失败；未操作手机。
+- [语音优先的第二版记事本方案](70_NOTEBOOK_VOICE_FIRST_DESIGN_2026-11-18.md)：保留审阅稿与验收目标。
+- [第二版记事本实施与交付](71_NOTEBOOK_VOICE_FIRST_DELIVERY_2026-11-18.md)：0.7.19 已打包并放桌面，36 项定向测试通过；真机由用户自行测试。
+- [首页静置 GPU 闪退修复](65_STARTUP_GPU_CRASH_FIX_2026-11-17.md)：驱动退出根因、CPU 回退与前一轮界面执行阶段优化。
 
 ## v6 正式执行入口
 
@@ -19,8 +52,8 @@
 > 最新实施入口：[Runtime 原始审计与复核](20_RUNTIME_AUDIT_2026-11-10.md) → [N0–N9 实装计划](21_REAL_INTEGRATION_PLAN_2026-11-10.md) → [当前证据与剩余工作](22_IMPLEMENTATION_PROGRESS_2026-11-10.md)。旧阶段说明保留为历史记录，实际生产接线与验收状态以最新证据为准。
 
 - 源码来源：Eta 4.11.8，提交 `8f005e3`。
-- 新产品：Nexus。
-- Nexus 与旧 Eta 使用不同安装身份，可以并存。
+- 当前产品：Nexo（旧方案文件保留当时用名）。
+- Nexo 与旧 Eta 使用不同安装身份，可以并存。
 - 不进行常规上游同步。
 - 阶段 0 已建立新的源码身份和无依赖契约模块；没有执行 Git 提交或推送。
 

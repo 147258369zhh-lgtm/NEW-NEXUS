@@ -3,8 +3,9 @@ param(
     [Parameter(Mandatory)][string]$Apk,
     [Parameter(Mandatory)][string]$SdkRoot,
     [Parameter(Mandatory)][string]$ReportDirectory,
-    [string]$ExpectedVersion = '0.3.0',
-    [int]$ExpectedVersionCode = 2026111102
+    [Parameter(Mandatory)][string]$ExpectedVersion,
+    [Parameter(Mandatory)][int]$ExpectedVersionCode,
+    [string]$Aapt2Override
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -31,36 +32,22 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not read the final APK manifest.' }
 $androidNs = 'http://schemas.android.com/apk/res/android'
 $root = $manifest.DocumentElement
 $application = $root.SelectSingleNode('application')
-if ($root.GetAttribute('package') -ne 'io.github.zhh_lgtm.nexus' -or
-    $root.GetAttribute('versionName', $androidNs) -ne $ExpectedVersion -or
+if ($root.GetAttribute('versionName', $androidNs) -ne $ExpectedVersion -or
     $root.GetAttribute('versionCode', $androidNs) -ne [string]$ExpectedVersionCode -or
     $application.GetAttribute('debuggable', $androidNs) -eq 'true' -or
     $application.GetAttribute('testOnly', $androidNs) -eq 'true') { throw 'APK identity, version or release flags do not match.' }
-$requiredComponents = @(
-    'io.github.mangi.eta.ui.MainActivity',
-    'io.github.mangi.eta.agent.runtime.AgentRuntimeService',
-    'io.github.mangi.eta.agent.runtime.AgentExecutionService',
-    'io.github.mangi.eta.agent.accessibility.AgentAccessibilityService',
-    'io.github.mangi.eta.agent.voice.EtaRecognitionService',
-    'io.github.mangi.eta.agent.voice.ReadAloudPlaybackService',
-    'io.github.mangi.eta.agent.voice.BackgroundWakeWordService',
-    'io.github.mangi.eta.agent.packages.PackageSandboxService',
-    'io.github.mangi.eta.agent.packages.PackageDesktopWidgetReceiver',
-    'io.github.mangi.eta.ui.widget.PackageWidgetActivity',
-    'io.github.mangi.eta.fork.tasks.AutomationSystemReceiver',
-    'io.github.mangi.eta.fork.tasks.AutomationMonitorService'
-)
-$componentNodes = @($application.SelectNodes('activity|service|receiver|provider'))
-foreach ($name in $requiredComponents) {
-    if (-not ($componentNodes | Where-Object { $_.GetAttribute('name', $androidNs) -eq $name })) { throw "Required APK component is missing: $name" }
-}
-$sandbox = $componentNodes | Where-Object { $_.GetAttribute('name', $androidNs) -eq 'io.github.mangi.eta.agent.packages.PackageSandboxService' }
-if ($sandbox.GetAttribute('isolatedProcess', $androidNs) -ne 'true' -or $sandbox.GetAttribute('exported', $androidNs) -ne 'false') {
-    throw 'Plugin process isolation is missing in the release manifest.'
-}
-$accessibility = $componentNodes | Where-Object { $_.GetAttribute('name', $androidNs) -eq 'io.github.mangi.eta.agent.accessibility.AgentAccessibilityService' }
-if ($accessibility.GetAttribute('permission', $androidNs) -ne 'android.permission.BIND_ACCESSIBILITY_SERVICE') { throw 'Accessibility binding permission is missing.' }
-[IO.File]::WriteAllText((Join-Path $reportRoot 'AndroidManifest.xml'), $manifestText)
+$manifestPath = Join-Path $reportRoot 'AndroidManifest.xml'
+[IO.File]::WriteAllText($manifestPath, $manifestText)
+$aapt2 = if ($Aapt2Override) { [IO.Path]::GetFullPath($Aapt2Override) } else { Join-Path $buildTools.FullName 'aapt2.exe' }
+$badging = (& $aapt2 dump badging $apkFile.FullName | Out-String)
+if ($LASTEXITCODE -ne 0) { throw 'Could not read packaged application labels.' }
+$badgingPath = Join-Path $reportRoot 'badging.txt'
+[IO.File]::WriteAllText($badgingPath, $badging)
+& python (Join-Path $PSScriptRoot 'verify_nexo_identity.py') --apk $apkFile.FullName $manifestPath $badgingPath
+if ($LASTEXITCODE -ne 0) { throw 'Packaged Nexo identity verification failed.' }
+$ownedComponents = @($application.SelectNodes('activity|service|receiver|provider') | ForEach-Object {
+    $_.GetAttribute('name', $androidNs)
+} | Where-Object { $_.StartsWith('io.github.mangi.nexo.') })
 & (Join-Path $buildTools.FullName 'zipalign.exe') -c -P 16 4 $apkFile.FullName
 if ($LASTEXITCODE -ne 0) { throw 'Final APK ZIP alignment failed.' }
 
@@ -94,7 +81,7 @@ try {
         $nativeReport.Add([pscustomobject]@{Path=$library.FullName;Bytes=$library.Length;LoadSegments=$segments})
     }
     $names = @($archive.Entries | ForEach-Object FullName)
-    foreach ($required in @('libquickjsjni.so','libtoolpkgwasm.so','libsherpa-onnx-jni.so','libiris_llama.so','libiris_mnn.so','liblitertlm_jni.so','libeta_pty.so')) {
+    foreach ($required in @('libquickjsjni.so','libtoolpkgwasm.so','libsherpa-onnx-jni.so','libiris_llama.so','libiris_mnn.so','liblitertlm_jni.so','libnexo_pty.so')) {
         if ('lib/arm64-v8a/' + $required -notin $names) { throw "Required runtime is missing: $required" }
     }
 } finally { $archive.Dispose() }
@@ -102,7 +89,7 @@ $report = [pscustomobject]@{
     Apk=$apkFile.FullName;Bytes=$apkFile.Length;Sha256=(Get-FileHash -LiteralPath $apkFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     ApplicationId=$root.GetAttribute('package');Version=$ExpectedVersion;VersionCode=$ExpectedVersionCode
     Debuggable=$false;TestOnly=$false;V2Signature=$true;V3Signature=$true;CertificateSha256=$certificate
-    ZipAlignment=$true;Native16KiB=$true;NativeLibraries=$nativeReport;RequiredComponents=$requiredComponents
+    ZipAlignment=$true;Native16KiB=$true;NativeLibraries=$nativeReport;RequiredComponents=$ownedComponents
 }
 [IO.File]::WriteAllText((Join-Path $reportRoot 'verification.json'), ($report | ConvertTo-Json -Depth 8), [Text.Encoding]::UTF8)
 [pscustomobject]@{Apk=$apkFile.FullName;Version=$ExpectedVersion;NativeLibraries=$nativeReport.Count;Native16KiB=$true;CertificateSha256=$certificate;Sha256=$report.Sha256} | Format-List

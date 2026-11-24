@@ -29,8 +29,8 @@ jobs:
       - name: 配置构建环境
         uses: ./.github/actions/setup-build
 
-      - name: 验证 Nexus 安装身份
-        run: python3 scripts/verify_nexus_identity.py
+      - name: 验证 Nexo 安装身份
+        run: python3 scripts/verify_nexo_identity.py
 
       # PR 来自 fork 时拿不到 Secrets，这里只做无需签名的检查
       # 提交号取 PR 头部提交，而非 GitHub 生成的临时合并提交
@@ -39,8 +39,18 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: >-
           ./gradlew --no-daemon --no-configuration-cache --continue
-          "-Pnexus.buildMetadata=${HEAD_SHA::7}"
-          checkNexusBaseline :app:lintDebug :app:assembleDebug
+          "-Pnexo.buildMetadata=${HEAD_SHA::7}"
+          checkNexoBaseline :app:lintDebug :app:assembleDebug
+
+      - name: 核对 Room schema 已随源码提交
+        shell: bash
+        run: |
+          git diff --exit-code -- app/schemas
+          untracked=$(git ls-files --others --exclude-standard -- app/schemas)
+          if [[ -n "$untracked" ]]; then
+            printf 'Missing generated Room schema snapshots:\n%s\n' "$untracked"
+            exit 1
+          fi
 
       - name: 上传检查报告
         if: failure()

@@ -1,4 +1,4 @@
-<h1 align="center">Nexus</h1>
+<h1 align="center">Nexo</h1>
 
 <p align="center"><strong>简体中文</strong> | <a href="README_EN.md">English</a></p>
 
@@ -6,19 +6,19 @@
 
 > **新会话开发入口：** [当前交接](docs/nexus/00_CURRENT_HANDOFF_2026-11-12.md)、[完成与未完成矩阵](docs/nexus/10_COMPLETION_MATRIX_2026-11-12.md)、[文件阅读规则](docs/nexus/09_DOCUMENT_MAP_AND_READING_RULES.md)。先读这三份，再按当前任务读取源码；不要从历史蓝图全文或旧聊天重新开始。
 
-> **最新交付：** `0.6.9 / 2026111230` 正式签名包已交付桌面；V6 仍为进行中，D01-D14 的准确状态以完成矩阵为准。
+> **安装身份：** 自 `0.7.21-smooth+20261123.2` 开始，Nexo 的 Android 包名为 `io.github.zhh_lgtm.nexo`。这是独立安装，不会覆盖旧版；会话、账号和 Android 权限也不会自动转移。旧版导出的兼容 JSON 备份可通过系统文件选择器导入，旧完整归档仅支持检查，不会覆盖新应用的数据。
 
-> **完整开发档案：** [ETA → Nexus 项目记录、进度、注意事项与未完成事项](docs/NEXUS_PROJECT_HANDOFF.md)
+> **完整开发档案：** [Nexo 开发沿革、进度与未完成事项](docs/NEXUS_PROJECT_HANDOFF.md)
 
-> **Nexus 实装状态：**当前处于新旧架构迁移与审计收口，完整 Run API、正式执行账本、统一权限、Host、结构化消息及双 UI 尚未全部完成生产接线和真机验收。能力目录、Goal/Plan/记事本、A2A 传输与部分语音状态已有真实接线；影子账本仍不驱动恢复。最新问题、改动及证据见 [Runtime 审计](docs/nexus/20_RUNTIME_AUDIT_2026-11-10.md)、[实装计划](docs/nexus/21_REAL_INTEGRATION_PLAN_2026-11-10.md) 和 [执行进度](docs/nexus/22_IMPLEMENTATION_PROGRESS_2026-11-10.md)。下文继承的 Eta 功能和旧阶段记录不能单独证明 Nexus 新架构已完成。
+> **Nexo 实装状态：**当前处于新旧架构迁移与审计收口，完整 Run API、正式执行账本、统一权限、Host、结构化消息及双 UI 尚未全部完成生产接线和真机验收。能力目录、Goal/Plan/记事本、A2A 传输与部分语音状态已有真实接线；影子账本仍不驱动恢复。最新问题、改动及证据见 [Runtime 审计](docs/nexus/20_RUNTIME_AUDIT_2026-11-10.md)、[实装计划](docs/nexus/21_REAL_INTEGRATION_PLAN_2026-11-10.md) 和 [执行进度](docs/nexus/22_IMPLEMENTATION_PROGRESS_2026-11-10.md)。下文继承的 Eta 功能和旧阶段记录不能单独证明 Nexo 新架构已完成。
 
 <p align="center"><a href="https://github.com/147258369zhh-lgtm/NEW-NEXUS/stargazers"><img src="https://img.shields.io/github/stars/147258369zhh-lgtm/NEW-NEXUS?logo=github&amp;label=Stars&amp;color=1677FF" alt="GitHub Stars"></a> <a href="https://github.com/147258369zhh-lgtm/NEW-NEXUS/releases"><img src="https://img.shields.io/github/downloads/147258369zhh-lgtm/NEW-NEXUS/total?logo=github&amp;label=Downloads&amp;color=1677FF" alt="GitHub Releases 累计下载量"></a> <img src="https://img.shields.io/badge/minSdk-33-3DDC84?logo=android&amp;logoColor=white" alt="minSdk 33"> <img src="https://img.shields.io/badge/Assistant%20Integrations-ColorOS%20%26%20HyperOS-1677FF" alt="Assistant integrations for ColorOS and HyperOS"></p>
 
 <p align="center">
-  <a href="https://trendshift.io/repositories/116433"><img src="https://trendshift.io/api/badge/trendshift/repositories/116433/daily?language=Kotlin" alt="Nexus · Trendshift Kotlin 日榜" width="250" height="55"></a>
+  <a href="https://trendshift.io/repositories/116433"><img src="https://trendshift.io/api/badge/trendshift/repositories/116433/daily?language=Kotlin" alt="Nexo · Trendshift Kotlin 日榜" width="250" height="55"></a>
 </p>
 
-Nexus 是为手机和移动设备设计的 AI Agent，结合了 [Codex](https://openai.com/codex/) 这类 Coding Agent 自主规划与执行任务的能力，以及[豆包手机助手](https://o.doubao.com/)所展示的 GUI Agent 跨应用操作方式。它可以处理文件、执行命令、编写代码，也能深入 Android 系统与厂商应用，直接获取个人上下文、调用系统与一方应用的原生接口。
+Nexo 是为手机和移动设备设计的 AI Agent，结合了 [Codex](https://openai.com/codex/) 这类 Coding Agent 自主规划与执行任务的能力，以及[豆包手机助手](https://o.doubao.com/)所展示的 GUI Agent 跨应用操作方式。它可以处理文件、执行命令、编写代码，也能深入 Android 系统与厂商应用，直接获取个人上下文、调用系统与一方应用的原生接口。
 
 当前开发阶段已支持项目文件夹身份、会话/会议室绑定、项目产物索引，以及上下文圆圈长按后的手动压缩范围；项目记录和产物索引会随完整备份恢复。Android 16/17 与 ColorOS 的后台、权限和文件选择器行为仍需在真机上验收。
 
@@ -30,23 +30,23 @@ Nexus 是为手机和移动设备设计的 AI Agent，结合了 [Codex](https://
 
 > 原始需求、参考项目与逐项完成度见 [2026-11-06 需求与参考项目总报告](docs/REQUIREMENTS_AND_SOURCE_REFERENCE_REPORT_2026-11-06.md)，实现证据和未完成项见 [2026-11-06 项目状态](docs/PROJECT_STATUS_2026-11-06.md)。规划文档中尚未落地的能力不会被标记为已完成。
 
-不同于仅停留在无障碍模拟点击或通用 Root Shell 的第三方 Agent，Nexus 对标的是手机厂商预装的一方系统助手。项目针对 Android 系统服务与厂商一方应用做了大量深度适配，目标是提供真正的**系统级 AI 助手体验**：
+不同于仅停留在无障碍模拟点击或通用 Root Shell 的第三方 Agent，Nexo 对标的是手机厂商预装的一方系统助手。项目针对 Android 系统服务与厂商一方应用做了大量深度适配，目标是提供真正的**系统级 AI 助手体验**：
 
 - **个人上下文**：直接对接系统 Provider、系统数据库、ColorOS DMP 个性化索引与小布记忆进程内 Hook 桥，按需检索位置、通知历史、应用使用统计、日历、相册（支持图片文字与画面内容检索）、通讯录、短信与验证码、通话记录、录音与转写摘要、便签、健康汇总、剪贴板历史、聊天图片，以及小布记忆、账单与收支汇总、航班/火车/酒店行程、外卖快递订单、待办线索与收藏地点。
 - **系统与一方应用操作**：通过 Android API 与一方应用原生接口，直接读写日历日程（单条或批量创建、修改、删除）、管理闹钟（创建、改时、启停、删除）与计时器、创建/读取/回收系统便签，以及控制手电筒、亮度、息屏时间、响铃与勿扰、音量、媒体播放、护眼与深色模式、Wi‑Fi、蓝牙、移动数据、个人热点、NFC、系统设置项与应用冻结，所有状态修改均读回核验。
-- **原生数字助理与系统入口**：Nexus 自身即为完整的 Android 数字助理应用，长按电源键可直接唤醒 Nexus 本体发起任务，唤醒时自动附带当前屏幕原图与结构化应用内容；也可通过 Xposed 接管小布助手与超级小爱。任务执行进度实时同步至顶部状态胶囊与状态栏/锁屏实时活动（Live Updates / 流体云），并支持解锁 Gemini 系统助手与一圈即搜。
+- **原生数字助理与系统入口**：Nexo 自身即为完整的 Android 数字助理应用，长按电源键可直接唤醒 Nexo 本体发起任务，唤醒时自动附带当前屏幕原图与结构化应用内容；也可通过 Xposed 接管小布助手与超级小爱。任务执行进度实时同步至顶部状态胶囊与状态栏/锁屏实时活动（Live Updates / 流体云），并支持解锁 Gemini 系统助手与一圈即搜。
 
-Nexus 独立实现了 Agent Runtime 与 Agent Loop，统一编排模型调用、工具执行和结果反馈，并支持 Skills 与 MCP 扩展。使用 AI 功能支持自备模型服务的 **API Key（BYOK）**，也支持 **Codex（ChatGPT）与 Grok 订阅账号登录**，模型与服务商由你选择。
+Nexo 独立实现了 Agent Runtime 与 Agent Loop，统一编排模型调用、工具执行和结果反馈，并支持 Skills 与 MCP 扩展。使用 AI 功能支持自备模型服务的 **API Key（BYOK）**，也支持 **Codex（ChatGPT）与 Grok 订阅账号登录**，模型与服务商由你选择。
 
 支持 **Android 13 及以上版本的 ARM64 设备**，App 本体不限手机品牌，基础功能无需 Root。Root 和 LSPosed 可进一步开放深层个人上下文、一方应用接口与系统助手入口，具体能力取决于授权和 ROM 适配。
 
-[下载 APK](https://github.com/147258369zhh-lgtm/NEW-NEXUS/releases) · [快速开始](#快速开始) · [为什么做 Nexus](#为什么做-eta)
+[下载 APK](https://github.com/147258369zhh-lgtm/NEW-NEXUS/releases) · [快速开始](#快速开始) · [为什么做 Nexo](#为什么做-nexo)
 
 ## 界面预览
 
 | GUI Agent | 小布助手 BYOK |
 | :-------: | :-----------: |
-| <img src="docs/Screenshots/demo_gui_agent.gif" width="320" alt="Nexus GUI Agent 执行演示"> | <img src="docs/Screenshots/demo_tools.gif" width="320" alt="从小布助手入口发起 Nexus 任务"> |
+| <img src="docs/Screenshots/demo_gui_agent.gif" width="320" alt="Nexo GUI Agent 执行演示"> | <img src="docs/Screenshots/demo_tools.gif" width="320" alt="从小布助手入口发起 Nexo 任务"> |
 
 更多界面：聊天、设备工具与设置
 
@@ -82,17 +82,17 @@ Nexus 独立实现了 Agent Runtime 与 Agent Loop，统一编排模型调用、
 
 ### Agent Runtime
 
-Agent Runtime 运行在 Nexus App 内，来自聊天页面和系统助手的请求共用同一个 Agent Loop。模型通过 Tool Calling 选择工具，执行结果回到上下文，再决定下一步。工具 Schema 用于向模型说明参数，调用交给对应执行器处理，并在执行前检查权限；Hook 进程只负责入口与结果回传。
+Agent Runtime 运行在 Nexo App 内，来自聊天页面和系统助手的请求共用同一个 Agent Loop。模型通过 Tool Calling 选择工具，执行结果回到上下文，再决定下一步。工具 Schema 用于向模型说明参数，调用交给对应执行器处理，并在执行前检查权限；Hook 进程只负责入口与结果回传。
 
 Runtime 同时管理流式事件、steering、取消和增量 transcript。回复或执行工具期间可以继续输入消息：短按发送排入待发队列，在当前 turn 完成后依次进入下一轮，点击队列胶囊可退回输入框继续编辑；长按发送或点击闪电图标可立即中断当前回合插话。会话与结果在本机归档；中断后尝试恢复已有记录，不自动重放操作。详细设计见 [Agent Runtime](docs/AGENT_RUNTIME.md)。
 
 ### 可选角色
 
-侧边栏的“角色”可管理、导入和导出兼容酒馆的 PNG / JSON 角色卡，并从角色开始对话。角色会话仍能调用 Nexus 的手机工具，支持用户人设、内嵌世界书和独立剧情记忆；普通对话及系统助手入口保持默认 Nexus。角色正文可原位编辑，重新生成只改写回复，不重复执行设备动作。兼容范围和记忆说明见[角色功能](docs/CHARACTERS.md)。
+侧边栏的“角色”可管理、导入和导出兼容酒馆的 PNG / JSON 角色卡，并从角色开始对话。角色会话仍能调用 Nexo 的手机工具，支持用户人设、内嵌世界书和独立剧情记忆；普通对话及系统助手入口保持默认 Nexo。角色正文可原位编辑，重新生成只改写回复，不重复执行设备动作。兼容范围和记忆说明见[角色功能](docs/CHARACTERS.md)。
 
 ## 为移动设备重新设计的终端
 
-Nexus 的终端可以由 Agent 调用，也可以由你直接操作。多个会话各自保留工作目录与环境；PTY 控制台是默认形态，可以直接运行 Claude Code、Codex、Kimi Code 等 TUI：输入直达终端，键条提供 Esc、Ctrl/Alt、方向键、回车与粘贴，网格随软键盘自动调整；简洁模式按命令展示输入输出。模型通过 `terminal` 执行命令，`terminal_job` 管理回复结束后仍会继续执行的后台命令，完成时发送通知并保留日志，`terminal_daemon` 管理可跨任务运行的后台服务；两种后台任务都可查看输出、主动停止。
+Nexo 的终端可以由 Agent 调用，也可以由你直接操作。多个会话各自保留工作目录与环境；PTY 控制台是默认形态，可以直接运行 Claude Code、Codex、Kimi Code 等 TUI：输入直达终端，键条提供 Esc、Ctrl/Alt、方向键、回车与粘贴，网格随软键盘自动调整；简洁模式按命令展示输入输出。模型通过 `terminal` 执行命令，`terminal_job` 管理回复结束后仍会继续执行的后台命令，完成时发送通知并保留日志，`terminal_daemon` 管理可跨任务运行的后台服务；两种后台任务都可查看输出、主动停止。
 
 Agent 的文件与命令共用本次运行的默认身份和工作区：已确认 Root 授权时默认直接使用 Root，否则使用 App 身份；两者使用同一个私有工作区，身份变化不移动文件。工作区页面支持读取、导出 Root 生成的文件；需要普通身份时显式传 identity=user。普通 Shell 身份不等同于 ADB Shell。Linux 文件路径在所选环境内部解析，例如 `/workspace`，不使用 Android 宿主的 rootfs 路径。单次写入及精确编辑限制为 512 KiB；续读、分页、版本检查与不同后端的写入保证见 [文件工具合同](docs/AGENT_RUNTIME.md#结构化文件工具)。
 
@@ -100,19 +100,19 @@ Agent 的文件与命令共用本次运行的默认身份和工作区：已确�
 - **开发工具**：Python、Node.js、SSH、APK 分析与 Kimi Code 按需安装。
 - **文件管理**：私有工作区支持导入、导出；已授权的 Android 目录可共享到 Linux 的 `/workspace/mounts/`，也可在 App 内浏览 Linux 文件。通过选择器导入的文件是工作区副本，修改副本不会自动写回来源；文件工具只接受文件系统路径，不直接写回 `content://` 文档。
 
-Nexus 本体可以读取项目、修改代码、运行命令并验证结果。如果想在手机上持续进行编程工作，[Kimi Code](https://github.com/MoonshotAI/kimi-code) 的 **Kimi Web** 提供了更适合移动端的 Web UI，可以在浏览器中持续对话、查看代码修改与执行结果，享受完整的 Coding Agent 工作体验，随时随地 Vibe Coding。
+Nexo 本体可以读取项目、修改代码、运行命令并验证结果。如果想在手机上持续进行编程工作，[Kimi Code](https://github.com/MoonshotAI/kimi-code) 的 **Kimi Web** 提供了更适合移动端的 Web UI，可以在浏览器中持续对话、查看代码修改与执行结果，享受完整的 Coding Agent 工作体验，随时随地 Vibe Coding。
 
-在 Nexus 中安装 Linux、Node.js 与 Kimi Code 后，即可从首页一键启动 Kimi Web，也可以在终端运行 `kimi`。Kimi 使用独立的模型配置与会话，需单独完成登录或配置；离开页面后可返回继续使用，也可从 Nexus 主动停止。
+在 Nexo 中安装 Linux、Node.js 与 Kimi Code 后，即可从首页一键启动 Kimi Web，也可以在终端运行 `kimi`。Kimi 使用独立的模型配置与会话，需单独完成登录或配置；离开页面后可返回继续使用，也可从 Nexo 主动停止。
 
 ## 模型与 BYOK
 
-使用 Nexus 的 AI 功能支持自备模型服务的 **API Key**，也支持 **Codex（ChatGPT）与 Grok 订阅账号登录**。内置 OpenAI、Anthropic、阿里百炼、DeepSeek、Kimi、MiMo、MiniMax、StepFun、硅基流动、OpenRouter 和 xAI 等提供商配置，也可添加自定义服务。
+使用 Nexo 的 AI 功能支持自备模型服务的 **API Key**，也支持 **Codex（ChatGPT）与 Grok 订阅账号登录**。内置 OpenAI、Anthropic、阿里百炼、DeepSeek、Kimi、MiMo、MiniMax、StepFun、硅基流动、OpenRouter 和 xAI 等提供商配置，也可添加自定义服务。
 
 内置 OpenAI 与 xAI 提供商可在填写 API Key 和订阅账号登录之间切换：Codex 通过 PKCE 授权，Grok 通过设备码授权，均由系统浏览器完成登录。登录成功后自动拉取并同步账号可用的远端模型目录、上下文窗口与思考档位；OAuth 凭据经 Android Keystore 加密保存在本机不可备份目录，不进入跨进程通信或备份文件。
 
 内置提供商附带常用对话模型预设；目录更新会为已有内置配置补充新型号，并保留用户的模型设置和当前选择。硅基流动与 OpenRouter 的模型目录变化较快，可在提供商的「模型」页面从服务端拉取。
 
-提供商列表还可从 [models.dev](https://models.dev/) 社区目录挑选兼容的对话服务和模型；联网时更新目录，离线时使用本地缓存或随应用打包的快照。导入后的提供商默认停用，需核对服务地址、填写该服务的 API Key 并启用；Nexus 读取目录时不发送已保存的 API Key。
+提供商列表还可从 [models.dev](https://models.dev/) 社区目录挑选兼容的对话服务和模型；联网时更新目录，离线时使用本地缓存或随应用打包的快照。导入后的提供商默认停用，需核对服务地址、填写该服务的 API Key 并启用；Nexo 读取目录时不发送已保存的 API Key。
 
 「模型提供商 → 本地模型」内置 LiteRT-LM、GGUF 与 MNN 推理引擎：`.litertlm`、`.gguf`、MNN 文件夹和 MNN `.zip` 模型可一键下载或从本地导入，无需另填 API 地址，随后以普通模型条目进入会话、会议室和子 Agent。三个引擎都会完成真实预热并支持流式输出、停止、多轮调用和错误隔离；GGUF 与 MNN 还支持 CPU/OpenCL、加载进度和失败回退。下载支持前台通知、断点续传、大小与 SHA-256 校验，默认使用国内可访问的 ModelScope，也可填写镜像或自定义地址。`.task`、ONNX、TFLite、Safetensors 等格式当前只支持保存和识别，界面会明确标注其所需的兼容运行时或转换流程。设备性能档案会按 SM8650/Find X7 Ultra、RAM、存储、温度和省电状态给出上下文、线程、后端与卸载建议，并对原生崩溃、低内存和不兼容 CPU 指令集做熔断与提示。
 
@@ -120,15 +120,15 @@ Provider 层支持 OpenAI-compatible Chat Completions、Responses API、Anthropi
 
 在设置中的模型提供商填写模型的上下文窗口大小（tokens）后才会启用自动压缩，从远端拉取时接口标注了窗口的模型会自动填好；未填写时照常对话，可手动压缩。“设置 → 上下文与扩展 → 自动压缩上下文”默认开启，修改从下一次运行生效，关闭后仍可手动压缩。自动压缩按服务商实际返回的输入用量与该窗口判断，不自动补窗或估算请求 token 数；服务商未返回输入用量时，可手动压缩。
 
-提供商配置中的“自定义请求头”默认折叠，可添加、编辑和删除名称/值，保存后用于模型列表与对话请求；“测试连接”会使用尚未保存的配置。支持覆盖 `User-Agent`，认证和传输请求头仍由 Nexus 管理。连接 OpenCode 官方端点时，Nexus 自动发送每段对话稳定的 `x-opencode-session`，无需手动填写；默认客户端标识为 `Nexus`。
+提供商配置中的“自定义请求头”默认折叠，可添加、编辑和删除名称/值，保存后用于模型列表与对话请求；“测试连接”会使用尚未保存的配置。支持覆盖 `User-Agent`，认证和传输请求头仍由 Nexo 管理。连接 OpenCode 官方端点时，Nexo 自动发送每段对话稳定的 `x-opencode-session`，无需手动填写；默认客户端标识为 `Nexo`。
 
 ## 系统助手入口
 
-Nexus 自身实现了完整的 Android 原生数字助理服务（`VoiceInteractionService`），可作为系统默认数字助理运行，长按电源键直接唤醒 Nexus 本体执行任务：
+Nexo 自身实现了完整的 Android 原生数字助理服务（`VoiceInteractionService`），可作为系统默认数字助理运行，长按电源键直接唤醒 Nexo 本体执行任务：
 
-- **Nexus 原生数字助理**：从电源键直接唤起 Nexus 本体全局浮窗，竖屏下光效从按键位置沿屏幕边缘进入并汇聚到底部，支持语音提问、切换键盘输入或点击建议提问，上拉浮窗即可回到 Nexus 主界面接管当前会话；唤醒时由系统直接提供当前屏幕截图与应用内容，无需额外点击或开启无障碍截图。语音识别支持千问或豆包在线接口，也可在设置中独立关闭语音识别以直接弹出文字输入栏与键盘；只需麦克风权限与对应服务配置，不依赖设备自带识别服务。语音播报支持千问、豆包、Gemini 和 MiniMax，可配置音色并试听，支持助手回答自动播报、聊天听写以及手动/自动朗读（退到后台或锁屏可继续播放），详见[语音配置](docs/VOICE.md)。
-- **长按电源键路由**：在设置中选择长按电源键唤起 Nexus 本体、Gemini 或系统默认助手。
-- **小布 / 超级小爱接管**：习惯使用厂商原有入口时，也可保留小布或超级小爱的界面，将请求交由 Nexus 本体与自选模型处理。
+- **Nexo 原生数字助理**：从电源键直接唤起 Nexo 本体全局浮窗，竖屏下光效从按键位置沿屏幕边缘进入并汇聚到底部，支持语音提问、切换键盘输入或点击建议提问，上拉浮窗即可回到 Nexo 主界面接管当前会话；唤醒时由系统直接提供当前屏幕截图与应用内容，无需额外点击或开启无障碍截图。语音识别支持千问或豆包在线接口，也可在设置中独立关闭语音识别以直接弹出文字输入栏与键盘；只需麦克风权限与对应服务配置，不依赖设备自带识别服务。语音播报支持千问、豆包、Gemini 和 MiniMax，可配置音色并试听，支持助手回答自动播报、聊天听写以及手动/自动朗读（退到后台或锁屏可继续播放），详见[语音配置](docs/VOICE.md)。
+- **长按电源键路由**：在设置中选择长按电源键唤起 Nexo 本体、Gemini 或系统默认助手。
+- **小布 / 超级小爱接管**：习惯使用厂商原有入口时，也可保留小布或超级小爱的界面，将请求交由 Nexo 本体与自选模型处理。
 
 在锁死默认数字助理或电源键逻辑的 ROM 上，电源键路由与厂商助手接管需要 LSPosed 与对应系统支持。
 
@@ -161,13 +161,13 @@ Nexus 自身实现了完整的 Android 原生数字助理服务（`VoiceInteract
 
 联系人、短信、通话记录、系统索引与厂商应用私有数据等专用检索目前仍需要 Root（日历读写已支持普通 Android 日历权限）。完整条件与验证范围见[设备支持说明](docs/ROOTLESS_SUPPORT.md)。
 
-## 为什么做 Nexus
+## 为什么做 Nexo
 
 ### 从不好用的手机助手开始
 
-做 Nexus 的起点很直接：我觉得很多手机厂商的 AI 助手不好用。回答不够准确，稍复杂的需求就需要自己接着操作。我最早想解决的只是屏幕问答：刷到一个陌生概念，就在当前屏幕上问清楚，让模型结合内容搜索、解释，省去复制文字、切换应用和重新描述背景的过程。
+做 Nexo 的起点很直接：我觉得很多手机厂商的 AI 助手不好用。回答不够准确，稍复杂的需求就需要自己接着操作。我最早想解决的只是屏幕问答：刷到一个陌生概念，就在当前屏幕上问清楚，让模型结合内容搜索、解释，省去复制文字、切换应用和重新描述背景的过程。
 
-这样的体验很依赖模型能力。模型迭代很快，我希望手机助手也能及时用上更好的模型。因此，我把自选模型作为 Nexus 的基础能力，让用户保留熟悉的手机入口，用自己选择的模型问答和执行任务。
+这样的体验很依赖模型能力。模型迭代很快，我希望手机助手也能及时用上更好的模型。因此，我把自选模型作为 Nexo 的基础能力，让用户保留熟悉的手机入口，用自己选择的模型问答和执行任务。
 
 ### 桌面 Agent 百花齐放，手机 AI 却处处碰壁
 
@@ -189,13 +189,13 @@ Android 虽然也有 Shell，但普通 App 能访问的目录、系统能力和�
 
 我既是第三方开发者，也是 Android 玩机用户，没有预装合作和自有生态的商业包袱，所以愿意在系统适配上做得更激进一些，尽可能把手机已有的能力开放给用户自己选择的模型。
 
-Nexus 在这一层做适配：通过 Xposed 接管小布、超级小爱和电源键入口，直接调用系统与一方应用接口操作日历、闹钟、便签和系统开关，并检索通知、相册、健康数据以及小布记忆、账单、行程、订单、录音摘要等本机数据源。Shell 与 Linux 提供计算环境，GUI Agent 覆盖缺少接口的应用操作。这些能力共用同一套 Agent Runtime，让模型既能了解手机上的事情，也有工具把事情做下去。
+Nexo 在这一层做适配：通过 Xposed 接管小布、超级小爱和电源键入口，直接调用系统与一方应用接口操作日历、闹钟、便签和系统开关，并检索通知、相册、健康数据以及小布记忆、账单、行程、订单、录音摘要等本机数据源。Shell 与 Linux 提供计算环境，GUI Agent 覆盖缺少接口的应用操作。这些能力共用同一套 Agent Runtime，让模型既能了解手机上的事情，也有工具把事情做下去。
 
 我也不认为每件事都值得交给 AI。几次点击就能完成的操作，如果要多花时间、支付调用费用，还得盯着模型纠错，我宁愿自己动手。我更期待它帮我处理需要结合本机信息、跨应用重复操作，或不方便手动完成的任务。手机 Agent 的价值取决于对系统能力、本机数据和移动交互的理解与适配，功能数量本身不足以说明产品是否好用。
 
 ### 对 AI 手机与 Agentic OS 的展望
 
-> 以下是长期愿景，部分能力尚未在 Nexus 中实现。
+> 以下是长期愿景，部分能力尚未在 Nexo 中实现。
 
 GUI 是为人设计的，通过层层菜单把模糊需求变成具体操作。对模型而言，直接调用 API、CLI、MCP 等接口更友好，能减少截图、控件识别和页面变化带来的开销与错误。GUI Agent 用来补齐没有开放接口的场景。
 
@@ -205,7 +205,7 @@ App 在其中的角色也会改变：它们继续提供专业功能和服务，�
 
 个人上下文、记忆和任务状态则应随用户跨设备延续。例如，在手机上规划好出行，上车后车机就能理解目的并接续导航，无需重新交代背景。手机、电脑、汽车和眼镜可以共享同一个个人 Agent 的记忆，利用各自的感知与执行能力协作。语音、视觉和动作进一步拓展交互方式，让设备在合适的时机主动响应，逐步把 Agent 的能力延伸到物理世界。
 
-Nexus 先从现有 Android 上的模型、上下文与工具做起。真正落地到手机上的 Agentic OS，还需要手机厂商、Android 应用开发者、模型服务商与硬件生态共同推进；技术要成熟，接口要开放，各方利益也要协调，完整形态仍然遥遥无期。
+Nexo 先从现有 Android 上的模型、上下文与工具做起。真正落地到手机上的 Agentic OS，还需要手机厂商、Android 应用开发者、模型服务商与硬件生态共同推进；技术要成熟，接口要开放，各方利益也要协调，完整形态仍然遥遥无期。
 
 ## 深入了解
 
@@ -229,20 +229,20 @@ AI 时代下，处理外部 PR 变得比以往更加困难：大量由 AI 生成
   <a href="https://www.star-history.com/#147258369zhh-lgtm/NEW-NEXUS&amp;Date">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=147258369zhh-lgtm/NEW-NEXUS&amp;type=Date&amp;theme=dark">
-      <img src="https://api.star-history.com/svg?repos=147258369zhh-lgtm/NEW-NEXUS&amp;type=Date" alt="Nexus Star History" width="800">
+      <img src="https://api.star-history.com/svg?repos=147258369zhh-lgtm/NEW-NEXUS&amp;type=Date" alt="Nexo Star History" width="800">
     </picture>
   </a>
 </p>
 
 ## 参考与致谢
 
-- [Pi Coding Agent](https://github.com/earendil-works/pi)：Nexus Agent Runtime 的核心参考，包括 Agent Loop、Tool Calling、steering 与 transcript 状态管理。
+- [Pi Coding Agent](https://github.com/earendil-works/pi)：Nexo Agent Runtime 的核心参考，包括 Agent Loop、Tool Calling、steering 与 transcript 状态管理。
 - [OmniBot](https://github.com/omnimind-ai/OmniBot)：Android AI Agent 方向的参考项目。
 - [libxposed API](https://github.com/libxposed/api)：现代 Xposed API。
 - [Miuix](https://github.com/compose-miuix-ui/miuix)：UI 组件库。
 
 ## 许可证
 
-Nexus 采用 [PolyForm Noncommercial License 1.0.0](LICENSE)，未经[作者](https://github.com/147258369zhh-lgtm)书面授权，禁止个人二次分发、贩卖、收费代装及其他商业使用。
+Nexo 采用 [PolyForm Noncommercial License 1.0.0](LICENSE)，未经[作者](https://github.com/147258369zhh-lgtm)书面授权，禁止个人二次分发、贩卖、收费代装及其他商业使用。
 
 <sub></sub>社区：<a href="https://linux.do">LINUX DO</sub>

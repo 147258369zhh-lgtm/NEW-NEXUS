@@ -23,7 +23,7 @@ def download_catalog() -> bytes:
     request = urllib.request.Request(
         CATALOG_URL,
         headers={
-            "User-Agent": "Eta-Catalog-Updater (+https://github.com/Mangi-11/Eta)",
+            "User-Agent": "Nexo-Catalog-Updater (+https://api.github.com/repositories/1452204811)",
             "Accept": "application/json",
             "Accept-Encoding": "identity",
         },

@@ -9,7 +9,7 @@ java {
 }
 
 android {
-    namespace = "io.github.zhh_lgtm.nexus.kernel.api"
+    namespace = "io.github.zhh_lgtm.nexo.kernel.api"
     compileSdk = 37
 
     defaultConfig {

@@ -12,6 +12,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_HEALTH" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
@@ -27,7 +30,36 @@
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Optional data/device integrations. These are requested only when the corresponding tool is enabled. -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.WRITE_CONTACTS" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.READ_PHONE_NUMBERS" />
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <uses-permission android:name="android.permission.WRITE_CALL_LOG" />
+    <uses-permission android:name="android.permission.READ_SMS" />
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-permission android:name="android.permission.RECEIVE_SMS" />
+    <uses-permission android:name="android.permission.RECEIVE_MMS" />
+    <uses-permission android:name="android.permission.RECEIVE_WAP_PUSH" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+    <uses-permission android:name="android.permission.BODY_SENSORS" />
+    <uses-permission android:name="android.permission.BODY_SENSORS_BACKGROUND" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.UWB_RANGING" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
@@ -44,10 +76,10 @@
     <uses-permission android:name="android.permission.VIBRATE" />
 
     <permission
-        android:name="io.github.zhh_lgtm.nexus.permission.CONTROL_ACCESSIBILITY_PROTECTION"
+        android:name="io.github.zhh_lgtm.nexo.permission.CONTROL_ACCESSIBILITY_PROTECTION"
         android:protectionLevel="signature" />
 
-    <uses-permission android:name="io.github.zhh_lgtm.nexus.permission.CONTROL_ACCESSIBILITY_PROTECTION" />
+    <uses-permission android:name="io.github.zhh_lgtm.nexo.permission.CONTROL_ACCESSIBILITY_PROTECTION" />
 
     <queries>
         <package android:name="com.google.android.googlequicksearchbox" />
@@ -62,7 +94,7 @@
 
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <application
-        android:name=".EtaApp"
+        android:name="io.github.mangi.nexo.NexoApp"
         android:allowBackup="false"
         android:description="@string/xposed_description"
         android:enableOnBackInvokedCallback="true"
@@ -79,7 +111,7 @@
         <uses-native-library android:name="libOpenCL.so" android:required="false" />
 
         <service
-            android:name=".agent.packages.PackageSandboxService"
+            android:name="io.github.mangi.nexo.agent.packages.PackageSandboxService"
             android:exported="false"
             android:isolatedProcess="true"
             android:process=":package_sandbox" />
@@ -100,7 +132,7 @@
             tools:node="merge" />
 
         <activity
-            android:name=".ui.screens.backup.BackupRestartActivity"
+            android:name="io.github.mangi.nexo.ui.screens.backup.BackupRestartActivity"
             android:exported="false"
             android:excludeFromRecents="true"
             android:process=":restore"
@@ -108,11 +140,11 @@
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <activity
-            android:name=".ui.MainActivity"
+            android:name="io.github.mangi.nexo.ui.MainActivity"
             android:exported="true"
             android:label="@string/app_name"
             android:launchMode="singleTask"
-            android:theme="@style/Theme.Eta"
+            android:theme="@style/Theme.Nexo"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -131,17 +163,17 @@
         </activity>
 
         <receiver
-            android:name=".agent.packages.PackageDesktopWidgetReceiver"
+            android:name="io.github.mangi.nexo.agent.packages.PackageDesktopWidgetReceiver"
             android:exported="false"
             android:label="@string/package_widget_name">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/package_widget_info" />
         </receiver>
         <activity
-            android:name=".ui.widget.PackageWidgetActivity"
+            android:name="io.github.mangi.nexo.ui.widget.PackageWidgetActivity"
             android:exported="true"
             android:excludeFromRecents="true"
-            android:theme="@style/Theme.Eta">
+            android:theme="@style/Theme.Nexo">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -149,7 +181,7 @@
         </activity>
 
         <activity
-            android:name=".agent.capability.CapabilityOAuthCallbackActivity"
+            android:name="io.github.mangi.nexo.agent.capability.CapabilityOAuthCallbackActivity"
             android:excludeFromRecents="true"
             android:exported="true"
             android:launchMode="singleTop"
@@ -162,36 +194,43 @@
                 <data
                     android:host="capability-oauth"
                     android:path="/callback"
-                    android:scheme="nexus" />
+                    android:scheme="nexo" />
             </intent-filter>
         </activity>
 
         <activity
-            android:name=".ui.screens.browser.AgentBrowserActivity"
+            android:name="io.github.mangi.nexo.ui.components.NexoFullscreenVideoActivity"
             android:exported="false"
-            android:theme="@style/Theme.Eta"
+            android:screenOrientation="fullUser"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:theme="@style/Theme.Nexo" />
+
+        <activity
+            android:name="io.github.mangi.nexo.ui.screens.browser.AgentBrowserActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Nexo"
             android:windowSoftInputMode="adjustResize" />
 
         <activity
-            android:name=".ui.screens.browser.BrowserQrCaptureActivity"
+            android:name="io.github.mangi.nexo.ui.screens.browser.BrowserQrCaptureActivity"
             android:exported="false"
             android:screenOrientation="fullSensor"
-            android:theme="@style/Theme.Eta" />
+            android:theme="@style/Theme.Nexo" />
 
         <activity
-            android:name=".ui.screens.artwork.NexaWebArtworkActivity"
+            android:name="io.github.mangi.nexo.ui.screens.artwork.NexoWebArtworkActivity"
             android:exported="false"
             android:process=":artwork"
-            android:theme="@style/Theme.Eta" />
+            android:theme="@style/Theme.Nexo" />
 
         <activity
-            android:name=".agent.voice.EtaVoiceAssistActivity"
+            android:name="io.github.mangi.nexo.agent.voice.NexoVoiceAssistActivity"
             android:excludeFromRecents="true"
             android:exported="true"
             android:noHistory="true"
             android:process=":voice"
             android:showWhenLocked="true"
-            android:theme="@style/Theme.EtaVoiceAssistBridge">
+            android:theme="@style/Theme.NexoVoiceAssistBridge">
             <intent-filter>
                 <action android:name="android.intent.action.ASSIST" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -199,7 +238,7 @@
         </activity>
 
         <service
-            android:name=".agent.voice.EtaVoiceInteractionService"
+            android:name="io.github.mangi.nexo.agent.voice.NexoVoiceInteractionService"
             android:exported="true"
             android:label="@string/voice_interaction_service_label"
             android:permission="android.permission.BIND_VOICE_INTERACTION"
@@ -213,12 +252,12 @@
         </service>
 
         <service
-            android:name=".agent.voice.EtaVoiceInteractionSessionService"
+            android:name="io.github.mangi.nexo.agent.voice.NexoVoiceInteractionSessionService"
             android:exported="true"
             android:permission="android.permission.BIND_VOICE_INTERACTION" />
 
         <service
-            android:name=".agent.voice.EtaRecognitionService"
+            android:name="io.github.mangi.nexo.agent.voice.NexoRecognitionService"
             android:exported="true"
             android:label="@string/recognition_service_label"
             android:permission="android.permission.BIND_SPEECH_RECOGNITION_SERVICE"
@@ -232,25 +271,28 @@
         </service>
 
         <service
-            android:name=".agent.voice.EtaAssistantOverlayService"
+            android:name="io.github.mangi.nexo.agent.voice.NexoAssistantOverlayService"
             android:foregroundServiceType="microphone|mediaPlayback"
             android:exported="false" />
 
         <service
-            android:name=".agent.voice.ReadAloudPlaybackService"
+            android:name="io.github.mangi.nexo.agent.voice.ReadAloudPlaybackService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
-        <service android:name=".agent.voice.BackgroundWakeWordService" android:exported="false"
+        <service android:name="io.github.mangi.nexo.agent.workflow.NotebookRecordingService"
+            android:exported="false" android:foregroundServiceType="microphone" />
+
+        <service android:name="io.github.mangi.nexo.agent.voice.BackgroundWakeWordService" android:exported="false"
             android:foregroundServiceType="microphone" />
 
         <service
-            android:name=".agent.runtime.AgentRuntimeService"
+            android:name="io.github.mangi.nexo.agent.runtime.AgentRuntimeService"
             android:exported="true"
             tools:ignore="ExportedService" />
 
         <service
-            android:name=".agent.runtime.AgentExecutionService"
+            android:name="io.github.mangi.nexo.agent.runtime.AgentExecutionService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property
@@ -258,15 +300,20 @@
                 android:value="User-initiated interactive terminals, local Linux services and device automation tasks" />
         </service>
 
-        <receiver android:name=".fork.tasks.AutomationSystemReceiver" android:exported="false">
-            <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED" /></intent-filter>
+        <receiver android:name="io.github.mangi.nexo.fork.tasks.AutomationDeadlineReceiver" android:exported="false" />
+        <receiver android:name="io.github.mangi.nexo.fork.tasks.AutomationSystemReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
         </receiver>
-        <service android:name=".fork.tasks.AutomationMonitorService" android:exported="false" android:foregroundServiceType="specialUse|location">
+        <service android:name="io.github.mangi.nexo.fork.tasks.AutomationMonitorService" android:exported="false" android:foregroundServiceType="specialUse|location">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-enabled automation event and selected directory monitoring" />
         </service>
 
         <service
-            android:name=".fork.a2a.A2AInboundService"
+            android:name="io.github.mangi.nexo.fork.a2a.A2AInboundService"
             android:exported="false"
             android:process=":a2a"
             android:stopWithTask="false"
@@ -277,7 +324,7 @@
         </service>
 
         <service
-            android:name=".agent.accessibility.AgentAccessibilityService"
+            android:name="io.github.mangi.nexo.agent.accessibility.AgentAccessibilityService"
             android:exported="true"
             android:label="@string/agent_accessibility_label"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
@@ -290,7 +337,7 @@
         </service>
 
         <service
-            android:name=".agent.device.AgentNotificationHistoryService"
+            android:name="io.github.mangi.nexo.agent.device.AgentNotificationHistoryService"
             android:exported="false"
             android:label="@string/notification_history_service_label"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
@@ -300,8 +347,8 @@
         </service>
 
         <provider
-            android:name=".agent.accessibility.AgentAccessibilityHealthProvider"
-            android:authorities="io.github.zhh_lgtm.nexus.accessibility.health"
+            android:name="io.github.mangi.nexo.agent.accessibility.AgentAccessibilityHealthProvider"
+            android:authorities="io.github.zhh_lgtm.nexo.accessibility.health"
             android:exported="true"
             android:grantUriPermissions="false"
             android:permission="android.permission.MANAGE_ACCESSIBILITY" />
@@ -313,7 +360,7 @@
             android:grantUriPermissions="true">
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/eta_file_provider_paths" />
+                android:resource="@xml/nexo_file_provider_paths" />
         </provider>
     </application>
 

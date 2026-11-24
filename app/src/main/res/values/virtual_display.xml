@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vd_auto">Automatic</string>
+    <string name="vd_view_only">View only</string>
+    <string name="vd_unavailable">Virtual display unavailable</string>
+    <string name="vd_display_paused">Display paused by system</string>
+    <string name="vd_no_frame">No picture received yet</string>
+    <string name="vd_moving">Moving to main screen…</string>
+    <string name="vd_move_unknown">Move not confirmed</string>
+    <string name="vd_move_unavailable">Could not move the original page; the app was not relaunched.</string>
+    <string name="vd_back_preview">Back to panel</string>
+    <string name="vd_wait_for_control">Waiting for the agent to finish its action…</string>
+    <string name="vd_display_number">Display %1$d</string>
+    <string name="vd_input_rejected">Input not sent. Check manual control and try again.</string>
+    <string name="vd_input_unknown">Input not confirmed. Check the picture before trying again.</string>
+    <string name="vd_retry">Retry</string>
+    <string name="vd_resume_auto">Resume agent</string>
+    <string name="vd_enlarge_preview">Enlarge</string>
+    <string name="vd_more">More</string>
+    <string name="vd_less">Less</string>
+    <string name="vd_move_to_main">Move to main screen</string>
+    <string name="vd_settings_missing">Requires authorized Root or a connected LSPosed service.</string>
+    <string name="vd_settings_ready">Backend prerequisites met. App compatibility is checked when running.</string>
+    <string name="vd_settings_disabled">The background display is disabled.</string>
+    <string name="vd_wait_for_window">Waiting for the app window…</string>
+    <string name="vd_paused">Paused</string>
+    <string name="vd_launch_unknown">Launch not confirmed</string>
+</resources>

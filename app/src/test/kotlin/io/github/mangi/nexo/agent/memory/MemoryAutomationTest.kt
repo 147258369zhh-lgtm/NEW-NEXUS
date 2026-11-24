@@ -1,0 +1,542 @@
+package io.github.mangi.nexo.agent.memory
+
+import io.github.zhh_lgtm.nexo.memory.MemoryAutomationPolicy
+import io.github.zhh_lgtm.nexo.memory.MemoryRetrievalMode
+import io.github.zhh_lgtm.nexo.memory.MemorySemanticScorer
+import io.github.zhh_lgtm.nexo.memory.MemorySemanticStatus
+import io.github.zhh_lgtm.nexo.memory.SubjectMemory
+import io.github.zhh_lgtm.nexo.memory.TaskMemoryItem
+import io.github.zhh_lgtm.nexo.memory.TaskMemorySelector
+import android.app.Application
+import androidx.room.Room
+import io.github.zhh_lgtm.nexo.memory.AgentMemoryScope
+import io.github.mangi.nexo.fork.learning.LearningDatabase
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.*
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36, 37], application = Application::class)
+class MemoryAutomationTest {
+    @Test fun explicitScopedNotesBecomeActiveAndDoNotLeakToOtherSubjects() = runBlocking {
+        val chat = SubjectMemory.access(conversationId = "drawing")
+        val meeting = SubjectMemory.access(meetingId = "design-review", taskId = "followup")
+        assertEquals(listOf("global", "task:followup", "meeting:design-review"), meeting.readable.map { it.key })
+        assertEquals("meeting:design-review", MemoryAutomaticExtractor.resolveScope("current", meeting.readable.map { it.key }))
+        assertNull(MemoryAutomaticExtractor.resolveScope("project", chat.readable.map { it.key }))
+        assertNull(SubjectMemory.explicitNote("请记住：API Key 不应被保存", chat.readable))
+        assertNull(SubjectMemory.explicitNote("请记住：固定用深蓝色绘制背景", SubjectMemory.access().readable))
+        val saved = listOf(
+            "请记住：固定用深蓝色绘制背景" to chat,
+            "记住：下次设计评审核对按钮对比度" to meeting,
+            "全局记住：所有对话默认用中文答复" to chat,
+        ).map { (message, access) ->
+            val note = requireNotNull(SubjectMemory.explicitNote(message, access.readable))
+            requireNotNull(repository.propose(note.scope, "core", note.text, note.text, note.text,
+                "${access.owner.key}/message:fixture", explicitlyRequested = true))
+        }
+        assertTrue(saved.all { it.status == "active" })
+        assertEquals(setOf(saved[0].id, saved[2].id), repository.active(chat.readable).map { it.id }.toSet())
+        assertEquals(setOf(saved[1].id, saved[2].id), repository.active(meeting.readable).map { it.id }.toSet())
+        assertEquals(listOf(saved[2].id), repository.active(SubjectMemory.access(conversationId = "other").readable).map { it.id })
+        val chatKeys = chat.readable.map { it.key }.toSet()
+        val selected = TaskMemorySelector.select(saved.map { TaskMemoryItem(it.id, it.scope, it.content, it.source, true) },
+            chatKeys, "继续", 32_000).selected
+        assertEquals(setOf(saved[0].id, saved[2].id), selected.map { it.id }.toSet())
+    }
+
+    @Test fun explicitCaptureWorksWithoutAutomaticExtractionAndInjectsOnlyIntoItsOwner() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        io.github.mangi.nexo.data.datastore.SettingsDataStore.init(context)
+        io.github.mangi.nexo.data.datastore.SettingsDataStore.setMemoryEnabled(true)
+        io.github.mangi.nexo.data.repository.AgentMemoryRepository.resetForTests(context)
+        val prefs = context.getSharedPreferences("nexo_memory_automation", android.content.Context.MODE_PRIVATE)
+        val learningPrefs = context.getSharedPreferences("nexo_learning_settings", android.content.Context.MODE_PRIVATE)
+        val learningWasEnabled = learningPrefs.getBoolean("enabled", true)
+        assertTrue(prefs.edit().putBoolean("extract", false).commit())
+        assertTrue(learningPrefs.edit().putBoolean("enabled", false).commit())
+        try {
+            val myRoom = SubjectMemory.access(meetingId = "5f2a65d3-2a6d-4f7c-8072-3facbeca1ca5")
+            val otherRoom = SubjectMemory.access(meetingId = "other-room")
+            val note = "下次评审保留深蓝色按钮"
+            val source = "${myRoom.owner.key}/message:e12e1b12-5f24-43c7-acfd-3b750ab8aa99"
+            repeat(2) { MemoryAutomationCapture.capture(context, "memo-run", source, "请记住：$note", myRoom.readable) }
+            val stored = LearningDatabase.get(context).memoryDao().entries()
+            assertEquals(listOf(myRoom.owner.key), stored.map { it.scope })
+            assertEquals("active", stored.single().status)
+            assertEquals(0, LearningDatabase.get(context).memoryDao().queueSize())
+            assertTrue(TaskMemoryContextLoader.build(context, myRoom.readable, "继续", 4096).coreContent.contains(note))
+            assertFalse(TaskMemoryContextLoader.build(context, otherRoom.readable, "继续", 16_000).coreContent.contains(note))
+        } finally {
+            prefs.edit().remove("extract").commit()
+            learningPrefs.edit().putBoolean("enabled", learningWasEnabled).commit()
+            LearningDatabase.closeForTests()
+        }
+    }
+
+    @Test fun humanCommandsCorrectForgetAndRecallWithoutCrossingConversationOrMeetingBoundaries() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        LearningDatabase.closeForTests()
+        context.deleteDatabase("nexo_learning.db")
+        io.github.mangi.nexo.data.datastore.SettingsDataStore.init(context)
+        io.github.mangi.nexo.data.datastore.SettingsDataStore.setMemoryEnabled(true)
+        io.github.mangi.nexo.data.repository.AgentMemoryRepository.resetForTests(context)
+        val db = LearningDatabase.get(context)
+        val repository = MemoryReviewRepository(db)
+        val owners = listOf(SubjectMemory.access(conversationId = "command-a"), SubjectMemory.access(meetingId = "command-a"))
+        val others = listOf(SubjectMemory.access(conversationId = "command-b"), SubjectMemory.access(meetingId = "command-b"))
+        try {
+            owners.forEachIndexed { index, owner ->
+                suspend fun send(id: String, message: String, previous: String? = null) {
+                    val source = "${owner.owner.key}/message:$id"
+                    MemoryAutomationCapture.capture(context, "test-$index-$id", source, message, owner.readable, confirmedConclusion = previous)
+                }
+                val original = "版式使用珊瑚橙色"
+                val updated = "版式使用靛蓝紫色"
+                val pending = requireNotNull(repository.propose(owner.owner, "core", "版式", original, original, "background"))
+                assertTrue(repository.search(owner.readable, "珊瑚橙色").isEmpty())
+                send("first", "记住：版式 = $original")
+                assertEquals(pending.id, repository.search(owner.readable, "珊瑚橙色").single().id)
+                assertTrue(others.all { repository.search(it.readable, "珊瑚橙色").isEmpty() })
+                assertTrue(TaskMemoryContextLoader.build(context, owner.readable, "看版式", 8192).coreContent.contains(original))
+                send("revision", "更正记忆：版式 = $updated")
+                assertTrue(repository.search(owner.readable, "珊瑚橙色").isEmpty())
+                assertEquals(updated, repository.search(owner.readable, "靛蓝紫色").single().content)
+                send("forget", "忘记：版式")
+                send("first", "记住：版式 = $original")
+                send("revision", "更正记忆：版式 = $updated")
+                assertTrue(repository.active(owner.readable).isEmpty())
+                assertTrue(repository.search(owner.readable, "靛蓝紫色").isEmpty())
+                assertFalse(TaskMemoryContextLoader.build(context, owner.readable, "看版式", 8192).coreContent.contains(updated))
+                assertNull(repository.propose(owner.owner, "core", "版式", original, original, "another background turn"))
+                val confirmed = "评审在桂花厅进行"
+                send("confirm", "确认结论", confirmed)
+                assertEquals(confirmed, repository.search(owner.readable, "桂花厅").single().content)
+                assertTrue(others.all { repository.search(it.readable, "桂花厅").isEmpty() })
+            }
+            val owner = owners.first()
+            MemoryAutomationCapture.capture(context, "global-explicit", "fixture", "全局记住：回复时优先使用简体中文", owner.readable)
+            assertEquals("global", repository.search(others.first().readable, "简体中文").single().scope)
+            assertTrue(db.memoryDao().jobs().all { it.text.isEmpty() && it.attempts == 0 })
+        } finally {
+            LearningDatabase.closeForTests()
+        }
+    }
+
+    @Test fun explicitCategoriesPersistAndExpiryAndSubjectIsolationAreIndependent() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val database = Room.inMemoryDatabaseBuilder(context, LearningDatabase::class.java).allowMainThreadQueries().build()
+        try {
+            val now = 10_000L
+            val owner = SubjectMemory.access(meetingId = "category-room")
+            val repository = MemoryReviewRepository(database) { now }
+            val labels = mapOf("核心" to "core", "长期" to "long_term", "任务" to "task", "临时" to "working", "其他" to "other")
+            val examples = listOf("回复请用简体中文", "机房位于教学楼二楼", "本次演示优先验证搜索结果", "下午三点要预留场地", "图书馆周六开启侧门")
+            labels.entries.zip(examples).forEach { (category, text) ->
+                val (label, layer) = category
+                val note = requireNotNull(SubjectMemory.explicitNote("记住（$label）：$text", owner.readable))
+                assertEquals(layer, note.layer)
+                assertEquals(owner.owner, note.scope)
+                val expiry = MemoryAutomationPolicy.layerExpiry(layer, note.scope, 30, now)
+                val row = requireNotNull(repository.propose(note.scope, layer, "类别:$label", note.text, note.text,
+                    "fixture", expiresAt = expiry, explicitlyRequested = true))
+                assertEquals("active", row.status)
+                assertEquals(layer, row.layer)
+                if (layer == "working") assertEquals(now + 86_400_000L, row.expiresAt)
+            }
+            assertEquals(labels.values.toSet(), database.memoryDao().entriesInScope(owner.owner.key).map { it.layer }.toSet())
+            assertTrue(database.memoryDao().entriesInScope("conversation:isolated").isEmpty())
+            assertNull(SubjectMemory.explicitNote("记住（项目）：这行不属于当前支持的分类", owner.readable))
+        } finally { database.close() }
+    }
+
+    @Test fun ungroundedGlobalSuggestionStaysWithTheSourceSubject() {
+        val allowed = listOf("global", "meeting:design")
+        assertEquals("meeting:design", MemoryAutomaticExtractor.resolveAutomaticScope("global", allowed, "这次评审保留原来的页面布局"))
+        assertEquals("global", MemoryAutomaticExtractor.resolveAutomaticScope("global", allowed, "所有会话都用中文回答"))
+        assertNull(MemoryAutomaticExtractor.resolveAutomaticScope("meeting:other", allowed, "所有会话都用中文回答"))
+    }
+
+    @Test fun currentScopeNeverFallsBackToProjectOrUnattachedScope() {
+        val projectOnly = listOf("global", "project:alpha")
+        assertNull(MemoryAutomaticExtractor.resolveScope("current", projectOnly))
+        assertEquals("project:alpha", MemoryAutomaticExtractor.resolveScope("project", projectOnly))
+        val meeting = projectOnly + "meeting:room"
+        assertEquals("meeting:room", MemoryAutomaticExtractor.resolveScope("current", meeting))
+        assertNull(MemoryAutomaticExtractor.resolveScope("project:other", meeting))
+    }
+
+    @Test fun projectExperienceIsProposedToTheExperienceLibraryWithItsOwnScope() = runBlocking {
+        val item = ExtractedMemory("learning", "project", "long_term", "procedure", "发布检查",
+            "发布 APK 前先运行 Gradle 测试并检查签名", "发布前先运行 Gradle 测试并检查签名")
+        val scope = requireNotNull(MemoryAutomaticExtractor.resolveScope(item.scope, listOf("global", "project:a", "conversation:one")))
+        val proposal = requireNotNull(MemoryAutomaticExtractor.learningProposal(item, scope, "conversation:one"))
+        val learning = io.github.mangi.nexo.fork.learning.LearningRepository(db, { now })
+        val candidate = (learning.propose(proposal) as io.github.mangi.nexo.fork.learning.LearningProposalResult.Created).candidate
+        assertEquals("project:a", candidate.scope)
+        assertTrue(db.memoryDao().entries().isEmpty())
+        assertTrue(learning.activeRules(setOf("global", "project:a")).isEmpty())
+        assertTrue(learning.confirm(candidate.id) is io.github.mangi.nexo.fork.learning.LearningMutationResult.Success)
+        assertTrue(learning.promote(candidate.id) is io.github.mangi.nexo.fork.learning.LearningMutationResult.Success)
+        assertEquals(listOf("project:a"), learning.activeRules(setOf("global", "project:a")).map { it.scope })
+        assertTrue(learning.activeRules(setOf("global", "project:b")).isEmpty())
+        assertEquals(proposal.copy(sourceRef = "source"), MemoryAutomaticExtractor.learningProposal(item.copy(target = "memory"), scope, "source"))
+        assertTrue(MemoryAutomaticExtractor.isExperience(io.github.mangi.nexo.fork.learning.LearningKind.FAILURE_FIX))
+        assertFalse(MemoryAutomaticExtractor.isExperience(io.github.mangi.nexo.fork.learning.LearningKind.FACT))
+        assertNull(MemoryAutomaticExtractor.learningProposal(item.copy(kind = "fact"), scope, "source"))
+        assertNull(MemoryAutomaticExtractor.learningProposal(item, "project:invalid/id", "source"))
+    }
+    private lateinit var db: LearningDatabase
+    private lateinit var repository: MemoryReviewRepository
+    private var now = 1000L
+    @Before fun setup() {
+        db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), LearningDatabase::class.java).allowMainThreadQueries().build()
+        repository = MemoryReviewRepository(db, { now })
+    }
+    @After fun close() { db.close() }
+    private suspend fun proposal(content: String = "以后请使用中文回答", scope: AgentMemoryScope = AgentMemoryScope.GLOBAL,
+        expires: Long? = null, source: String = "conversation:a") =
+        requireNotNull(repository.propose(scope, "long_term", "回复语言", content, content, source, expires))
+
+    @Test
+    @Config(sdk = [36])
+    fun reviewingCandidateDoesNotIntroduceConflictsFromOtherScopes() = runBlocking {
+        val firstScope = AgentMemoryScope.project("review-a")
+        val otherScope = AgentMemoryScope.project("review-b")
+        val other = proposal("以后请使用英文回答", scope = otherScope)
+        assertNull(repository.decide(other.id, other.updatedAt, "confirm"))
+        val candidate = proposal(scope = firstScope)
+        db.memoryDao().update(candidate.copy(status = "butler_review"))
+        assertNull(repository.review(candidate.id, candidate.updatedAt))
+        var reviewed = db.memoryDao().entry(candidate.id)!!
+        assertEquals("", reviewed.conflictIds)
+        db.memoryDao().update(reviewed.copy(status = "butler_review"))
+        assertNull(repository.decide(reviewed.id, reviewed.updatedAt, "confirm"))
+        reviewed = db.memoryDao().entry(candidate.id)!!
+        assertEquals("active", reviewed.status)
+        assertEquals("", reviewed.conflictIds)
+        assertEquals("active", db.memoryDao().entry(other.id)!!.status)
+    }
+
+    @Test fun candidatesAreExcludedUntilConfirmedAndNeverCrossScopes() = runBlocking {
+        val scope = AgentMemoryScope.project("a")
+        val entry = proposal(scope = scope)
+        assertTrue(repository.active(listOf(scope)).isEmpty())
+        assertNull(repository.decide(entry.id, entry.updatedAt, "confirm"))
+        assertEquals(1, repository.active(listOf(scope)).size)
+        assertTrue(repository.active(listOf(AgentMemoryScope.GLOBAL, AgentMemoryScope.project("b"))).isEmpty())
+        assertEquals(1, repository.search(listOf(scope), "回复语言").size)
+    }
+    @Test fun parallelEquivalentProposalsProduceOneCandidateAndRejectionStaysRejected() = runBlocking {
+        coroutineScope { List(8) { async(Dispatchers.IO) { proposal() } }.awaitAll() }
+        assertEquals(1, db.memoryDao().entries().size)
+        val entry = db.memoryDao().entries().single()
+        assertNull(repository.decide(entry.id, entry.updatedAt, "reject"))
+        proposal()
+        assertEquals("rejected", db.memoryDao().entries().single().status)
+    }
+    @Test fun conflictingValueRequiresExplicitDecisionAndSupersedesOldValue() = runBlocking {
+        val old = proposal()
+        repository.decide(old.id, old.updatedAt, "confirm")
+        val changed = proposal("以后请使用英文回答")
+        assertEquals("butler_approved", changed.status)
+        assertTrue(changed.conflictIds.isNotBlank())
+        assertNotNull(repository.decide(changed.id, changed.updatedAt, "confirm"))
+        val current = requireNotNull(db.memoryDao().entry(changed.id))
+        assertNull(repository.decide(current.id, current.updatedAt, "replace", current.conflictIds))
+        assertEquals("superseded", db.memoryDao().entry(old.id)?.status)
+        assertEquals("以后请使用英文回答", repository.active(listOf(AgentMemoryScope.GLOBAL)).single().content)
+    }
+    @Test fun concurrentFactIntroducesConflictBeforeActivation() = runBlocking {
+        val first = proposal()
+        val second = proposal("以后请使用英文回答")
+        repository.decide(first.id, first.updatedAt, "confirm")
+        assertNotNull(repository.decide(second.id, second.updatedAt, "confirm"))
+        assertEquals("conflict", db.memoryDao().entry(second.id)?.status)
+    }
+    @Test fun expiredFactsAreNotInjectedOrReturnedFromSearch() = runBlocking {
+        val entry = proposal(scope = AgentMemoryScope.task("a"), expires = 2000)
+        repository.decide(entry.id, entry.updatedAt, "confirm")
+        now = 3000
+        assertTrue(repository.active(listOf(AgentMemoryScope.task("a"))).isEmpty())
+        assertEquals("", repository.context(listOf(AgentMemoryScope.task("a"))))
+    }
+    @Test fun parserRequiresVerbatimEvidenceAndDropsFabricatedOrSecretFacts() {
+        val source = "以后请使用中文回答，先给结论再解释。"
+        val items = JSONArray()
+        fun add(content: String, evidence: String) { items.put(JSONObject().put("target", "memory").put("scope", "global")
+            .put("topic", "回复语言").put("content", content).put("evidence", evidence)) }
+        add("用户偏好中文回答", "以后请使用中文回答")
+        add("用户喜欢英文回答", "用户喜欢英文回答")
+        add("password=secret-value", "以后请使用中文回答")
+        assertEquals(1, MemoryAutomaticExtractor.parse(JSONObject().put("items", items).toString(), source).size)
+    }
+    @Test fun optOutAndCredentialsNeverBecomeCandidates() = runBlocking {
+        assertFalse(MemoryAutomationPolicy.allowed("这段话不要保存到记忆"))
+        assertNull(repository.propose(AgentMemoryScope.GLOBAL, "core", "秘密", "password=not-for-memory", "用户原话", "test"))
+        assertNull(repository.propose(AgentMemoryScope.GLOBAL, "core", "禁止", "不要记住我的这个习惯", "用户原话", "test"))
+    }
+    @Test fun dailyBudgetCountsRetriesAndJobsRecoverAfterProcessDeath() = runBlocking {
+        val dao = db.memoryDao()
+        dao.insertJob(MemoryJob("a", "source", "global", "text", now, status = "running", attempts = 3))
+        dao.insertJob(MemoryJob("b", "source", "global", "text", now, attempts = 2))
+        assertEquals(5, dao.attemptsSince(now - 1))
+        dao.recoverJobs()
+        assertEquals("queued", dao.nextJob()?.status)
+    }
+
+    @Test fun queueTotalIncludesSourcesOutsideTheRecentHistoryPage() = runBlocking {
+        val dao = db.memoryDao()
+        repeat(51) { index ->
+            dao.insertJob(MemoryJob("queued-$index", "source", "global", "text", now + index))
+        }
+        assertEquals(40, dao.observeJobs().first().size)
+        assertEquals(51, dao.observeQueueSize().first())
+        val oldest = requireNotNull(dao.nextJob())
+        dao.updateJob(oldest.copy(status = "done", text = ""))
+        assertEquals(50, dao.observeQueueSize().first())
+    }
+
+    @Test fun similarWordingWithDifferentNumbersAndSignsIsNotDeduplicated() = runBlocking {
+        val old = proposal("项目每次运行测试后需要等待 30 分钟，然后再提交所有文件")
+        repository.decide(old.id, old.updatedAt, "confirm")
+        val changed = proposal("项目每次运行测试后需要等待 31 分钟，然后再提交所有文件")
+        assertNotEquals(old.id, changed.id)
+        assertEquals("butler_approved", changed.status)
+        assertTrue(changed.conflictIds.isNotBlank())
+        assertFalse(MemoryAutomationPolicy.equivalent("项目温度阈值是 -10 度", "项目温度阈值是 10 度"))
+        assertFalse(MemoryAutomationPolicy.equivalent("文件位置是 /Data/Cache", "文件位置是 /data/cache"))
+    }
+
+    @Test fun aNewSourceRenewsTheSameLongTermFactWithoutDuplicatingOrWideningItsScope() = runBlocking {
+        val room = AgentMemoryScope.meeting("design")
+        val differentRoom = AgentMemoryScope.meeting("other")
+        val fact = "版式始终使用深蓝色标题"
+        val old = requireNotNull(repository.propose(room, "long_term", "标题样式", fact, fact,
+            "meeting:design/message:first", 5000, explicitlyRequested = true))
+        now = 2100
+        val renewed = requireNotNull(repository.propose(room, "long_term", "标题样式", fact, fact,
+            "meeting:design/message:second", 6000, reaffirmedAt = 2000))
+        assertEquals(old.id, renewed.id)
+        assertEquals(old.createdAt, renewed.createdAt)
+        assertEquals("meeting:design/message:second", renewed.source)
+        assertEquals(6000L, renewed.expiresAt)
+        assertEquals(1, db.memoryDao().entries().size)
+        now = 5500
+        assertTrue(repository.forPrompt(listOf(AgentMemoryScope.GLOBAL, differentRoom), "深蓝色标题").isEmpty())
+        assertEquals(renewed.id, repository.forPrompt(listOf(room), "深蓝色标题").single().id)
+    }
+
+    @Test fun delayedReplayAndChangedFactsCannotExtendOrReplaceTheConfirmedMemory() = runBlocking {
+        val chat = AgentMemoryScope.conversation("drawing")
+        val fact = "版式始终使用深蓝色标题"
+        val old = requireNotNull(repository.propose(chat, "long_term", "标题样式", fact, fact,
+            "conversation:drawing/message:first", 5000, explicitlyRequested = true))
+        now = 2100
+        val replay = repository.propose(chat, "long_term", "标题样式", fact, fact,
+            "conversation:drawing/message:first", 10000, reaffirmedAt = 2000)
+        assertEquals(old, replay)
+        val delayed = repository.propose(chat, "long_term", "标题样式", fact, fact,
+            "conversation:drawing/message:earlier", 10000, reaffirmedAt = 999)
+        assertEquals(old, delayed)
+        val changed = requireNotNull(repository.propose(chat, "long_term", "标题样式", "版式始终使用浅灰色标题",
+            "版式始终使用浅灰色标题", "conversation:drawing/message:new", 8000, reaffirmedAt = 2000))
+        assertNotEquals(old.id, changed.id)
+        assertNotEquals("active", changed.status)
+        assertEquals(old, repository.active(listOf(chat)).single())
+        now = 5100
+        val reaffirmedAfterExpiry = requireNotNull(repository.propose(chat, "long_term", "标题样式", fact, fact,
+            "conversation:drawing/message:after-expiry", 11000, reaffirmedAt = 5050))
+        assertNotEquals(old.id, reaffirmedAfterExpiry.id)
+        assertTrue(repository.active(listOf(chat)).isEmpty())
+    }
+
+    @Test fun expiredLocalFactCanBeProposedAgainWithNewEvidence() = runBlocking {
+        val scope = AgentMemoryScope.task("local")
+        val old = proposal(scope = scope, expires = 2000)
+        repository.decide(old.id, old.updatedAt, "confirm")
+        now = 3000
+        val renewed = proposal(scope = scope, expires = 5000)
+        assertNotEquals(old.id, renewed.id)
+        assertEquals("butler_approved", renewed.status)
+        assertTrue(repository.active(listOf(scope)).isEmpty())
+        repository.decide(renewed.id, renewed.updatedAt, "confirm")
+        assertEquals(renewed.id, repository.active(listOf(scope)).single().id)
+    }
+
+    @Test fun explicitUserCorrectionSupersedesOldFactAndPropagatesToContextAndSearch() = runBlocking {
+        val old = proposal("以后请使用英文回答", source = "conversation:old")
+        repository.decide(old.id, old.updatedAt, "confirm")
+        val corrected = requireNotNull(repository.propose(
+            AgentMemoryScope.GLOBAL,
+            "long_term",
+            "回复语言",
+            "以后请使用中文回答",
+            "不是英文，而是中文",
+            "conversation:new",
+            correction = true,
+        ))
+        assertEquals("active", corrected.status)
+        assertEquals(old.id, corrected.supersedes)
+        assertEquals("conversation:new", corrected.source)
+        assertEquals("superseded", db.memoryDao().entry(old.id)?.status)
+        assertEquals("conversation:old", db.memoryDao().entry(old.id)?.source)
+        assertEquals(listOf(corrected.id), repository.active(listOf(AgentMemoryScope.GLOBAL)).map { it.id })
+        val context = repository.context(listOf(AgentMemoryScope.GLOBAL))
+        assertTrue(context.contains("中文"))
+        assertFalse(context.contains("英文"))
+        assertEquals(corrected.id, repository.search(listOf(AgentMemoryScope.GLOBAL), "回复语言").single().id)
+    }
+
+    @Test fun correctionDoesNotCrossScopeBoundaries() = runBlocking {
+        val projectA = AgentMemoryScope.project("a")
+        val projectB = AgentMemoryScope.project("b")
+        val old = proposal("以后请使用英文回答", scope = projectA, source = "conversation:old")
+        repository.decide(old.id, old.updatedAt, "confirm")
+        val attempt = requireNotNull(repository.propose(
+            projectB,
+            "long_term",
+            "回复语言",
+            "以后请使用中文回答",
+            "不是英文，而是中文",
+            "conversation:other",
+            correction = true,
+        ))
+        assertEquals("butler_approved", attempt.status)
+        assertTrue(attempt.conflictIds.isBlank())
+        assertEquals(old.id, repository.active(listOf(projectA)).single().id)
+        assertTrue(repository.active(listOf(projectB)).isEmpty())
+    }
+
+    @Test fun correctionCanRestoreAValueThatWasPreviouslySuperseded() = runBlocking {
+        val first = proposal("以后请使用中文回答", source = "conversation:first")
+        repository.decide(first.id, first.updatedAt, "confirm")
+        val second = requireNotNull(repository.propose(AgentMemoryScope.GLOBAL, "long_term", "回复语言",
+            "以后请使用英文回答", "不是中文，而是英文", "conversation:second", correction = true))
+        assertEquals("active", second.status)
+        assertEquals("superseded", db.memoryDao().entry(first.id)?.status)
+        val restored = requireNotNull(repository.propose(AgentMemoryScope.GLOBAL, "long_term", "回复语言",
+            "以后请使用中文回答", "不是英文，而是中文", "conversation:third", correction = true))
+        assertNotEquals(first.id, restored.id)
+        assertEquals("active", restored.status)
+        assertEquals("superseded", db.memoryDao().entry(second.id)?.status)
+        assertEquals(restored.id, repository.active(listOf(AgentMemoryScope.GLOBAL)).single().id)
+        assertEquals("conversation:third", restored.source)
+    }
+
+    @Test fun correctionFlagRequiresExplicitUserWording() {
+        val source = "我说错了，以后请使用中文回答"
+        val item = JSONObject()
+            .put("target", "memory")
+            .put("scope", "global")
+            .put("topic", "回复语言")
+            .put("content", "以后请使用中文回答")
+            .put("evidence", source)
+            .put("correction", true)
+        val parsed = MemoryAutomaticExtractor.parse(JSONObject().put("items", JSONArray().put(item)).toString(), source).single()
+        assertTrue(parsed.correction)
+        assertTrue(MemoryAutomationPolicy.looksLikeCorrection(source))
+        assertFalse(MemoryAutomationPolicy.looksLikeCorrection("以后请使用中文回答"))
+    }
+
+    @Test fun editingCandidateCannotCreateDuplicateFact() = runBlocking {
+        val first = proposal()
+        val second = proposal("以后请使用英文回答")
+        assertNotNull(repository.edit(second.id, first.content))
+        assertEquals(second.content, db.memoryDao().entry(second.id)?.content)
+    }
+
+    @Test fun softwareButlerRejectsLowValueMemoryBeforeHumanReview() = runBlocking {
+        assertNull(repository.propose(
+            AgentMemoryScope.GLOBAL,
+            "long_term",
+            "任务状态",
+            "好的好的好的好的好的好的",
+            "完成",
+            "conversation:noise",
+        ))
+        assertTrue(db.memoryDao().entries().isEmpty())
+    }
+
+    @Test fun hybridSearchExplainsSignalsAndDegradesExplicitlyWithoutSemanticIndex() = runBlocking {
+        val project = AgentMemoryScope.project("release")
+        val conversation = AgentMemoryScope.conversation("release-chat")
+        now = 1_000_000_000L
+        val old = confirmed(project, "发布流程", "周三发布产品并检查回滚", "project:release")
+        now += 90L * 86_400_000L
+        val recent = confirmed(conversation, "发布准备", "周三发布产品，先通知测试组", "conversation:release-chat")
+
+        val result = repository.searchExplained(listOf(project, conversation), "周三发布", limit = 10)
+
+        assertEquals(MemoryRetrievalMode.KEYWORD_ONLY, result.mode)
+        assertEquals(MemorySemanticStatus.UNAVAILABLE, result.semanticStatus)
+        assertTrue(result.semanticReason.contains("embedding"))
+        assertFalse(result.weights.containsKey("semantic"))
+        assertEquals(listOf(recent.id, old.id), result.entries.map { it.entry.id })
+        val top = result.entries.first().explanation
+        assertNull(top.semantic)
+        assertTrue(top.keyword > 0.0)
+        assertTrue(top.matchedTerms.contains("周三"))
+        assertTrue(top.reasons.any { it.contains("关键词命中") })
+        assertTrue(top.reasons.any { it.contains("时间") })
+        assertTrue(top.reasons.any { it.contains("作用域") })
+        assertTrue(top.freshness > result.entries.last().explanation.freshness)
+        assertTrue(top.scope > result.entries.last().explanation.scope)
+        assertEquals(conversation.key, result.entries.first().entry.scope)
+    }
+
+    @Test fun semanticIndexFailureFallsBackWithoutInventingScores() = runBlocking {
+        val scope = AgentMemoryScope.project("semantic")
+        val entry = confirmed(scope, "构建命令", "发布前运行 ./gradlew assembleRelease", "project:semantic")
+        val failing = object : MemorySemanticScorer<MemoryEntry> {
+            override suspend fun scores(query: String, entries: List<MemoryEntry>): Map<String, Double> =
+                error("embedding service offline")
+        }
+
+        val result = repository.searchExplained(listOf(scope), "assembleRelease", semanticScorer = failing)
+
+        assertEquals(MemoryRetrievalMode.KEYWORD_ONLY, result.mode)
+        assertEquals(MemorySemanticStatus.FAILED, result.semanticStatus)
+        assertTrue(result.semanticReason.contains("IllegalStateException"))
+        assertFalse(result.weights.containsKey("semantic"))
+        assertEquals(entry.id, result.entries.single().entry.id)
+        assertNull(result.entries.single().explanation.semantic)
+        assertEquals("project:semantic", result.entries.single().entry.source)
+    }
+
+    @Test fun semanticScoresAreOptionalSignalsRatherThanAReplacementForKeywordProvenance() = runBlocking {
+        val scope = AgentMemoryScope.project("semantic-ok")
+        val entry = confirmed(scope, "构建命令", "发布前运行 ./gradlew assembleRelease", "project:semantic-ok")
+        val scorer = object : MemorySemanticScorer<MemoryEntry> {
+            override suspend fun scores(query: String, entries: List<MemoryEntry>): Map<String, Double> =
+                entries.associate { it.id to 0.75 }
+        }
+
+        val result = repository.searchExplained(listOf(scope), "assembleRelease", semanticScorer = scorer)
+
+        assertEquals(MemoryRetrievalMode.HYBRID, result.mode)
+        assertEquals(MemorySemanticStatus.AVAILABLE, result.semanticStatus)
+        assertEquals(0.45, result.weights.getValue("semantic"), 0.0001)
+        assertEquals(entry.id, result.entries.single().entry.id)
+        assertEquals(0.75, result.entries.single().explanation.semantic!!, 0.0001)
+        assertEquals("project:semantic-ok", result.entries.single().entry.source)
+    }
+
+    private suspend fun confirmed(
+        scope: AgentMemoryScope,
+        topic: String,
+        content: String,
+        source: String,
+    ): MemoryEntry {
+        val proposed = requireNotNull(repository.propose(scope, "long_term", topic, content, content, source))
+        assertNull(repository.decide(proposed.id, proposed.updatedAt, "confirm"))
+        return requireNotNull(db.memoryDao().entry(proposed.id))
+    }
+}

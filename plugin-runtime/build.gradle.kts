@@ -5,7 +5,7 @@ plugins {
 java { toolchain { languageVersion = JavaLanguageVersion.of(25) } }
 
 android {
-    namespace = "io.github.zhh_lgtm.nexus.plugin.runtime"
+    namespace = "io.github.zhh_lgtm.nexo.plugin.runtime"
     compileSdk = 37
     ndkVersion = "27.0.12077973"
     defaultConfig {
