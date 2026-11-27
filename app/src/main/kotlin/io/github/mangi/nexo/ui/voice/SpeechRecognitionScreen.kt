@@ -1,5 +1,6 @@
 package io.github.mangi.nexo.ui.voice
 
+import io.github.mangi.nexo.application.capability.ConfiguredCapabilities
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.imePadding
@@ -131,14 +132,10 @@ internal fun SpeechRecognitionScreen(
                             .padding(horizontal = 16.dp)
                             .padding(bottom = 8.dp),
                     ) {
-                        OverlayDropdownPreference(
-                            title = stringResource(R.string.speech_service_and_model),
-                            items = AsrProvider.entries.map { it.label() },
-                            selectedIndex = settings.asr.ordinal,
-                            onSelectedIndexChange = { index ->
-                                AsrProvider.entries.getOrNull(index)?.let { store.edit(settings.copy(asr = it, asrAccountId = null, asrConnectionSource = io.github.mangi.nexo.data.model.SpeechConnectionSource.DEFAULT)) }
-                            },
-                        )
+                        ConfiguredSpeechPreference(settings, synthesis = false,
+                            title = stringResource(R.string.speech_service_and_model), enabled = !store.saving, includeSetup = true) { choice ->
+                            store.edit(ConfiguredCapabilities.selectSpeech(store.settings, choice))
+                        }
                     }
                     SpeechNote(
                         stringResource(

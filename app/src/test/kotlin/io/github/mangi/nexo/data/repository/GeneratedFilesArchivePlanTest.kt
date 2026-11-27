@@ -19,6 +19,12 @@ class GeneratedFilesArchivePlanTest {
         assertEquals("archive.zip", GeneratedFilesArchivePlan.uniqueFileName("archive.zip", emptyList()))
     }
 
+    @Test fun longDuplicateNamesKeepAUniqueSuffix() {
+        val base = "a".repeat(96)
+        val shortened = "a".repeat(94)
+        assertEquals("$shortened-3", GeneratedFilesArchivePlan.uniqueFileName(base, listOf(document(base), document("$shortened-2"))))
+    }
+
     private fun document(name: String) = ProjectDocument(
         id = name,
         name = name,

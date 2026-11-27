@@ -78,7 +78,9 @@ internal object AgentTaskWorkScheduler {
         val nextCalendarAt = dao.earliestNextRunAt()
         // A stalled WorkManager query must not prevent the independent OS alarm from being armed.
         ExactTaskAlarm.sync(context, nextCalendarAt?.takeIf { it > now })
-        val nextRunAt = listOfNotNull(nextCalendarAt, queuedAt, dao.earliestLeaseExpiry(), nextMatchCheck).minOrNull()
+        // Stable overdue marker: repeated refreshes must not postpone the same repair work.
+        val missingLeaseAt = 0L.takeIf { dao.hasUnleasedExecutions() }
+        val nextRunAt = listOfNotNull(nextCalendarAt, queuedAt, dao.earliestLeaseExpiry(), nextMatchCheck, missingLeaseAt).minOrNull()
         val manager = WorkManager.getInstance(context.applicationContext)
         val current = withContext(Dispatchers.IO) {
             manager.getWorkInfosForUniqueWork(NEXT_DEADLINE_WORK_NAME).get(5, TimeUnit.SECONDS)

@@ -17,7 +17,7 @@ internal object AgentTerminalToolCatalog {
                     "已知文件的读写、编辑和搜索优先使用对应文件工具。",
                 parameters = parameters(
                     commandProperties()
-                        .put("action", action("exec", "open", "close", "check_root")
+                        .put("action", action("exec", "open", "close", "check_root", "ffmpeg_info")
                             .put("description", "默认 exec 执行命令；open 创建持久 Shell；close 关闭会话；check_root 用固定的 su -c 'id -u' 检测并更新 Root 授权，不需要 command，可能显示系统授权请求。"))
                         .put("session_id", text("open 返回的会话 ID。exec 沿用会话的目录、环境和身份；切换目录请在会话中执行 cd。")),
                 ),

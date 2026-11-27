@@ -107,9 +107,15 @@ internal object AgentAccessibilityHealth {
     @Synchronized
     fun snapshot(context: Context): AccessibilityHealthSnapshot {
         initialize(context)
+        val connected = AgentAccessibilityBridge.isAvailable(context)
+        val resolvedHistory = if (AgentAccessibilityService.current() != null) {
+            history.value
+        } else {
+            AgentAccessibilityBridge.healthHistory(context) ?: history.value
+        }
         return AccessibilityHealthSnapshot(
-            status = classify(AgentAccessibilityService.isAvailable(), configured(context)),
-            history = history.value,
+            status = classify(connected, configured(context)),
+            history = resolvedHistory,
         )
     }
 
@@ -185,6 +191,7 @@ internal object AgentAccessibilityHealth {
         try {
             listOf(Settings.Secure.ACCESSIBILITY_ENABLED, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
                 .forEach { resolver.registerContentObserver(Settings.Secure.getUriFor(it), false, observer) }
+            resolver.registerContentObserver(AgentAccessibilityBridge.STATE_URI, false, observer)
         } catch (_: RuntimeException) {
             runCatching { resolver.unregisterContentObserver(observer) }
         }

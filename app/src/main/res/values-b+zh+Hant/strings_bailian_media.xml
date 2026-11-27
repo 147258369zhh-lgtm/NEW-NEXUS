@@ -1,0 +1,5 @@
+<resources>
+    <string name="bailian_media_add_presets">新增百煉媒體模型</string>
+    <string name="bailian_media_add_presets_summary">匯入已發布的生圖、改圖和影片模型；沿用此帳號，實際可用性取決於上游授權。</string>
+    <string name="bailian_media_presets_added">已新增 %1$d 個媒體模型</string>
+</resources>

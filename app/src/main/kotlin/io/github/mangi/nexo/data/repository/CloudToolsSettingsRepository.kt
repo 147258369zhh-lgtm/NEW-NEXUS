@@ -9,6 +9,9 @@ import io.github.mangi.nexo.data.model.ProviderSetting
 import io.github.mangi.nexo.data.model.ImageModelBinding
 import io.github.mangi.nexo.data.model.ModelCandidateBinding
 import io.github.mangi.nexo.agent.cloud.OnlineImageGeneration
+import io.github.mangi.nexo.agent.cloud.OnlineMusicGeneration
+import io.github.mangi.nexo.agent.cloud.OnlineVideoGeneration
+import io.github.mangi.nexo.data.model.VideoModelBinding
 import io.github.mangi.nexo.data.provider.SharedProviderCredentials
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -32,6 +35,9 @@ internal object CloudToolsSettingsRepository {
             onlineImage = current.onlineImage,
             defaultImageGeneration = current.defaultImageGeneration,
             defaultImageEditing = current.defaultImageEditing,
+            defaultMusicGeneration = current.defaultMusicGeneration,
+            defaultVideoGeneration = current.defaultVideoGeneration,
+            defaultImageToVideo = current.defaultImageToVideo,
         ) }
     }
 
@@ -50,6 +56,22 @@ internal object CloudToolsSettingsRepository {
         }
         SettingsDataStore.updateCloudToolsSettings { current ->
             if (edit) current.copy(defaultImageEditing = binding) else current.copy(defaultImageGeneration = binding)
+        }
+    }
+
+    suspend fun setDefaultMusicModel(binding: ImageModelBinding?) {
+        if (binding != null) check(OnlineMusicGeneration.bound(ProviderRepository.allProviders(), binding) != null) {
+            "音乐模型已不可用，请重新选择"
+        }
+        SettingsDataStore.updateCloudToolsSettings { current -> current.copy(defaultMusicGeneration = binding) }
+    }
+
+    suspend fun setDefaultVideoModel(fromImage: Boolean, binding: VideoModelBinding?) {
+        if (binding != null) check(OnlineVideoGeneration.bound(ProviderRepository.allProviders(), fromImage, binding) != null) {
+            "视频模型已不可用，请重新选择"
+        }
+        SettingsDataStore.updateCloudToolsSettings { current ->
+            if (fromImage) current.copy(defaultImageToVideo = binding) else current.copy(defaultVideoGeneration = binding)
         }
     }
 

@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -16,7 +17,10 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -66,6 +70,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -159,7 +165,7 @@ internal fun rememberSpeechPermission(onGranted: () -> Unit): () -> Unit {
     }
 }
 
-/** 输入栏听写入口，沿用输入栏统一的操作尺寸；录音中点击完成识别并插入文字。 */
+/** 输入栏听写入口：重绘电容麦克风微雕图标，录音激活时带 Q 弹形变与翡翠/主题声波呼吸底座。 */
 @Composable
 internal fun SpeechDictationButton(
     controller: SpeechInputController,
@@ -171,26 +177,40 @@ internal fun SpeechDictationButton(
     val context = LocalContext.current
     val state by controller.state.collectAsState()
     val request = rememberSpeechPermission { if (enabled) { onStart(); controller.start() } }
+    val activeAccent = MiuixTheme.colorScheme.primary
     io.github.mangi.nexo.ui.components.NexoGlassIconButton(
         onClick = { if (state.active) onFinish() else { io.github.mangi.nexo.agent.dsh.DshMediaController.stopForInput(context); request() } },
         enabled = enabled && state.phase != NexoSpeechPhase.RECOGNIZING,
         size = 36.dp,
-        selected = state.active,
+        accent = activeAccent,
+        selected = false,
         elevated = false,
+        shadowElevation = 0.dp,
         modifier = modifier.padding(horizontal = 2.dp),
     ) {
-        io.github.mangi.nexo.ui.components.NexoSculptedIcon(
-            icon = if (state.active) Icons.Rounded.Check else Icons.Rounded.Mic,
-            contentDescription = stringResource(
-                if (state.active) R.string.speech_dictation_finish else R.string.speech_dictation,
-            ),
-            size = ChatInputActionIconSize,
-            tint = if (state.active) {
-                MiuixTheme.colorScheme.primary
-            } else {
-                MiuixTheme.colorScheme.onSurface
+        AnimatedContent(
+            targetState = state.active,
+            transitionSpec = {
+                (fadeIn(tween(130)) + scaleIn(io.github.mangi.nexo.ui.components.NexoMotion.jellyBounceSpring(), initialScale = 0.64f))
+                    .togetherWith(
+                        fadeOut(tween(90)) + scaleOut(tween(90), targetScale = 0.64f),
+                    )
             },
-        )
+            label = "speech-mic-morph",
+        ) { active ->
+            io.github.mangi.nexo.ui.components.NexoSculptedIcon(
+                icon = if (active) Icons.Rounded.Check else io.github.mangi.nexo.ui.components.ConversationActionIcons.StudioMic,
+                contentDescription = stringResource(
+                    if (active) R.string.speech_dictation_finish else R.string.speech_dictation,
+                ),
+                size = 20.dp,
+                tint = if (active) {
+                    activeAccent
+                } else {
+                    MiuixTheme.colorScheme.onSurface
+                },
+            )
+        }
     }
 }
 
@@ -286,37 +306,43 @@ private fun VoiceInputOverlay(
 ) {
     val colors = MiuixTheme.colorScheme
     val accent = colors.primary
-    val pulse = rememberInfiniteTransition(label = "voice_pulse")
-    val phase by pulse.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "voice_phase",
-    )
     val voiceGlass = io.github.mangi.nexo.ui.app.LocalNexoDesignTokens.current.skin.isGlass
+    val popProgress = remember { androidx.compose.animation.core.Animatable(0.05f) }
+    LaunchedEffect(Unit) {
+        popProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.54f, stiffness = 430f),
+        )
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.background.copy(alpha = if (voiceGlass) 0.22f else 0.42f)),
+            .background(colors.background.copy(alpha = (if (voiceGlass) 0.18f else 0.34f) * popProgress.value.coerceIn(0f, 1f))),
         contentAlignment = Alignment.BottomCenter,
     ) {
+        val p = popProgress.value
         Column(
             modifier = Modifier
-                .padding(horizontal = 24.dp, vertical = 28.dp)
-                .padding(bottom = 120.dp)
-                .widthIn(max = 330.dp)
+                .padding(horizontal = 20.dp, vertical = 28.dp)
+                .padding(bottom = 104.dp)
+                .widthIn(min = 296.dp, max = 348.dp)
+                .graphicsLayer {
+                    alpha = p.coerceIn(0f, 1f)
+                    scaleX = 0.44f + 0.56f * p
+                    scaleY = 0.38f + 0.62f * p
+                    translationY = (1f - p) * 72f
+                    transformOrigin = TransformOrigin(0.5f, 1f)
+                }
                 .nexoGlassSurface(
-                    cornerRadius = 26.dp,
+                    cornerRadius = 28.dp,
                     accent = accent,
                     elevated = true,
-                    shadowElevation = 10.dp,
+                    selected = false,
+                    shadowElevation = 8.dp,
                 )
                 .padding(horizontal = 20.dp, vertical = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(11.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -329,7 +355,7 @@ private fun VoiceInputOverlay(
                 )
                 Spacer(modifier = Modifier.width(7.dp))
                 Text(
-                    text = "实时语音",
+                    text = "流体粒子语音舱",
                     color = colors.onSurface,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -339,23 +365,36 @@ private fun VoiceInputOverlay(
                     text = "正在聆听",
                     color = accent,
                     fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
                 )
             }
-            VoiceInputOrb(
-                level = level,
-                phase = phase,
-                accent = accent,
-                modifier = Modifier.size(126.dp),
-            )
+            Box(
+                modifier = Modifier.size(116.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                ComposerVoiceOrb(
+                    active = true,
+                    level = level,
+                    modifier = Modifier.size(116.dp),
+                )
+                NexoFluidSpectrumWave(
+                    active = true,
+                    level = level,
+                    modifier = Modifier.size(width = 58.dp, height = 28.dp),
+                    barCount = 11,
+                    primaryColor = accent,
+                    secondaryColor = Color(0xFFA855F7),
+                )
+            }
             Text(
-                text = preview.ifBlank { "请开始说话…" },
-                color = colors.onSurface.copy(alpha = if (preview.isBlank()) 0.58f else 0.9f),
+                text = preview.ifBlank { "请自然说出你的想法…" },
+                color = colors.onSurface.copy(alpha = if (preview.isBlank()) 0.58f else 0.92f),
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
-                maxLines = 2,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 VoiceOverlayAction(
                     label = stringResource(R.string.action_cancel),
                     icon = Icons.Rounded.Close,

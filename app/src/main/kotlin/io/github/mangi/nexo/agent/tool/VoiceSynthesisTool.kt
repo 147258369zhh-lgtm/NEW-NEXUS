@@ -2,6 +2,9 @@ package io.github.mangi.nexo.agent.tool
 
 import android.content.Context
 import androidx.core.content.FileProvider
+import io.github.mangi.nexo.agent.model.AgentModelClient
+import io.github.mangi.nexo.agent.runtime.AgentArtifactReference
+import io.github.mangi.nexo.data.repository.RunArtifactCapture
 import io.github.mangi.nexo.agent.voice.pcmToWav
 import io.github.mangi.nexo.agent.voice.synthesizeSpeech
 import io.github.mangi.nexo.agent.voice.validateSpeechSettings
@@ -25,8 +28,20 @@ internal object VoiceSynthesisTool {
 
     fun execute(context: Context, args: JSONObject): JSONObject = executeOwned(context, args, synthesis = ::synthesizeSpeech)
 
+    fun executeDirect(context: Context, call: AgentModelClient.ToolCall, provider: TtsProvider,
+        subjectType: String, subjectId: String): AgentModelClient.ToolResult {
+        val raw = executeOwned(context, JSONObject(call.argumentsJson), pinnedProvider = provider, synthesis = ::synthesizeSpeech)
+        if (!raw.optBoolean("ok")) return AgentModelClient.ToolResult(raw.toString(), sensitive = true)
+        val captured = JSONObject(RunArtifactCapture.fileResult(context, call, raw.toString(), subjectType, subjectId))
+        val id = captured.optString("artifact_id").takeIf { captured.optBoolean("ok") && it.isNotBlank() }
+        val name = File(captured.optString("path")).name.take(255).ifBlank { "voice.wav" }
+        return AgentModelClient.ToolResult(captured.toString(), sensitive = true,
+            artifacts = id?.let { listOf(AgentArtifactReference(it, name, "audio/wav")) }.orEmpty())
+    }
+
     internal fun executeOwned(context: Context, args: JSONObject,
         credentialsProvider: suspend (Context) -> io.github.mangi.nexo.data.model.SpeechCredentials = SpeechSettingsRepository::credentials,
+        pinnedProvider: TtsProvider? = null,
         synthesis: suspend (io.github.mangi.nexo.data.model.SpeechSettings, io.github.mangi.nexo.data.model.SpeechCredentials, String, (ByteArray) -> Unit) -> Unit): JSONObject = runBlocking(RuntimeInvocationScope.coroutineContext()) {
         val controller = RuntimeInvocationScope.controller
         controller?.throwIfStopped()
@@ -37,6 +52,9 @@ internal object VoiceSynthesisTool {
         require(text.isNotEmpty()) { "text 不能为空" }
         require(text.length <= 10_000) { "单次语音合成最多 10,000 字" }
         val base = SpeechSettingsRepository.settings()
+        if (pinnedProvider != null && base.tts != pinnedProvider) {
+            return@runBlocking JSONObject().put("ok", false).put("code", "DIRECT_SPEECH_ROUTE_CHANGED")
+        }
         require(base.tts != TtsProvider.NONE) { "请先在语音合成设置中选择服务" }
         val voice = args.optString("voice").trim().take(160)
         val language = args.optString("language").trim().take(32)

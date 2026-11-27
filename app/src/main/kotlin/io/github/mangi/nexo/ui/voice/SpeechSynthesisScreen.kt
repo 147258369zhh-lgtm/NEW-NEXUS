@@ -1,5 +1,6 @@
 package io.github.mangi.nexo.ui.voice
 
+import io.github.mangi.nexo.application.capability.ConfiguredCapabilities
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -22,7 +23,6 @@ import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
 import io.github.mangi.nexo.ui.components.NexoSettingsCard as Card
 import io.github.mangi.nexo.ui.components.NexoSettingsSmallTitle as SmallTitle
-import io.github.mangi.nexo.ui.components.NexoSettingsDropdownPreference as OverlayDropdownPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -54,14 +54,10 @@ internal fun SpeechSynthesisScreen(onBack: () -> Unit, onOpenLocalModels: () -> 
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 8.dp),
             ) {
-                OverlayDropdownPreference(
-                    title = stringResource(R.string.speech_tts_service),
-                    items = TtsProvider.entries.map { it.label() },
-                    selectedIndex = settings.tts.ordinal,
-                    onSelectedIndexChange = { index ->
-                        TtsProvider.entries.getOrNull(index)?.let { store.edit(settings.copy(tts = it, ttsAccountId = null, ttsConnectionSource = io.github.mangi.nexo.data.model.SpeechConnectionSource.DEFAULT)) }
-                    },
-                )
+                ConfiguredSpeechPreference(settings, synthesis = true,
+                    title = stringResource(R.string.speech_tts_service), enabled = !store.saving, includeSetup = true) { choice ->
+                    store.edit(ConfiguredCapabilities.selectSpeech(store.settings, choice))
+                }
             }
         }
         if (settings.tts != TtsProvider.NONE) {

@@ -2,6 +2,7 @@ package io.github.mangi.nexo.agent.memory
 
 import io.github.zhh_lgtm.nexo.memory.MemoryAutomationPolicy
 import io.github.zhh_lgtm.nexo.memory.SubjectMemory
+import io.github.zhh_lgtm.nexo.memory.LayeredMemoryRouting
 import android.content.Context
 import android.os.PowerManager
 import androidx.work.CoroutineWorker
@@ -21,10 +22,11 @@ import java.util.concurrent.atomic.AtomicInteger
 
 internal object MemoryAutomationCapture {
     val activeRuns = AtomicInteger(0)
+    data class ExplicitReceipt(val message: String)
+    private const val RECEIPT_PREFIX = "显式记忆 · "
     suspend fun capture(context: Context, runId: String, source: String, text: String, scopes: List<AgentMemoryScope>,
-        allowExplicitNote: Boolean = true, confirmedConclusion: String? = null, humanTurn: String = text) {
+        allowExplicitNote: Boolean = true, confirmedConclusion: String? = null, humanTurn: String = text): ExplicitReceipt? {
         val s = MemoryAutomationSettingsStore.read(context)
-        if (!MemoryAutomationPolicy.allowed(text)) return
         val memoryEnabled = AgentMemoryRepository.isEnabled()
         val allowsAutomatic = s.extractMemory && memoryEnabled
         val db by lazy { LearningDatabase.get(context) }
@@ -33,24 +35,32 @@ internal object MemoryAutomationCapture {
         val encodedScopes = scopes.distinctBy { it.key }.joinToString("\n") { it.key }
         // Commands from the human turn do not depend on an extraction model or idle conditions.
         // A durable, content-free receipt makes replay idempotent, even after a later forget.
-        val command = if (allowExplicitNote) SubjectMemory.command(humanTurn, scopes) else null
-        if (SubjectMemory.isCommand(humanTurn)) {
-            if (!allowExplicitNote || !memoryEnabled) return
-            NexoBackupOperations.exclusive {
+        val direct = SubjectMemory.isCommand(humanTurn)
+        val preference = if (!direct && allowExplicitNote && allowsAutomatic)
+            LayeredMemoryRouting.preference(humanTurn, scopes) else null
+        val working = if (!direct && allowExplicitNote && allowsAutomatic)
+            LayeredMemoryRouting.workingNote(humanTurn, scopes) else null
+        val command = if (allowExplicitNote && direct) SubjectMemory.command(humanTurn, scopes) else preference ?: working
+        if (command != null || direct && !memoryEnabled) {
+            if (!allowExplicitNote) return null
+            if (!memoryEnabled) return ExplicitReceipt("记忆已关闭，未修改任何记忆。")
+            return NexoBackupOperations.exclusive {
                 db.withTransaction {
                     val dao = db.memoryDao()
-                    if (dao.job(runId) != null) return@withTransaction
+                    dao.job(runId)?.let { prior ->
+                        return@withTransaction ExplicitReceipt(if (prior.detail.startsWith(RECEIPT_PREFIX))
+                            prior.detail.removePrefix(RECEIPT_PREFIX) + "（原请求回执，未重复写入）"
+                        else "此请求已处理，未重复写入。")
+                    }
                     val repository = MemoryReviewRepository(db)
                     val detail = when (command) {
                         is SubjectMemory.Command.Write -> {
-                            val saved = repository.propose(command.scope, command.layer, command.topic, command.content, humanTurn.trim(), safeSource,
-                                MemoryAutomationPolicy.layerExpiry(command.layer, command.scope, s.retentionDays, now),
-                                correction = command.correction, explicitlyRequested = true, exactTopicCorrection = command.correction)
-                            when (saved?.status) {
-                                "active" -> if (command.correction) "已更正并生效" else "已按你的要求记住"
-                                null -> "未保存：内容不符合写入规则"
-                                else -> "有冲突，等你确认后才使用"
-                            }
+                            val saved = repository.writeActive(command.scope, command.layer, command.topic, command.content,
+                                humanTurn.trim(), safeSource, MemoryWriteOrigin.USER,
+                                if (command.scope.type.path in setOf("global", "project") || command.scope == AgentMemoryScope.GLOBAL) null
+                                else MemoryAutomationPolicy.layerExpiry(command.layer, command.scope, s.retentionDays, now))
+                            if (saved != null) if (command.correction) "已更正并生效" else "已记入${if (command.scope == AgentMemoryScope.GLOBAL) "个人" else if (command.scope.type.path == "project") "项目" else "当前会话"}记忆"
+                            else "未保存：内容不符合写入规则"
                         }
                         is SubjectMemory.Command.Forget -> {
                             val forgotten = repository.forget(command.scope, command.target)
@@ -58,11 +68,12 @@ internal object MemoryAutomationCapture {
                         }
                         null -> "未保存：范围、格式或敏感内容不符合要求"
                     }
-                    dao.insertJob(MemoryJob(runId, safeSource, encodedScopes, "", now, status = "done", detail = detail))
+                    dao.insertJob(MemoryJob(runId, safeSource, encodedScopes, "", now, status = "done", detail = RECEIPT_PREFIX + detail))
+                    ExplicitReceipt(detail)
                 }
             }
-            return
         }
+        if (!MemoryAutomationPolicy.allowed(text)) return null
         val conclusion = confirmedConclusion?.takeIf { memoryEnabled && allowExplicitNote &&
             it.length in 7..1200 && MemoryAutomationPolicy.allowed(it) && !MemoryAutomationPolicy.sensitive(it) &&
             confirmation.matches(humanTurn.trim()) }
@@ -72,9 +83,9 @@ internal object MemoryAutomationCapture {
                 db.withTransaction {
                     val dao = db.memoryDao()
                     if (dao.job(runId) != null) return@withTransaction
-                    val saved = MemoryReviewRepository(db).propose(owner, "long_term", conclusion.lineSequence().first().take(64),
-                        conclusion, humanTurn.trim() + "\n" + conclusion.take(500), safeSource,
-                        MemoryAutomationPolicy.layerExpiry("long_term", owner, s.retentionDays, now), explicitlyRequested = true)
+                    val saved = MemoryReviewRepository(db).writeActive(owner, "long_term", "已确认结论",
+                        conclusion, humanTurn.trim(), safeSource, MemoryWriteOrigin.USER,
+                        MemoryAutomationPolicy.layerExpiry("long_term", owner, s.retentionDays, now))
                     val detail = when (saved?.status) {
                         "active" -> "用户确认的结论已生效"
                         null -> "确认的结论未通过写入规则"
@@ -83,26 +94,9 @@ internal object MemoryAutomationCapture {
                     dao.insertJob(MemoryJob(runId, safeSource, encodedScopes, "", now, status = "done", detail = detail))
                 }
             }
-            return
+            return null
         }
-        if (text.length < 12 || !allowsAutomatic) return
-        // Drop secret-bearing lines before storing or sending a maintenance request.
-        val safe = text.lineSequence().filterNot(MemoryAutomationPolicy::sensitive).joinToString("\n")
-            .let { sanitizeMemoryForStorage(it, 6000) }
-        if (safe.length < 12) return
-        val dao = db.memoryDao()
-        val inserted = NexoBackupOperations.exclusive {
-            db.withTransaction {
-                if (dao.job(runId) != null) return@withTransaction false
-                dao.expireJobs(now - 7L * 86_400_000, now)
-                val job = MemoryJob(runId, safeSource, encodedScopes, safe, now)
-                if (dao.queueSize() >= 100) {
-                    dao.insertJob(job.copy(text = "", status = "skipped", detail = "待整理队列已满，未保存这次原文"))
-                    false
-                } else dao.insertJob(job) != -1L
-            }
-        }
-        if (inserted) MemoryMaintenanceScheduler.enqueue(context)
+        return null
     }
 
     private val confirmation = Regex("^(?:确认结论|确认决议|就按这个方案定了|按这个方案定了)[。！!！]?$")

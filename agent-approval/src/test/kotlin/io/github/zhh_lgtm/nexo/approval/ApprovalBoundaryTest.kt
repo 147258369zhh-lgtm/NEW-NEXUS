@@ -29,6 +29,18 @@ class ApprovalBoundaryTest {
         assertTrue(reviewed.usesLearnedPreference)
     }
 
+    @Test fun restrictionObservedDuringRunCanBeRestoredWithoutRelyingOnCurrentMode() {
+        val full = AgentPermissionMode.FULL_ACCESS
+        val manual = AgentPermissionMode.MANUAL_APPROVAL
+        val run = RunPolicySnapshot("run", 12, 1, full, AgentToolPolicy.UNRESTRICTED)
+        var persisted = JSONObject()
+        run.persistRestriction = { persisted = run.toJson() }
+        assertEquals(manual, run.effectiveMode(AgentPermissionState(manual, 2, 0, 0)))
+        val restored = RunPolicySnapshot("restored", 12, 1, full, AgentToolPolicy.UNRESTRICTED,
+            AgentPermissionMode.fromWireValue(persisted.getString("effective_mode")))
+        assertEquals(manual, restored.effectiveMode(AgentPermissionState(full, 3, 0, 0)))
+    }
+
     @OptIn(ExperimentalSerializationApi::class)
     @Test fun activeRunCannotRecoverAuthorityFromLaterGlobalRelaxation() {
         val full = AgentPermissionMode.FULL_ACCESS

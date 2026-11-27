@@ -6,13 +6,18 @@ import androidx.core.content.FileProvider
 import io.github.mangi.nexo.agent.cloud.CloudApiException
 import io.github.mangi.nexo.agent.cloud.CloudDocumentTools
 import io.github.mangi.nexo.agent.cloud.CloudInputFile
+import io.github.mangi.nexo.agent.cloud.CloudMediaTaskStore
 import io.github.mangi.nexo.agent.cloud.CloudMediaTools
 import io.github.mangi.nexo.agent.cloud.CloudToolContext
 import io.github.mangi.nexo.agent.cloud.CloudToolAvailability
+import io.github.mangi.nexo.agent.cloud.OnlineImageGeneration
+import io.github.mangi.nexo.agent.cloud.OnlineVideoGeneration
+import io.github.mangi.nexo.data.model.VideoModelBinding
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.agent.runtime.AgentArtifactReference
 import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
 import io.github.mangi.nexo.agent.terminal.TerminalPrivateStorage
+import io.github.mangi.nexo.data.model.ImageModelBinding
 import io.github.mangi.nexo.data.repository.NexoArtifactAccess
 import io.github.mangi.nexo.data.repository.NexoArtifactLedger
 import io.github.mangi.nexo.data.repository.NexoArtifactMedia
@@ -30,19 +35,52 @@ import org.json.JSONObject
 /** Bridges cloud calls to the same trusted subject, file admission and output ledger as local tools. */
 internal object AgentCloudTools {
     fun execute(context: Context, call: AgentModelClient.ToolCall, args: JSONObject,
-        subjectType: String?, subjectId: String?, projectWorkspace: String?): AgentModelClient.ToolResult =
+        subjectType: String?, subjectId: String?, projectWorkspace: String?,
+        pinnedImageModel: ImageModelBinding? = null, directVideo: Boolean = false): AgentModelClient.ToolResult =
         runBlocking(Dispatchers.IO + RuntimeInvocationScope.coroutineContext()) {
             val controller = RuntimeInvocationScope.controller ?: throw CloudApiException("run_context_required")
             val identity = controller.executionIdentity ?: throw CloudApiException("run_identity_required")
             controller.throwIfStopped()
             val config = io.github.mangi.nexo.data.repository.CloudToolsSettingsRepository.resolveRuntimeConfig(context)
             val operation = args.optString("operation")
+            if (pinnedImageModel != null) {
+                require(call.name == "cloud_media" && operation in setOf("image_generate", "image_edit") &&
+                    args.optString("provider_id") == pinnedImageModel.providerId && args.optString("model") == pinnedImageModel.modelId)
+                // The tool accepts upstream aliases too. For an explicit user command the only
+                // permissible match is the exact saved row, in the same configuration snapshot
+                // passed to executeConfigured below. A removed row or alias collision fails closed.
+                val selected = OnlineImageGeneration.matching(config.imageProviders, args).singleOrNull()
+                if (selected == null || selected.provider.id != pinnedImageModel.providerId || selected.model.id != pinnedImageModel.modelId) {
+                    return@runBlocking failed("image_model_not_found", "指定的图片模型不可用，未提交请求。")
+                }
+            }
+            if (directVideo) {
+                require(call.name == "cloud_media" && operation == "video_generate")
+                val fromImage = args.has("image_path")
+                val configured = if (args.has("provider_id") || args.has("model_id")) {
+                    val binding = VideoModelBinding(args.optString("provider_id"), args.optString("model_id"))
+                    OnlineVideoGeneration.bound(config.imageProviders, fromImage, binding)?.model?.modelId
+                } else {
+                    val settings = config.settings
+                    val default = if (fromImage) settings.defaultImageToVideo else settings.defaultVideoGeneration
+                    val bailian = settings.bailian
+                    if (default != null) null else (if (fromImage) bailian.imageToVideoModel else bailian.videoGenerationModel).trim()
+                }
+                if (args.optString("model") != configured) {
+                    return@runBlocking failed("direct_video_model_changed", "所选视频模型配置已变更，未提交请求。")
+                }
+            }
             CloudToolAvailability.unavailableCode(call.name, operation, config, args)?.let { code ->
                 return@runBlocking failed(code, when (code) {
                     "cloud_tools_disabled" -> "请在系统工具中配置并开启云端工具"
                     "cloud_operation_disabled" -> "此云端能力已停用"
                     "cloud_credentials_missing" -> "请先保存此云端能力的服务商凭据"
+                    "music_model_not_configured" -> "请在模型策略选择已授权的默认音乐模型；未提交请求"
+                    "music_model_not_selected" -> "请求与用户选定的音乐模型不一致；未提交请求"
                     "default_image_model_unavailable" -> "默认图片模型不可用，请到模型策略重新选择；未提交请求"
+                    "default_video_model_unavailable" -> "默认视频模型不可用，请到模型策略重新选择；未提交请求"
+                    "video_model_conflicts_with_default", "video_model_selection_required", "video_model_not_found" ->
+                        "请求未匹配到当前账号的可用视频模型；未提交请求"
                     "cloud_configuration_invalid" -> "请检查此云端能力的服务地址与路由配置"
                     else -> "不支持的云端操作"
                 })
@@ -111,9 +149,9 @@ internal object AgentCloudTools {
                     artifacts += AgentArtifactReference(id, safeName, registered.optString("mime_type", mime))
                     registered
                 } finally { temporary.delete() }
-            }, scopeKey = "${subjectType ?: "run"}:${subjectId ?: identity.runId.value}:project:${identity.projectId.orEmpty()}")
+            }, scopeKey = CloudMediaTaskStore.subjectScopeKey(subjectType ?: "run", subjectId ?: identity.runId.value, identity.projectId))
             try {
-                val result = if (call.name == "cloud_media") CloudMediaTools.executeConfigured(cloudContext, args, config)
+                val result = if (call.name == "cloud_media") CloudMediaTools.executeConfigured(cloudContext, args, config, submitVideoOnly = directVideo)
                     else CloudDocumentTools.executeConfigured(cloudContext, args, config)
                 // A recovered media result may refer to outputs created by a previous run.
                 fun collect(value: Any?) {

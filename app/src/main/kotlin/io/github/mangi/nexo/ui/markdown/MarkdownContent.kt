@@ -4,6 +4,7 @@ package io.github.mangi.nexo.ui.markdown
 
 import android.graphics.Paint
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
@@ -53,6 +54,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -85,14 +87,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import io.github.mangi.nexo.ui.screens.artwork.NexoWebArtworkActivity
 import io.github.mangi.nexo.ui.components.NexoCompactAction
+import io.github.mangi.nexo.ui.components.smoothShape
 import io.github.mangi.nexo.ui.screens.artwork.NexoWebArtworkStore
 import top.yukonga.miuix.kmp.basic.Icon
 import io.github.mangi.nexo.ui.components.NexoIconButton as IconButton
 import top.yukonga.miuix.kmp.basic.Text
 import io.github.mangi.nexo.ui.components.NexoTextButton as TextButton
-import top.yukonga.miuix.kmp.squircle.squircleBorder
-import top.yukonga.miuix.kmp.squircle.squircleClip
-import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -187,7 +187,7 @@ private fun MarkdownMathBlock(block: MarkdownMath, scope: MarkdownRenderScope) {
     val density = LocalDensity.current
     val body = scope.style.body
     val ink = body.color.takeIf { it != Color.Unspecified } ?: MiuixTheme.colorScheme.onSurface
-    Column(Modifier.fillMaxWidth().squircleSurface(scope.style.codeBackground, 12.dp).padding(10.dp)) {
+    Column(Modifier.fillMaxWidth().clip(smoothShape(12.dp)).background(scope.style.codeBackground).padding(10.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("LaTeX", style = MiuixTheme.textStyles.footnote2, modifier = Modifier.weight(1f))
             CopyButton(block.rawSource, scope.style.secondaryColor)
@@ -348,7 +348,8 @@ private fun MarkdownCodeBlock(block: MarkdownCode, scope: MarkdownRenderScope) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .squircleSurface(color = style.codeBackground, cornerRadius = 12.dp),
+            .clip(smoothShape(style.codeCornerRadiusDp.dp))
+            .background(style.codeBackground),
     ) {
         Row(
             modifier = Modifier
@@ -445,6 +446,9 @@ private fun CopyButton(text: String, tint: Color) {
 @Composable
 private fun MarkdownQuoteBlock(block: MarkdownQuote, scope: MarkdownRenderScope) {
     val barColor = scope.style.dividerColor
+    val barWidthDp = scope.style.quoteBarWidthDp.dp
+    val bgAlpha = scope.style.quoteBgAlpha
+    val quoteBg = MiuixTheme.colorScheme.onSurface.copy(alpha = bgAlpha)
     val mutedScope = remember(scope) { scope.muted() }
     MarkdownBlockColumn(
         blocks = block.blocks,
@@ -452,17 +456,31 @@ private fun MarkdownQuoteBlock(block: MarkdownQuote, scope: MarkdownRenderScope)
         compact = false,
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (bgAlpha > 0.005f) {
+                    Modifier
+                        .clip(smoothShape(10.dp))
+                        .background(quoteBg)
+                } else {
+                    Modifier
+                },
+            )
             .drawBehind {
-                val width = 3.dp.toPx()
+                val width = barWidthDp.toPx()
                 drawLine(
                     color = barColor,
                     start = Offset(width / 2, width / 2),
-                    end = Offset(width / 2, size.height - width / 2),
+                    end = Offset(width / 2, (size.height - width / 2).coerceAtLeast(width / 2)),
                     strokeWidth = width,
                     cap = StrokeCap.Round,
                 )
             }
-            .padding(start = 14.dp * scope.style.quotePaddingScale),
+            .padding(
+                start = 14.dp * scope.style.quotePaddingScale,
+                top = if (bgAlpha > 0.005f) (6.dp * scope.style.quotePaddingScale) else 0.dp,
+                end = if (bgAlpha > 0.005f) (10.dp * scope.style.quotePaddingScale) else 0.dp,
+                bottom = if (bgAlpha > 0.005f) (6.dp * scope.style.quotePaddingScale) else 0.dp,
+            ),
     )
 }
 
@@ -472,7 +490,8 @@ private fun MarkdownAlertBlock(block: MarkdownAlert, scope: MarkdownRenderScope)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .squircleSurface(color = accent.copy(alpha = 0.08f), cornerRadius = 12.dp)
+            .clip(smoothShape(12.dp))
+            .background(accent.copy(alpha = 0.08f))
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -531,10 +550,11 @@ private val AlertImportantColor = Color(0xFF8B5CF6)
 private fun MarkdownListBlock(block: MarkdownList, scope: MarkdownRenderScope) {
     val depth = LocalListDepth.current
     val answer = scope.style.tone == MarkdownTone.Answer
-    val itemGap = when {
+    val baseItemGap = when {
         block.loose -> if (answer) 10.dp else 8.dp
         else -> if (answer) 4.dp else 2.dp
     }
+    val itemGap = baseItemGap * scope.style.listItemGapScale
     // 序号按本列表最长的数字预留宽度，各项正文左边缘对齐。
     val markerWidth = if (block.ordered) {
         val digits = (block.items.lastOrNull()?.number ?: 1).toString().length
@@ -652,8 +672,8 @@ private fun MarkdownTableBlock(block: MarkdownTable, scope: MarkdownRenderScope)
         ) {
             Layout(
                 modifier = Modifier
-                    .squircleBorder(width = 0.5.dp, color = lineColor, cornerRadius = 12.dp)
-                    .squircleClip(cornerRadius = 12.dp)
+                    .clip(smoothShape(style.tableCornerRadiusDp.dp))
+                    .border(width = 0.5.dp, color = lineColor, shape = smoothShape(style.tableCornerRadiusDp.dp))
                     .drawBehind {
                         val current = grid
                         val headerHeight = current.rowHeights.firstOrNull() ?: return@drawBehind

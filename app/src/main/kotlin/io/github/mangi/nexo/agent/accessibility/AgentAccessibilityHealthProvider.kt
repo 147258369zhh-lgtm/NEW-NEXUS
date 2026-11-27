@@ -46,7 +46,7 @@ open class AgentAccessibilityHealthProvider : ContentProvider() {
             )
         }
         return AccessibilityProtectionProtocol.healthResult(
-            if (AgentAccessibilityService.isAvailable()) {
+            if (AgentAccessibilityBridge.isAvailable(context)) {
                 AccessibilityProtectionProtocol.HEALTH_STATUS_CONNECTED
             } else {
                 AccessibilityProtectionProtocol.HEALTH_STATUS_DISCONNECTED

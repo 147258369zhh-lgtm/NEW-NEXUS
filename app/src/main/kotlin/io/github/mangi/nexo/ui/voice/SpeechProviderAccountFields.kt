@@ -8,14 +8,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.agent.voice.SpeechCredentialPolicy
+import io.github.mangi.nexo.data.model.GeminiTtsModel
 import io.github.mangi.nexo.data.model.SpeechConnectionSource
 import io.github.mangi.nexo.data.repository.ProviderRepository
 import io.github.mangi.nexo.ui.components.NexoSettingsCard
 import io.github.mangi.nexo.ui.components.NexoSettingsDropdownPreference
 
-/** Returns whether to omit the duplicate Key input for the currently selected route. */
+internal data class SpeechProviderAccountSelection(
+    val hidesDedicatedKey: Boolean = false,
+    val geminiCatalogModels: List<GeminiTtsModel>? = null,
+)
+
+/** The account chooser and model picker share the same credential-eligible account snapshot. */
 @Composable
-internal fun SpeechProviderAccountFields(store: SpeechSettingsStore, synthesis: Boolean): Boolean {
+internal fun SpeechProviderAccountFields(
+    store: SpeechSettingsStore,
+    synthesis: Boolean,
+): SpeechProviderAccountSelection {
     val settings = store.settings
     val source = if (synthesis) settings.ttsConnectionSource else settings.asrConnectionSource
     val scopes = buildList {
@@ -39,8 +48,8 @@ internal fun SpeechProviderAccountFields(store: SpeechSettingsStore, synthesis: 
                 store.edit(if (synthesis) settings.copy(ttsConnectionSource = selected) else settings.copy(asrConnectionSource = selected))
             })
     }
-    if (source != SpeechConnectionSource.DEFAULT) return true
-    if (!SpeechCredentialPolicy.supportsProviderAccount(settings, synthesis)) return false
+    if (source != SpeechConnectionSource.DEFAULT) return SpeechProviderAccountSelection(hidesDedicatedKey = true)
+    if (!SpeechCredentialPolicy.supportsProviderAccount(settings, synthesis)) return SpeechProviderAccountSelection()
     val providers by remember { ProviderRepository.providersFlow() }.collectAsState(initial = emptyList())
     val choices = remember(providers, settings, synthesis) { SpeechCredentialPolicy.accounts(settings, synthesis, providers) }
     val bound = if (synthesis) settings.ttsAccountId else settings.asrAccountId
@@ -65,5 +74,8 @@ internal fun SpeechProviderAccountFields(store: SpeechSettingsStore, synthesis: 
                 }
             })
     }
-    return bound != null || autoSource != null
+    return SpeechProviderAccountSelection(
+        hidesDedicatedKey = bound != null || autoSource != null,
+        geminiCatalogModels = if (synthesis) geminiCatalogTtsModels(settings, choices) else null,
+    )
 }

@@ -184,6 +184,9 @@ internal fun LocalModelsScreen(
     val modelService = remember { LocalModelApplicationService() }
     val speechRuntime by modelService.speechStates.collectAsStateWithLifecycle()
     val embeddingRuntime by modelService.embeddingState.collectAsStateWithLifecycle()
+    val latestMetricSamples by remember(context) {
+        io.github.mangi.nexo.agent.runtime.LocalModelMetricsStore.samples(context, limit = 5)
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     var tab by rememberSaveable { mutableStateOf(TAB_OVERVIEW) }
     var downloadUrl by rememberSaveable { mutableStateOf(LocalModelCatalogService.defaultDownloadUrl(context)) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -767,12 +770,16 @@ internal fun LocalModelsScreen(
         when (tab) {
             TAB_OVERVIEW -> {
                 item(key = "local_model_launch") {
+                    val latestMetric = overviewRecord?.let { rec ->
+                        latestMetricSamples.firstOrNull { it.metrics.modelId == rec.id }?.metrics
+                    } ?: latestMetricSamples.firstOrNull()?.metrics
                     LocalModelLaunchCard(
                         models = models,
                         record = overviewRecord,
                         runtime = runtime,
                         speechRuntime = overviewRecord?.let { localSpeechKind(it) }?.let(speechRuntime::get),
                         snapshot = performanceSnapshot,
+                        latestMetric = latestMetric,
                         downloadActive = activeDownload,
                         busy = runtimeBusy,
                         onSelectModel = { selectedRuntimeId = it.id },
@@ -815,6 +822,7 @@ internal fun LocalModelsScreen(
                         busy = runtimeBusy,
                         typeFilter = modelTypeFilter,
                         presets = LocalModelPreset.all,
+                        snapshot = performanceSnapshot,
                         onDownload = { preset -> startDownload(preset, preset.url) },
                         onStart = ::startRecord,
                     )
@@ -1055,6 +1063,7 @@ private fun LocalModelLaunchCard(
     runtime: LocalModelRuntimeSnapshot,
     speechRuntime: LocalSpeechRuntimeSnapshot?,
     snapshot: LocalDevicePerformanceSnapshot,
+    latestMetric: io.github.zhh_lgtm.nexo.metrics.LocalRuntimeMetrics? = null,
     downloadActive: Boolean,
     busy: Boolean,
     onSelectModel: (LocalModelRecord) -> Unit,
@@ -1278,6 +1287,10 @@ private fun LocalModelLaunchCard(
             ) {
                 TagChip(snapshot.socLabel)
                 TagChip(stringResource(R.string.local_models_android, snapshot.androidSdk))
+                val perfCoreCount = remember { io.github.mangi.nexo.agent.model.AndroidCpuTopology.performanceCoreIds().size }
+                if (perfCoreCount > 0) {
+                    TagChip("${perfCoreCount} 性能核调度")
+                }
                 TagChip(
                     stringResource(
                         if (limited) R.string.local_models_performance_limited
@@ -1285,6 +1298,30 @@ private fun LocalModelLaunchCard(
                     ),
                     if (limited) TagChipTone.Normal else TagChipTone.Emphasized,
                 )
+            }
+            if (latestMetric != null && latestMetric.failureCode == null) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    latestMetric.firstTokenMs?.let { ttft ->
+                        TagChip("首字 ${ttft} ms", TagChipTone.Emphasized)
+                    }
+                    latestMetric.tokensPerSecond?.let { tps ->
+                        TagChip(String.format(java.util.Locale.US, "生成 %.1f tok/s", tps), TagChipTone.Emphasized)
+                    }
+                    val kvUsed = latestMetric.kvCacheUsedTokens
+                    val kvCap = latestMetric.kvCacheCapacityTokens
+                    if (kvUsed != null && kvCap != null && kvCap > 0) {
+                        TagChip("KV 缓存 $kvUsed / $kvCap")
+                    }
+                    latestMetric.promptCacheHitTokens?.takeIf { it > 0 }?.let { reused ->
+                        TagChip("前缀复用 $reused tok")
+                    }
+                    latestMetric.backendDetail?.takeIf(String::isNotBlank)?.let { detail ->
+                        TagChip(detail)
+                    }
+                }
             }
             val runtimeMessage = if (speechKind != null) speechSnapshot?.message else runtime.message
             if (visibleRuntimeState == LocalModelRuntimeState.FAILED && !runtimeMessage.isNullOrBlank()) {
@@ -1377,6 +1414,12 @@ private fun LocalCompactAction(
     danger: Boolean = false,
     iconOnly: Boolean = false,
 ) {
+    val appearance = io.github.mangi.nexo.ui.app.LocalAppearanceSettings.current
+    val cornerScale = appearance.buttonCornerScale.coerceIn(0.4f, 1.6f)
+    val heightScale = appearance.buttonHeightScale.coerceIn(0.82f, 1.22f)
+    val baseHeight = if (iconOnly) 38.dp else (NexoUiMetrics.statusMinHeight + 8.dp)
+    val effectiveHeight = (baseHeight.value * heightScale).dp
+    val effectiveCorner = ((if (iconOnly) 12f else 11f) * cornerScale).dp
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val tint = when {
@@ -1386,11 +1429,11 @@ private fun LocalCompactAction(
     }
     Row(
         modifier = Modifier
-            .height(if (iconOnly) 48.dp else NexoUiMetrics.statusMinHeight + 8.dp)
-            .then(if (iconOnly) Modifier.width(48.dp) else Modifier)
+            .height(effectiveHeight)
+            .then(if (iconOnly) Modifier.width(effectiveHeight) else Modifier)
             .nexoPressScale(interactionSource, enabled = enabled, pressedScale = 0.94f, label = "local-act-$description")
             .nexoControlSurface(
-                cornerRadius = 10.dp,
+                cornerRadius = effectiveCorner,
                 accent = if (danger) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.primary,
                 elevated = false,
                 selected = prominent || danger,
@@ -1403,7 +1446,7 @@ private fun LocalCompactAction(
                 indication = null,
                 onClick = onClick,
             )
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = if (iconOnly) 0.dp else 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = if (iconOnly) Arrangement.Center else Arrangement.spacedBy(5.dp),
     ) {
@@ -1428,9 +1471,11 @@ private fun LocalModelLibraryIntro(
     selectedType: LocalModelTypeFilter,
     onSelectType: (LocalModelTypeFilter) -> Unit,
 ) {
+    val appearance = io.github.mangi.nexo.ui.app.LocalAppearanceSettings.current
+    val chipRadius = (11f * appearance.buttonCornerScale.coerceIn(0.4f, 1.6f)).dp
     Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
@@ -1451,16 +1496,47 @@ private fun LocalModelLibraryIntro(
                     )
                 }
             }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 LocalModelTypeFilter.entries.forEach { filter ->
-                    NexoChoiceChip(
-                        text = localModelTypeLabel(filter),
-                        selected = filter == selectedType,
-                        onClick = { onSelectType(filter) },
-                    )
+                    val selected = filter == selectedType
+                    val interaction = remember { MutableInteractionSource() }
+                    val pressed by interaction.collectIsPressedAsState()
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height((32f * appearance.buttonHeightScale.coerceIn(0.82f, 1.22f)).dp)
+                            .nexoPressScale(interaction, enabled = true, pressedScale = 0.95f, label = "filter-${filter.name}")
+                            .nexoControlSurface(
+                                cornerRadius = chipRadius,
+                                accent = MiuixTheme.colorScheme.primary,
+                                elevated = false,
+                                selected = selected,
+                                pressed = pressed,
+                                shadowElevation = 0.dp,
+                            )
+                            .clickable(
+                                interactionSource = interaction,
+                                indication = null,
+                                onClick = { onSelectType(filter) },
+                            )
+                            .padding(horizontal = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = localModelTypeLabel(filter),
+                            style = MiuixTheme.textStyles.footnote2.copy(
+                                fontSize = 11.5.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -1779,8 +1855,8 @@ private fun LocalModelRecordCard(
             }
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (chatCapable && !builtIn) {
                     LocalCompactAction(
@@ -1874,6 +1950,7 @@ private fun LocalPremiumModelsCard(
     busy: Boolean,
     typeFilter: LocalModelTypeFilter,
     presets: List<LocalModelPreset>,
+    snapshot: LocalDevicePerformanceSnapshot,
     onDownload: (LocalModelPreset) -> Unit,
     onStart: (LocalModelRecord) -> Unit,
 ) {
@@ -1899,6 +1976,7 @@ private fun LocalPremiumModelsCard(
                     tierPresets.forEach { preset ->
                         LocalCatalogModelRow(
                             preset = preset,
+                            recommendedForDevice = isPresetRecommendedForDevice(preset, snapshot),
                             downloadInProgress = downloadInProgress,
                             activeDownloadPresetId = activeDownloadPresetId,
                             installedRecord = installedRecords[preset.id],
@@ -1913,6 +1991,7 @@ private fun LocalPremiumModelsCard(
             visiblePresets.forEach { preset ->
                 LocalCatalogModelRow(
                     preset = preset,
+                    recommendedForDevice = isPresetRecommendedForDevice(preset, snapshot),
                     downloadInProgress = downloadInProgress,
                     activeDownloadPresetId = activeDownloadPresetId,
                     installedRecord = installedRecords[preset.id],
@@ -1935,6 +2014,7 @@ private enum class LocalCatalogTier { LIGHT, BALANCED, HIGH, LARGE }
 @Composable
 private fun LocalCatalogModelRow(
     preset: LocalModelPreset,
+    recommendedForDevice: Boolean = false,
     downloadInProgress: Boolean,
     activeDownloadPresetId: String?,
     installedRecord: LocalModelRecord?,
@@ -1977,45 +2057,50 @@ private fun LocalCatalogModelRow(
             }
         },
         endActions = {
-            when {
-                downloading -> Box(
-                    modifier = Modifier.size(48.dp)
-                        .nexoControlSurface(cornerRadius = 10.dp, accent = MiuixTheme.colorScheme.primary, selected = true),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    InfiniteProgressIndicator(size = 18.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TagChip(
+                    when {
+                        installedRecord != null -> stringResource(R.string.local_models_badge_installed)
+                        recommendedForDevice -> "本机推荐"
+                        else -> localModelTypeLabel(type)
+                    },
+                    TagChipTone.Emphasized,
+                )
+                when {
+                    downloading -> Box(
+                        modifier = Modifier.size(38.dp)
+                            .nexoControlSurface(cornerRadius = 11.dp, accent = MiuixTheme.colorScheme.primary, selected = true),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        InfiniteProgressIndicator(size = 18.dp)
+                    }
+                    installedRecord != null -> LocalCompactAction(
+                        icon = Icons.Rounded.Hub,
+                        description = if (embeddingPreset) "启动并检查" else stringResource(R.string.local_models_runtime_start),
+                        enabled = enabled,
+                        onClick = { action(installedRecord) },
+                    )
+                    else -> LocalCompactAction(
+                        icon = Icons.Rounded.CloudDownload,
+                        description = stringResource(R.string.local_models_download),
+                        iconOnly = true,
+                        enabled = enabled,
+                        onClick = onDownload,
+                    )
                 }
-                installedRecord != null -> LocalCompactAction(
-                    icon = Icons.Rounded.Hub,
-                    description = if (embeddingPreset) "启动并检查" else stringResource(R.string.local_models_runtime_start),
-                    enabled = enabled,
-                    onClick = { action(installedRecord) },
-                )
-                else -> LocalCompactAction(
-                    icon = Icons.Rounded.CloudDownload,
-                    description = stringResource(R.string.local_models_download),
-                    iconOnly = true,
-                    enabled = enabled,
-                    onClick = onDownload,
-                )
             }
         },
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = localCatalogTitle(preset),
-                style = MiuixTheme.textStyles.body2,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f, fill = false),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            TagChip(
-                if (installedRecord != null) stringResource(R.string.local_models_badge_installed)
-                else localModelTypeLabel(type),
-                TagChipTone.Emphasized,
-            )
-        }
+        Text(
+            text = localCatalogTitle(preset),
+            style = MiuixTheme.textStyles.body2,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         Text(
             text = "$size · $format",
             style = MiuixTheme.textStyles.footnote2,
@@ -2062,6 +2147,36 @@ private fun localPresetType(preset: LocalModelPreset): LocalModelTypeFilter = wh
     "embedding" in preset.outputModalities -> LocalModelTypeFilter.EMBEDDING
     "image" in preset.inputModalities -> LocalModelTypeFilter.VISION
     else -> LocalModelTypeFilter.TEXT
+}
+
+private fun isPresetRecommendedForDevice(
+    preset: LocalModelPreset,
+    snapshot: LocalDevicePerformanceSnapshot,
+): Boolean {
+    val gib = 1024L * 1024 * 1024
+    val npuTarget = NpuModelTargeting.targetOf(preset.url)
+    if (npuTarget != null && NpuModelTargeting.matches(npuTarget, Build.SOC_MODEL)) return true
+    val ramBytes = snapshot.totalRamBytes
+    if (ramBytes <= 0L) return false
+    val size = preset.expectedSizeBytes ?: return false
+    return when {
+        ramBytes >= 14L * gib -> preset.id in setOf(
+            LocalModelPreset.Gemma4E4B.id,
+            LocalModelPreset.Qwen3FourB.id,
+            LocalModelPreset.Gemma4E2B.id,
+        )
+        ramBytes >= 10L * gib -> preset.id in setOf(
+            LocalModelPreset.Gemma4E2B.id,
+            LocalModelPreset.Qwen3OnePointSevenB.id,
+            LocalModelPreset.Qwen25ThreeB.id,
+        )
+        ramBytes >= 7L * gib -> size <= 1_400L * 1024 * 1024 && preset.id in setOf(
+            LocalModelPreset.Gemma3OneBInt4.id,
+            LocalModelPreset.Qwen3OnePointSevenB.id,
+            LocalModelPreset.Qwen25OnePointFiveB.id,
+        )
+        else -> size <= 600L * 1024 * 1024
+    }
 }
 
 private fun localPresetMatchesType(
@@ -2645,455 +2760,3 @@ private fun LocalExternalServiceCard(
     }
 }
 
-@Composable
-private fun LocalModelBindingScreen(
-    record: LocalModelRecord,
-    snapshot: LocalDevicePerformanceSnapshot,
-    saving: Boolean,
-    autoAttaching: Boolean,
-    serverError: String?,
-    onBack: () -> Unit,
-    onAutoAttach: () -> Unit,
-    onConfirm: (endpoint: String, serverModelId: String, contextWindow: Int, tools: Boolean, vision: Boolean) -> Unit,
-) {
-    val context = LocalContext.current.applicationContext
-    val scope = rememberCoroutineScope()
-    val performance = LocalModelPerformanceMonitor.recommend(snapshot, record)
-    var endpoint by rememberSaveable(record.id) { mutableStateOf(record.serviceEndpoint) }
-    var serverModelId by rememberSaveable(record.id) { mutableStateOf(record.serverModelId) }
-    var contextWindow by rememberSaveable(record.id) {
-        mutableStateOf(
-            if (record.boundModelSelectionId != null) record.contextWindow.toString()
-            else performance.contextWindow.toString(),
-        )
-    }
-    var contextWindowInitialized by rememberSaveable(record.id) {
-        mutableStateOf(record.boundModelSelectionId != null || snapshot.measured)
-    }
-    LaunchedEffect(record.id, snapshot.measured, performance.contextWindow) {
-        if (!contextWindowInitialized && snapshot.measured) {
-            contextWindow = performance.contextWindow.toString()
-            contextWindowInitialized = true
-        }
-    }
-    var supportsTools by rememberSaveable(record.id) { mutableStateOf(record.supportsTools) }
-    var supportsVision by rememberSaveable(record.id) { mutableStateOf(record.supportsVision) }
-    var formError by rememberSaveable(record.id) { mutableStateOf<String?>(null) }
-    var probing by rememberSaveable(record.id) { mutableStateOf(false) }
-    var probeMessage by rememberSaveable(record.id) { mutableStateOf<String?>(null) }
-    var probeFailed by rememberSaveable(record.id) { mutableStateOf(false) }
-    var discoveredModelIds by remember(record.id) { mutableStateOf(emptyList<String>()) }
-    var localNetworkAccess by rememberSaveable(record.id) {
-        mutableStateOf(LocalNetworkPermission.accessState(context))
-    }
-    val localNetworkPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) {
-        localNetworkAccess = LocalNetworkPermission.accessState(context)
-        probeFailed = !it
-        probeMessage = if (it) null else context.getString(R.string.local_models_local_network_required)
-    }
-    MiuixScaffoldPage(
-        title = stringResource(R.string.local_models_bind_title),
-        onBack = onBack,
-    ) {
-        item(key = "bind_summary") {
-            Card(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        record.displayName,
-                        style = MiuixTheme.textStyles.headline2,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        stringResource(R.string.local_models_bind_summary),
-                        style = MiuixTheme.textStyles.body2,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        TagChip(snapshot.socLabel, TagChipTone.Emphasized)
-                        TagChip(
-                            stringResource(
-                                R.string.local_models_device_recommendation_value,
-                                formatCompactLocalContext(performance.contextWindow),
-                                performance.threads,
-                            ),
-                        )
-                    }
-                    performance.warnings.forEach { warning ->
-                        Text(
-                            performanceWarningText(warning),
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.error,
-                        )
-                    }
-                    TextButton(
-                        text = if (autoAttaching) stringResource(R.string.local_models_attaching)
-                        else stringResource(R.string.local_models_bind_auto),
-                        enabled = !autoAttaching && !saving,
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = onAutoAttach,
-                    )
-                    TextButton(
-                        text = stringResource(R.string.local_models_apply_device_profile),
-                        onClick = {
-                            contextWindow = performance.contextWindow.toString()
-                            contextWindowInitialized = true
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-        }
-        item(key = "service_fields") {
-            ProviderSection(title = stringResource(R.string.local_models_bind_service_section)) {
-                Text(
-                    stringResource(R.string.local_models_service_presets),
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                )
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    LocalServicePresets.forEach { (label, value) ->
-                        TextButton(
-                            text = label,
-                            onClick = {
-                                endpoint = value
-                                formError = null
-                            },
-                        )
-                    }
-                }
-                TextField(
-                    value = endpoint,
-                    onValueChange = {
-                        endpoint = it.take(2_000)
-                        formError = null
-                    },
-                    label = stringResource(R.string.local_models_service_endpoint),
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth(),
-                    singleLine = true,
-                )
-                Text(
-                    stringResource(R.string.local_models_service_endpoint_hint),
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                )
-                if (endpointRequiresLocalNetworkPermission(endpoint) &&
-                    localNetworkAccess == LocalNetworkPermission.AccessState.DENIED
-                ) {
-                    Text(
-                        stringResource(R.string.local_models_local_network_required),
-                        style = MiuixTheme.textStyles.footnote1,
-                        color = MiuixTheme.colorScheme.error,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                    )
-                    TextButton(
-                        text = stringResource(R.string.local_models_grant_local_network),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                        onClick = {
-                            localNetworkPermissionLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
-                        },
-                    )
-                }
-                TextButton(
-                    text = if (probing) stringResource(R.string.local_models_probe_probing)
-                    else stringResource(R.string.local_models_probe_action),
-                    enabled = !probing && (
-                        !endpointRequiresLocalNetworkPermission(endpoint) ||
-                            localNetworkAccess != LocalNetworkPermission.AccessState.DENIED
-                        ),
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
-                    onClick = {
-                        val normalized = runCatching {
-                            LocalModelCatalogService.validateServiceEndpoint(endpoint)
-                        }.getOrElse { failure ->
-                            probeFailed = true
-                            probeMessage = failure.message
-                            return@TextButton
-                        }
-                        endpoint = normalized
-                        probing = true
-                        probeFailed = false
-                        probeMessage = null
-                        scope.launch {
-                            try {
-                                val discovery = LocalModelPerformanceMonitor.discoverModels(normalized)
-                                discoveredModelIds = discovery.modelIds
-                                if (discovery.modelIds.isNotEmpty()) {
-                                    serverModelId = chooseLocalServerModelId(discovery.modelIds, record.displayName)
-                                    probeMessage = context.getString(
-                                        R.string.local_models_probe_success,
-                                        discovery.modelIds.size,
-                                        discovery.latencyMs,
-                                    )
-                                } else {
-                                    probeFailed = true
-                                    probeMessage = context.getString(R.string.local_models_probe_empty)
-                                }
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (failure: Exception) {
-                                discoveredModelIds = emptyList()
-                                probeFailed = true
-                                probeMessage = context.getString(
-                                    R.string.local_models_probe_failed,
-                                    failure.message ?: failure.javaClass.simpleName,
-                                )
-                            } finally {
-                                probing = false
-                            }
-                        }
-                    },
-                )
-                probeMessage?.let { message ->
-                    Text(
-                        text = message,
-                        style = MiuixTheme.textStyles.footnote1,
-                        color = if (probeFailed) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                    )
-                }
-                if (discoveredModelIds.isNotEmpty()) {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        discoveredModelIds.forEach { modelId ->
-                            TextButton(
-                                text = if (serverModelId == modelId) "✓ $modelId" else modelId,
-                                onClick = {
-                                    serverModelId = modelId
-                                    formError = null
-                                },
-                            )
-                        }
-                    }
-                }
-                TextField(
-                    value = serverModelId,
-                    onValueChange = {
-                        serverModelId = it.take(240)
-                        formError = null
-                    },
-                    label = stringResource(R.string.local_models_server_model_id),
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth(),
-                    singleLine = true,
-                )
-                TextField(
-                    value = contextWindow,
-                    onValueChange = {
-                        contextWindow = it.filter(Char::isDigit).take(7)
-                        contextWindowInitialized = true
-                        formError = null
-                    },
-                    label = stringResource(R.string.local_models_context_window),
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth(),
-                    singleLine = true,
-                )
-            }
-        }
-        item(key = "capabilities") {
-            ProviderSection(title = stringResource(R.string.local_models_capabilities_title)) {
-                SwitchPreference(
-                    title = stringResource(R.string.local_models_tools),
-                    summary = stringResource(R.string.local_models_tools_summary),
-                    checked = supportsTools,
-                    onCheckedChange = { supportsTools = it },
-                )
-                SwitchPreference(
-                    title = stringResource(R.string.local_models_vision),
-                    summary = stringResource(R.string.local_models_vision_summary),
-                    checked = supportsVision,
-                    onCheckedChange = { supportsVision = it },
-                )
-            }
-        }
-        item(key = "bind_error") {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                (formError ?: serverError)?.let { error ->
-                    Text(
-                        text = error,
-                        style = MiuixTheme.textStyles.body2,
-                        color = MiuixTheme.colorScheme.error,
-                    )
-                }
-            }
-        }
-        item(key = "bind_action") {
-            TextButton(
-                text = if (saving) stringResource(R.string.local_models_bind_saving)
-                else stringResource(R.string.local_models_bind_action_short),
-                enabled = !saving,
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                onClick = {
-                    val length = contextWindow.toIntOrNull()
-                    formError = runCatching {
-                        LocalModelCatalogService.validateServiceEndpoint(endpoint)
-                        require(serverModelId.isNotBlank()) {
-                            context.getString(R.string.local_models_model_id_required)
-                        }
-                        require(serverModelId.length <= 240) {
-                            context.getString(R.string.local_models_model_id_too_long)
-                        }
-                        require(length != null && length in 1_024..1_048_576) {
-                            context.getString(R.string.local_models_context_invalid)
-                        }
-                    }.exceptionOrNull()?.message
-                    if (formError == null) {
-                        onConfirm(endpoint, serverModelId, requireNotNull(length), supportsTools, supportsVision)
-                    }
-                },
-            )
-        }
-        item(key = "bind_bottom_space") { Spacer(Modifier.height(18.dp)) }
-    }
-}
-@Composable
-private fun LocalDevicePerformanceEffects(
-    context: Context,
-    onChanged: (LocalDevicePerformanceSnapshot) -> Unit,
-) {
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val latestOnChanged by rememberUpdatedState(onChanged)
-    LaunchedEffect(context, lifecycleOwner) {
-        val requests = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
-        fun refresh() { requests.trySend(Unit) }
-        val power = withContext(Dispatchers.IO) { context.getSystemService(PowerManager::class.java) }
-        val thermalListener = PowerManager.OnThermalStatusChangedListener { refresh() }
-        val powerSaveReceiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) {
-                refresh()
-            }
-        }
-        val lifecycleObserver = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) refresh()
-        }
-        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
-        var thermalRegistered = false
-        var receiverRegistered = false
-        try {
-            // Registration can itself make Binder calls. Do it off the transition frame.
-            withContext(Dispatchers.IO) {
-                power.addThermalStatusListener(ContextCompat.getMainExecutor(context), thermalListener)
-                thermalRegistered = true
-                ContextCompat.registerReceiver(context, powerSaveReceiver,
-                    IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
-                receiverRegistered = true
-            }
-            refresh()
-            for (request in requests) {
-                if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                    try { latestOnChanged(LocalModelPerformanceMonitor.captureDeferred(context)) }
-                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                    catch (_: Exception) { /* Keep the last complete sample; retry on the next event. */ }
-                }
-            }
-        } finally {
-            requests.close()
-            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
-            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                if (receiverRegistered) runCatching { context.unregisterReceiver(powerSaveReceiver) }
-                if (thermalRegistered) runCatching { power.removeThermalStatusListener(thermalListener) }
-            }
-        }
-    }
-}
-
-private fun runtimeStateLabel(state: LocalModelRuntimeState): Int = when (state) {
-    LocalModelRuntimeState.STOPPED -> R.string.local_models_runtime_state_stopped
-    LocalModelRuntimeState.STARTING -> R.string.local_models_runtime_state_starting
-    LocalModelRuntimeState.READY -> R.string.local_models_runtime_state_ready
-    LocalModelRuntimeState.GENERATING -> R.string.local_models_runtime_state_generating
-    LocalModelRuntimeState.FAILED -> R.string.local_models_runtime_state_failed
-}
-
-@Composable
-private fun performanceWarningText(warning: io.github.mangi.nexo.data.repository.LocalPerformanceWarning): String = when (warning) {
-    io.github.mangi.nexo.data.repository.LocalPerformanceWarning.LOW_AVAILABLE_MEMORY -> {
-        stringResource(R.string.local_models_warning_memory)
-    }
-    io.github.mangi.nexo.data.repository.LocalPerformanceWarning.LOW_STORAGE -> {
-        stringResource(R.string.local_models_warning_storage)
-    }
-    io.github.mangi.nexo.data.repository.LocalPerformanceWarning.THERMAL_PRESSURE -> {
-        stringResource(R.string.local_models_warning_thermal)
-    }
-    io.github.mangi.nexo.data.repository.LocalPerformanceWarning.POWER_SAVING -> {
-        stringResource(R.string.local_models_warning_power_saving)
-    }
-}
-
-@Composable
-private fun LocalRuntimeSignal(state: LocalModelRuntimeState) {
-    val color = when (state) {
-        LocalModelRuntimeState.READY,
-        LocalModelRuntimeState.GENERATING,
-        -> StatusSuccess
-
-        LocalModelRuntimeState.STARTING -> StatusSuccess.copy(alpha = 0.55f)
-        LocalModelRuntimeState.FAILED -> MiuixTheme.colorScheme.error
-        LocalModelRuntimeState.STOPPED -> MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.45f)
-    }
-    Box(
-        modifier = Modifier
-            .size(12.dp)
-            .background(color.copy(alpha = 0.16f), CircleShape),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(Modifier.size(6.dp).background(color, CircleShape))
-    }
-}
-
-@Composable
-private fun downloadTitle(state: io.github.mangi.nexo.data.repository.LocalModelDownloadState): String = when (state.stage) {
-    LocalModelDownloadStage.VERIFYING -> stringResource(R.string.local_models_download_verifying)
-    LocalModelDownloadStage.COMPLETED -> stringResource(R.string.local_models_download_complete)
-    LocalModelDownloadStage.FAILED -> stringResource(R.string.local_models_download_failed, state.message.orEmpty())
-    LocalModelDownloadStage.CANCELLED -> stringResource(R.string.local_models_download_cancelled)
-    else -> stringResource(R.string.local_models_download_active, state.displayName)
-}
-
-internal fun endpointRequiresLocalNetworkPermission(endpoint: String): Boolean {
-    if (!ProviderEndpoint.isLocalOrPrivate(endpoint)) return false
-    val host = runCatching { java.net.URI(endpoint.trim()).host }
-        .getOrNull()
-        ?.removeSurrounding("[", "]")
-        ?.lowercase()
-        ?: return false
-    return host != "localhost" &&
-        host != "::1" &&
-        !host.startsWith("127.")
-}
-
-internal fun formatLocalModelBytes(bytes: Long): String {
-    if (bytes <= 0L) return "0 B"
-    val units = arrayOf("B", "KB", "MB", "GB", "TB")
-    var value = bytes.toDouble()
-    var unit = 0
-    while (value >= 1024.0 && unit < units.lastIndex) {
-        value /= 1024.0
-        unit++
-    }
-    return DecimalFormat(if (value >= 100 || unit == 0) "0" else "0.0").format(value) + " " + units[unit]
-}
-
-internal fun formatCompactLocalContext(tokens: Int): String = when {
-    tokens >= 1_000_000 -> "${tokens / 1_000_000}M"
-    tokens >= 1_000 -> "${tokens / 1_000}K"
-    else -> tokens.toString()
-}
-
-/** Artifact formats served by an in-process runtime, so they can be added to the picker. */

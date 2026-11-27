@@ -107,7 +107,20 @@ internal fun MessageTypographyScreen(onBack: () -> Unit) {
                 )
                 NexoSettingsDropdownPreference(
                     title = stringResource(R.string.message_typography_font),
-                    items = listOf("跟随界面", "系统字体", "人文无衬线", "书刊衬线", "等宽字体", "系统衬线"),
+                    items = listOf(
+                        "跟随界面",
+                        "系统默认字体",
+                        "思源黑体 (Noto Sans SC)",
+                        "思源宋体 (Noto Serif SC)",
+                        "方正仿宋-GB2312",
+                        "方正楷体-GB2312",
+                        "现代等线体 (DengXian)",
+                        "清润幼圆体 (YouYuan)",
+                        "人文无衬线 (Manrope)",
+                        "书刊衬线 (Newsreader)",
+                        "等宽字体 (JetBrains Mono)",
+                        "系统衬线",
+                    ),
                     selectedIndex = draft.font.ordinal,
                     onSelectedIndexChange = { index -> MessageFont.entries.getOrNull(index)?.let { save(draft.copy(font = it)) } },
                 )
@@ -139,7 +152,7 @@ internal fun MessageTypographyScreen(onBack: () -> Unit) {
             }
         }
         item(key = "message_structure") {
-            NexoSettingsSmallTitle(text = "标题、代码与表格")
+            NexoSettingsSmallTitle(text = "标题、列表与引用细节")
             NexoSettingsCard(modifier = Modifier.padding(horizontal = 16.dp)) {
                 TypographySlider("标题比例", draft.headingScale * 100, 90f..140f, { edit { s -> s.copy(headingScale = it / 100) } }, { save(draft) }, "%")
                 NexoSettingsDropdownPreference(title = "标题字重", items = listOf("常规", "适中", "半粗", "粗体"),
@@ -147,15 +160,28 @@ internal fun MessageTypographyScreen(onBack: () -> Unit) {
                     onSelectedIndexChange = { preview = TypographyPreviewSection.Body; save(draft.copy(headingWeight = 400 + it * 100, preset = MessageTypographyPreset.CUSTOM)) })
                 TypographySlider("标题留白", draft.headingGapScale * 100, 50f..180f, { edit(TypographyPreviewSection.Body) { s -> s.copy(headingGapScale = it / 100) } }, { save(draft) }, "%")
                 TypographySlider("列表缩进", draft.listIndentScale * 100, 50f..180f, { edit(TypographyPreviewSection.Body) { s -> s.copy(listIndentScale = it / 100) } }, { save(draft) }, "%")
+                TypographySlider("列表项间距", draft.listItemGapScale * 100, 50f..180f, { edit(TypographyPreviewSection.Body) { s -> s.copy(listItemGapScale = it / 100) } }, { save(draft) }, "%")
                 TypographySlider("引用内边距", draft.quotePaddingScale * 100, 50f..180f, { edit(TypographyPreviewSection.Body) { s -> s.copy(quotePaddingScale = it / 100) } }, { save(draft) }, "%")
-                TypographySlider("代码块内边距", draft.codePaddingScale * 100, 50f..180f, { edit(TypographyPreviewSection.Code) { s -> s.copy(codePaddingScale = it / 100) } }, { save(draft) }, "%")
-                TypographySlider("表格列边距", draft.tableColumnPaddingScale * 100, 50f..180f, { edit(TypographyPreviewSection.Table) { s -> s.copy(tableColumnPaddingScale = it / 100) } }, { save(draft) }, "%")
+                TypographySlider("引用左竖线粗细", draft.quoteBarWidthDp, 1.5f..8f, { edit(TypographyPreviewSection.Body) { s -> s.copy(quoteBarWidthDp = it) } }, { save(draft) }, " dp", decimals = 1)
+                TypographySlider("引用块底色浓度", draft.quoteBgAlpha * 100, 0f..20f, { edit(TypographyPreviewSection.Body) { s -> s.copy(quoteBgAlpha = it / 100) } }, { save(draft) }, "%")
+                TypographySlider("分割线与边框浓度", draft.dividerAlphaScale * 100, 20f..180f, { edit(TypographyPreviewSection.Body) { s -> s.copy(dividerAlphaScale = it / 100) } }, { save(draft) }, "%")
+            }
+        }
+        item(key = "message_code_table") {
+            NexoSettingsSmallTitle(text = "代码与表格精调")
+            NexoSettingsCard(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
                 TypographySlider("代码字号", draft.codeSize, 10f..22f, { edit(TypographyPreviewSection.Code) { s -> s.copy(codeSize = it) } }, { save(draft) })
                 TypographySlider("代码行高", draft.codeLineHeightScale * 100, 120f..200f, { edit(TypographyPreviewSection.Code) { s -> s.copy(codeLineHeightScale = it / 100) } }, { save(draft) }, "%")
+                TypographySlider("代码块内边距", draft.codePaddingScale * 100, 50f..180f, { edit(TypographyPreviewSection.Code) { s -> s.copy(codePaddingScale = it / 100) } }, { save(draft) }, "%")
+                TypographySlider("代码块圆角", draft.codeCornerRadiusDp, 4f..24f, { edit(TypographyPreviewSection.Code) { s -> s.copy(codeCornerRadiusDp = it) } }, { save(draft) }, " dp")
                 NexoSettingsSwitchPreference(title = "代码自动换行", checked = draft.codeWrap,
                     onCheckedChange = { preview = TypographyPreviewSection.Code; save(draft.copy(codeWrap = it, preset = MessageTypographyPreset.CUSTOM)) })
+                TypographySlider("行内代码字号比例", draft.inlineCodeScale * 100, 75f..105f, { edit(TypographyPreviewSection.Body) { s -> s.copy(inlineCodeScale = it / 100) } }, { save(draft) }, "%")
+                TypographySlider("行内代码底色浓度", draft.inlineCodeBgAlpha * 100, 2f..24f, { edit(TypographyPreviewSection.Body) { s -> s.copy(inlineCodeBgAlpha = it / 100) } }, { save(draft) }, "%")
                 TypographySlider("表格字号", draft.tableSize, 11f..22f, { edit(TypographyPreviewSection.Table) { s -> s.copy(tableSize = it) } }, { save(draft) })
                 TypographySlider("表格行距", draft.tableDensity * 100, 65f..140f, { edit(TypographyPreviewSection.Table) { s -> s.copy(tableDensity = it / 100) } }, { save(draft) }, "%")
+                TypographySlider("表格列边距", draft.tableColumnPaddingScale * 100, 50f..180f, { edit(TypographyPreviewSection.Table) { s -> s.copy(tableColumnPaddingScale = it / 100) } }, { save(draft) }, "%")
+                TypographySlider("表格圆角", draft.tableCornerRadiusDp, 4f..22f, { edit(TypographyPreviewSection.Table) { s -> s.copy(tableCornerRadiusDp = it) } }, { save(draft) }, " dp")
             }
         }
 
@@ -229,9 +255,12 @@ private fun TypographyLivePreview(
 
 private val BODY_SAMPLE = """
 ## 清晰的表达，从舒适的阅读开始
-Nexo 可以按照你的偏好显示**正文、标题和代码**。这些调整只影响显示。
+Nexo 可以按照你的偏好显示**正文、标题和 `inlineCode` 行内代码**。
 
-第二段用于预览段落间距与字距。长按文字可以选择复制。
+> 引用块预览：可自由调节左侧竖线粗细、内边距与底色浓度。
+
+- 列表第一项：观察列表缩进与项间距
+- 列表第二项：支持方正仿宋-GB2312 与方正楷体-GB2312
 """.trimIndent()
 private val THINKING_SAMPLE = """
 这是一段思考内容预览，用于单独调整字号、行高和字距。

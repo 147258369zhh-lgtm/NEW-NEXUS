@@ -127,7 +127,7 @@ internal object NexoToolEffectClassifier {
     private val idempotentWrite = setOf("set_volume", "set_device_state")
     private val external = setOf("connector_call", "voice_synthesize", "download_media", "cloud_document", "cloud_media")
     private val highRisk = setOf(
-        "terminal", "terminal_job", "terminal_daemon", "nexo_control", "automation_manage",
+        "terminal", "terminal_job", "terminal_daemon", "nexo_control", "plugin", "automation_manage",
         "skills_install_from_github", "skills_inspect_github", "app_state_control", "set_setting",
         "audio_record", "character_memory_generate",
         "delete_file",

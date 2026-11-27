@@ -1,0 +1,78 @@
+package io.github.mangi.nexo.fork.meeting
+
+import android.app.Application
+import android.content.Context
+import io.github.mangi.nexo.agent.model.AgentModelClient
+import io.github.mangi.nexo.agent.runtime.AgentArtifactReference
+import io.github.mangi.nexo.agent.runtime.AgentRunCheckpointStore
+import io.github.mangi.nexo.agent.runtime.AgentRuntimeResultStore
+import io.github.mangi.nexo.agent.runtime.AgentRuntimeWire
+import io.github.mangi.nexo.agent.runtime.RuntimeDirectMediaActions
+import io.github.mangi.nexo.data.db.NexoDatabase
+import io.github.mangi.nexo.data.model.ConversationSubject
+import io.github.zhh_lgtm.nexo.application.api.CapabilityAuthorization
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.SQLiteMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33], application = Application::class)
+@SQLiteMode(SQLiteMode.Mode.NATIVE)
+class MeetingDirectMediaTest {
+    private lateinit var app: Context
+
+    @Before fun reset() {
+        app = RuntimeEnvironment.getApplication()
+        clean()
+    }
+
+    @After fun clean() {
+        MeetingDatabase.closeForTests()
+        NexoDatabase.closeForTests()
+        app.deleteDatabase("nexo_meeting.db")
+        app.deleteDatabase("nexo.db")
+    }
+
+    @Test fun acceptedRuntimeResultIsConsumedInItsRoomExactlyOnceBeforeAck() = runBlocking {
+        val room = MeetingRepository.createRoom(app, "Direct media test", MeetingParticipantDraft("lead", "Lead", "host"), emptyList())
+        val subject = ConversationSubject.meeting(room)
+        val media = RuntimeDirectMediaActions
+        val request = media.request(RuntimeDirectMediaActions.Action.Status(true, "original-video-task"), "", subject)
+        val handoff = requireNotNull(request.handoff)
+        val ref = AgentArtifactReference("saved-video", "lighthouse.mp4", "video/mp4")
+        val result = media.execute(request, media.command(request),
+            authorize = { CapabilityAuthorization.Allowed }, dispatch = {
+                AgentModelClient.ToolResult("""{"ok":true,"task_status":"SUCCEEDED","task_id":"original-video-task"}""",
+                    artifacts = listOf(ref))
+            }, checkActive = {}, event = {})
+        assertTrue(AgentRunCheckpointStore.start(app, request))
+        assertTrue(AgentRuntimeResultStore.add(app, AgentRuntimeWire.CompletedRun(handoff, result, 1)))
+        val restored = AgentRuntimeResultStore.list(app).single()
+        assertTrue(restored.result.transcript.isEmpty())
+        assertTrue(MeetingDirectMedia.owns(subject, restored.handoff, restored.result.operation))
+        assertFalse(MeetingDirectMedia.owns(ConversationSubject.chat(room), restored.handoff, restored.result.operation))
+        assertFalse(MeetingDirectMedia.owns(ConversationSubject.meeting("missing"), restored.handoff, restored.result.operation))
+        val activity = MeetingDirectMedia.activity(restored.result)
+        assertFalse(MeetingRepository.recordDirectMediaResult(app, "missing", activity))
+        assertEquals(1, AgentRuntimeResultStore.list(app).size)
+        assertTrue(MeetingRepository.recordDirectMediaResult(app, room, activity))
+        assertTrue(MeetingRepository.recordDirectMediaResult(app, room, activity))
+        val snapshot = requireNotNull(MeetingRepository.snapshot(app, room).first())
+        assertEquals(1, snapshot.messages.count { it.id == activity.messageId })
+        val event = snapshot.timelineEvents.single { it.type == activity.eventType }
+        assertEquals(listOf(ref), MeetingToolActivity.decode(event.payloadJson)?.artifacts)
+        AgentRuntimeResultStore.remove(app, result.runId)
+        assertTrue(AgentRuntimeResultStore.list(app).isEmpty())
+        assertTrue(AgentRunCheckpointStore.list(app).isEmpty())
+    }
+}

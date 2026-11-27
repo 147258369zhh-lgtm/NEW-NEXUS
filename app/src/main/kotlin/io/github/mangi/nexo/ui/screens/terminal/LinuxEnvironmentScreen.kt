@@ -1,6 +1,7 @@
 package io.github.mangi.nexo.ui.screens.terminal
 
 import android.content.Context
+import android.os.SystemClock
 import android.text.format.Formatter
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -10,6 +11,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -76,7 +78,10 @@ internal fun LinuxEnvironmentScreen(context: Context, onNavigate: (AppRoute) -> 
     val installer = remember(appContext, backend) { AlpineEnvironmentInstaller(appContext, backend = backend) }
     val debianInstaller = remember(appContext, backend) { DebianEnvironmentInstaller(appContext, backend = backend) }
     val apkAnalysisInstaller = remember(appContext, selectedDistribution, backend) { LinuxApkAnalysisInstaller(appContext, selectedDistribution, backend = backend) }
-    val profiles = remember(selectedDistribution) { LinuxPackageProfiles.ALL.filter { it.specs.containsKey(selectedDistribution) } }
+    val profiles = remember(selectedDistribution, backend) {
+        ((LinuxPackageProfiles.ALL + LinuxPlaywrightProfile.profile).filter { it.specs.containsKey(selectedDistribution) } +
+            listOfNotNull(LinuxFridaClientProbe.profile(backend).takeIf { LinuxFridaClientProbe.supports(selectedDistribution) }))
+    }
     val profileInstallers = remember(appContext, selectedDistribution, backend) {
         profiles.associate { it.id to LinuxPackageProfileInstaller(appContext, selectedDistribution, it, backend = backend) }
     }
@@ -85,11 +90,11 @@ internal fun LinuxEnvironmentScreen(context: Context, onNavigate: (AppRoute) -> 
     var debianStatus by remember(debianInstaller) { mutableStateOf<DebianEnvironmentStatus?>(null) }
     var profileStatuses by remember(selectedDistribution, backend) { mutableStateOf<Map<String, LinuxPackageProfileStatus>>(emptyMap()) }
     var failedChecks by remember(selectedDistribution, backend) { mutableStateOf<Set<String>>(emptySet()) }
+    var apkAnalysisMarker by remember(selectedDistribution, backend) { mutableStateOf(false) }
     var apkAnalysisReady by remember(selectedDistribution, backend) { mutableStateOf(false) }
     var refreshing by remember(selectedDistribution, backend) { mutableStateOf(false) }
     var cacheRevision by remember(selectedDistribution, backend) { mutableIntStateOf(0) }
     var installedMarkers by remember(selectedDistribution, backend) { mutableStateOf<Set<String>>(emptySet()) }
-    var probingProfiles by remember(selectedDistribution, backend) { mutableStateOf<Set<String>>(emptySet()) }
     var visibleProbeJob by remember { mutableStateOf<Job?>(null) }
     val currentInstance = rememberUpdatedState(LinuxExecutionSelection(selectedDistribution, backend))
     var busyTarget by remember { mutableStateOf<String?>(null) }
@@ -99,16 +104,7 @@ internal fun LinuxEnvironmentScreen(context: Context, onNavigate: (AppRoute) -> 
     var profileResults by remember(selectedDistribution, backend) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var apkAnalysisProgress by remember { mutableStateOf<ApkAnalysisInstallProgress?>(null) }
     var resultMessage by remember { mutableStateOf<String?>(null) }
-    var kimiWebLaunching by remember { mutableStateOf(false) }
-    var kimiWebRunning by remember(selectedDistribution, backend) { mutableStateOf(false) }
-    val kimiWebLauncher = remember(appContext, selectedDistribution, backend) {
-        KimiWebLauncher(context = appContext, backend = backend, daemonSupervisor = DetachedTaskSupervisor(
-            logger = AndroidAgentLogger,
-            recordsFile = DetachedTaskSupervisor.defaultRecordsFile(appContext),
-            linuxRootfsPathProvider = { environment -> environment.linuxDistribution?.let { LinuxEnvironmentPaths.rootfsDir(appContext, it, backend).absolutePath } },
-            linuxSharedMountsProvider = { SharedFolderMounts.current() },
-        ))
-    }
+    val progressGate = remember { LinuxToolboxProgressGate() }
     val selectedBaseReady = when (selectedDistribution) {
         LinuxDistribution.ALPINE -> status?.state?.let { it != AlpineEnvironmentState.NOT_INSTALLED } == true
         LinuxDistribution.DEBIAN -> debianStatus?.state?.let { it != DebianEnvironmentState.NOT_INSTALLED } == true
@@ -118,27 +114,33 @@ internal fun LinuxEnvironmentScreen(context: Context, onNavigate: (AppRoute) -> 
         LinuxDistribution.DEBIAN -> debianStatus?.state == DebianEnvironmentState.READY
     }
     val checked = when (selectedDistribution) { LinuxDistribution.ALPINE -> status != null; LinuxDistribution.DEBIAN -> debianStatus != null }
-    val idle = busyTarget == null && !kimiWebLaunching
+    val idle = busyTarget == null
 
     suspend fun refreshStatus() {
         val instance = LinuxExecutionSelection(selectedDistribution, backend)
         refreshing = true
         try {
-            val base = withContext(Dispatchers.IO) { installer.status() to debianInstaller.status() }
+            val snapshot = withContext(Dispatchers.IO) {
+                LinuxToolboxStatusSnapshot(
+                    alpine = if (selectedDistribution == LinuxDistribution.ALPINE) installer.status() else null,
+                    debian = if (selectedDistribution == LinuxDistribution.DEBIAN) debianInstaller.status() else null,
+                    apkAnalysisMarker = apkAnalysisInstaller.hasInstallationMarker(),
+                    profiles = profileInstallers.mapValues { (_, value) -> value.cachedStatus() },
+                    installed = profileInstallers.filterValues { it.hasInstallationMarker() }.keys.toSet(),
+                )
+            }
             currentCoroutineContext().ensureActive()
             if (currentInstance.value != instance) return
-            status = base.first
-            debianStatus = base.second
-            val apkReady = withContext(Dispatchers.IO) { apkAnalysisInstaller.isReady() }
-            val cached = withContext(Dispatchers.IO) { profileInstallers.mapValues { (_, it) -> it.cachedStatus() } }
-            val markers = withContext(Dispatchers.IO) { profileInstallers.filterValues { it.hasInstallationMarker() }.keys.toSet() }
-            currentCoroutineContext().ensureActive()
-            if (currentInstance.value != instance) return
-            apkAnalysisReady = apkReady
-            profileStatuses = cached
-            installedMarkers = markers
-            failedChecks = emptySet()
-            cacheRevision++
+            Snapshot.withMutableSnapshot {
+                status = snapshot.alpine
+                debianStatus = snapshot.debian
+                apkAnalysisMarker = snapshot.apkAnalysisMarker
+                apkAnalysisReady = false
+                profileStatuses = snapshot.profiles
+                installedMarkers = snapshot.installed
+                failedChecks = emptySet()
+                cacheRevision++
+            }
         } finally { refreshing = false }
     }
     LaunchedEffect(selectedDistribution, backend, capabilities.root.isGranted) {
@@ -148,14 +150,17 @@ internal fun LinuxEnvironmentScreen(context: Context, onNavigate: (AppRoute) -> 
     }
 
     fun launchInstallation(target: String, block: suspend () -> Unit) {
-        if (!idle || requiresRoot || refreshing) return
+        if (busyTarget != null || requiresRoot || refreshing) return
+        progressGate.reset()
         visibleProbeJob?.cancel()
         busyTarget = target
-        profileResults = profileResults - target
         resultMessage = null
         val operationInstance = LinuxExecutionSelection(selectedDistribution, backend)
         val operation: suspend () -> Unit = {
-            try { block(); refreshStatus() }
+            try {
+                block()
+                if (screenActive && currentInstance.value == operationInstance) refreshStatus()
+            }
             catch (cancelled: CancellationException) {
                 if (screenActive && currentInstance.value == operationInstance) withContext(NonCancellable) {
                     try { refreshStatus() } catch (_: Exception) { }
@@ -185,55 +190,63 @@ internal fun LinuxEnvironmentScreen(context: Context, onNavigate: (AppRoute) -> 
     fun installBase(upgrade: Boolean = false) = launchInstallation(BASE) {
         resultMessage = when (selectedDistribution) {
             LinuxDistribution.ALPINE -> {
-                val callback: suspend (AlpineInstallProgress) -> Unit = { withContext(Dispatchers.Main.immediate) { progress = it } }
+                val callback: suspend (AlpineInstallProgress) -> Unit = { withContext(Dispatchers.Main.immediate) {
+                    if (progressGate.accept(it.stage, it.downloadedBytes)) progress = it
+                } }
                 (if (upgrade) installer.upgradeBase(callback) else installer.installBase(callback)).toMessage(context)
             }
             LinuxDistribution.DEBIAN -> {
-                val callback: suspend (DebianInstallProgress) -> Unit = { withContext(Dispatchers.Main.immediate) { debianProgress = it } }
+                val callback: suspend (DebianInstallProgress) -> Unit = { withContext(Dispatchers.Main.immediate) {
+                    if (progressGate.accept(it.stage, it.downloadedBytes)) debianProgress = it
+                } }
                 (if (upgrade) debianInstaller.upgradeBase(callback) else debianInstaller.installBase(callback)).toMessage(context)
             }
         }
     }
     fun installTools() = launchInstallation(TOOLS) {
         resultMessage = when (selectedDistribution) {
-            LinuxDistribution.ALPINE -> installer.installTools { withContext(Dispatchers.Main.immediate) { progress = it } }.toMessage(context)
-            LinuxDistribution.DEBIAN -> debianInstaller.installTools { withContext(Dispatchers.Main.immediate) { debianProgress = it } }.toMessage(context)
+            LinuxDistribution.ALPINE -> installer.installTools { withContext(Dispatchers.Main.immediate) {
+                    if (progressGate.accept(it.stage, it.downloadedBytes)) progress = it
+                } }.toMessage(context)
+            LinuxDistribution.DEBIAN -> debianInstaller.installTools { withContext(Dispatchers.Main.immediate) {
+                    if (progressGate.accept(it.stage, it.downloadedBytes)) debianProgress = it
+                } }.toMessage(context)
         }
     }
-    fun installProfile(profile: LinuxPackageProfile, force: Boolean, repair: Boolean = false) = launchInstallation(profile.id) {
+    fun installProfile(profile: LinuxPackageProfile, maintain: Boolean) = launchInstallation(profile.id) {
         val title = context.getString(profile.toolboxTitle())
-        val result = profileInstallers.getValue(profile.id).install(force = force, repair = repair) {
-            withContext(Dispatchers.Main.immediate) { profileProgressSummary = it.summary(context, title) }
+        val result = profileInstallers.getValue(profile.id).install(force = maintain, repair = maintain) {
+            withContext(Dispatchers.Main.immediate) {
+                val step = Triple(it.stage, it.profileId, it.detail?.takeIf { _ -> it.totalBytes > 0 })
+                if (progressGate.accept(step, it.downloadedBytes)) {
+                    profileProgressSummary = it.summary(context, title, retrying = progressGate.retrying)
+                }
+            }
         }
-        resultMessage = result.toMessage(context, title)
-        profileResults = profileResults + (profile.id to resultMessage.orEmpty())
-    }
-    fun launchKimiWeb() {
-        if (!idle || requiresRoot || refreshing) return
-        requestExecutionNotifications()
-        kimiWebLaunching = true
-        resultMessage = null
-        coroutineScope.launch {
-            try {
-                val result = kimiWebLauncher.launch(selectedDistribution.terminalEnvironment)
-                if (result is KimiWebLaunchResult.Failed) resultMessage = result.message(context)
-                kimiWebRunning = withContext(Dispatchers.IO) { kimiWebLauncher.status(selectedDistribution.terminalEnvironment).running }
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { resultMessage = context.getString(R.string.linux_toolbox_operation_failed) }
-            finally { kimiWebLaunching = false }
-        }
+        val message = result.toMessage(context, title)
+        profileResults = profileResults + (profile.id to message)
     }
     var category by rememberSaveable { mutableIntStateOf(0) }
     var toolCategory by rememberSaveable { mutableIntStateOf(0) }
     // Only an installed capability in the visible category starts a guest probe. Uninstalled packages use the cache.
-    LaunchedEffect(selectedDistribution, backend, category, toolCategory, cacheRevision, requiresRoot, busyTarget) {
-        if (category != 1 || requiresRoot || busyTarget != null || !selectedToolsReady) return@LaunchedEffect
+    LaunchedEffect(selectedDistribution, backend, category, toolCategory, cacheRevision, requiresRoot, busyTarget, refreshing) {
+        if (category != 1 || requiresRoot || busyTarget != null || refreshing || !selectedToolsReady) return@LaunchedEffect
         val instance = LinuxExecutionSelection(selectedDistribution, backend)
         val probeJob = currentCoroutineContext().job
         visibleProbeJob = probeJob
         try {
-            for (profile in profiles.filter { it.toolboxCategory() == toolCategory && it.id in installedMarkers }) {
-                probingProfiles = setOf(profile.id)
+            if (toolCategory == 0 && apkAnalysisMarker) {
+                try {
+                    val measured = apkAnalysisInstaller.status()
+                    currentCoroutineContext().ensureActive()
+                    if (currentInstance.value != instance) return@LaunchedEffect
+                    apkAnalysisReady = measured.ready
+                    failedChecks = if (measured.ready) failedChecks - APK_ANALYSIS else failedChecks + APK_ANALYSIS
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { if (currentInstance.value == instance) failedChecks = failedChecks + APK_ANALYSIS }
+            }
+            for (profile in profiles.filter { it.toolboxCategory() == toolCategory &&
+                    (it.id in installedMarkers || it.id == LinuxFridaClientProbe.PROFILE_ID) }) {
                 try {
                     val measured = withContext(Dispatchers.IO) { profileInstallers.getValue(profile.id).status() }
                     currentCoroutineContext().ensureActive()
@@ -244,26 +257,15 @@ internal fun LinuxEnvironmentScreen(context: Context, onNavigate: (AppRoute) -> 
                 catch (_: Exception) { if (currentInstance.value == instance) failedChecks = failedChecks + profile.id }
             }
         } finally {
-            if (currentInstance.value == instance) probingProfiles = emptySet()
             if (visibleProbeJob == probeJob) visibleProbeJob = null
         }
-    }
-    LaunchedEffect(selectedDistribution, backend, category, cacheRevision, busyTarget, kimiWebLaunching) {
-        if (category != 2 || busyTarget != null || kimiWebLaunching) return@LaunchedEffect
-        val instance = LinuxExecutionSelection(selectedDistribution, backend)
-        try {
-            val service = withContext(Dispatchers.IO) { kimiWebLauncher.status(selectedDistribution.terminalEnvironment) }
-            currentCoroutineContext().ensureActive()
-            if (currentInstance.value == instance) kimiWebRunning = service.running
-        } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { if (currentInstance.value == instance) resultMessage = context.getString(R.string.linux_toolbox_check_failed) }
     }
     val overviewScroll = rememberLazyListState()
     val toolsScroll = rememberLazyListState()
     val workScroll = rememberLazyListState()
     val activeProgress = when (busyTarget) {
-        BASE, TOOLS -> when (selectedDistribution) { LinuxDistribution.ALPINE -> progress?.summary(context); LinuxDistribution.DEBIAN -> debianProgress?.summary(context) }
-        APK_ANALYSIS -> apkAnalysisProgress?.summary(context)
+        BASE, TOOLS -> when (selectedDistribution) { LinuxDistribution.ALPINE -> progress?.summary(context, progressGate.retrying); LinuxDistribution.DEBIAN -> debianProgress?.summary(context, progressGate.retrying) }
+        APK_ANALYSIS -> apkAnalysisProgress?.summary(context, progressGate.retrying)
         else -> profileProgressSummary
     }
     MiuixScaffoldPage(listState = listOf(overviewScroll, toolsScroll, workScroll)[category], aboveContent = {
@@ -275,8 +277,7 @@ internal fun LinuxEnvironmentScreen(context: Context, onNavigate: (AppRoute) -> 
                 icon = Icons.Rounded.Terminal, busy = !idle || refreshing,
                 status = when {
                     requiresRoot -> stringResource(R.string.capability_linux_root_lost)
-                    kimiWebLaunching -> stringResource(R.string.linux_kimi_web_starting)
-                    busyTarget != null -> activeProgress ?: stringResource(R.string.linux_installing)
+                    busyTarget != null -> (activeProgress.takeIf { category != 1 || busyTarget == BASE || busyTarget == TOOLS }) ?: stringResource(R.string.linux_installing)
                     !checked -> stringResource(R.string.linux_toolbox_checking)
                     selectedToolsReady -> stringResource(R.string.linux_environment_tools_ready)
                     selectedBaseReady -> stringResource(R.string.linux_environment_base_ready)
@@ -335,28 +336,42 @@ internal fun LinuxEnvironmentScreen(context: Context, onNavigate: (AppRoute) -> 
                     status = when {
                         isBusy -> profileProgressSummary ?: stringResource(R.string.linux_installing)
                         profileResults[profile.id] != null -> profileResults[profile.id]
-                        profile.id in probingProfiles -> stringResource(R.string.linux_toolbox_checking)
                         !selectedToolsReady -> stringResource(R.string.linux_base_required)
                         requiresRoot -> stringResource(R.string.capability_linux_root_lost)
                         profile.id in failedChecks -> stringResource(R.string.linux_toolbox_check_failed)
                         measured == null -> stringResource(R.string.linux_toolbox_checking)
-                        ready -> stringResource(R.string.linux_toolbox_version, measured?.installedVersion.toolboxVersion(context))
-                        measured?.installedVersion != null -> stringResource(R.string.linux_toolbox_repair_needed, measured.installedVersion.toolboxVersion(context))
+                        ready -> stringResource(R.string.linux_toolbox_version, measured.installedVersion.toolboxVersion(context))
+                        measured.installedVersion != null -> stringResource(R.string.linux_toolbox_repair_needed, measured.installedVersion.toolboxVersion(context))
                         else -> stringResource(R.string.linux_not_installed)
                     }) {
                     val canInstall = idle && !refreshing && selectedToolsReady && !requiresRoot
-                    if (ready) {
-                        NexoCompactAction(stringResource(R.string.linux_toolbox_upgrade), { installProfile(profile, true) }, enabled = canInstall, horizontalPadding = 8.dp)
-                        NexoCompactAction(stringResource(R.string.linux_toolbox_repair), { installProfile(profile, true, repair = true) }, enabled = canInstall, horizontalPadding = 8.dp)
-                    } else NexoCompactAction(stringResource(if (measured?.installedVersion != null) R.string.linux_toolbox_repair else R.string.linux_install), { installProfile(profile, measured?.installedVersion != null, repair = measured?.installedVersion != null) }, enabled = canInstall, horizontalPadding = 8.dp)
-                    if (profile.id == "kimi" && ready) NexoCompactAction(stringResource(R.string.linux_toolbox_services), { category = 2 }, horizontalPadding = 8.dp)
+                    val maintain = ready || measured?.installedVersion != null || profile.id in installedMarkers
+                    NexoCompactAction(
+                        stringResource(if (maintain) R.string.linux_toolbox_maintain else R.string.linux_install),
+                        { installProfile(profile, maintain) }, enabled = canInstall, horizontalPadding = 8.dp,
+                    )
                 }
             } }
             if (toolCategory == 0) item(key = APK_ANALYSIS) {
                 LinuxToolboxCapabilityCard(stringResource(R.string.ui_apk_analysis_95ad17), Icons.Rounded.Android,
-                    status = apkAnalysisProgress?.summary(context) ?: stringResource(if (apkAnalysisReady) R.string.linux_apk_tools_ready else R.string.linux_not_installed), busy = busyTarget == APK_ANALYSIS) {
-                    NexoCompactAction(stringResource(if (apkAnalysisReady) R.string.linux_toolbox_upgrade else R.string.linux_install), { launchInstallation(APK_ANALYSIS) {
-                        resultMessage = apkAnalysisInstaller.install(force = apkAnalysisReady) { withContext(Dispatchers.Main.immediate) { apkAnalysisProgress = it } }.toMessage(context)
+                    status = when {
+                        busyTarget == APK_ANALYSIS -> apkAnalysisProgress?.summary(context, progressGate.retrying) ?: stringResource(R.string.linux_installing)
+                        profileResults[APK_ANALYSIS] != null -> profileResults[APK_ANALYSIS]
+                        !selectedToolsReady -> stringResource(R.string.linux_base_required)
+                        requiresRoot -> stringResource(R.string.capability_linux_root_lost)
+                        apkAnalysisReady -> stringResource(R.string.linux_apk_tools_ready)
+                        APK_ANALYSIS in failedChecks -> stringResource(R.string.linux_toolbox_check_failed)
+                        apkAnalysisMarker || refreshing -> stringResource(R.string.linux_toolbox_checking)
+                        else -> stringResource(R.string.linux_not_installed)
+                    }, busy = busyTarget == APK_ANALYSIS) {
+                    NexoCompactAction(stringResource(if (apkAnalysisMarker) R.string.linux_toolbox_maintain else R.string.linux_install), { launchInstallation(APK_ANALYSIS) {
+                        val result = apkAnalysisInstaller.install(force = apkAnalysisMarker) {
+                            withContext(Dispatchers.Main.immediate) {
+                                if (progressGate.accept(it.stage to it.artifactName, it.downloadedBytes)) apkAnalysisProgress = it
+                            }
+                        }
+                        val message = result.toMessage(context)
+                        profileResults = profileResults + (APK_ANALYSIS to message)
                     } }, enabled = idle && !refreshing && selectedToolsReady && !requiresRoot, horizontalPadding = 8.dp)
                 }
             }
@@ -370,28 +385,53 @@ internal fun LinuxEnvironmentScreen(context: Context, onNavigate: (AppRoute) -> 
                     DetailListRow(stringResource(R.string.linux_toolbox_terminal), stringResource(R.string.linux_toolbox_terminal_summary), Icons.Rounded.Terminal, enabled = selectedBaseReady && idle && !requiresRoot, tone = NexoIconTone.AUTOMATION, onClick = { onNavigate(AppRoute.Terminal) })
                 }
             }
-            item(key = "services") {
-                LinuxToolboxCard(stringResource(R.string.linux_toolbox_service_title), stringResource(R.string.linux_toolbox_service_summary), Icons.Rounded.Cloud,
-                    status = stringResource(if (kimiWebLaunching) R.string.linux_kimi_web_starting else if (kimiWebRunning) R.string.linux_toolbox_running else R.string.linux_toolbox_stopped), busy = kimiWebLaunching) {
-                    val kimiReady = profileStatuses["kimi"]?.ready == true
-                    if (kimiReady) {
-                        NexoCompactAction(stringResource(if (kimiWebRunning) R.string.action_open else R.string.linux_kimi_web_launch), { launchKimiWeb() }, enabled = idle && !refreshing && !requiresRoot)
-                        if (kimiWebRunning) NexoCompactAction(stringResource(R.string.action_stop), { kimiWebLaunching = true; coroutineScope.launch {
-                            try { val stopped = kimiWebLauncher.stop(selectedDistribution.terminalEnvironment); kimiWebRunning = !stopped; resultMessage = context.getString(if (stopped) R.string.linux_toolbox_service_stopped else R.string.linux_toolbox_operation_failed) }
-                            catch (cancelled: CancellationException) { throw cancelled }
-                            catch (_: Exception) { resultMessage = context.getString(R.string.linux_toolbox_operation_failed) }
-                            finally { kimiWebLaunching = false }
-                        } }, enabled = idle && !refreshing && !requiresRoot)
-                    } else NexoCompactAction(stringResource(R.string.linux_toolbox_install_service), { category = 1; toolCategory = 3 })
-                }
-            }
         }
+    }
+}
+
+
+private data class LinuxToolboxStatusSnapshot(
+    val alpine: AlpineEnvironmentStatus?,
+    val debian: DebianEnvironmentStatus?,
+    val apkAnalysisMarker: Boolean,
+    val profiles: Map<String, LinuxPackageProfileStatus>,
+    val installed: Set<String>,
+)
+
+// Only the current artifact owns its counters. A decreasing counter is a new attempt, not lost progress.
+internal class LinuxToolboxProgressGate(private val clock: () -> Long = SystemClock::elapsedRealtime) {
+    private var stage: Any? = null
+    private var lastBytes = 0L
+    private var lastUpdate = 0L
+    var retrying = false
+        private set
+
+    fun reset() {
+        stage = null
+        lastBytes = 0L
+        lastUpdate = 0L
+        retrying = false
+    }
+
+    fun accept(key: Any, bytes: Long): Boolean {
+        val now = clock()
+        val differentStep = key != stage
+        val restart = !differentStep && bytes > 0L && bytes < lastBytes
+        if (differentStep || restart || now - lastUpdate >= 350L) {
+            stage = key
+            lastBytes = bytes
+            lastUpdate = now
+            retrying = restart
+            return true
+        }
+        return false
     }
 }
 
 private fun Long.toReadableSize(context: Context): String = Formatter.formatShortFileSize(context, this)
 
-private fun AlpineInstallProgress.summary(context: Context): String {
+private fun AlpineInstallProgress.summary(context: Context, retrying: Boolean): String {
+    if (retrying) return context.getString(R.string.linux_toolbox_retrying_download)
     val stageName = stage.displayName(context)
     if (stage != AlpineInstallStage.DOWNLOADING || totalBytes <= 0L) {
         return stageName
@@ -400,20 +440,23 @@ private fun AlpineInstallProgress.summary(context: Context): String {
     return context.getString(R.string.linux_progress_percent, stageName, percent)
 }
 
-private fun DebianInstallProgress.summary(context: Context): String {
+private fun DebianInstallProgress.summary(context: Context, retrying: Boolean): String {
+    if (retrying) return context.getString(R.string.linux_toolbox_retrying_download)
     val stageName = stage.displayName(context)
     if (stage != DebianInstallStage.DOWNLOADING || totalBytes <= 0L) return stageName
     val percent = (downloadedBytes * 100L / totalBytes).coerceIn(0L, 100L)
     return context.getString(R.string.linux_progress_percent, stageName, percent)
 }
 
-private fun PackageProfileInstallProgress.summary(context: Context, profileTitle: String): String {
-    val actualTitle = profileId?.let { id -> LinuxPackageProfiles.ALL.firstOrNull { it.id == id } }
+private fun PackageProfileInstallProgress.summary(context: Context, profileTitle: String, retrying: Boolean = false): String {
+    val actualTitle = profileId?.let { id -> (LinuxPackageProfiles.ALL + LinuxPlaywrightProfile.profile).firstOrNull { it.id == id } }
         ?.let { context.getString(it.toolboxTitle()) } ?: profileTitle
     val stageText = when (stage) {
         PackageProfileInstallStage.WAITING -> context.getString(R.string.linux_profile_stage_waiting)
         PackageProfileInstallStage.CHECKING -> context.getString(R.string.linux_profile_stage_checking)
-        PackageProfileInstallStage.DOWNLOADING -> if (totalBytes > 0L) {
+        PackageProfileInstallStage.DOWNLOADING -> if (retrying) {
+            context.getString(R.string.linux_toolbox_retrying_download)
+        } else if (totalBytes > 0L && downloadedBytes > 0) {
             context.getString(
                 R.string.linux_profile_stage_downloading_percent,
                 actualTitle,
@@ -428,15 +471,11 @@ private fun PackageProfileInstallProgress.summary(context: Context, profileTitle
         PackageProfileInstallStage.VERIFYING -> context.getString(R.string.linux_profile_stage_verifying, actualTitle)
         PackageProfileInstallStage.COMPLETE -> context.getString(R.string.linux_profile_stage_complete)
     }
-    val amount = if (stage == PackageProfileInstallStage.DOWNLOADING && downloadedBytes > 0) {
-        if (totalBytes > 0) "${downloadedBytes.toReadableSize(context)} / ${totalBytes.toReadableSize(context)}"
-        else downloadedBytes.toReadableSize(context)
-    } else null
-    val measuredStage = percent?.let { context.getString(R.string.linux_progress_percent, stageText, it) } ?: stageText
-    return listOfNotNull(measuredStage, amount, detail?.takeIf { it.isNotBlank() }).joinToString("\n")
+    return stageText
 }
 
-private fun ApkAnalysisInstallProgress.summary(context: Context): String {
+private fun ApkAnalysisInstallProgress.summary(context: Context, retrying: Boolean): String {
+    if (retrying) return context.getString(R.string.linux_toolbox_retrying_download)
     val stageName = stage.displayName(context)
     if (stage != ApkAnalysisInstallStage.DOWNLOADING || totalBytes <= 0L) {
         return stageName
@@ -513,7 +552,11 @@ private fun ApkAnalysisInstallResult.toMessage(context: Context): String = when 
             availableBytes.toReadableSize(context),
         )
     ApkAnalysisInstallResult.Installed -> context.getString(R.string.linux_apk_analysis_installed)
-    is ApkAnalysisInstallResult.Failed -> context.getString(R.string.linux_apk_stage_failed, stage.displayName(context))
+    is ApkAnalysisInstallResult.Failed -> buildString {
+        append(context.getString(R.string.linux_apk_stage_failed, stage.displayName(context)))
+        append("\n").append(failure.reason())
+        failure.exitCode?.takeIf { it >= 0 }?.let { append("\n").append(context.getString(R.string.linux_profile_failure_exit_code, it)) }
+    }
 }
 
 private fun AlpineInstallStage.displayName(context: Context): String = context.getString(
@@ -554,6 +597,8 @@ private fun LinuxPackageProfile.toolboxTitle(): Int = when (id) {
     "c_cpp" -> R.string.linux_toolbox_profile_c_cpp
     "go" -> R.string.linux_toolbox_profile_go
     "rust" -> R.string.linux_toolbox_profile_rust
+    "playwright_browser" -> R.string.linux_toolbox_profile_playwright
+    LinuxFridaClientProbe.PROFILE_ID -> R.string.linux_toolbox_profile_frida
     "java" -> R.string.linux_toolbox_profile_java
     "java_build" -> R.string.linux_toolbox_profile_java_build
     "node_dev" -> R.string.linux_toolbox_profile_node_dev
@@ -580,6 +625,12 @@ private fun LinuxPackageProfile.toolboxTitle(): Int = when (id) {
     "database_clients" -> R.string.linux_toolbox_profile_database_clients
     "file_sync" -> R.string.linux_toolbox_profile_file_sync
     "vector_graphics" -> R.string.linux_toolbox_profile_vector_graphics
+    "archive_utilities" -> R.string.linux_toolbox_profile_archive_utilities
+    "webp_tools" -> R.string.linux_toolbox_profile_webp_tools
+    "pandoc" -> R.string.linux_toolbox_profile_pandoc
+    "structured_data" -> R.string.linux_toolbox_profile_structured_data
+    "excel_workbooks" -> R.string.linux_toolbox_profile_excel_workbooks
+    "ocr_chi_tra" -> R.string.linux_toolbox_profile_ocr_chi_tra
     else -> R.string.linux_toolbox_tools
 }
 
@@ -617,13 +668,13 @@ private fun LinuxPackageProfile.toolboxCategory(): Int = when (id) {
     "java" -> 0
     "java_build" -> 0
     "node_dev" -> 0
-    "python_dev" -> 0
-    "media" -> 1
+    "python_dev", LinuxFridaClientProbe.PROFILE_ID -> 0
+    "media", "webp_tools", "pandoc" -> 1
     "pdf" -> 1
     "pdf_fonts" -> 1
-    "ocr" -> 1
+    "ocr", "ocr_chi_tra" -> 1
     "tex" -> 1
-    "data" -> 2
+    "data", "structured_data", "excel_workbooks" -> 2
     "duckdb" -> 2
     "scientific" -> 2
     "ssh" -> 3

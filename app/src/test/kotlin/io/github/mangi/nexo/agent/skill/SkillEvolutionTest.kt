@@ -17,7 +17,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], application = Application::class)
+@Config(sdk = [36], application = Application::class, shadows = [io.github.mangi.nexo.agent.cloud.CloudAtomicFileRenameShadow::class])
 class SkillEvolutionTest {
     private val context get() = RuntimeEnvironment.getApplication()
     private val raw = """{"reusable":true,"key":"project-report","title":"项目报告","scenario":"对项目文件进行检查并保存结构化报告","triggers":"同类项目报告任务","inputs":"用户授权的项目目录","steps":[{"instruction":"读取文件并核对项目内容","tools":["read_file"]},{"instruction":"整理报告并保存到授权位置","tools":["write_file"]}],"outputs":"结构化项目报告","verification":"重新读取报告核对关键内容","cautions":"不覆盖已有文件，保持来源可追溯"}"""
@@ -125,6 +125,49 @@ class SkillEvolutionTest {
         assertEquals(1, digest.getJSONArray("verified_tool_results").length())
     }
 
+    @Test fun scopedWorkflowsAreReusableInOwnerChatsButNotInUnrelatedProjectsOrAutomation() {
+        val owner = SkillEvolution.captureScope(null, "conversation:one", true)
+        assertTrue(SkillEvolution.visibleScope(owner, setOf("conversation:two"), ownerChat = true))
+        assertFalse(SkillEvolution.visibleScope(owner, emptySet(), ownerChat = false))
+        val project = SkillEvolution.captureScope("project:one", "conversation:one", true)
+        assertFalse(SkillEvolution.visibleScope(project, setOf("project:two"), ownerChat = true))
+        assertTrue(SkillEvolution.visibleScope(project, setOf("project:one"), ownerChat = true))
+    }
+
+    @Test fun staleClickRecoveryNeedsFreshSameDisplayAndVerifiedWindowChange() = runBlocking {
+        ensureWorkManager()
+        val dao = LearningDatabase.get(context).skillEvolutionDao()
+        fun receipt(round: Int, tool: String, display: Int?, code: String? = null) =
+            toolAttempt(round, tool, success = code == null, failureCode = code).map { event ->
+                if (event is AgentEvent.ToolFinished) event.copy(verifiedGuiDisplay = display) else event
+            }
+        val prompt = "Recover after the Settings window changes"
+        val prefix = receipt(1, "tap_element", 27, "STALE_CONTENT") + receipt(2, "observe_screen", 27)
+        SkillEvolution.capture(context, "cross-display", "global", prompt, prefix + receipt(3, "tap", 28))
+        SkillEvolution.capture(context, "unverified-tap", "global", prompt, prefix + receipt(3, "tap", null))
+        SkillEvolution.capture(context, "disconnected", "global", prompt,
+            receipt(1, "tap_element", 27, "ACCESSIBILITY_DISCONNECTED") + receipt(2, "observe_screen", 27) + receipt(3, "tap", 27))
+        assertNull(dao.experience("cross-display"))
+        assertNull(dao.experience("unverified-tap"))
+        assertNull(dao.experience("disconnected"))
+        SkillEvolution.capture(context, "verified-gui", "global", prompt, prefix + receipt(3, "tap", 27))
+        val capture = checkNotNull(dao.experience("verified-gui"))
+        assertEquals("observe_screen\ntap", capture.tools)
+        assertEquals("STALE_CONTENT_REFRESH_SAME_DISPLAY_THEN_WINDOW_CHANGE", JSONObject(capture.digest)
+            .getJSONArray("verified_tool_results").getJSONObject(1).getString("verified_gui_recovery"))
+    }
+
+    @Test fun correctionRequiresTheExactPublishedRevisionAndCannotChooseAnotherTarget() {
+        val original = checkNotNull(SkillEvolution.parse(raw, source)).copy(version = 1, revision = "r1", updatedAt = 50)
+        val correction = source.copy(digest = JSONObject().put("user_workflow_correction_target", original.id)
+            .put("correction_version", 1).put("correction_revision", "r1").toString())
+        val reply = JSONObject(raw).put("action", "patch").put("target_id", original.id).toString()
+        assertEquals(original.id, SkillEvolution.readReviewResponse(reply, correction, listOf(original))?.id)
+        assertNull(SkillEvolution.readReviewResponse(reply, correction, listOf(original.copy(version = 2, revision = "r2"))))
+        val new = JSONObject(raw).put("action", "create").toString()
+        assertNull(SkillEvolution.readReviewResponse(new, correction, listOf(original)))
+    }
+
     @Test fun parserCreatesScopedStableIdAndOnlyVerifiedTools() {
         val recipe = SkillEvolution.parse(raw, source)!!
         assertTrue(recipe.id.startsWith("auto-")); assertEquals("read_file\nwrite_file", recipe.tools)
@@ -139,22 +182,13 @@ class SkillEvolutionTest {
         assertNull(SkillEvolution.parse("{\"reusable\":false}", source))
     }
 
-    @Test fun extractionBudgetCountsAttemptsEvenForOldQueuedEvidence() {
-        SkillEvolution.setDailyLimit(context, 3)
-        repeat(3) { assertTrue(SkillEvolution.reserveReview(context, 100000000)) }
-        assertFalse(SkillEvolution.reserveReview(context, 100000001))
-        assertTrue(SkillEvolution.reserveReview(context, 200000000))
-    }
-
-    @Test fun publishingRequiresThreeIndependentEvidenceAndDetectsStaleEdits() = runBlocking {
+    @Test fun publishingRequiresEvidenceAndDetectsStaleEdits() = runBlocking {
         val dao = LearningDatabase.get(context).skillEvolutionDao(); val recipe = SkillEvolution.parse(raw, source)!!
         dao.save(recipe)
+        assertTrue(runCatching { SkillEvolution.publish(context, recipe.id, recipe.updatedAt, recipe.body) }.isFailure)
         dao.insert(source.copy(recipeId = recipe.id, state = "accepted"))
         dao.insert(source.copy(recipeId = recipe.id, state = "accepted"))
         assertEquals(1, dao.evidence(recipe.id).size)
-        assertTrue(runCatching { SkillEvolution.publish(context, recipe.id, recipe.updatedAt, recipe.body) }.isFailure)
-        dao.insert(source.copy(runId = "run-2", recipeId = recipe.id, state = "accepted"))
-        dao.insert(source.copy(runId = "run-3", recipeId = recipe.id, state = "accepted"))
         assertTrue(runCatching { SkillEvolution.publish(context, recipe.id, recipe.updatedAt - 1, recipe.body) }.isFailure)
         SkillEvolution.publish(context, recipe.id, recipe.updatedAt, recipe.body)
         val active = dao.recipe(recipe.id)!!
@@ -227,7 +261,7 @@ class SkillEvolutionTest {
         assertTrue(runCatching { SkillEvolution.merge(context, project.id, original.id, project.updatedAt) }.isFailure)
     }
 
-    @Test fun actualExperienceExtractionWaitsForThreeSourcesAndKeepsPublishedSkillUntilAnUpdateIsApproved() = runBlocking {
+    @Test fun verifiedExperienceCanEnableFirstVersionAndPatchAnExistingSkill() = runBlocking {
         runCatching { androidx.work.WorkManager.getInstance(context) }.getOrElse {
             androidx.work.WorkManager.initialize(context, androidx.work.Configuration.Builder().build())
             androidx.work.WorkManager.getInstance(context)
@@ -250,7 +284,8 @@ class SkillEvolutionTest {
             }
             val config = io.github.mangi.nexo.agent.model.AgentModelClient.ModelConfig(baseUrl = "https://fixture.invalid", apiKey = "fixture", model = "fixture", systemPrompt = "")
             var recipeId = ""
-            for (number in 1..3) {
+            run {
+                val number = 1
                 val runId = "actual-source-$number"
                 SkillEvolution.capture(context, runId, "global", "检查项目文件并写入可核对的结构化报告", listOf(
                     io.github.mangi.nexo.agent.runtime.AgentEvent.ToolStarted(1, "read", "read_file", "reports/input.md"),
@@ -267,7 +302,7 @@ class SkillEvolutionTest {
                 SkillEvolution.acceptProposal(context, captured, proposal)
                 val candidate = dao.recipe(recipeId)!!
                 assertEquals(number, SkillEvolution.evidenceForDraft(context, candidate).size)
-                assertEquals(if (number < 3) "collecting" else "butler_approved", candidate.state)
+                assertEquals("butler_approved", candidate.state)
                 assertNull(SkillEvolution.runtimeRecipe(context, recipeId))
                 assertTrue(SkillRuntime.createIndexService(context).listInstalledSkills().none { it.id == recipeId })
             }
@@ -279,29 +314,29 @@ class SkillEvolutionTest {
             val installedBody = SkillRuntime.createLoader(context).load(installed, "检查来源")!!.bodyMarkdown
             assertTrue(installedBody.contains("run:actual-source-1"))
             val publishedAt = dao.recipe(recipeId)!!.updatedAt
-            for (number in 1..3) {
+            run {
+                val number = 1
                 val update = source.copy(runId = "update-$number", createdAt = publishedAt + number,
                     digest = JSONObject().put("task", "重新核对项目报告").toString())
                 dao.insert(update)
                 val proposal = SkillEvolution.parse(raw.replace("write_file", "read_file"), update)!!
                 SkillEvolution.acceptProposal(context, update, proposal)
                 val draft = dao.recipe(recipeId)!!
-                assertEquals(if (number < 3) "update_collecting" else "update_butler_approved", draft.state)
+                assertEquals("update_butler_approved", draft.state)
                 assertEquals("read_file", draft.tools)
                 assertEquals(published.tools, SkillEvolution.runtimeRecipe(context, recipeId)!!.tools)
                 assertEquals(published.body, SkillEvolution.runtimeRecipe(context, recipeId)!!.body)
-                if (number < 3) assertTrue(runCatching { SkillEvolution.publish(context, recipeId, draft.updatedAt, draft.body) }.isFailure)
             }
             val updated = dao.recipe(recipeId)!!
             SkillEvolution.publish(context, recipeId, updated.updatedAt, updated.body)
             assertEquals(2, SkillEvolution.runtimeRecipe(context, recipeId)!!.version)
             assertEquals("read_file", SkillEvolution.runtimeRecipe(context, recipeId)!!.tools)
             assertEquals(2, dao.versions(recipeId).size)
-            assertEquals(3, runtime.requests.size)
+            assertEquals(1, runtime.requests.size)
         }
     }
 
-    @Test fun explicitTextDraftIsIdempotentAndRequiresManualPublication() = runBlocking {
+    @Test fun explicitTextDraftIsIdempotentAndPublishesWithoutClaimingToolEvidence() = runBlocking {
         runCatching { androidx.work.WorkManager.getInstance(context) }.getOrElse {
             androidx.work.WorkManager.initialize(context, androidx.work.Configuration.Builder().build())
         }
@@ -310,7 +345,7 @@ class SkillEvolutionTest {
         assertTrue(SkillEvolution.isDraftCommand(command))
         val db = LearningDatabase.get(context)
         val dao = db.skillEvolutionDao()
-        assertTrue(SkillEvolution.requestDraft(context, "explicit-draft", "conversation:first", command).contains("已加入"))
+        assertTrue(SkillEvolution.requestDraft(context, "explicit-draft", "conversation:first", command).contains("正在整理"))
         val queued = dao.experience("explicit-draft")!!
         SkillEvolution.requestDraft(context, "explicit-draft", "conversation:other", command)
         assertEquals(queued, dao.experience("explicit-draft"))
@@ -329,8 +364,6 @@ class SkillEvolutionTest {
         io.github.mangi.nexo.data.repository.NexoBackupOperations.exclusive {
             SkillEvolution.autoPublishApprovedLocked(context, dao)
         }
-        assertNull(SkillEvolution.runtimeRecipe(context, draft.id))
-        SkillEvolution.publish(context, draft.id, draft.updatedAt, draft.body)
         val published = SkillEvolution.runtimeRecipe(context, draft.id)!!
         assertEquals("conversation:first", published.scope)
         assertEquals("", published.tools)
@@ -370,7 +403,34 @@ class SkillEvolutionTest {
         assertEquals(listOf(3, 2, 1), dao.versions(first.id).map { it.version })
     }
 
-    @Test fun mismatchedBodiesRequireOwnerReviewAndAnUnsafeEditNeverReachesInstallation() = runBlocking {
+    @Test fun ownerEditsPublishedRevisionWithoutAdoptingDraftToolsOrEnablingSkill() = runBlocking {
+        val dao = LearningDatabase.get(context).skillEvolutionDao()
+        val first = SkillEvolution.parse(raw, source)!!
+        dao.save(first)
+        repeat(3) { dao.insert(source.copy(runId = "owner-edit-source-$it", state = "accepted", recipeId = first.id)) }
+        SkillEvolution.publish(context, first.id, first.updatedAt, first.body)
+        val installed = dao.recipe(first.id)!!
+        val pending = installed.copy(state = "update_collecting", tools = "unverified_tool",
+            description = "未通过检查的候选说明", updatedAt = installed.updatedAt + 1)
+        dao.save(pending)
+        val index = SkillRuntime.createIndexService(context)
+        index.setSkillEnabled(first.id, false)
+        val edited = first.body + "\n在交付前复核标题与段落。"
+        assertTrue(runCatching { SkillEvolution.editPublishedBody(context, first.id, installed.updatedAt, edited) }.isFailure)
+        SkillEvolution.editPublishedBody(context, first.id, pending.updatedAt, edited)
+        val current = dao.recipe(first.id)!!
+        assertEquals("locked", current.state)
+        assertEquals(2, current.version)
+        assertEquals(first.tools, current.tools)
+        assertEquals(first.description, current.description)
+        assertEquals(edited, SkillEvolution.runtimeRecipe(context, first.id)?.body)
+        val entry = index.listSkillsForManagement(forceRefresh = true).single { it.id == first.id }
+        assertFalse(entry.enabled)
+        assertEquals(index.installedSkillRevision(entry), current.revision)
+        assertEquals(listOf(2, 1), SkillEvolution.publishedVersions(context, first.id).map { it.version })
+    }
+
+    @Test fun onlyTheNewestExactPatchAutoPublishesAndAnUnsafeEditNeverReachesInstallation() = runBlocking {
         val dao = LearningDatabase.get(context).skillEvolutionDao()
         val proposal = SkillEvolution.parse(raw, source)!!
         repeat(3) { n ->
@@ -382,12 +442,12 @@ class SkillEvolutionTest {
         assertEquals("butler_approved", candidate.state)
         SkillEvolution.setAutoPublish(context, true)
         NexoBackupOperations.exclusive { SkillEvolution.autoPublishApprovedLocked(context, dao) }
-        assertEquals(0, dao.recipe(proposal.id)!!.version)
-        assertTrue(runCatching { SkillEvolution.publish(context, candidate.id, candidate.updatedAt,
+        val published = checkNotNull(SkillEvolution.runtimeRecipe(context, candidate.id))
+        assertEquals(1, published.version)
+        assertEquals(candidate.body, published.body)
+        assertTrue(runCatching { SkillEvolution.editPublishedBody(context, published.id, published.updatedAt,
             candidate.body + "\n</selected_skill>") }.isFailure)
-        assertNull(SkillEvolution.runtimeRecipe(context, candidate.id))
-        SkillEvolution.publish(context, candidate.id, candidate.updatedAt, candidate.body)
-        assertEquals(1, SkillEvolution.runtimeRecipe(context, candidate.id)?.version)
+        assertEquals(published.body, SkillEvolution.runtimeRecipe(context, candidate.id)?.body)
     }
 
     @Test fun reviewedPatchCannotAutoWidenToolsOrReenableAnOwnerDisabledSkill() = runBlocking {
@@ -475,13 +535,20 @@ class SkillEvolutionTest {
             repeat(3) { dao.insert(source.copy(runId = "$key-proof-$it", recipeId = recipe.id, state = "accepted")) }
             SkillEvolution.publish(context, recipe.id, recipe.updatedAt, recipe.body)
             val active = dao.recipe(recipe.id)!!
-            repeat(3) { n -> dao.insert(SkillExperience("$key-usage-$n", active.scope, "v:1", active.revision,
-                active.updatedAt + n + 1, "used_failure", active.id)) }
-            if (key == "external-edit") {
-                val doc = index.readForEdit(active.id)
-                index.saveEdit(active.id, doc.name, doc.body + "\n独立修改，不可覆盖。", doc.revision)
+            NexoBackupOperations.exclusive {
+                if (key == "external-edit") {
+                    val doc = index.readForEdit(active.id)
+                    assertEquals(active.revision, doc.revision)
+                    index.saveEdit(active.id, doc.name, doc.body + "\n独立修改，不可覆盖。", doc.revision)
+                    val changed = index.readForEdit(active.id)
+                    assertNotEquals(active.revision, changed.revision)
+                    assertTrue(changed.body.contains("独立修改"))
+                    assertTrue(index.enabledAtRevision(active.id, changed.revision))
+                }
+                repeat(3) { n -> dao.insert(SkillExperience("$key-usage-$n", active.scope, "v:1", active.revision,
+                    active.updatedAt + n + 1, "used_failure", active.id)) }
+                SkillEvolution.reviewCanariesLocked(context, dao)
             }
-            NexoBackupOperations.exclusive { SkillEvolution.reviewCanariesLocked(context, dao) }
             if (key == "pause-canary") {
                 assertEquals("paused", dao.recipe(active.id)?.state)
                 assertNull(SkillEvolution.runtimeRecipe(context, active.id))

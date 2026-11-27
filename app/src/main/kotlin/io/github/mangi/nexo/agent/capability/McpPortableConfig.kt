@@ -103,7 +103,7 @@ internal object McpPortableCodec {
                 add(parseConnection(value, index))
             }
         }
-        if (connections.map { listOf(it.transportType, it.url.ifBlank { it.stdioCommand }, it.executionTarget, it.linuxBackend) }.distinct().size != connections.size) {
+        if (connections.map { listOf(it.transportType, it.url, it.stdioCommand, it.stdioArguments, it.executionTarget, it.linuxBackend, it.workingDirectory) }.distinct().size != connections.size) {
             throw McpPortableConfigException("MCP 配置中存在重复连接")
         }
         return McpPortableBundle(
@@ -143,6 +143,14 @@ internal object McpPortableCodec {
         val authorization = value.optString("authorizationType", McpAuthorizationType.NONE)
         if (authorization !in supportedAuthorizations) {
             throw McpPortableConfigException("${label}认证方式无效")
+        }
+        if (McpAuthorizationType.requiresProtectedEndpoint(authorization) &&
+            (parsedUrl?.isHttps != true || value.optString("launchCommand").isNotBlank() || stdioCommand.isNotBlank())) {
+            throw McpPortableConfigException("${label}认证需要独立的 HTTPS 端点")
+        }
+        if ((transport == McpTransportType.STDIO && authorization !in setOf(McpAuthorizationType.NONE, McpAuthorizationType.STDIO_ENV)) ||
+            (transport != McpTransportType.STDIO && authorization == McpAuthorizationType.STDIO_ENV)) {
+            throw McpPortableConfigException("${label}的认证方式与传输不匹配")
         }
         val toolNames = value.optJSONArray("enabledToolNames") ?: JSONArray()
         if (toolNames.length() > 256) throw McpPortableConfigException("${label}启用工具过多")
@@ -197,6 +205,10 @@ internal object McpPortableCodec {
     private val supportedAuthorizations = setOf(
         McpAuthorizationType.NONE,
         McpAuthorizationType.BEARER,
+        McpAuthorizationType.HEADERS,
+        McpAuthorizationType.URL_KEY,
+        McpAuthorizationType.OAUTH,
+        McpAuthorizationType.STDIO_ENV,
     )
     private val TOOL_NAME = Regex("[A-Za-z0-9_.-]{1,128}")
 }
@@ -219,9 +231,9 @@ internal class McpPortableConfigService(
     suspend fun importJson(raw: String): McpPortableImportResult {
         val bundle = McpPortableCodec.decode(raw)
         val existing = listServers()
-        val seenUrls = existing.mapTo(mutableSetOf()) { listOf(it.transportType, it.url.ifBlank { it.stdioCommand }, it.executionTarget, it.linuxBackend) }
+        val seenUrls = existing.mapTo(mutableSetOf()) { listOf(it.transportType, it.url, it.stdioCommand, it.stdioArguments, it.executionTarget, it.linuxBackend, it.workingDirectory) }
         val unique = bundle.connections.filter { connection ->
-            seenUrls.add(listOf(connection.transportType, connection.url.ifBlank { connection.stdioCommand }, connection.executionTarget, connection.linuxBackend))
+            seenUrls.add(listOf(connection.transportType, connection.url, connection.stdioCommand, connection.stdioArguments, connection.executionTarget, connection.linuxBackend, connection.workingDirectory))
         }
         val added = mutableListOf<String>()
         try {
@@ -259,7 +271,7 @@ internal class McpPortableConfigService(
         return McpPortableImportResult(
             imported = unique.size,
             skippedDuplicates = bundle.connections.size - unique.size,
-            credentialRequired = unique.count { it.authorizationType == McpAuthorizationType.BEARER },
+            credentialRequired = unique.count { it.authorizationType != McpAuthorizationType.NONE },
         )
     }
 }

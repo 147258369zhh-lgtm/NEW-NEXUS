@@ -2,6 +2,7 @@ package io.github.mangi.nexo.agent.model
 
 import io.github.mangi.nexo.agent.runtime.AgentRunController
 import io.github.mangi.nexo.agent.runtime.AgentTokenUsage
+import io.github.mangi.nexo.data.model.EmbeddedMagpieConnection
 import io.github.mangi.nexo.data.model.OpenAiEndpointMode
 import io.github.mangi.nexo.data.model.ProviderAuthModes
 import io.github.mangi.nexo.data.model.ProviderSourceTypes
@@ -36,27 +37,55 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
         runController: AgentRunController,
         onEvent: (ProviderEvent) -> Unit
     ): ProviderResponse {
+        return when (request.config.openAiEndpointMode) {
+            EmbeddedMagpieConnection.MODE -> EmbeddedMagpieProcess.withSession(request.config, runController) { relay ->
+                complete(request, runController, onEvent, relay, daemon = null)
+            }
+            EmbeddedMagpieConnection.GATEWAY_MODE -> complete(
+                request,
+                runController,
+                onEvent,
+                relay = null,
+                daemon = EmbeddedMagpieDaemon.ensureRunning(),
+            )
+            else -> complete(request, runController, onEvent, relay = null, daemon = null)
+        }
+    }
+
+    private fun complete(
+        request: ProviderRequest,
+        runController: AgentRunController,
+        onEvent: (ProviderEvent) -> Unit,
+        relay: EmbeddedMagpieProcess.Session?,
+        daemon: EmbeddedMagpieDaemon.Session?,
+    ): ProviderResponse {
         val config = request.effectiveConfig
-        require(config.openAiEndpointMode == OpenAiEndpointMode.CHAT_COMPLETIONS) {
+        require(relay != null || daemon != null || config.openAiEndpointMode == OpenAiEndpointMode.CHAT_COMPLETIONS) {
             "当前 Provider 未配置为 Chat Completions API"
         }
-        val url = ProviderUrls.openAiChatCompletionsUrl(config.baseUrl)
+        val url = relay?.chatUrl ?: daemon?.chatUrl ?: ProviderUrls.openAiChatCompletionsUrl(config.baseUrl)
+        val client = when {
+            relay != null -> EmbeddedMagpieProcess.client(request.purpose)
+            daemon != null -> EmbeddedMagpieDaemon.modelHttpClient(request.purpose)
+            else -> AgentHttpClient.modelClient(request.purpose)
+        }
+        val localLoopback = relay != null || daemon != null
         val headers = okhttp3.Headers.Builder()
             .add("Content-Type", "application/json; charset=utf-8")
             .add("Accept", "text/event-stream")
             .apply {
-                if (config.apiKey.isNotBlank()) {
-                    add("Authorization", "Bearer ${config.apiKey}")
-                }
+                val token = relay?.capability ?: daemon?.capability ?: config.apiKey
+                if (token.isNotBlank()) add("Authorization", "Bearer $token")
             }
             .also {
-                ProviderRequestHeaders.mergeInto(
+                if (!localLoopback) ProviderRequestHeaders.mergeInto(
                     it, config.baseUrl, config.customHeaders, request.sessionId, config.authMode, config.model,
                 )
             }
             .build()
 
         val requestJson = buildRequestJson(config, request.messages, request.effectiveTools).apply {
+            if (relay != null) put("model", EmbeddedMagpieConnection.MODEL_PREFIX + config.model)
             if (!request.purpose.allowsTools) {
                 remove("tools")
                 remove("tool_choice")
@@ -85,7 +114,7 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
             var responseOutputStarted = false
             val outcome = runCatching {
                 AuthorizedProviderHttp.execute(
-                    client = AgentHttpClient.modelClient(request.purpose),
+                    client = client,
                     providerId = config.providerId,
                     authMode = config.authMode,
                     request = httpRequest,
@@ -165,6 +194,7 @@ internal object OpenAiChatCompletionsProvider : AgentProviderClient {
             val transportFailure = outcome.exceptionOrNull()
             if (
                 transportFailure != null &&
+                relay == null &&
                 !transportFallback &&
                 candidate.optBoolean("stream", true) &&
                 !responseOutputStarted &&

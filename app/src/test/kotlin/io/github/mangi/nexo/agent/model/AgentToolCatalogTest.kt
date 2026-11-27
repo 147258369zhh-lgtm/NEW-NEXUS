@@ -234,11 +234,13 @@ class AgentToolCatalogTest {
         assertTrue("memory_get" in enabled.toolNames())
         val write = enabled.function("memory_write")
         val properties = write.getJSONObject("parameters").getJSONObject("properties")
-        assertEquals(3_500, properties.getJSONObject("content").getInt("maxLength"))
-        assertEquals(
-            listOf("replace_range", "append", "clear"),
-            properties.getJSONObject("mode").getJSONArray("enum").stringValues(),
-        )
+        assertEquals(1_200, properties.getJSONObject("content").getInt("maxLength"))
+        assertTrue(properties.has("topic"))
+        assertFalse(properties.has("revision"))
+        assertFalse(properties.has("mode"))
+        assertEquals(setOf("scope", "topic", "content", "kind", "evidence"), write.getJSONObject("parameters").requiredNames())
+        assertEquals(listOf("requested", "stated", "inferred"), properties.getJSONObject("kind").getJSONArray("enum").stringValues())
+        assertEquals(80, properties.getJSONObject("replaces_id").getInt("maxLength"))
     }
 
     @Test
@@ -297,6 +299,7 @@ class AgentToolCatalogTest {
             "glob_files",
             "grep_files",
             "write_file",
+            "file_sha256",
             "list_directory",
             "make_directory",
             "copy_file",

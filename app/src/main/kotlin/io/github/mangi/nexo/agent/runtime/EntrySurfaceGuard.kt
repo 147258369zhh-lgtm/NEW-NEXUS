@@ -50,7 +50,7 @@ internal class EntrySurfaceGuard private constructor(
             return completed
         }
 
-        val service = AgentAccessibilityService.current()
+        val service = io.github.mangi.nexo.agent.accessibility.AgentAccessibilityBridge.client()
         if (service == null) {
             triggered.set(false)
             logger.warn("Agent runtime entry surface dismiss skipped: accessibility service unavailable")

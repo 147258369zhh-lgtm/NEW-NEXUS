@@ -2,6 +2,7 @@ package io.github.mangi.nexo.agent.packages
 
 import java.net.URI
 import java.security.MessageDigest
+import java.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -10,25 +11,49 @@ internal class PackageWorkshopRecipe private constructor(
     val id: String, val title: String, val version: String, val inputs: List<String>,
     private val steps: List<Step>, val json: String,
 ) {
-    private data class Step(val id: String, val op: String, val from: String, val target: String?, val other: String?)
+    private data class Step(
+        val id: String, val op: String, val from: String, val target: String?, val other: String?,
+        val keyColumns: List<String>?,
+    )
     private data class Value(val text: String, val urls: List<String> = emptyList())
     val requiredTools: Set<String> = steps.mapNotNull { effects[it.op] }.toSet()
     val yieldsFileDigest = steps.last().op == "hash_file"
-    val savesFile: Boolean = steps.last().op == "save_markdown"
+    val savesFile: Boolean = steps.last().op in saveOps
+    private val yieldsDocx = steps.last().op == "csv_to_docx"
+    private val stepsById = steps.associateBy { it.id }
+    private val csvBranches = steps.filter { it.op in csvOps }.groupBy { csvOrigin(it.from) }
+
+    private fun csvOrigin(reference: String): String {
+        val producer = stepsById[reference]
+        return when (producer?.op) {
+            "csv_dedup" -> csvOrigin(producer.from)
+            "read_text" -> "file:${producer.from}"
+            else -> reference
+        }
+    }
     val tool = PackageTool("run", "运行 $title，返回 ${if (savesFile) "实际保存回执" else "处理结果"}", FILE,
         JSONObject().put("type", "object").put("additionalProperties", false).put("required", JSONArray(inputs))
             .put("properties", JSONObject().apply { inputs.forEach { put(it, JSONObject().put("type", "string")) } }).toString())
 
     fun describe() = JSONObject().put("package_id", id).put("version", version).put("definition", JSONObject(json))
-        .put("required_tools", JSONArray(requiredTools.sorted())).put("output", when { savesFile -> "path, revision"; yieldsFileDigest -> "name, size_bytes, sha256"; else -> "text, source_url? or source_urls?" })
+        .put("required_tools", JSONArray(requiredTools.sorted())).put("output", when {
+            savesFile -> "path, revision"
+            yieldsFileDigest -> "name, size_bytes, sha256"
+            yieldsDocx -> "name, mime_type, size_bytes, docx_base64"
+            else -> "text, source_url? or source_urls?"
+        } + if (steps.any { it.op == "csv_dedup" }) "; csv_dedup (per-step counts and text digests)" else "")
         .put("host_dependency", "Nexo").put("has_external_effects", requiredTools.isNotEmpty())
 
     fun run(args: JSONObject, checkActive: () -> Unit = {}, call: (String, JSONObject) -> JSONObject): JSONObject {
         require(args.keys().asSequence().toSet() == inputs.toSet()) { "WORKSHOP_ARGUMENTS_MISMATCH" }
         val values = inputs.associateWithTo(mutableMapOf()) { name ->
             val text = args.get(name) as? String ?: error("WORKSHOP_INPUT_NOT_TEXT:$name")
-            require(text.isNotBlank() && text.toByteArray().size <= MAX_TEXT_BYTES) { "WORKSHOP_INPUT_INVALID:$name" }
+            require(text.isNotBlank() && text.length <= MAX_TEXT_BYTES && text.toByteArray().size <= MAX_TEXT_BYTES) { "WORKSHOP_INPUT_INVALID:$name" }
             Value(text)
+        }
+        val csvSummaries = JSONObject()
+        fun JSONObject.withCsvSummaries() = apply {
+            if (csvSummaries.length() > 0) put("csv_dedup", csvSummaries)
         }
         fun invoke(tool: String, params: JSONObject): JSONObject {
             checkActive()
@@ -43,19 +68,39 @@ internal class PackageWorkshopRecipe private constructor(
             checkActive()
             val input = values.getValue(step.from)
             val output = when (step.op) {
-                "read_text" -> invoke("read_file", deviceFile(path(input.text)).put("max_bytes", 16000)).let { result ->
+                "read_text" -> {
+                    val csvSource = "file:${step.from}" in csvBranches
+                    val params = deviceFile(path(input.text)).put("max_bytes", 16_000)
+                    if (csvSource) params.put("max_lines", 2_000)
+                    val result = invoke("read_file", params)
                     check(!result.optBoolean("truncated", true)) { "WORKSHOP_SOURCE_TRUNCATED" }
-                    Value(result.getString("content"))
+                    val text = if (csvSource) {
+                        result.get("content") as? String ?: error("WORKSHOP_SOURCE_NOT_TEXT")
+                    } else result.getString("content")
+                    Value(text)
                 }
                 "hash_file" -> {
                     val result = invoke("file_sha256", deviceFile(path(input.text)))
                     val hash = result.getString("sha256").also { check(it.matches(Regex("[a-f0-9]{64}"))) { "WORKSHOP_DIGEST_INVALID" } }
                     return JSONObject().put("ok", true).put("name", result.getString("name"))
-                        .put("size_bytes", result.getLong("size_bytes")).put("sha256", hash)
+                        .put("size_bytes", result.getLong("size_bytes")).put("sha256", hash).withCsvSummaries()
                 }
                 "fetch_public" -> invoke("fetch_url", JSONObject().put("url", publicUrl(input.text))).let { result ->
                     check(!result.optBoolean("truncated", true)) { "WORKSHOP_SOURCE_TRUNCATED" }
                     Value(result.getString("text"), listOf(publicUrl(result.getString("final_url"))))
+                }
+                "csv_to_markdown" -> input.copy(text = WorkshopCsv.markdown(input.text))
+                "csv_dedup" -> {
+                    val (text, summary) = WorkshopCsv.dedup(input.text, step.keyColumns)
+                    csvSummaries.put(step.id, summary)
+                    input.copy(text = text)
+                }
+                "csv_to_docx" -> {
+                    val docx = WorkshopCsvDocx.convert(input.text)
+                    checkActive()
+                    return JSONObject().put("ok", true).put("name", "$id.docx").put("mime_type", WorkshopCsvDocx.MIME)
+                        .put("size_bytes", docx.size).put("docx_base64", Base64.getEncoder().encodeToString(docx))
+                        .withCsvSummaries()
                 }
                 "unique_lines" -> input.copy(text = input.text.lineSequence().map(String::trim).filter(String::isNotBlank).distinct().joinToString("\n"))
                 "trim_text" -> input.copy(text = input.text.trim())
@@ -68,12 +113,17 @@ internal class PackageWorkshopRecipe private constructor(
                     .joinToString("") { "%02x".format(it) })
                 "format_markdown" -> input.copy(text = "# $title\n\n" +
                     input.urls.joinToString("") { "来源：<$it>\n\n" } + input.text + "\n")
-                "save_markdown" -> {
+                "save_markdown", "save_csv" -> {
                     val target = path(values.getValue(requireNotNull(step.target)).text)
-                    require(target.endsWith(".md", ignoreCase = true)) { "WORKSHOP_OUTPUT_NOT_MARKDOWN" }
+                    if (step.op == "save_csv") {
+                        require(target.endsWith(".csv", ignoreCase = true)) { "WORKSHOP_OUTPUT_NOT_CSV" }
+                    } else {
+                        require(target.endsWith(".md", ignoreCase = true)) { "WORKSHOP_OUTPUT_NOT_MARKDOWN" }
+                    }
                     require(input.text.isNotBlank()) { "WORKSHOP_NOTHING_TO_SAVE" }
                     val result = invoke("write_file", deviceFile(target).put("content", input.text))
                     return JSONObject().put("ok", true).put("path", result.getString("path")).put("revision", result.getString("revision"))
+                        .withCsvSummaries()
                 }
                 else -> error("WORKSHOP_UNKNOWN_STEP")
             }
@@ -84,17 +134,31 @@ internal class PackageWorkshopRecipe private constructor(
         return JSONObject().put("ok", true).put("text", output.text).apply {
             if (output.urls.size == 1) put("source_url", output.urls.single())
             if (output.urls.size > 1) put("source_urls", JSONArray(output.urls))
-        }
+        }.withCsvSummaries()
     }
 
     /** Exercises the actual interpreter with virtual effects. It never opens a real file or sends a request. */
     fun verify(): JSONObject {
-        val args = JSONObject().apply { inputs.forEach { put(it, "example.md") } }
+        fun examplePath(name: String) = if (csvBranches.isEmpty()) "example.md" else "example-$name.md"
+        val args = JSONObject().apply { inputs.forEach { put(it, examplePath(it)) } }
+        val csvFixtures = csvBranches.mapValues { (_, branch) ->
+            val headers = branch.flatMap { it.keyColumns.orEmpty() }.distinct().ifEmpty { listOf("name", "count") }
+            val sample = WorkshopCsv.encodeRecord(headers.mapIndexed { i, _ ->
+                if (i == 0) "sample, with \"quotes\"\nand another line" else "x"
+            })
+            WorkshopCsv.encodeRecord(headers) + sample + "\r\n" + sample
+        }
+        csvFixtures.filterKeys { it in inputs }.forEach { (name, text) -> args.put(name, text) }
+        steps.last().takeIf { it.op == "save_csv" }?.let { args.put(requireNotNull(it.target), "example-${it.target}.csv") }
         steps.filter { it.op == "fetch_public" }.forEach { args.put(it.from, "https://example.invalid/source") }
+        val readFixtures = steps.filter { it.op == "read_text" }.mapNotNull { step ->
+            csvFixtures["file:${step.from}"]?.let { args.getString(step.from) to it }
+        }.toMap()
         val effectsInOrder = steps.mapNotNull { effects[it.op] }
         fun fixture(tool: String, params: JSONObject) = JSONObject().put("ok", true).apply {
             when (tool) {
-                "read_file" -> put("truncated", false).put("content", "alpha\nalpha\nbeta")
+                "read_file" -> put("truncated", false)
+                    .put("content", readFixtures[params.getString("path")] ?: "alpha\nalpha\nbeta")
                 "fetch_url" -> put("truncated", false).put("text", "alpha\nalpha\nbeta").put("final_url", "https://example.invalid/source")
                 "file_sha256" -> put("name", "example.md").put("size_bytes", 0)
                     .put("sha256", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
@@ -103,7 +167,13 @@ internal class PackageWorkshopRecipe private constructor(
         }
         val seen = mutableListOf<String>()
         val result = run(args) { tool, params -> seen += tool; fixture(tool, params) }
-        check(result.getBoolean("ok") && when { savesFile -> result.getString("revision") == "simulated_revision"; yieldsFileDigest -> result.getLong("size_bytes") == 0L; else -> result.has("text") })
+        check(result.getBoolean("ok") && when {
+            savesFile -> result.getString("revision") == "simulated_revision"
+            yieldsFileDigest -> result.getLong("size_bytes") == 0L
+            yieldsDocx -> result.getString("mime_type") == WorkshopCsvDocx.MIME &&
+                result.getString("docx_base64").isNotEmpty()
+            else -> result.has("text")
+        })
         check(seen == effectsInOrder)
         check(runCatching { run(JSONObject()) { _, _ -> error("UNEXPECTED_EFFECT") } }.exceptionOrNull()?.message == "WORKSHOP_ARGUMENTS_MISMATCH")
         val blank = JSONObject(args.toString()).put(inputs.first(), " ")
@@ -119,16 +189,20 @@ internal class PackageWorkshopRecipe private constructor(
         check(runCatching { run(wrongType) { _, _ -> error("UNEXPECTED_EFFECT") } }.exceptionOrNull()
             ?.message?.startsWith("WORKSHOP_INPUT_NOT_TEXT:") == true)
         return JSONObject().put("mode", "simulated_io").put("passed", 4 + effectsInOrder.size).put("real_side_effects", false)
+            .apply { result.optJSONObject("csv_dedup")?.let { put("csv_dedup", it) } }
     }
 
     companion object {
         const val FILE = "workshop.json"
         const val FORMAT = "nexo-plugin-v1"
         const val MAX_BYTES = 32 * 1024
-        private const val MAX_TEXT_BYTES = 32 * 1024
+        private const val MAX_TEXT_BYTES = WorkshopCsv.MAX_BYTES
         private val key = Regex("[a-z][a-z0-9_]{0,31}")
-        private val effects = mapOf("read_text" to "read_file", "hash_file" to "file_sha256", "fetch_public" to "fetch_url", "save_markdown" to "write_file")
-        private val ops = effects.keys + setOf("unique_lines", "sha256_text", "format_markdown",
+        private val saveOps = setOf("save_markdown", "save_csv")
+        private val csvOps = setOf("csv_to_markdown", "csv_dedup", "csv_to_docx")
+        private val effects = mapOf("read_text" to "read_file", "hash_file" to "file_sha256", "fetch_public" to "fetch_url",
+            "save_markdown" to "write_file", "save_csv" to "write_file")
+        private val ops = effects.keys + csvOps + setOf("unique_lines", "sha256_text", "format_markdown",
             "trim_text", "sort_lines", "count_lines", "join_text")
         private val label = Regex("[\\p{L}\\p{N} _.-]{1,64}")
 
@@ -146,20 +220,37 @@ internal class PackageWorkshopRecipe private constructor(
             require(inputs.all(key::matches) && inputs.distinct().size == inputs.size) { "WORKSHOP_INPUT_NAMES_INVALID" }
             val available = inputs.toMutableSet()
             val purpose = mutableMapOf<String, String>()
+            val csvSources = inputs.toMutableSet()
+            val dedupOutputs = mutableSetOf<String>()
             val stepArray = definition.getJSONArray("steps")
             require(stepArray.length() in 1..24) { "WORKSHOP_STEP_COUNT_INVALID" }
             val steps = (0 until stepArray.length()).map { index ->
                 val item = stepArray.getJSONObject(index)
                 val op = item.getString("op").also { require(it in ops) { "WORKSHOP_STEP_UNSUPPORTED" } }
-                val saving = op == "save_markdown"
-                val extra = when (op) { "save_markdown" -> setOf("target"); "join_text" -> setOf("other"); else -> emptySet() }
+                val saving = op in saveOps
+                val extra = when {
+                    saving -> setOf("target")
+                    op == "join_text" -> setOf("other")
+                    op == "csv_dedup" && item.has("key_columns") -> setOf("key_columns")
+                    else -> emptySet()
+                }
                 require(item.keys().asSequence().toSet() == setOf("id", "op", "from") + extra) { "WORKSHOP_STEP_FIELDS_INVALID" }
                 val from = item.getString("from").also { require(it in available) { "WORKSHOP_REFERENCE_INVALID" } }
                 val target = if (saving) item.getString("target").also {
                     require(index == stepArray.length() - 1 && it in inputs && it != from) { "WORKSHOP_SAVE_TARGET_INVALID" }
                 } else null
                 if (op == "hash_file") require(index == stepArray.length() - 1) { "WORKSHOP_HASH_MUST_FINISH" }
-                val bound = when (op) { "read_text", "fetch_public", "hash_file" -> from; "save_markdown" -> target; else -> null }
+                if (op == "csv_to_docx") require(index == stepArray.length() - 1) { "WORKSHOP_DOCX_MUST_FINISH" }
+                if (op == "save_csv") require(from in dedupOutputs) { "WORKSHOP_SAVE_CSV_REQUIRES_DEDUP" }
+                if (op in csvOps) {
+                    require(from in csvSources) { "WORKSHOP_CSV_SOURCE_INVALID" }
+                    if (from in inputs) require((purpose.putIfAbsent(from, "csv") ?: "csv") == "csv") { "WORKSHOP_CSV_SOURCE_INVALID" }
+                }
+                val bound = when {
+                    op in setOf("read_text", "fetch_public", "hash_file") -> from
+                    saving -> target
+                    else -> null
+                }
                 if (bound != null) {
                     val kind = if (op == "fetch_public") "url" else "path"
                     require(bound in inputs && (purpose.putIfAbsent(bound, kind) ?: kind) == kind) { "WORKSHOP_EFFECT_REQUIRES_EXPLICIT_INPUT" }
@@ -168,16 +259,32 @@ internal class PackageWorkshopRecipe private constructor(
                 val other = if (op == "join_text") item.getString("other").also {
                     require(it in available && it != stepId) { "WORKSHOP_REFERENCE_INVALID" }
                 } else null
-                Step(stepId, op, from, target, other)
+                if (op == "read_text" || op == "csv_dedup") csvSources.add(stepId)
+                if (op == "csv_dedup") dedupOutputs.add(stepId)
+                val keyColumns = if ("key_columns" in extra) parseKeyColumns(item.get("key_columns")) else null
+                Step(stepId, op, from, target, other, keyColumns)
             }
             val canonical = JSONObject().put("format", FORMAT).put("id", id).put("title", title).put("version", version)
                 .put("inputs", JSONArray(inputs)).put("steps", JSONArray(steps.map { step ->
                     JSONObject().put("id", step.id).put("op", step.op).put("from", step.from).apply {
                         step.target?.let { put("target", it) }
                         step.other?.let { put("other", it) }
+                        step.keyColumns?.let { put("key_columns", JSONArray(it)) }
                     }
                 })).toString()
             return PackageWorkshopRecipe(id, title, version, inputs, steps, canonical)
+        }
+
+        private fun parseKeyColumns(value: Any): List<String> {
+            require(value is JSONArray && value.length() in 1..WorkshopCsv.MAX_COLUMNS) { "WORKSHOP_CSV_KEYS_INVALID" }
+            val keys = (0 until value.length()).map { index ->
+                val key = value.get(index)
+                require(key is String && key.isNotBlank() && key.length <= WorkshopCsv.MAX_FIELD_LENGTH &&
+                    key.none { it == '\r' || (it.isISOControl() && it !in "\t\n") }) { "WORKSHOP_CSV_KEYS_INVALID" }
+                key
+            }
+            require(keys.distinct().size == keys.size) { "WORKSHOP_CSV_KEYS_INVALID" }
+            return keys
         }
 
         internal fun safeJsonDepth(raw: String, max: Int): Boolean {

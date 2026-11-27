@@ -1,5 +1,8 @@
 package io.github.mangi.nexo.agent.voice
 
+import io.github.mangi.nexo.agent.runtime.RuntimePhase
+import io.github.mangi.nexo.agent.runtime.RuntimePhaseMetrics
+import io.github.mangi.nexo.agent.runtime.RuntimePhaseOutcome
 import io.github.zhh_lgtm.nexo.voice.BARGE_IN_FADE_MS
 import android.content.Context
 import io.github.mangi.nexo.core.AndroidAgentLogger
@@ -54,6 +57,8 @@ internal class SpeechPlaybackController(
         val session = generation
         mutableState.value = SpeechPlaybackState(messageId, loading = true)
         job = scope.launch(Dispatchers.Main.immediate) {
+            val playbackTiming = RuntimePhaseMetrics.Timer(context, RuntimePhase.VOICE_PLAYBACK)
+            val firstAudio = RuntimePhaseMetrics.Timer(context, RuntimePhase.VOICE_FIRST_AUDIO)
             try {
                 lease = SpeechAudioLease(context, interruptOnScreenOff, duplexAudioGroup) { stop() }.also { it.acquire(playback = false) }
                 val config = settings ?: SpeechSettingsRepository.settings()
@@ -73,14 +78,19 @@ internal class SpeechPlaybackController(
                 val player = createOutput()
                 output = player
                 playChunks(config, secrets, SpeechText.chunks(readable), player) {
+                    firstAudio.finish(RuntimePhaseOutcome.SUCCESS)
                     scope.launch(Dispatchers.Main.immediate) {
                         if (session == generation) mutableState.value = SpeechPlaybackState(messageId)
                     }
                 }
                 player.finish()
                 withTimeout(180_000) { while (!player.drained()) delay(20) }
+                playbackTiming.finish(RuntimePhaseOutcome.SUCCESS)
                 if (session == generation) stop()
             } catch (error: Throwable) {
+                val outcome = RuntimePhaseMetrics.outcome(error)
+                firstAudio.finish(outcome)
+                playbackTiming.finish(outcome)
                 if (error is CancellationException && error !is kotlinx.coroutines.TimeoutCancellationException) throw error
                 if (session == generation) {
                     val failure = error.speechFailure()

@@ -1,0 +1,5 @@
+<resources>
+    <string name="bailian_media_add_presets">添加百炼媒体模型</string>
+    <string name="bailian_media_add_presets_summary">导入已发布的生图、改图和视频模型；沿用此账户，实际可用性取决于上游授权。</string>
+    <string name="bailian_media_presets_added">已添加 %1$d 个媒体模型</string>
+</resources>

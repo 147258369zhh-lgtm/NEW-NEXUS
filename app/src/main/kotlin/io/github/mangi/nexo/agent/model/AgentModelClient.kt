@@ -201,7 +201,7 @@ internal object AgentModelClient {
             resumeToolResult = resumeToolResult,
         )
         val currentUserIndex = (0 until messages.length()).last { index ->
-            messages.optJSONObject(index)?.let { it.optString("role") == "user" && !it.optBoolean(io.github.mangi.nexo.agent.prompt.PROMPT_INJECTION_MARKER) } == true
+            messages.optJSONObject(index)?.let(AgentConversationCodec::isActualUserInput) == true
         }
         if (rewriteReply) {
             messages.put(currentUserIndex, AgentConversationCodec.userTextMessage(
@@ -259,10 +259,15 @@ internal object AgentModelClient {
             else extensions.prepare(messages, systemCount, toolsFor(initialCapabilities))
         val auditedProvider = object : AgentProviderClient by provider {
             override fun complete(request: ProviderRequest, runController: AgentRunController, onEvent: (ProviderEvent) -> Unit): ProviderResponse {
+                val projected = AgentPromptBuilder.forRequest(request)
                 if (!compactOnly) runCatching {
-                    io.github.mangi.nexo.agent.prompt.PromptAssemblyAuditStore.record(operationId, promptScope, request, promptInjection)
+                    io.github.mangi.nexo.agent.prompt.PromptAssemblyAuditStore.record(operationId, promptScope, projected, promptInjection)
                 }
-                return provider.complete(request, runController, onEvent)
+                val response = provider.complete(projected, runController, onEvent)
+                if (!compactOnly && !rewriteReply) runCatching {
+                    memoryContext.recordConfirmedUsage?.invoke(operationId, projected)
+                }
+                return response
             }
         }
         if (config.hostedWebSearchEnabled && extensions.tools(webSchema).length() == 0) config = config.copy(hostedWebSearchEnabled = false)
@@ -479,7 +484,10 @@ internal object AgentModelClient {
         require(baseUrl.isNotBlank()) { "请先配置 API 地址" }
         when {
             authMode == ProviderAuthModes.API_KEY -> require(
-                apiKey.isNotBlank() || ProviderEndpoint.isLocalOrPrivate(baseUrl) || io.github.mangi.nexo.agent.packages.PackageAiRegistry.isPackageProvider(providerId),
+                apiKey.isNotBlank() ||
+                    openAiEndpointMode == io.github.mangi.nexo.data.model.EmbeddedMagpieConnection.GATEWAY_MODE ||
+                    ProviderEndpoint.isLocalOrPrivate(baseUrl) ||
+                    io.github.mangi.nexo.agent.packages.PackageAiRegistry.isPackageProvider(providerId),
             ) { "请先配置 API Key" }
             ProviderAuthModes.isOAuth(authMode) -> {
                 require(providerId.isNotBlank()) { "账号登录缺少服务商标识，请重新选择服务商" }

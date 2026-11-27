@@ -90,6 +90,14 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
     </queries>
 
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -115,6 +123,23 @@
             android:exported="false"
             android:isolatedProcess="true"
             android:process=":package_sandbox" />
+
+        <service
+            android:name="io.github.mangi.nexo.agent.plugin2.Plugin2SandboxService"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":plugin2_sandbox" />
+
+        <activity
+            android:name="io.github.mangi.nexo.ui.screens.plugin2.Plugin2LoginWebViewActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.DeviceDefault.DayNight" />
+
+        <activity
+            android:name="io.github.mangi.nexo.ui.pages.providers.MagpieWebLoginActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="false"
+            android:theme="@android:style/Theme.DeviceDefault.DayNight" />
 
         <provider
             android:name="androidx.startup.InitializationProvider"
@@ -177,6 +202,20 @@
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
                 <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="io.github.mangi.nexo.agent.mcp.McpOAuthCallbackActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="io.github.nexo.app" android:host="oauth" android:path="/mcp" />
             </intent-filter>
         </activity>
 
@@ -305,6 +344,8 @@
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
                 <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
         </receiver>
@@ -326,6 +367,7 @@
         <service
             android:name="io.github.mangi.nexo.agent.accessibility.AgentAccessibilityService"
             android:exported="true"
+            android:process=":accessibility"
             android:label="@string/agent_accessibility_label"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
@@ -335,6 +377,12 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/agent_accessibility_service" />
         </service>
+
+        <provider
+            android:name="io.github.mangi.nexo.agent.accessibility.AgentAccessibilityBridgeProvider"
+            android:authorities="${applicationId}.accessibility.bridge"
+            android:exported="false"
+            android:process=":accessibility" />
 
         <service
             android:name="io.github.mangi.nexo.agent.device.AgentNotificationHistoryService"

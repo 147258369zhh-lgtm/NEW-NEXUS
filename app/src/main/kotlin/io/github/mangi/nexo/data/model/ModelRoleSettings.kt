@@ -14,6 +14,20 @@ internal enum class ModelRolePurpose {
     TRANSCRIPT,
 }
 
+/** Independent entrance overrides: neither role inherits the auxiliary model. */
+internal enum class EntryTextModelRole(val keyPrefix: String, val requiresTools: Boolean) {
+    NOTEBOOK("notebook", false),
+    APP_MANAGER("appManager", true),
+    FLOATING_ASSISTANT("floatingAssistant", false),
+    ;
+
+    val modelKey: String get() = "${keyPrefix}ModelId"
+    val providerKey: String get() = "${keyPrefix}ProviderId"
+
+    fun accepts(model: Model): Boolean = model.isEnabled && model.isChatModel() &&
+        (!requiresTools || model.supportsTools)
+}
+
 /**
  * Global model-role bindings. A compaction binding may inherit the auxiliary model; when neither
  * is set, the active chat model continues to be used.
@@ -33,7 +47,21 @@ internal data class ModelRoleSettings(
     val learningProviderId: String? = null,
     val transcriptModelId: String? = null,
     val transcriptProviderId: String? = null,
+    /** Unset or unavailable entrance overrides use the normal global default. */
+    val notebookModelId: String? = null,
+    val notebookProviderId: String? = null,
+    val appManagerModelId: String? = null,
+    val appManagerProviderId: String? = null,
+    val floatingAssistantModelId: String? = null,
+    val floatingAssistantProviderId: String? = null,
+    val floatingAssistantEffort: String? = null,
 ) {
+    fun entryBinding(role: EntryTextModelRole): ModelRoleBinding? = when (role) {
+        EntryTextModelRole.NOTEBOOK -> notebookModelId?.let { ModelRoleBinding(it, notebookProviderId) }
+        EntryTextModelRole.APP_MANAGER -> appManagerModelId?.let { ModelRoleBinding(it, appManagerProviderId) }
+        EntryTextModelRole.FLOATING_ASSISTANT -> floatingAssistantModelId?.let { ModelRoleBinding(it, floatingAssistantProviderId) }
+    }
+
     fun normalized(): ModelRoleSettings = copy(
         auxiliaryModelId = auxiliaryModelId.normalizedId(),
         auxiliaryProviderId = auxiliaryProviderId.normalizedId(),
@@ -45,6 +73,13 @@ internal data class ModelRoleSettings(
         learningProviderId = learningProviderId.normalizedId(),
         transcriptModelId = transcriptModelId.normalizedId(),
         transcriptProviderId = transcriptProviderId.normalizedId(),
+        notebookModelId = notebookModelId.normalizedId(),
+        notebookProviderId = notebookProviderId.normalizedId(),
+        appManagerModelId = appManagerModelId.normalizedId(),
+        appManagerProviderId = appManagerProviderId.normalizedId(),
+        floatingAssistantModelId = floatingAssistantModelId.normalizedId(),
+        floatingAssistantProviderId = floatingAssistantProviderId.normalizedId(),
+        floatingAssistantEffort = ReasoningEffort.fromWireValue(floatingAssistantEffort)?.wireValue,
     ).let { value ->
         // A provider guard without a model cannot select anything and would create a misleading
         // "configured" state in settings.
@@ -54,6 +89,9 @@ internal data class ModelRoleSettings(
             memoryProviderId = value.memoryProviderId.takeIf { value.memoryModelId != null },
             learningProviderId = value.learningProviderId.takeIf { value.learningModelId != null },
             transcriptProviderId = value.transcriptProviderId.takeIf { value.transcriptModelId != null },
+            notebookProviderId = value.notebookProviderId.takeIf { value.notebookModelId != null },
+            appManagerProviderId = value.appManagerProviderId.takeIf { value.appManagerModelId != null },
+            floatingAssistantProviderId = value.floatingAssistantProviderId.takeIf { value.floatingAssistantModelId != null },
         )
     }
 

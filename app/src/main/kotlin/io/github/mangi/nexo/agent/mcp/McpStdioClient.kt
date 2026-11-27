@@ -1,5 +1,6 @@
 package io.github.mangi.nexo.agent.mcp
 
+import io.github.mangi.nexo.data.model.McpCredential
 import io.github.mangi.nexo.data.model.McpProtocolMode
 import io.github.mangi.nexo.data.model.McpServerSetting
 import io.github.mangi.nexo.data.model.McpToolDefinition
@@ -20,6 +21,7 @@ internal class McpStdioClient(
     private val elicitation: ((JSONObject) -> JSONObject)? = null,
     private val recovery: McpRecoveryContext? = null,
     private val launchProcess: (android.content.Context?, McpServerSetting, String, Boolean) -> McpExecutionProcess = McpExecutionProcess::start,
+    private val environment: McpCredential.StdioEnvironment? = null,
 ) : McpClient {
     private val requestIds = AtomicLong(1)
     private data class QueuedMessage(val json: JSONObject, val bytes: Long)
@@ -240,7 +242,15 @@ internal class McpStdioClient(
         val owned = try {
             val context = if (server.executionTarget == io.github.mangi.nexo.data.model.McpExecutionTarget.ANDROID) null
                 else io.github.mangi.nexo.data.repository.McpServerRepository.appContext()
-            launchProcess(context, server, "exec $commandLine", false)
+            val values = environment?.values.orEmpty()
+            launchProcess(context, server, mcpStdioLaunchScript(values.keys, commandLine), false).also { process ->
+                try {
+                    writeMcpStdioEnvironment(process.process.outputStream, values)
+                } catch (failure: Throwable) {
+                    process.close()
+                    throw failure
+                }
+            }
         } catch (failure: Throwable) {
             started.set(false)
             // The process may include credential arguments; never echo its command or stderr.

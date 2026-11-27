@@ -39,6 +39,13 @@ object GestureIndicator {
         kind: PressKind,
         holdDurationMs: Long,
     ) {
+        val localService = AgentAccessibilityService.current()
+        if (localService == null) {
+            io.github.mangi.nexo.agent.accessibility.AgentAccessibilityBridge.client(context)?.let { remote ->
+                remote.showGestureTap(x, y, kind == PressKind.LONG_PRESS, holdDurationMs.toInt())
+                return
+            }
+        }
         mainHandler.post {
             val service = AgentAccessibilityService.current()
             val overlayContext = service ?: context
@@ -74,6 +81,13 @@ object GestureIndicator {
     }
 
     fun showSwipe(context: Context, x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int) {
+        val localService = AgentAccessibilityService.current()
+        if (localService == null) {
+            io.github.mangi.nexo.agent.accessibility.AgentAccessibilityBridge.client(context)?.let { remote ->
+                remote.showGestureSwipe(x1, y1, x2, y2, durationMs)
+                return
+            }
+        }
         mainHandler.post {
             val service = AgentAccessibilityService.current()
             val overlayContext = service ?: context

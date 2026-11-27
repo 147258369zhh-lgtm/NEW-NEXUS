@@ -19,12 +19,15 @@ import io.github.mangi.nexo.data.datastore.SettingsDataStore
 import io.github.mangi.nexo.data.model.ModelCandidateBinding
 import io.github.mangi.nexo.data.model.ModelCandidatePurpose
 import io.github.mangi.nexo.data.model.ModelCandidateSettings
+import io.github.mangi.nexo.data.model.EntryTextModelRole
 import io.github.mangi.nexo.data.model.ModelRoleSettings
 import io.github.mangi.nexo.data.model.ProviderSetting
 import io.github.mangi.nexo.data.model.AppearanceAccentColor
 import io.github.mangi.nexo.data.model.AppearanceFontFamily
 import io.github.mangi.nexo.data.model.AppearanceGlassStyle
+import io.github.mangi.nexo.data.model.AppearanceIconStyle
 import io.github.mangi.nexo.data.model.AppearancePaletteStyle
+import io.github.mangi.nexo.data.model.AppearancePerformanceMode
 import io.github.mangi.nexo.data.model.AppearanceSettings
 import io.github.mangi.nexo.data.model.AppearanceSkin
 import io.github.mangi.nexo.data.model.AppearanceThemeMode
@@ -211,7 +214,13 @@ internal object NexoAppControlRegistry {
     suspend fun updateAppearance(context: Context, transform: (AppearanceSettings) -> AppearanceSettings): JSONObject =
         settingsMutationLock.withLock {
             val next = transform(SettingsDataStore.settings().appearance).normalized()
-            executeDefinition(context, definition("settings.appearance"), next.toControlJson(),
+            val definition = definition("settings.appearance").copy(
+                execute = { _, _ ->
+                    SettingsDataStore.setAppearanceSettings(next)
+                    next.toControlJson()
+                },
+            )
+            executeDefinition(context, definition, next.toControlJson(),
                 currentCoroutineContext()[SettingsControlOrigin], durable = true,
                 approvedMode = AgentPermissionPolicy.effectiveMode())
         }
@@ -812,14 +821,30 @@ internal object NexoAppControlRegistry {
                                 .put("swipeDismissEnabled", JSONObject().put("type", "boolean"))
                                 .put("predictiveBackEnabled", JSONObject().put("type", "boolean"))
                                 .put("interfaceScale", JSONObject().put("type", "number").put("minimum", 0.79).put("maximum", 1.11))
-                                .put("fontFamily", JSONObject().put("type", "string").put("enum", JSONArray(listOf("system", "humanist", "editorial"))))
+                                .put("fontFamily", JSONObject().put("type", "string").put("enum", JSONArray(AppearanceFontFamily.entries.map { it.persistedValue })))
                                 .put("glassStyle", JSONObject().put("type", "string").put("enum", JSONArray(AppearanceGlassStyle.entries.map { it.persistedValue })))
-                                .put("glassOpacityMultiplier", JSONObject().put("type", "number").put("minimum", 0.64).put("maximum", 1.26))
-                                .put("glassBlurMultiplier", JSONObject().put("type", "number").put("minimum", 0.49).put("maximum", 2.01))
+                                .put("glassOpacityMultiplier", JSONObject().put("type", "number").put("minimum", 0.19).put("maximum", 1.81))
+                                .put("glassBlurMultiplier", JSONObject().put("type", "number").put("minimum", 0.0).put("maximum", 2.21))
                                 .put("glassRefractionEnabled", JSONObject().put("type", "boolean"))
+                                .put("glassBorderIntensity", JSONObject().put("type", "number").put("minimum", 0.0).put("maximum", 2.01))
+                                .put("atmosphereIntensity", JSONObject().put("type", "number").put("minimum", 0.0).put("maximum", 1.81))
+                                .put("cornerRadiusScale", JSONObject().put("type", "number").put("minimum", 0.54).put("maximum", 1.51))
+                                .put("surfaceShadowEnabled", JSONObject().put("type", "boolean"))
+                                .put("performanceMode", JSONObject().put("type", "string").put("enum", JSONArray(AppearancePerformanceMode.entries.map { it.persistedValue })))
                                 .put("pressFeedbackEnabled", JSONObject().put("type", "boolean"))
                                 .put("homeModeSwipeEnabled", JSONObject().put("type", "boolean"))
                                 .put("homeModeSwipeThresholdDp", JSONObject().put("type", "number").put("minimum", 31.9).put("maximum", 96.1))
+                                .put("customAccentEnabled", JSONObject().put("type", "boolean"))
+                                .put("customAccentHue", JSONObject().put("type", "number").put("minimum", 0.0).put("maximum", 360.0))
+                                .put("customAccentSaturation", JSONObject().put("type", "number").put("minimum", 0.14).put("maximum", 1.01))
+                                .put("customAccentLightness", JSONObject().put("type", "number").put("minimum", 0.24).put("maximum", 0.81))
+                                .put("iconStyle", JSONObject().put("type", "string").put("enum", JSONArray(AppearanceIconStyle.entries.map { it.persistedValue })))
+                                .put("iconVibrancy", JSONObject().put("type", "number").put("minimum", 0.59).put("maximum", 1.51))
+                                .put("cardSpacingScale", JSONObject().put("type", "number").put("minimum", 0.59).put("maximum", 1.61))
+                                .put("dividerAlphaScale", JSONObject().put("type", "number").put("minimum", 0.0).put("maximum", 1.81))
+                                .put("fontWeightOffset", JSONObject().put("type", "integer").put("minimum", -150).put("maximum", 250))
+                                .put("bounceIntensity", JSONObject().put("type", "number").put("minimum", 0.0).put("maximum", 1.61))
+                                .put("diySnapshot", JSONObject().put("type", "object"))
                                 .put("messageTypography", JSONObject().put("type", "object")),
                         )
                         .put("additionalProperties", false),
@@ -869,12 +894,47 @@ internal object NexoAppControlRegistry {
                             ?: current.glassBlurMultiplier,
                         glassRefractionEnabled = parameters.optBooleanOrNull("glassRefractionEnabled")
                             ?: current.glassRefractionEnabled,
+                        glassBorderIntensity = parameters.optDoubleOrNull("glassBorderIntensity")?.toFloat()
+                            ?: current.glassBorderIntensity,
+                        atmosphereIntensity = parameters.optDoubleOrNull("atmosphereIntensity")?.toFloat()
+                            ?: current.atmosphereIntensity,
+                        cornerRadiusScale = parameters.optDoubleOrNull("cornerRadiusScale")?.toFloat()
+                            ?: current.cornerRadiusScale,
+                        surfaceShadowEnabled = parameters.optBooleanOrNull("surfaceShadowEnabled")
+                            ?: current.surfaceShadowEnabled,
+                        performanceMode = parameters.optString("performanceMode").takeIf(String::isNotBlank)?.let {
+                            AppearancePerformanceMode.fromPersistedValue(it)
+                        } ?: current.performanceMode,
                         pressFeedbackEnabled = parameters.optBooleanOrNull("pressFeedbackEnabled")
                             ?: current.pressFeedbackEnabled,
                         homeModeSwipeEnabled = parameters.optBooleanOrNull("homeModeSwipeEnabled")
                             ?: current.homeModeSwipeEnabled,
                         homeModeSwipeThresholdDp = parameters.optDoubleOrNull("homeModeSwipeThresholdDp")?.toFloat()
                             ?: current.homeModeSwipeThresholdDp,
+                        customAccentEnabled = parameters.optBooleanOrNull("customAccentEnabled")
+                            ?: current.customAccentEnabled,
+                        customAccentHue = parameters.optDoubleOrNull("customAccentHue")?.toFloat()
+                            ?: current.customAccentHue,
+                        customAccentSaturation = parameters.optDoubleOrNull("customAccentSaturation")?.toFloat()
+                            ?: current.customAccentSaturation,
+                        customAccentLightness = parameters.optDoubleOrNull("customAccentLightness")?.toFloat()
+                            ?: current.customAccentLightness,
+                        iconStyle = parameters.optString("iconStyle").takeIf(String::isNotBlank)?.let {
+                            AppearanceIconStyle.fromPersistedValue(it)
+                        } ?: current.iconStyle,
+                        iconVibrancy = parameters.optDoubleOrNull("iconVibrancy")?.toFloat()
+                            ?: current.iconVibrancy,
+                        cardSpacingScale = parameters.optDoubleOrNull("cardSpacingScale")?.toFloat()
+                            ?: current.cardSpacingScale,
+                        dividerAlphaScale = parameters.optDoubleOrNull("dividerAlphaScale")?.toFloat()
+                            ?: current.dividerAlphaScale,
+                        fontWeightOffset = if (parameters.has("fontWeightOffset") && !parameters.isNull("fontWeightOffset")) {
+                            parameters.getInt("fontWeightOffset")
+                        } else {
+                            current.fontWeightOffset
+                        },
+                        bounceIntensity = parameters.optDoubleOrNull("bounceIntensity")?.toFloat()
+                            ?: current.bounceIntensity,
                         messageTypography = parameters.optJSONObject("messageTypography")?.toMessageTypographyOrNull()
                             ?: current.messageTypography,
                     ).normalized()
@@ -895,7 +955,7 @@ internal object NexoAppControlRegistry {
                     id = "settings.model_roles",
                     title = "设置模型角色",
                     category = "模型",
-                    summary = "设置全局辅助、压缩及各后台用途模型；未单独设置时继承辅助模型",
+                    summary = "更新指定的模型角色字段；传 null 可清除。记事本和软件管家未指定时跟随全局顺序",
                     danger = NexoControlDanger.WRITE,
                     parameters = JSONObject()
                         .put("type", "object")
@@ -911,7 +971,14 @@ internal object NexoAppControlRegistry {
                                 .put("learningProviderId", JSONObject().put("type", JSONArray().put("string").put("null")))
                                 .put("learningModelId", JSONObject().put("type", JSONArray().put("string").put("null")))
                                 .put("transcriptProviderId", JSONObject().put("type", JSONArray().put("string").put("null")))
-                                .put("transcriptModelId", JSONObject().put("type", JSONArray().put("string").put("null"))),
+                                .put("transcriptModelId", JSONObject().put("type", JSONArray().put("string").put("null")))
+                                .put("floatingAssistantEffort", JSONObject().put("type", JSONArray().put("string").put("null")))
+                                .apply {
+                                    EntryTextModelRole.entries.forEach { role ->
+                                        put(role.providerKey, JSONObject().put("type", JSONArray().put("string").put("null")))
+                                        put(role.modelKey, JSONObject().put("type", JSONArray().put("string").put("null")))
+                                    }
+                                },
                         )
                         .put("additionalProperties", false),
                     canRead = true,
@@ -924,44 +991,34 @@ internal object NexoAppControlRegistry {
                     settings.toJson().put("rolledBack", true)
                 },
                 execute = { _, parameters ->
-                    fun id(name: String): String? = parameters.optionalModelRoleId(name)
-                    val settings = ModelRoleSettings(
-                        auxiliaryProviderId = id("auxiliaryProviderId"),
-                        auxiliaryModelId = id("auxiliaryModelId"),
-                        compactionProviderId = id("compactionProviderId"),
-                        compactionModelId = id("compactionModelId"),
-                        memoryProviderId = id("memoryProviderId"),
-                        memoryModelId = id("memoryModelId"),
-                        learningProviderId = id("learningProviderId"),
-                        learningModelId = id("learningModelId"),
-                        transcriptProviderId = id("transcriptProviderId"),
-                        transcriptModelId = id("transcriptModelId"),
-                    ).normalized()
+                    // Preserve omitted fields so a picker or an older client cannot clear other roles.
+                    val before = RuntimeConfigRepository.modelRoleSettings()
+                    val patched = before.toJson()
+                    patched.keys().asSequence().toList().forEach { key ->
+                        if (parameters.has(key)) patched.put(key, parameters.get(key))
+                    }
+                    val settings = patched.toModelRoleSettings().normalized()
                     ProviderRepository.ensureBuiltInsMerged()
-                    val providers = ProviderRepository.allProviders().filter(ProviderSetting::hasUsableConnection)
-                    settings.auxiliaryModelId?.let { modelId ->
-                        requireNotNull(providers.enabledModel(modelId, settings.auxiliaryProviderId)) {
-                            "辅助模型不存在、已停用或不属于指定提供商"
-                        }
+                    val providers = ProviderRepository.allProviders()
+                    fun validate(modelId: String?, providerId: String?, oldModelId: String?, oldProviderId: String?, label: String) {
+                        if (modelId == null || (modelId == oldModelId && providerId == oldProviderId)) return
+                        requireNotNull(providers.enabledModel(modelId, providerId)) { "${label}模型不存在、已停用或不属于指定提供商" }
                     }
-                    settings.compactionModelId?.let { modelId ->
-                        requireNotNull(providers.enabledModel(modelId, settings.compactionProviderId)) {
-                            "压缩模型不存在、已停用或不属于指定提供商"
-                        }
-                    }
-                    settings.memoryModelId?.let { modelId ->
-                        requireNotNull(providers.enabledModel(modelId, settings.memoryProviderId)) {
-                            "记忆模型不存在、已停用或不属于指定提供商"
-                        }
-                    }
-                    settings.learningModelId?.let { modelId ->
-                        requireNotNull(providers.enabledModel(modelId, settings.learningProviderId)) {
-                            "自学习模型不存在、已停用或不属于指定提供商"
-                        }
-                    }
-                    settings.transcriptModelId?.let { modelId ->
-                        requireNotNull(providers.enabledModel(modelId, settings.transcriptProviderId)) {
-                            "语音整理模型不存在、已停用或不属于指定提供商"
+                    validate(settings.auxiliaryModelId, settings.auxiliaryProviderId, before.auxiliaryModelId, before.auxiliaryProviderId, "辅助")
+                    validate(settings.compactionModelId, settings.compactionProviderId, before.compactionModelId, before.compactionProviderId, "压缩")
+                    validate(settings.memoryModelId, settings.memoryProviderId, before.memoryModelId, before.memoryProviderId, "记忆")
+                    validate(settings.learningModelId, settings.learningProviderId, before.learningModelId, before.learningProviderId, "自学习")
+                    validate(settings.transcriptModelId, settings.transcriptProviderId, before.transcriptModelId, before.transcriptProviderId, "语音整理")
+                    EntryTextModelRole.entries.forEach { role ->
+                        val binding = settings.entryBinding(role) ?: return@forEach
+                        if (binding != before.entryBinding(role)) {
+                            requireNotNull(RuntimeConfigRepository.resolveEntryTextModel(role, binding, providers)) {
+                                when (role) {
+                                    EntryTextModelRole.NOTEBOOK -> "记事本模型不可用，请选择已启用的文本模型"
+                                    EntryTextModelRole.FLOATING_ASSISTANT -> "悬浮助手模型不可用"
+                                    EntryTextModelRole.APP_MANAGER -> "软件管家模型不可用，请选择支持工具调用的文本模型"
+                                }
+                            }
                         }
                     }
                     SettingsDataStore.setModelRoleSettings(settings)
@@ -1035,13 +1092,10 @@ internal object NexoAppControlRegistry {
             save = { context, value -> MemoryAutomationSettingsStore.save(context, codec.decodeFromString<MemoryAutomationSettings>(value.toString())) })
         setting("settings.skill.evolution", "技能提炼设置",
             read = { context -> JSONObject().put("enabled", SkillEvolution.enabled(context))
-                .put("dailyLimit", SkillEvolution.dailyLimit(context)).put("autoPublish", SkillEvolution.autoPublish(context)) },
+                .put("autoPublish", SkillEvolution.autoPublish(context)) },
             save = { context, value ->
-                val limit = value.getInt("dailyLimit")
-                require(limit in 1..30) { "SKILL_REVIEW_LIMIT_INVALID" }
                 val enabled = value.getBoolean("enabled")
                 val autoPublish = value.optBoolean("autoPublish", SkillEvolution.autoPublish(context))
-                SkillEvolution.setDailyLimit(context, limit)
                 SkillEvolution.setAutoPublish(context, autoPublish)
                 SkillEvolution.setEnabled(context, enabled)
             })
@@ -2188,33 +2242,69 @@ internal object NexoAppControlRegistry {
         .put("glassOpacityMultiplier", glassOpacityMultiplier.toString().toDouble())
         .put("glassBlurMultiplier", glassBlurMultiplier.toString().toDouble())
         .put("glassRefractionEnabled", glassRefractionEnabled)
+        .put("glassBorderIntensity", glassBorderIntensity.toString().toDouble())
+        .put("atmosphereIntensity", atmosphereIntensity.toString().toDouble())
+        .put("cornerRadiusScale", cornerRadiusScale.toString().toDouble())
+        .put("surfaceShadowEnabled", surfaceShadowEnabled)
+        .put("performanceMode", performanceMode.persistedValue)
         .put("pressFeedbackEnabled", pressFeedbackEnabled)
         .put("homeModeSwipeEnabled", homeModeSwipeEnabled)
         .put("homeModeSwipeThresholdDp", homeModeSwipeThresholdDp.toString().toDouble())
+        .put("customAccentEnabled", customAccentEnabled)
+        .put("customAccentHue", customAccentHue.toString().toDouble())
+        .put("customAccentSaturation", customAccentSaturation.toString().toDouble())
+        .put("customAccentLightness", customAccentLightness.toString().toDouble())
+        .put("iconStyle", iconStyle.persistedValue)
+        .put("iconVibrancy", iconVibrancy.toString().toDouble())
+        .put("cardSpacingScale", cardSpacingScale.toString().toDouble())
+        .put("dividerAlphaScale", dividerAlphaScale.toString().toDouble())
+        .put("fontWeightOffset", fontWeightOffset)
+        .put("bounceIntensity", bounceIntensity.toString().toDouble())
+        .put("diySnapshot", JSONObject(appearanceJsonCodec.encodeToString(normalized())))
         .put("messageTypography", JSONObject(appearanceJsonCodec.encodeToString(messageTypography.normalized())))
 
-    private fun JSONObject.toAppearanceSettings(): AppearanceSettings = AppearanceSettings(
-        skin = AppearanceSkin.fromPersistedValue(optString("skin")),
-        themeMode = AppearanceThemeMode.fromPersistedValue(optString("themeMode")),
-        monetEnabled = optBoolean("monetEnabled", false),
-        paletteStyle = AppearancePaletteStyle.fromPersistedValue(optString("paletteStyle")),
-        accentColor = AppearanceAccentColor.fromPersistedValue(optString("accentColor")),
-        pureBlackEnabled = optBoolean("pureBlackEnabled", false),
-        blurEnabled = optBoolean("blurEnabled", true),
-        topBarBlurStyle = AppearanceTopBarBlurStyle.fromPersistedValue(optString("topBarBlurStyle")),
-        swipeDismissEnabled = optBoolean("swipeDismissEnabled", true),
-        predictiveBackEnabled = optBoolean("predictiveBackEnabled", true),
-        interfaceScale = optDoubleOrNull("interfaceScale")?.toFloat() ?: 1f,
-        fontFamily = AppearanceFontFamily.fromPersistedValue(optString("fontFamily")),
-        glassStyle = AppearanceGlassStyle.fromPersistedValue(optString("glassStyle")),
-        glassOpacityMultiplier = optDoubleOrNull("glassOpacityMultiplier")?.toFloat() ?: 1f,
-        glassBlurMultiplier = optDoubleOrNull("glassBlurMultiplier")?.toFloat() ?: 1f,
-        glassRefractionEnabled = optBoolean("glassRefractionEnabled", true),
-        pressFeedbackEnabled = optBoolean("pressFeedbackEnabled", true),
-        homeModeSwipeEnabled = optBoolean("homeModeSwipeEnabled", true),
-        homeModeSwipeThresholdDp = optDoubleOrNull("homeModeSwipeThresholdDp")?.toFloat() ?: 56f,
-        messageTypography = optJSONObject("messageTypography")?.toMessageTypographyOrNull() ?: MessageTypographySettings(),
-    ).normalized()
+    private fun JSONObject.toAppearanceSettings(): AppearanceSettings {
+        val base = optJSONObject("diySnapshot")?.let { raw ->
+            runCatching { appearanceJsonCodec.decodeFromString<AppearanceSettings>(raw.toString()) }.getOrNull()
+        } ?: AppearanceSettings()
+        return base.copy(
+            skin = optString("skin").takeIf(String::isNotBlank)?.let(AppearanceSkin::fromPersistedValue) ?: base.skin,
+            themeMode = optString("themeMode").takeIf(String::isNotBlank)?.let(AppearanceThemeMode::fromPersistedValue) ?: base.themeMode,
+            monetEnabled = optBoolean("monetEnabled", base.monetEnabled),
+            paletteStyle = optString("paletteStyle").takeIf(String::isNotBlank)?.let(AppearancePaletteStyle::fromPersistedValue) ?: base.paletteStyle,
+            accentColor = optString("accentColor").takeIf(String::isNotBlank)?.let(AppearanceAccentColor::fromPersistedValue) ?: base.accentColor,
+            pureBlackEnabled = optBoolean("pureBlackEnabled", base.pureBlackEnabled),
+            blurEnabled = optBoolean("blurEnabled", base.blurEnabled),
+            topBarBlurStyle = optString("topBarBlurStyle").takeIf(String::isNotBlank)?.let(AppearanceTopBarBlurStyle::fromPersistedValue) ?: base.topBarBlurStyle,
+            swipeDismissEnabled = optBoolean("swipeDismissEnabled", base.swipeDismissEnabled),
+            predictiveBackEnabled = optBoolean("predictiveBackEnabled", base.predictiveBackEnabled),
+            interfaceScale = optDoubleOrNull("interfaceScale")?.toFloat() ?: base.interfaceScale,
+            fontFamily = optString("fontFamily").takeIf(String::isNotBlank)?.let(AppearanceFontFamily::fromPersistedValue) ?: base.fontFamily,
+            glassStyle = optString("glassStyle").takeIf(String::isNotBlank)?.let(AppearanceGlassStyle::fromPersistedValue) ?: base.glassStyle,
+            glassOpacityMultiplier = optDoubleOrNull("glassOpacityMultiplier")?.toFloat() ?: base.glassOpacityMultiplier,
+            glassBlurMultiplier = optDoubleOrNull("glassBlurMultiplier")?.toFloat() ?: base.glassBlurMultiplier,
+            glassRefractionEnabled = optBoolean("glassRefractionEnabled", base.glassRefractionEnabled),
+            glassBorderIntensity = optDoubleOrNull("glassBorderIntensity")?.toFloat() ?: base.glassBorderIntensity,
+            atmosphereIntensity = optDoubleOrNull("atmosphereIntensity")?.toFloat() ?: base.atmosphereIntensity,
+            cornerRadiusScale = optDoubleOrNull("cornerRadiusScale")?.toFloat() ?: base.cornerRadiusScale,
+            surfaceShadowEnabled = optBoolean("surfaceShadowEnabled", base.surfaceShadowEnabled),
+            performanceMode = optString("performanceMode").takeIf(String::isNotBlank)?.let(AppearancePerformanceMode::fromPersistedValue) ?: base.performanceMode,
+            pressFeedbackEnabled = optBoolean("pressFeedbackEnabled", base.pressFeedbackEnabled),
+            homeModeSwipeEnabled = optBoolean("homeModeSwipeEnabled", base.homeModeSwipeEnabled),
+            homeModeSwipeThresholdDp = optDoubleOrNull("homeModeSwipeThresholdDp")?.toFloat() ?: base.homeModeSwipeThresholdDp,
+            customAccentEnabled = optBoolean("customAccentEnabled", base.customAccentEnabled),
+            customAccentHue = optDoubleOrNull("customAccentHue")?.toFloat() ?: base.customAccentHue,
+            customAccentSaturation = optDoubleOrNull("customAccentSaturation")?.toFloat() ?: base.customAccentSaturation,
+            customAccentLightness = optDoubleOrNull("customAccentLightness")?.toFloat() ?: base.customAccentLightness,
+            iconStyle = optString("iconStyle").takeIf(String::isNotBlank)?.let(AppearanceIconStyle::fromPersistedValue) ?: base.iconStyle,
+            iconVibrancy = optDoubleOrNull("iconVibrancy")?.toFloat() ?: base.iconVibrancy,
+            cardSpacingScale = optDoubleOrNull("cardSpacingScale")?.toFloat() ?: base.cardSpacingScale,
+            dividerAlphaScale = optDoubleOrNull("dividerAlphaScale")?.toFloat() ?: base.dividerAlphaScale,
+            fontWeightOffset = optInt("fontWeightOffset", base.fontWeightOffset),
+            bounceIntensity = optDoubleOrNull("bounceIntensity")?.toFloat() ?: base.bounceIntensity,
+            messageTypography = optJSONObject("messageTypography")?.toMessageTypographyOrNull() ?: base.messageTypography,
+        ).normalized()
+    }
 
     private fun JSONObject.toMessageTypographyOrNull(): MessageTypographySettings? =
         runCatching { appearanceJsonCodec.decodeFromString<MessageTypographySettings>(toString()).normalized() }.getOrNull()
@@ -2285,6 +2375,14 @@ internal object NexoAppControlRegistry {
         .put("learningModelId", learningModelId ?: JSONObject.NULL)
         .put("transcriptProviderId", transcriptProviderId ?: JSONObject.NULL)
         .put("transcriptModelId", transcriptModelId ?: JSONObject.NULL)
+        .put("floatingAssistantEffort", floatingAssistantEffort ?: JSONObject.NULL)
+        .apply {
+            EntryTextModelRole.entries.forEach { role ->
+                val binding = entryBinding(role)
+                put(role.providerKey, binding?.providerId ?: JSONObject.NULL)
+                put(role.modelKey, binding?.modelId ?: JSONObject.NULL)
+            }
+        }
 
     private fun JSONObject.optionalModelRoleId(name: String): String? =
         (opt(name) as? String)?.trim()?.takeIf(String::isNotEmpty)
@@ -2300,5 +2398,12 @@ internal object NexoAppControlRegistry {
         learningModelId = optionalModelRoleId("learningModelId"),
         transcriptProviderId = optionalModelRoleId("transcriptProviderId"),
         transcriptModelId = optionalModelRoleId("transcriptModelId"),
+        notebookProviderId = optionalModelRoleId(EntryTextModelRole.NOTEBOOK.providerKey),
+        notebookModelId = optionalModelRoleId(EntryTextModelRole.NOTEBOOK.modelKey),
+        appManagerProviderId = optionalModelRoleId(EntryTextModelRole.APP_MANAGER.providerKey),
+        appManagerModelId = optionalModelRoleId(EntryTextModelRole.APP_MANAGER.modelKey),
+        floatingAssistantProviderId = optionalModelRoleId(EntryTextModelRole.FLOATING_ASSISTANT.providerKey),
+        floatingAssistantModelId = optionalModelRoleId(EntryTextModelRole.FLOATING_ASSISTANT.modelKey),
+        floatingAssistantEffort = optionalModelRoleId("floatingAssistantEffort"),
     )
 }

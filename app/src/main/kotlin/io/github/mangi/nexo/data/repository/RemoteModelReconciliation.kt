@@ -3,7 +3,7 @@ package io.github.mangi.nexo.data.repository
 import io.github.mangi.nexo.data.model.Model
 import io.github.mangi.nexo.data.model.ModelSource
 import io.github.mangi.nexo.data.model.ProviderAuthModes
-import io.github.mangi.nexo.data.model.isChatModel
+import io.github.mangi.nexo.data.model.catalogAcceptsChat
 
 internal data class RemoteModelReconciliation(
     val models: List<Model>,
@@ -16,6 +16,7 @@ internal fun reconcileRemoteModels(
     fetched: List<Model>,
     adoptedModelIds: Set<String>,
     authMode: String,
+    publishedPresets: Boolean = false,
 ): RemoteModelReconciliation {
     val accountCatalog = ProviderAuthModes.isOAuth(authMode)
     val adopted = adoptedModelIds.mapTo(mutableSetOf()) { it.normalizedModelId() }
@@ -25,6 +26,18 @@ internal fun reconcileRemoteModels(
         .associateBy { it.modelId.normalizedModelId() }
     if (remoteByKey.isEmpty() && !accountCatalog) {
         return RemoteModelReconciliation(existing, RemoteModelSyncResult(applied = false))
+    }
+    if (publishedPresets) {
+        val known = existing.mapTo(mutableSetOf()) { it.modelId.normalizedModelId() }
+        val additions = remoteByKey.filterKeys { it in adopted && it !in known }.values
+        val lastOrder = existing.maxOfOrNull { it.sortOrder } ?: -1
+        val merged = existing + additions.mapIndexed { index, model ->
+            require(model.id.isNotBlank()) { "预设模型缺少本地标识" }
+            model.copy(isBuiltIn = false, sortOrder = lastOrder + index + 1, source = ModelSource.CATALOG)
+        }
+        return RemoteModelReconciliation(merged, RemoteModelSyncResult(
+            applied = true, fetchedCount = remoteByKey.size, addedCount = additions.size,
+        ))
     }
     val consumed = mutableSetOf<String>()
     val merged = buildList {
@@ -52,8 +65,8 @@ internal fun reconcileRemoteModels(
                         attachment = stored.attachment ?: remote.attachment,
                         toolCall = stored.toolCall ?: remote.toolCall,
                         tryUnknownCapabilities = stored.tryUnknownCapabilities,
-                        // 运行窗口只读覆盖值；用户未填写时才采用远端明确给出的窗口。
-                        contextWindowOverride = configuredWindow ?: remote.contextWindow,
+                        contextWindow = remote.upstreamContextWindow ?: stored.contextWindow,
+                        contextWindowOverride = configuredWindow,
                         reasoningOverride = stored.reasoningOverride,
                         reasoningCapabilitiesOverride = stored.reasoningCapabilitiesOverride,
                         source = if (stored.source == ModelSource.MANUAL) ModelSource.MANUAL else ModelSource.REMOTE,
@@ -70,7 +83,7 @@ internal fun reconcileRemoteModels(
                     modelId = remote.modelId.trim(),
                     displayName = remote.displayName.trim().ifBlank { remote.modelId.trim() },
                     isBuiltIn = false,
-                    contextWindowOverride = remote.contextWindow,
+                    contextWindowOverride = null,
                     source = ModelSource.REMOTE,
                 ))
             }
@@ -88,4 +101,4 @@ internal fun reconcileRemoteModels(
 
 internal fun String.normalizedModelId(): String = trim().lowercase()
 
-internal fun Model.withNewChatDefaults(): Model = if (!isChatModel()) this else copy(tryUnknownCapabilities = true)
+internal fun Model.withNewChatDefaults(): Model = if (!catalogAcceptsChat()) this else copy(tryUnknownCapabilities = true)

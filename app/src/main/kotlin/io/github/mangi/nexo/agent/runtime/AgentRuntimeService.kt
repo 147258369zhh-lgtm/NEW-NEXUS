@@ -575,7 +575,7 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
                 } else {
                     val runtimeConfig = runBlocking {
                         if (AgentRuntimeRequestConfigResolver.usesDefaultRuntimeConfig(request)) {
-                            RuntimeConfigRepository.currentRuntimeConfig()
+                            RuntimeConfigRepository.floatingAssistantRuntimeConfig()
                         } else {
                             RuntimeConfigRepository.oauthRuntimeConfigFor(
                                 providerId = request.config.providerId,
@@ -678,7 +678,8 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
                     childController.bindExecutionTargetId(parentTargetId)
                     childController.bindRecoverySurface(durableExecution.request.source)
                     childController.bindRecoveryActorId(childSession)
-                    runApplicationApi.openChild(durableExecution.request.runId,operation,childSession,budget,childController)
+                    runApplicationApi.openChild(durableExecution.request.runId, operation, childSession,
+                        AgentRunResourceSettings.childBudget(budget), childController)
                 },
                 eventSink = { event -> sendEventTo(replyTo, event) },
                 resultSink = { result -> sendResultTo(replyTo, result) },

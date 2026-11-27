@@ -32,6 +32,36 @@ class McpSecretStoreTest {
 
     @Before fun clear() { prefs.edit().clear().commit() }
 
+    @Test fun oauthMetadataBindsToRecordAndResourceAndIsClearable() {
+        val resource = "https://example.com/mcp"
+        val metadata = "fixture-oauth-metadata"
+        store.setOAuthBinding("oauth", 11L, resource, metadata)
+        assertEquals(metadata, store.oauthBinding("oauth", 11L, resource))
+        assertFalse(store.oauthBindingSnapshot("oauth")!!.contains(metadata))
+        assertThrows(McpCredentialsUnavailable::class.java) { store.oauthBinding("oauth", 12L, resource) }
+        assertThrows(McpCredentialsUnavailable::class.java) { store.oauthBinding("oauth", 11L, "$resource/other") }
+        store.restoreOAuthBinding("oauth", null)
+        assertNull(store.oauthBinding("oauth", 11L, resource))
+    }
+
+    @Test fun protectedCredentialIsBoundToAuthenticationAndEndpoint() {
+        val resource = "https://example.com/mcp"
+        val headers = io.github.mangi.nexo.data.model.McpCredential.Headers(mapOf("X-Api-Key" to "fixture-key"))
+        store.setProtectedCredential("protected", resource, headers)
+        val restored = store.protectedCredential("protected", headers.authorizationType, resource)
+            as io.github.mangi.nexo.data.model.McpCredential.Headers
+        assertEquals(headers.headers, restored.headers)
+        assertFalse(store.protectedEncryptedSnapshot("protected")!!.contains("fixture-key"))
+        assertThrows(McpCredentialsUnavailable::class.java) {
+            store.protectedCredential("protected", "url_key", resource)
+        }
+        assertThrows(McpCredentialsUnavailable::class.java) {
+            store.protectedCredential("protected", headers.authorizationType, "$resource/other")
+        }
+        store.restoreProtectedEncryptedSnapshot("protected", null)
+        assertNull(store.protectedCredential("protected", headers.authorizationType, resource))
+    }
+
     @Test fun missingCredentialDoesNotAccessOrGenerateKey() {
         assertNull(store.bearerToken("server"))
         assertEquals(McpCredentialStatus.MISSING, store.credentialStatus("server"))

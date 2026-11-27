@@ -28,7 +28,6 @@ internal object MnnAgentProvider : AgentProviderClient {
         require(config.model.isNotBlank()) { "本地模型记录 ID 为空" }
         onEvent(ProviderEvent.RequestStarted)
         onEvent(ProviderEvent.ResponseHeaders(200))
-        onEvent(ProviderEvent.BlockStart(AssistantBlockKind.TEXT, 0))
         val startedElapsedMs = SystemClock.elapsedRealtime()
         val (messages, exposedTools) = LocalTextToolProtocol.projectMessages(
             source = request.messages,
@@ -37,12 +36,13 @@ internal object MnnAgentProvider : AgentProviderClient {
         )
         LocalTextToolProtocol.bootstrapCall(request.messages, request.effectiveTools)?.let { call ->
             val decoded = LocalTextToolProtocol.Decoded("", listOf(call), exposedTools)
+            onEvent(ProviderEvent.BlockStart(AssistantBlockKind.TEXT, 0))
             LocalTextToolProtocol.emitCalls(decoded.calls, decoded.visibleText, onEvent = onEvent)
             val assistant = LocalTextToolProtocol.assistantMessage(decoded, "stop")
             onEvent(ProviderEvent.Completed(assistant.optString("finish_reason")))
             return ProviderResponse(assistant)
         }
-        val streamFilter = LocalTextToolProtocol.StreamingFilter()
+        val bridge = LocalModelEventStreamBridge(exposedTools, onEvent)
         val result = try {
             MnnRuntimeManager.complete(
                 recordId = config.model,
@@ -51,10 +51,10 @@ internal object MnnAgentProvider : AgentProviderClient {
                 runController = runController,
                 outputTokenCeiling = request.localOutputTokenCeiling(),
             ) { delta ->
-                val visible = streamFilter.accept(delta)
-                if (visible.isNotEmpty()) onEvent(ProviderEvent.BlockDelta(AssistantBlockKind.TEXT, 0, visible))
+                bridge.accept(delta)
             }
         } catch (failure: Throwable) {
+            bridge.flushPartial()
             LocalRuntimeFailureTelemetry.emit(
                 onEvent = onEvent,
                 format = "MNN",
@@ -72,7 +72,7 @@ internal object MnnAgentProvider : AgentProviderClient {
                 "MNN 本地模型没有返回文本",
             )
         }
-        LocalTextToolProtocol.emitCalls(decoded.calls, decoded.visibleText, onEvent = onEvent)
+        bridge.finishWithDecoded(decoded)
         val metrics = result.metrics
         AgentTokenUsage(
             contextTokens = result.contextTokenCount,

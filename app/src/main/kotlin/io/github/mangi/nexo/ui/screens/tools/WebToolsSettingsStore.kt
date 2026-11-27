@@ -90,6 +90,13 @@ internal class WebToolsSettingsStore(
         message = null
     }
 
+    fun discardDraft() {
+        if (saving) return
+        savedSettings?.let { settings = it }
+        savedCredentials?.let { credentials = it }
+        message = null
+    }
+
     fun save() {
         if (!editable) return
         val config = settings

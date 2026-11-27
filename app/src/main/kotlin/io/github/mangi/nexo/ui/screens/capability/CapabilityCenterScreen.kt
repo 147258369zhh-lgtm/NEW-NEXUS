@@ -1,7 +1,7 @@
 package io.github.mangi.nexo.ui.screens.capability
 
 import io.github.mangi.nexo.ui.navigation.EntryBackHandler
-import androidx.compose.animation.Crossfade
+import io.github.mangi.nexo.ui.components.NexoSettingsTabs
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -19,29 +19,21 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Extension
-import androidx.compose.material.icons.rounded.Hub
-import androidx.compose.material.icons.rounded.Groups
-import androidx.compose.material.icons.rounded.Inventory2
-import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Source
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +41,8 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -58,6 +52,27 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import io.github.mangi.nexo.agent.capability.NexoToolDiscoveryCatalog
+import io.github.mangi.nexo.agent.capability.ToolPlatformService
+import io.github.mangi.nexo.agent.capability.ToolPlatformSnapshot
+import io.github.mangi.nexo.agent.cloud.CloudToolAvailability
+import io.github.mangi.nexo.agent.model.AgentCloudToolCatalog
+import io.github.mangi.nexo.agent.connector.ConnectorConfigStore
+import io.github.mangi.nexo.agent.connector.SavedConnectorConfig
+import io.github.mangi.nexo.agent.dsh.DshHostRepository
+import io.github.mangi.nexo.agent.packages.CapabilityPackage
+import io.github.mangi.nexo.agent.packages.CapabilityPackageStore
+import io.github.mangi.nexo.agent.runtime.AgentBoundaryStore
+import io.github.mangi.nexo.agent.skill.SkillPrerequisiteReport
+import io.github.mangi.nexo.data.model.McpAuthorizationType
+import io.github.mangi.nexo.data.repository.CloudToolsSettingsRepository
+import io.github.mangi.nexo.data.repository.McpCredentialStatus
+import io.github.mangi.nexo.data.repository.McpServerRepository
+import io.github.mangi.nexo.fork.a2a.A2AAgentEntity
+import io.github.mangi.nexo.fork.a2a.A2ATaskEntity
+import io.github.zhh_lgtm.nexo.toolpermissions.AgentToolPolicy
+import kotlinx.coroutines.flow.first
 import io.github.mangi.nexo.R
 import io.github.mangi.nexo.agent.capability.SkillMarketDetails
 import io.github.mangi.nexo.agent.capability.SkillMarketInstallOutcome
@@ -67,43 +82,39 @@ import io.github.mangi.nexo.agent.capability.SkillMarketSnapshot
 import io.github.mangi.nexo.agent.capability.SkillSourceDefinition
 import io.github.mangi.nexo.agent.capability.SkillSourceTrust
 import io.github.mangi.nexo.agent.capability.SkillUpdatePolicy
-import io.github.mangi.nexo.agent.capability.SkillUpdateScheduler
 import io.github.mangi.nexo.agent.capability.SkillUpdateService
 import io.github.mangi.nexo.agent.capability.SkillUpdateSettingsStore
 import io.github.mangi.nexo.agent.capability.SkillUpdateState
 import io.github.mangi.nexo.agent.capability.SkillUpdateStore
 import io.github.mangi.nexo.agent.capability.SkillSourceType
+import io.github.mangi.nexo.agent.capability.ApiConnectorAuthType
 import io.github.mangi.nexo.agent.capability.ApiConnectorDefinition
 import io.github.mangi.nexo.agent.capability.ApiConnectorService
 import io.github.mangi.nexo.agent.skill.SkillIndexEntry
 import io.github.mangi.nexo.agent.skill.SkillPrerequisiteStatus
 import io.github.mangi.nexo.agent.skill.SkillReadinessInspector
 import io.github.mangi.nexo.agent.skill.SkillRuntime
-import io.github.mangi.nexo.data.model.McpServerSetting
 import io.github.mangi.nexo.ui.components.DetailListRow
 import io.github.mangi.nexo.ui.components.NexoChoiceChip
 import io.github.mangi.nexo.ui.components.NexoIconTone
-import io.github.mangi.nexo.ui.components.NexoIconTile
-import io.github.mangi.nexo.ui.components.NexoMotion
 import io.github.mangi.nexo.ui.components.MiuixDialogActions
 import io.github.mangi.nexo.ui.components.MiuixScaffoldPage
+import io.github.mangi.nexo.ui.screens.mcp.McpWorkshopScreen
+import io.github.mangi.nexo.ui.screens.skills.CapabilitySkillWorkshopScreen
+import io.github.mangi.nexo.ui.screens.skills.rememberCapabilitySkillWorkshop
 import io.github.mangi.nexo.ui.screens.mcp.McpServersLoadState
 import io.github.mangi.nexo.ui.screens.mcp.rememberMcpServersLoadState
 import io.github.mangi.nexo.ui.components.PreferenceIcon
-import io.github.mangi.nexo.ui.components.nexoCardSurface
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.flow.first
 import io.github.mangi.nexo.ui.components.NexoSettingsCard as Card
 import top.yukonga.miuix.kmp.basic.Icon
 import io.github.mangi.nexo.ui.components.NexoIconButton as IconButton
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import io.github.mangi.nexo.ui.components.NexoSettingsSmallTitle as SmallTitle
-import io.github.mangi.nexo.ui.components.NexoSettingsTabs
-import io.github.mangi.nexo.ui.components.NexoSettingsGroup
 import top.yukonga.miuix.kmp.basic.Text
 import io.github.mangi.nexo.ui.components.NexoTextButton as TextButton
 import io.github.mangi.nexo.ui.components.NexoTextField as TextField
@@ -115,32 +126,62 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private const val TAB_OVERVIEW = 0
-private const val TAB_DISCOVER = 1
-private const val TAB_CONNECTIONS = 2
-private const val TAB_SOURCES = 3
+private const val TAB_SKILL = 0
+private const val TAB_MCP = 1
+private const val TAB_CONNECTION = 2
+private const val TAB_PLUGIN = 3
+private const val TAB_USAGE = 4
+private const val TAB_MARKET = 5
+private const val TAB_SOURCES = 6
+private const val TAB_UPDATES = 7
+private const val TAB_SETTINGS = 8
+private const val TAB_DEVICE = 9
+
+internal val capabilityTabs = listOf("Skill 工坊", "MCP 工坊", "连接中心", "插件工坊")
 
 private data class LocalCapabilityData(
-    val sources: List<SkillSourceDefinition>,
-    val skills: List<SkillIndexEntry>,
-    val apis: List<ApiConnectorDefinition>,
-    val updateState: SkillUpdateState,
-    val enabledConnections: Int,
+    val sources: List<SkillSourceDefinition>?,
+    val skills: List<SkillIndexEntry>?,
+    val apis: List<ApiConnectorDefinition>?,
+    val updateState: SkillUpdateState?,
+    val apiCredentialAvailable: Map<String, Boolean>,
+    val skillChecks: Map<String, List<SkillPrerequisiteReport>>,
+    val packages: List<CapabilityPackage>?,
+    val savedConnections: List<SavedConnectorConfig>?,
+    val dshCatalogSizes: Map<String, Int>,
+    val a2aAgents: List<A2AAgentEntity>?,
+    val platform: ToolPlatformSnapshot?,
+    val boundary: AgentToolPolicy?,
+    val cloudAvailability: Map<String, Boolean?>,
+) {
+    val complete: Boolean get() = sources != null && skills != null && apis != null && updateState != null
+}
+
+private data class McpInventoryFacts(
+    val credentials: Map<String, McpCredentialStatus> = emptyMap(),
+    val acceptedNames: Map<String, Set<String>> = emptyMap(),
 )
+
+private inline fun <T> readAbilityData(read: () -> T): T? = try {
+    read()
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: Exception) {
+    null
+}
 
 @Composable
 internal fun CapabilityCenterScreen(
     onBack: () -> Unit,
     onOpenSkills: () -> Unit,
     onOpenMcp: () -> Unit,
+    onOpenMcpCatalog: (String) -> Unit,
     onOpenApiConnectors: () -> Unit,
     onOpenA2A: () -> Unit,
-    onOpenConnectorCenter: () -> Unit,
+    onOpenTools: () -> Unit,
+    onOpenLinux: () -> Unit,
     onOpenPermissions: () -> Unit,
-    onOpenPromptInjection: () -> Unit,
     onOpenLocalModels: () -> Unit,
-    onOpenSpeechRecognition: () -> Unit,
-    onOpenSpeechSynthesis: () -> Unit,
     onDshInsert: suspend (String) -> Boolean = { false },
     onDshCommand: (String, String) -> Boolean = { _, _ -> false },
     dshDraft: suspend () -> String? = { null },
@@ -159,19 +200,31 @@ internal fun CapabilityCenterScreen(
     var mcpRefreshKey by remember { mutableIntStateOf(0) }
     val mcpLoadState = rememberMcpServersLoadState(mcpRefreshKey)
     val mcpServers = (mcpLoadState as? McpServersLoadState.Loaded)?.servers.orEmpty()
-    var tab by remember { mutableIntStateOf(TAB_OVERVIEW) }
+    val mcpInventoryFacts by produceState(McpInventoryFacts(), mcpServers, mcpRefreshKey) {
+        value = McpInventoryFacts()
+        if (mcpServers.isNotEmpty()) value = withContext(Dispatchers.IO) {
+            val credentials = mcpServers.filter { it.enabled && it.authorizationType != McpAuthorizationType.NONE }
+                .mapNotNull { server -> readAbilityData { McpServerRepository.credentialStatus(server.id) }?.let { server.id to it } }
+                .toMap()
+            McpInventoryFacts(credentials, acceptedMcpNames(mcpServers))
+        }
+    }
+    var tab by key("ability-center-sections-v5") { rememberSaveable { mutableIntStateOf(TAB_SKILL) } }
+    var etaService by rememberSaveable { mutableStateOf<String?>(null) }
+    var deviceInventoryName by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedInventoryKey by rememberSaveable { mutableStateOf<String?>(null) }
     var refreshGeneration by remember { mutableIntStateOf(0) }
     var localLoadGeneration by remember { mutableIntStateOf(0) }
     var localLoadJob by remember { mutableStateOf<Job?>(null) }
-    var sources by remember { mutableStateOf<List<SkillSourceDefinition>>(emptyList()) }
-    var installedSkills by remember { mutableStateOf<List<SkillIndexEntry>>(emptyList()) }
-    var apiConnectors by remember { mutableStateOf<List<ApiConnectorDefinition>>(emptyList()) }
-    var otherConnectionCount by remember { mutableIntStateOf(0) }
+    var localData by remember { mutableStateOf<LocalCapabilityData?>(null) }
+    val sources = localData?.sources.orEmpty()
+    val installedSkills = localData?.skills.orEmpty()
     var market by remember { mutableStateOf<SkillMarketSnapshot?>(null) }
     var searching by remember { mutableStateOf(false) }
+    var searchedQuery by remember { mutableStateOf("") }
+    var showMarketSourceStatus by rememberSaveable { mutableStateOf(false) }
     var localLoading by remember { mutableStateOf(true) }
-    var localDataState by remember { mutableStateOf<CapabilityLocalDataState>(CapabilityLocalDataState.Loading) }
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     var notice by remember { mutableStateOf<CapabilityNotice?>(null) }
     var details by remember { mutableStateOf<SkillMarketDetails?>(null) }
     var detailLoading by remember { mutableStateOf(false) }
@@ -181,16 +234,27 @@ internal fun CapabilityCenterScreen(
     var pendingUnverified by remember { mutableStateOf<SkillMarketItem?>(null) }
     var pendingReplacement by remember { mutableStateOf<PendingCapabilityReplacement?>(null) }
     var showAddSource by remember { mutableStateOf(false) }
+    var sourceWorking by remember { mutableStateOf(false) }
     var showFilters by remember { mutableStateOf(false) }
     var filters by remember { mutableStateOf(MarketFilters()) }
-    var updateState by remember { mutableStateOf(SkillUpdateState()) }
+    val updateState = localData?.updateState
     var checkingUpdates by remember { mutableStateOf(false) }
     var automaticUpdates by remember {
         mutableStateOf(SkillUpdateSettingsStore.enabled(context.applicationContext))
     }
-    var showPackages by remember { mutableStateOf(false) }
-    var showDsh by remember { mutableStateOf(false) }
-    var showToolPlatform by remember { mutableStateOf(false) }
+    var showDsh by rememberSaveable { mutableStateOf(false) }
+    var sourcesReturnTab by key("ability-center-sources-return-v5") { rememberSaveable { mutableIntStateOf(TAB_SKILL) } }
+    val localLoadFailed = !localLoading && localData?.complete != true
+    val canReadUpdates = localData?.skills != null && localData?.sources != null && updateState != null
+    val availableUpdates = remember(installedSkills, sources, updateState) {
+        val enabledSourceIds = sources.filter { it.enabled }.mapTo(mutableSetOf()) { it.id }
+        val installedById = installedSkills.associateBy { it.id }
+        updateState?.updates.orEmpty().filter { update ->
+            update.sourceId in enabledSourceIds && installedById[update.skillId]?.let {
+                SkillUpdatePolicy.hasAvailableUpdate(update, it)
+            } == true
+        }
+    }
 
     val visibleMarketItems = market?.items.orEmpty().filter { item ->
         (filters.sourceId == null || item.sourceId == filters.sourceId) &&
@@ -199,53 +263,63 @@ internal fun CapabilityCenterScreen(
             when (filters.versionState) {
                 VersionFilter.ALL -> true
                 VersionFilter.UPDATES -> SkillUpdatePolicy.hasAvailableUpdate(item, installedSkills)
-                VersionFilter.NOT_INSTALLED -> installedSkills.none { it.id == item.skillId && it.installed }
+                VersionFilter.NOT_INSTALLED -> localData?.skills?.none { it.id == item.skillId && it.installed } == true
             }
     }
 
     fun refreshLocal() {
+        if (sourceWorking) return
         val generation = ++localLoadGeneration
+        mcpRefreshKey++
         localLoadJob?.cancel()
         localLoading = true
         localLoadJob = scope.launch {
             try {
-                val result = try {
-                    Result.success(withContext(Dispatchers.IO) {
-                    val loadedSources = service.sources()
-                    val loadedSkills = SkillRuntime.createIndexService(context.applicationContext)
-                        .listSkillsForManagement(forceRefresh = true)
-                        .filter(SkillIndexEntry::installed)
-                    LocalCapabilityData(
-                        sources = loadedSources,
-                        skills = loadedSkills,
-                        apis = apiService.connectors(),
-                        updateState = SkillUpdateStore(context.applicationContext).read(),
-                        enabledConnections = io.github.mangi.nexo.agent.capability.CapabilityConnectionSummary.otherEnabled(context.applicationContext),
-                    )
-                    })
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    Result.failure(failure)
-                }
-                if (generation != localLoadGeneration) return@launch
-                result.onSuccess { loaded ->
-                    sources = loaded.sources
-                    installedSkills = loaded.skills
-                    apiConnectors = loaded.apis
-                    otherConnectionCount = loaded.enabledConnections
-                    updateState = loaded.updateState
-                    localDataState = CapabilityLocalDataState.Loaded
-                }.onFailure { failure ->
-                    if (!hasCapabilitySnapshot(localDataState)) {
-                        localDataState = CapabilityLocalDataState.Failed
+                val loaded = withContext(Dispatchers.IO) {
+                    val apis = readAbilityData { apiService.connectors() }
+                    val credentials = apis.orEmpty().mapNotNull { connector ->
+                        if (!connector.enabled || connector.authType == ApiConnectorAuthType.NONE) null
+                        else readAbilityData { apiService.credentialAvailable(connector) }?.let { connector.id to it }
+                    }.toMap()
+                    val skills = readAbilityData {
+                        SkillRuntime.createIndexService(context.applicationContext)
+                            .listSkillsForManagement(forceRefresh = true)
+                            .filter(SkillIndexEntry::installed)
                     }
-                    notice = CapabilityNotice(
-                        title = "能力信息读取失败",
-                        message = safeMessage(failure),
-                        isError = true,
+                    val skillsWithRequirements = skills.orEmpty().filter { it.enabled && it.dependencies.isNotEmpty() }
+                    val skillChecks = if (skillsWithRequirements.isEmpty()) emptyMap() else readAbilityData {
+                        val environment = SkillReadinessInspector.capture(context)
+                        skillsWithRequirements.associate { it.id to SkillReadinessInspector.inspect(it.dependencies, environment) }
+                    }.orEmpty()
+                    val connections = readAbilityData { ConnectorConfigStore(context).load() }
+                    val dsh = DshHostRepository(context)
+                    val dshCatalogSizes = connections.orEmpty().filter { it.enabled && it.protocol == "dsh" }
+                        .mapNotNull { host -> readAbilityData { dsh.cached(host)?.plugins?.size }?.let { host.id to it } }.toMap()
+                    val platform = readAbilityData { ToolPlatformService(context).snapshot() }
+                    val cloudToolIds = platform?.tools.orEmpty().map { it.descriptor.id }.filter { it in AgentCloudToolCatalog.names }
+                    val cloudConfig = if (cloudToolIds.isEmpty()) null else readAbilityData {
+                        CloudToolsSettingsRepository.resolveRuntimeConfig(context)
+                    }
+                    val cloudAvailability = cloudToolIds.associateWith { id ->
+                        cloudConfig?.let { config -> readAbilityData { CloudToolAvailability.isAvailable(id, config) } }
+                    }
+                    LocalCapabilityData(
+                        sources = readAbilityData { service.sources() },
+                        skills = skills,
+                        apis = apis,
+                        updateState = readAbilityData { SkillUpdateStore(context.applicationContext).read() },
+                        apiCredentialAvailable = credentials,
+                        skillChecks = skillChecks,
+                        packages = readAbilityData { CapabilityPackageStore(context).list() },
+                        savedConnections = connections,
+                        dshCatalogSizes = dshCatalogSizes,
+                        a2aAgents = readAbilityData { abilityA2aRepository(context).observeAgents().first() },
+                        platform = platform,
+                        boundary = readAbilityData { AgentBoundaryStore.load() },
+                        cloudAvailability = cloudAvailability,
                     )
                 }
+                if (generation == localLoadGeneration) localData = loaded
             } finally {
                 if (generation == localLoadGeneration) {
                     localLoading = false
@@ -256,19 +330,14 @@ internal fun CapabilityCenterScreen(
     }
 
     fun searchMarket() {
-        if (searching) return
+        if (searching || sourceWorking) return
         searching = true
+        val submittedQuery = query.trim()
         scope.launch {
             try {
-                market = service.search(query)
-                val failed = market?.statuses?.count { !it.succeeded }.orZero()
-                if (failed > 0) {
-                    notice = CapabilityNotice(
-                        title = "部分来源暂时不可用",
-                        message = failed.toString() + " 个来源未能更新，其余来源的结果仍可使用",
-                        isError = false,
-                    )
-                }
+                val result = service.search(submittedQuery)
+                searchedQuery = submittedQuery
+                market = result
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Throwable) {
@@ -320,19 +389,17 @@ internal fun CapabilityCenterScreen(
         checkingUpdates = true
         scope.launch {
             try {
-                updateState = updateService.check(notify = false)
-                updateState.error?.let { message ->
-                    notice = CapabilityNotice("更新检查未完成", message, true)
-                }
+                val result = updateService.check(notify = false)
+                localData = localData?.copy(updateState = result)
+                if (result.error != null) notice = CapabilityNotice("更新检查未完成", "请核对来源并重试。", true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                notice = CapabilityNotice("更新检查未完成", "无法读取或保存检查记录。", true)
             } finally {
                 checkingUpdates = false
             }
         }
-    }
-
-    fun openAvailableUpdates() {
-        filters = filters.copy(versionState = VersionFilter.UPDATES)
-        tab = TAB_DISCOVER
     }
 
     fun install(
@@ -343,340 +410,487 @@ internal fun CapabilityCenterScreen(
         if (installing) return
         installing = true
         scope.launch {
-            val outcome = service.install(
-                item = item,
-                replaceSkillId = replaceSkillId,
-                allowUnverified = allowUnverified,
-            )
-            when (outcome) {
-                is SkillMarketInstallOutcome.Success -> {
-                    pendingUnverified = null
-                    pendingReplacement = null
-                    closeDetails()
-                    val setupHint = if (outcome.setupRequiredSkillIds.isEmpty()) {
-                        "已启用，将在下一轮对话中可用"
-                    } else {
-                        "已安装；" + outcome.setupRequiredSkillIds.size + " 个因依赖未满足暂未启用"
-                    }
-                    val warningHint = outcome.prerequisiteWarnings.firstOrNull()?.let { "\n" + it }.orEmpty()
-                    notice = CapabilityNotice(
-                        title = "Skill 已安装",
-                        message = outcome.skills.joinToString { it.name } + " " + setupHint + warningHint,
-                        isError = outcome.setupRequiredSkillIds.isNotEmpty(),
-                    )
-                    updateState = updateState.copy(
-                        updates = updateState.updates.filterNot { it.key == item.key },
-                    )
-                    refreshLocal()
-                    market = market?.copy(
-                        items = market?.items.orEmpty().filterNot { it.key == item.key },
-                    )
-                }
-                is SkillMarketInstallOutcome.Conflict -> {
-                    val conflict = outcome.skills.firstOrNull()
-                    if (conflict == null) {
-                        notice = CapabilityNotice("无法替换", "安装器未返回可替换目标", true)
-                    } else if (!conflict.replaceAllowed) {
+            try {
+                val outcome = service.install(
+                    item = item,
+                    replaceSkillId = replaceSkillId,
+                    allowUnverified = allowUnverified,
+                )
+                when (outcome) {
+                    is SkillMarketInstallOutcome.Success -> {
+                        pendingUnverified = null
+                        pendingReplacement = null
+                        closeDetails()
+                        val setupHint = if (outcome.setupRequiredSkillIds.isEmpty()) {
+                            "已启用，将在下一轮对话中可用"
+                        } else {
+                            "已安装；" + outcome.setupRequiredSkillIds.size + " 个因依赖未满足暂未启用"
+                        }
+                        val warningHint = outcome.prerequisiteWarnings.firstOrNull()?.let { "\n" + it }.orEmpty()
                         notice = CapabilityNotice(
-                            "同名 Skill 受保护",
-                            "现有 " + conflict.name + " 不是可替换的用户 Skill",
-                            true,
+                            title = "Skill 已安装",
+                            message = outcome.skills.joinToString { it.name } + " " + setupHint + warningHint,
+                            isError = outcome.setupRequiredSkillIds.isNotEmpty(),
                         )
-                    } else {
-                        pendingReplacement = PendingCapabilityReplacement(
-                            item = item,
-                            skillId = conflict.id,
-                            displayName = conflict.name,
+                        localData = localData?.let { current ->
+                            current.copy(updateState = current.updateState?.let { state ->
+                                state.copy(updates = state.updates.filterNot { it.key == item.key })
+                            })
+                        }
+                        refreshLocal()
+                        market = market?.copy(
+                            items = market?.items.orEmpty().filterNot { it.key == item.key },
+                        )
+                    }
+                    is SkillMarketInstallOutcome.Conflict -> {
+                        val conflict = outcome.skills.firstOrNull()
+                        if (conflict == null) {
+                            notice = CapabilityNotice("无法替换", "安装器未返回可替换目标", true)
+                        } else if (!conflict.replaceAllowed) {
+                            notice = CapabilityNotice(
+                                "同名 Skill 受保护",
+                                "现有 " + conflict.name + " 不是可替换的用户 Skill",
+                                true,
+                            )
+                        } else {
+                            pendingReplacement = PendingCapabilityReplacement(
+                                item = item,
+                                skillId = conflict.id,
+                                displayName = conflict.name,
+                            )
+                        }
+                    }
+                    is SkillMarketInstallOutcome.ConfirmationRequired -> {
+                        pendingUnverified = item
+                        notice = CapabilityNotice("需要确认来源", outcome.reason, false)
+                    }
+                    is SkillMarketInstallOutcome.Failure -> {
+                        notice = CapabilityNotice(
+                            title = if (outcome.recoveryRequired) "安装需要恢复" else "安装失败",
+                            message = outcome.message,
+                            isError = true,
                         )
                     }
                 }
-                is SkillMarketInstallOutcome.ConfirmationRequired -> {
-                    pendingUnverified = item
-                    notice = CapabilityNotice("需要确认来源", outcome.reason, false)
-                }
-                is SkillMarketInstallOutcome.Failure -> {
-                    notice = CapabilityNotice(
-                        title = if (outcome.recoveryRequired) "安装需要恢复" else "安装失败",
-                        message = outcome.message,
-                        isError = true,
-                    )
-                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                notice = CapabilityNotice("安装未完成", "请核对 Skill 来源和本地存储后重试。", true)
+            } finally {
+                installing = false
             }
-            installing = false
         }
     }
 
-    LaunchedEffect(refreshGeneration) {
-        refreshLocal()
+    LaunchedEffect(refreshGeneration) { refreshLocal() }
+    LaunchedEffect(tab, sourceWorking) {
+        if (tab == TAB_MARKET && !sourceWorking) searchMarket()
     }
-    LaunchedEffect(tab) {
-        if (tab == TAB_DISCOVER && market == null) searchMarket()
+    var resumedOnce by remember { mutableStateOf(false) }
+    LifecycleResumeEffect(Unit) {
+        if (resumedOnce && !sourceWorking && !checkingUpdates && !installing) refreshGeneration++
+        resumedOnce = true
+        onPauseOrDispose { }
+    }
+    fun openSources() {
+        sourcesReturnTab = tab
+        tab = TAB_SOURCES
+    }
+    fun changeSources(failureTitle: String, onSuccess: () -> Unit = {}, change: () -> List<SkillSourceDefinition>) {
+        if (searching || sourceWorking || localLoading || localData?.sources == null) return
+        sourceWorking = true
+        scope.launch {
+            try {
+                val updated = withContext(Dispatchers.IO) { change() }
+                localData = localData?.copy(sources = updated)
+                market = null
+                onSuccess()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                notice = CapabilityNotice(failureTitle, safeMessage(failure), true)
+            } finally {
+                sourceWorking = false
+            }
+        }
     }
     DisposableEffect(service) {
         onDispose { service.close() }
     }
 
+    // Keep in-flight Skill changes alive when a user switches to another workshop.
+    val skillWorkshop = rememberCapabilitySkillWorkshop(
+        active = tab == TAB_SKILL,
+        onFind = { tab = TAB_MARKET },
+        onUpdates = { tab = TAB_UPDATES },
+        onSources = ::openSources,
+    )
+
     fun closeLocalPage() {
         when {
-            showToolPlatform -> showToolPlatform = false
-            tab == TAB_SOURCES -> tab = TAB_DISCOVER
+            showDsh -> { showDsh = false; refreshGeneration++ }
+            tab == TAB_DEVICE -> {
+                deviceInventoryName = null
+                selectedInventoryKey = null
+                tab = TAB_SKILL
+            }
+            tab == TAB_SOURCES -> tab = sourcesReturnTab
+            tab > TAB_PLUGIN -> tab = TAB_SKILL
+            else -> onBack()
         }
     }
-    EntryBackHandler(enabled = showToolPlatform || tab == TAB_SOURCES, onBack = ::closeLocalPage)
-    if (showToolPlatform) {
-        ToolPlatformScreen(onBack = ::closeLocalPage)
-        return
-    }
+    EntryBackHandler(enabled = !showDsh && tab > TAB_PLUGIN, onBack = ::closeLocalPage)
     if (showDsh) {
-        DshHostsScreen(onBack = { showDsh = false }, onOpenModelTools = onOpenMcp, insertDraft = onDshInsert, command = onDshCommand, draft = dshDraft,
+        DshHostsScreen(onBack = ::closeLocalPage, onOpenModelTools = onOpenMcp, insertDraft = onDshInsert, command = onDshCommand, draft = dshDraft,
             openPage = { page -> when (page) { "skills" -> { onOpenSkills(); true }; "models" -> { onOpenLocalModels(); true }
                 "mcp" -> { onOpenMcp(); true }; else -> false } })
         return
     }
-    if (showPackages) {
-        PackageCenterScreen(onBack = { showPackages = false })
+    val usageScroll = rememberLazyListState()
+    val marketScroll = rememberLazyListState()
+    val sourceScroll = rememberLazyListState()
+    val updateScroll = rememberLazyListState()
+    val diagnosticScroll = rememberLazyListState()
+    val deviceScroll = rememberLazyListState()
+    val workshopState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    val workshopTabs: @Composable () -> Unit = {
+        CapabilityCenterTabs(capabilityTabs, tab) { next -> tab = next }
+    }
+    var callsRefreshKey by remember { mutableIntStateOf(0) }
+    var tasksRefreshKey by remember { mutableIntStateOf(0) }
+    var callsExpanded by rememberSaveable { mutableStateOf(false) }
+    var selectedCall by remember { mutableStateOf<AbilityCallEvent?>(null) }
+    var selectedTask by remember { mutableStateOf<A2ATaskEntity?>(null) }
+    val canChangeSources = localData?.sources != null && !localLoading && !searching && !sourceWorking
+    val callsState = if (tab == TAB_USAGE) rememberAbilityCalls(callsRefreshKey) else null
+    val tasksState = if (tab == TAB_USAGE) rememberAbilityTasks(tasksRefreshKey) else null
+    val checkedAt = remember(localData, mcpLoadState, tab) { System.currentTimeMillis() }
+    val builtinTitles = remember(context) {
+        io.github.mangi.nexo.ui.app.buildToolsState(context).groups.flatMap { it.tools }.associate { it.id to it.title }
+    }
+    val inventory = remember(localData, mcpLoadState, mcpInventoryFacts, checkedAt, builtinTitles) {
+        inventoryEntries(InventoryInputs(
+            skills = localData?.skills, skillChecks = localData?.skillChecks.orEmpty(), packages = localData?.packages,
+            mcp = (mcpLoadState as? McpServersLoadState.Loaded)?.servers,
+            mcpCredentials = mcpInventoryFacts.credentials, mcpAcceptedNames = mcpInventoryFacts.acceptedNames,
+            apis = localData?.apis, apiCredentials = localData?.apiCredentialAvailable.orEmpty(),
+            a2a = localData?.a2aAgents, connections = localData?.savedConnections, dshCatalogSizes = localData?.dshCatalogSizes.orEmpty(),
+            platform = localData?.platform, boundary = localData?.boundary, discoveryNames = NexoToolDiscoveryCatalog.NAMES,
+            cloudAvailability = localData?.cloudAvailability.orEmpty(), builtinTitles = builtinTitles,
+        ), now = checkedAt)
+    }
+    val inventoryMissing = buildList {
+        if (localData?.skills == null) add("Skill")
+        if (localData?.packages == null) add("插件")
+        if (mcpLoadState !is McpServersLoadState.Loaded) add("MCP")
+        if (localData?.apis == null) add("REST API")
+        if (localData?.a2aAgents == null) add("A2A")
+        if (localData?.savedConnections == null) add("其他连接")
+        if (localData?.platform == null) add("内置工具与 Linux")
+    }
+    fun ownerAction(entry: InventoryEntry): Pair<String, () -> Unit> = when (entry.owner) {
+        InventoryOwner.SKILL -> "打开 Skill 工坊" to { tab = TAB_SKILL }
+        InventoryOwner.PACKAGE -> "打开插件工坊" to { tab = TAB_PLUGIN }
+        InventoryOwner.MCP -> "打开 MCP 工坊" to { tab = TAB_MCP }
+        InventoryOwner.API -> "打开 API 管理" to onOpenApiConnectors
+        InventoryOwner.DSH -> "打开 DSH 主机" to { showDsh = true }
+        InventoryOwner.A2A -> "打开 A2A 管理" to onOpenA2A
+        InventoryOwner.OTHER_CONNECTION -> "打开连接中心" to { tab = TAB_CONNECTION }
+        InventoryOwner.BUILTIN -> "前往内置工具" to onOpenTools
+        InventoryOwner.LINUX -> "前往 Linux 环境" to onOpenLinux
+    }
+    val sourceIssues = if (tab == TAB_SETTINGS) abilityAttentionItems(
+        skills = null,
+        mcpServers = null,
+        apiConnectors = null,
+        sources = localData?.sources,
+        fetchedSources = market?.statuses.orEmpty(),
+        now = checkedAt,
+    ) else emptyList()
+    val inventoryIssues = if (tab == TAB_SETTINGS) inventory.filter { entry ->
+        entry.status == InventoryStatus.ISSUE ||
+            (entry.status == InventoryStatus.BLOCKED && entry.group != InventoryGroup.BUILTIN)
+    } else emptyList()
+    val canRefresh = !localLoading && !sourceWorking && !checkingUpdates
+    if (tab == TAB_SKILL) {
+        workshopState.SaveableStateProvider("skills") {
+            fun openDevice(group: InventoryGroup) {
+                deviceScroll.requestScrollToItem(0)
+                deviceInventoryName = group.name
+                refreshGeneration++
+                tab = TAB_DEVICE
+            }
+            CapabilitySkillWorkshopScreen(
+                state = skillWorkshop,
+                onBack = onBack,
+                aboveContent = workshopTabs,
+                centerActions = listOf(
+                    "使用记录" to { tab = TAB_USAGE },
+                    "内置工具" to { openDevice(InventoryGroup.BUILTIN) },
+                    "Linux 能力包" to { openDevice(InventoryGroup.LINUX) },
+                    "能力诊断" to { refreshGeneration++; tab = TAB_SETTINGS },
+                ),
+            )
+        }
         return
     }
-    val overviewScroll = androidx.compose.foundation.lazy.rememberLazyListState()
-    val discoverScroll = androidx.compose.foundation.lazy.rememberLazyListState()
-    val connectionsScroll = androidx.compose.foundation.lazy.rememberLazyListState()
-    val sourcesScroll = androidx.compose.foundation.lazy.rememberLazyListState()
+    if (tab == TAB_PLUGIN) {
+        workshopState.SaveableStateProvider("plugins") {
+            val nav = io.github.mangi.nexo.ui.screens.plugin2.LocalPlugin2Navigator.current
+            io.github.mangi.nexo.ui.screens.plugin2.Plugin2CenterScreen(
+                onBack = onBack,
+                onNavigate = { route -> nav?.invoke(route) },
+                title = "插件工坊",
+                aboveContent = workshopTabs,
+            )
+        }
+        return
+    }
+    if (tab == TAB_MCP) {
+        workshopState.SaveableStateProvider("mcp") {
+            McpWorkshopScreen(onBack = onBack, onOpenCatalog = onOpenMcpCatalog, embedded = true,
+                onNonMcpPreset = { id -> etaService = id; tab = TAB_CONNECTION },
+                aboveContent = workshopTabs)
+        }
+        return
+    }
+    if (tab == TAB_CONNECTION) {
+        workshopState.SaveableStateProvider("connections") {
+            ConnectorCenterScreen(onBack = onBack, onOpenA2A = onOpenA2A, onOpenMcp = onOpenMcp,
+                onOpenRest = onOpenApiConnectors, workshopTabs = workshopTabs, onOpenDsh = { showDsh = true },
+                onChanged = { refreshGeneration++ }, selectedEtaService = etaService,
+                onEtaServiceHandled = { etaService = null })
+        }
+        return
+    }
+    val deviceGroup = deviceInventoryName?.let { name -> InventoryGroup.entries.firstOrNull { it.name == name } }
     MiuixScaffoldPage(
-        listState = listOf(overviewScroll, discoverScroll, connectionsScroll, sourcesScroll)[tab],
-        aboveContent = { NexoSettingsTabs(listOf(
-            stringResource(R.string.settings_tab_overview), "Skills",
-            stringResource(R.string.settings_tab_connections),
-        ), if (tab == TAB_SOURCES) TAB_DISCOVER else tab, { tab = it }) },
-        title = if (tab == TAB_SOURCES) "Skill 来源" else "能力中心",
-        onBack = { if (tab == TAB_SOURCES) closeLocalPage() else onBack() },
+        compactTitle = true,
+        listState = when (tab) {
+            TAB_USAGE -> usageScroll
+            TAB_MARKET -> marketScroll
+            TAB_SOURCES -> sourceScroll
+            TAB_UPDATES -> updateScroll
+            TAB_SETTINGS -> diagnosticScroll
+            else -> deviceScroll
+        },
+        title = deviceGroup?.title ?: when (tab) {
+            TAB_USAGE -> "使用记录"
+            TAB_MARKET -> "查找 Skill"
+            TAB_SOURCES -> "Skill 来源"
+            TAB_UPDATES -> "Skill 更新"
+            TAB_SETTINGS -> "能力诊断"
+            else -> "能力中心"
+        },
+        onBack = ::closeLocalPage,
         actions = {
-            if (tab == TAB_DISCOVER) IconButton(onClick = { tab = TAB_SOURCES }) {
-                Icon(Icons.Rounded.Settings, contentDescription = "管理 Skill 来源")
-            }
-            IconButton(
-                enabled = !localLoading && !searching,
-                onClick = {
+            if (tab != TAB_MARKET) {
+                IconButton(enabled = canRefresh, onClick = {
+                    if (tab == TAB_USAGE) {
+                        callsRefreshKey++
+                        tasksRefreshKey++
+                    }
                     refreshGeneration++
-                    if (tab == TAB_DISCOVER) searchMarket()
-                },
-            ) {
-                Icon(Icons.Rounded.Refresh, contentDescription = stringResource(R.string.capability_center_refresh))
+                }) {
+                    Icon(
+                        Icons.Rounded.Refresh,
+                        contentDescription = if (tab == TAB_USAGE) "刷新使用记录"
+                        else stringResource(R.string.capability_center_refresh),
+                    )
+                }
             }
         },
     ) {
-
         when (tab) {
-            TAB_OVERVIEW -> {
-                item(key = "overview_metrics") {
-                    SmallTitle("能力概况")
-                    CapabilityMetricsCard(
-                        skillCount = installedSkills.count(SkillIndexEntry::enabled).takeIf { hasCapabilitySnapshot(localDataState) },
-                        connectionCount = if (hasCapabilitySnapshot(localDataState)) {
-                            (mcpLoadState as? McpServersLoadState.Loaded)
-                                ?.servers?.count { it.enabled }?.plus(apiConnectors.count { it.enabled })?.plus(otherConnectionCount)
-                        } else null,
-                        sourceCount = sources.count(SkillSourceDefinition::enabled).takeIf { hasCapabilitySnapshot(localDataState) },
-                    )
-                }
-                item(key = "overview_entries") {
-                    SmallTitle("能力管理")
-                    Card(Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
-                        DetailListRow(title = "模型工具平台", subtitle = "内置工具与 Linux 能力清单",
-                            icon = Icons.Rounded.Extension, tone = NexoIconTone.TOOL,
-                            onClick = { showToolPlatform = true })
-                        DetailListRow(
-                            title = "已安装 Skills",
-                            subtitle = if (hasCapabilitySnapshot(localDataState)) {
-                                "${installedSkills.size} 个已安装"
-                            } else {
-                                stringResource(if (localLoading) R.string.capability_local_data_loading else R.string.capability_local_data_failed)
-                            },
-                            icon = Icons.Rounded.AutoAwesome,
-                            tone = NexoIconTone.MEMORY,
-                            value = if (hasCapabilitySnapshot(localDataState)) installedSkills.count { it.enabled }.toString() + " 已启用" else "—",
-                            onClick = onOpenSkills,
-                        )
-                        DetailListRow(
-                            title = "MCP 与外部工具",
-                            subtitle = when (mcpLoadState) {
-                                McpServersLoadState.Loading -> stringResource(R.string.mcp_servers_loading)
-                                McpServersLoadState.Failed -> stringResource(R.string.mcp_servers_load_failed)
-                                is McpServersLoadState.Loaded -> "${mcpServers.count { it.activeTools.isNotEmpty() }} 个连接已启用工具"
-                            },
-                            icon = Icons.Rounded.Hub,
-                            tone = NexoIconTone.TOOL,
-                            onClick = onOpenMcp,
-                        )
-                        DetailListRow(
-                            title = "REST API 连接",
-                            subtitle = if (hasCapabilitySnapshot(localDataState)) {
-                                "${apiConnectors.count { it.activeActions.isNotEmpty() }} 个连接已启用操作"
-                            } else {
-                                stringResource(if (localLoading) R.string.capability_local_data_loading else R.string.capability_local_data_failed)
-                            },
-                            icon = Icons.Rounded.Link,
-                            tone = NexoIconTone.DATA,
-                            value = if (hasCapabilitySnapshot(localDataState)) apiConnectors.size.toString() + " 个已导入" else "—",
-                            onClick = onOpenApiConnectors,
-                        )
-                        DetailListRow(
-                            title = "工具边界与审批",
-                            subtitle = "Skill、MCP、设备与文件权限",
-                            icon = Icons.Rounded.Security,
-                            tone = NexoIconTone.RISK,
-                            onClick = onOpenPermissions,
-                        )
+            TAB_DEVICE -> if (deviceGroup != null) {
+                deviceInventoryContent(
+                    entries = inventory.filter { it.group == deviceGroup },
+                    group = deviceGroup, loading = localLoading,
+                    available = localData?.platform != null,
+                    onEntry = { selectedInventoryKey = it.key },
+                    onOpenSettings = if (deviceGroup == InventoryGroup.BUILTIN) onOpenTools else onOpenLinux,
+                    onRetry = { refreshGeneration++ },
+                )
+            }
+            TAB_USAGE -> {
+                if (callsState != null) abilityCallsContent(
+                    state = callsState,
+                    expanded = callsExpanded,
+                    onToggleExpanded = { callsExpanded = !callsExpanded },
+                    onSelect = { selectedCall = it },
+                    onRetry = { callsRefreshKey++ },
+                )
+                if (tasksState != null) abilityTaskContent(
+                    state = tasksState,
+                    agents = localData?.a2aAgents,
+                    onSelect = { selectedTask = it },
+                    onOpenA2a = onOpenA2A,
+                    onRetry = { tasksRefreshKey++ },
+                )
+            }
+            TAB_SETTINGS -> {
+                item("settings_permissions") {
+                    SmallTitle("权限与诊断")
+                    CapabilityGroup {
+                        DetailListRow("权限与审批", icon = Icons.Rounded.Security,
+                            tone = NexoIconTone.RISK, onClick = onOpenPermissions)
                     }
                 }
-                item(key = "overview_skill_updates") {
-                    SmallTitle("Skill 更新")
-                    Card(Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
-                        SwitchPreference(
-                            title = "自动检查更新",
-                            summary = "联网时每天检查已安装 Skill 的来源，只在发现更新时通知",
-                            checked = automaticUpdates,
-                            onCheckedChange = { enabled ->
-                                automaticUpdates = enabled
-                                SkillUpdateSettingsStore.setEnabled(context.applicationContext, enabled)
-                            },
-                        )
-                        DetailListRow(
-                            title = if (checkingUpdates) "正在检查更新" else "立即检查",
-                            subtitle = skillUpdateStatus(updateState),
-                            icon = Icons.Rounded.Refresh,
-                            value = if (updateState.failedSourceCount > 0) {
-                                "${updateState.failedSourceCount} 个来源失败"
-                            } else null,
-                            enabled = !checkingUpdates,
-                            onClick = { checkUpdates() },
-                        )
-                        if (updateState.updates.isNotEmpty()) {
-                            DetailListRow(
-                                title = "${updateState.updates.size} 个 Skill 可更新",
-                                subtitle = updateState.updates.take(2).joinToString(" · ") { it.displayName } +
-                                    if (updateState.updates.size > 2) " 等" else "",
-                                icon = Icons.Rounded.VerifiedUser,
-                                value = "查看",
-                                onClick = { openAvailableUpdates() },
-                            )
+                val diagnosisLoading = localLoading || mcpLoadState == McpServersLoadState.Loading
+                val diagnosisIncomplete = localLoadFailed || inventoryMissing.isNotEmpty()
+                if (inventoryIssues.isNotEmpty() || sourceIssues.isNotEmpty()) {
+                    items(inventoryIssues.size, key = { "attention:${inventoryIssues[it].key}" }) { index ->
+                        val entry = inventoryIssues[index]
+                        CapabilityGroup {
+                            DetailListRow(entry.title, "${entry.origin} · ${entry.summary}", Icons.Rounded.WarningAmber,
+                                tone = NexoIconTone.RISK, onClick = { selectedInventoryKey = entry.key })
                         }
                     }
+                    items(sourceIssues.size, key = { "source_attention:$it" }) { index ->
+                        CapabilityGroup {
+                            DetailListRow(sourceIssues[index].name, "最近一次搜索读取失败", Icons.Rounded.WarningAmber,
+                                tone = NexoIconTone.RISK, onClick = ::openSources)
+                        }
+                    }
+                } else if (!diagnosisLoading && !diagnosisIncomplete) item("attention_empty") {
+                    CapabilityGroup {
+                        DetailListRow("未发现配置问题", "仅基于已读取的配置", Icons.Rounded.CheckCircle)
+                    }
                 }
-                item(key = "overview_recent") {
-                    SmallTitle("近期安装")
-                    Card(Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
-                        val recent = installedSkills
-                            .filter { it.provenance != null }
-                            .sortedByDescending { it.provenance?.installedAt ?: 0L }
-                            .take(4)
-                        if (recent.isEmpty()) {
-                            if (hasCapabilitySnapshot(localDataState)) {
-                                CapabilityEmptyRow(
-                                    icon = Icons.Rounded.Inventory2,
-                                    title = "还没有市场安装记录",
-                                    subtitle = "发现页可从 GitHub 或 HTTPS Skill 目录安装",
-                                )
-                            } else {
-                                LocalCapabilityDataStatus(localLoading, onRetry = { refreshLocal() })
-                            }
+                if (diagnosisLoading || diagnosisIncomplete) item("attention_data_status") {
+                    CapabilityGroup {
+                        if (diagnosisLoading) {
+                            LocalCapabilityDataStatus(true, onRetry = { refreshGeneration++ })
                         } else {
-                            recent.forEach { skill ->
-                                DetailListRow(
-                                    title = skill.name.ifBlank { skill.id },
-                                    subtitle = buildString {
-                                        append(skill.provenance?.sourceName.orEmpty())
-                                        append(" · ")
-                                        append(formatCapabilityTime(skill.provenance?.installedAt))
-                                    },
-                                    icon = Icons.Rounded.VerifiedUser,
-                                    onClick = onOpenSkills,
-                                )
-                            }
+                            DetailListRow("部分检查数据不可用", "点按重试", Icons.Rounded.WarningAmber,
+                                tone = NexoIconTone.RISK, onClick = { refreshGeneration++ })
                         }
                     }
                 }
             }
-
-            TAB_DISCOVER -> {
-                item(key = "installed_skill_entry") {
-                    Card(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                        DetailListRow(title = "我的 Skills", subtitle = "已安装 · 启用状态 · 更新与兼容性",
-                            icon = Icons.Rounded.AutoAwesome, tone = NexoIconTone.MEMORY,
-                            value = if (hasCapabilitySnapshot(localDataState)) installedSkills.size.toString() else "—",
-                            onClick = onOpenSkills)
+            TAB_UPDATES -> {
+                item("updates_automatic") {
+                    CapabilityGroup {
+                        SwitchPreference(title = "自动检查更新", checked = automaticUpdates,
+                            onCheckedChange = { enabled ->
+                                automaticUpdates = enabled
+                                SkillUpdateSettingsStore.setEnabled(context.applicationContext, enabled)
+                            })
                     }
                 }
-                item(key = "market_search") {
-                    Card(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                        Column(
-                            Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                item("updates_check") {
+                    CapabilityGroup {
+                        DetailListRow(
+                            title = if (checkingUpdates) "正在检查更新" else "检查更新",
+                            subtitle = when {
+                                updateState?.error != null && availableUpdates.isNotEmpty() -> "检查未完成 · 显示保留结果"
+                                else -> updateState?.let(::skillUpdateStatus) ?: "更新记录不可用"
+                            },
+                            icon = Icons.Rounded.Refresh,
+                            enabled = !checkingUpdates && !localLoading,
+                            onClick = ::checkUpdates,
+                        )
+                    }
+                }
+                if (!canReadUpdates) item("updates_unavailable") {
+                    CapabilityGroup { LocalCapabilityDataStatus(localLoading, onRetry = { refreshGeneration++ }) }
+                } else if (availableUpdates.isEmpty()) {
+                    if (updateState?.checkedAt?.let { it > 0L } == true) item("updates_empty") {
+                        CapabilityGroup { DetailListRow("没有已确认的待安装更新", icon = Icons.Rounded.CheckCircle) }
+                    }
+                } else {
+                    item("updates_results_title") { SmallTitle("可更新 · ${availableUpdates.size}") }
+                    availableUpdates.forEach { update ->
+                        item("update:${update.key}") {
+                            MarketItemCard(update, installed = true, updateAvailable = true, onClick = { openDetails(update) })
+                        }
+                    }
+                }
+            }
+            TAB_MARKET -> {
+                item("market_search") {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TextField(
+                            value = query,
+                            onValueChange = { query = it.take(120) },
+                            label = "名称、用途、作者或标签",
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = "发现可复用能力",
-                                style = MiuixTheme.textStyles.body1,
-                                fontWeight = FontWeight.SemiBold,
+                            if (market != null) TextButton(
+                                text = if (filters.activeCount == 0) "筛选" else "筛选 ${filters.activeCount}",
+                                enabled = !searching,
+                                onClick = { showFilters = true },
                             )
-                            Text(
-                                text = "并发搜索全部可用来源",
-                                style = MiuixTheme.textStyles.footnote1,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            if (searching) InfiniteProgressIndicator(size = 18.dp)
+                            TextButton(
+                                text = when {
+                                    searching -> "搜索中"
+                                    query.isBlank() -> "浏览 Skill"
+                                    else -> "搜索"
+                                },
+                                enabled = !searching && !sourceWorking,
+                                onClick = ::searchMarket,
                             )
-                            TextField(
-                                value = query,
-                                onValueChange = { query = it.take(120) },
-                                label = "名称、用途、作者或标签",
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                TextButton(
-                                    text = if (filters.activeCount == 0) "筛选" else "筛选 ${filters.activeCount}",
-                                    enabled = market != null,
-                                    onClick = { showFilters = true },
-                                )
-                                if (searching) {
-                                    InfiniteProgressIndicator(size = 18.dp)
-                                    Spacer(Modifier.width(8.dp))
-                                }
-                                TextButton(
-                                    text = if (searching) "搜索中" else "搜索 Skill",
-                                    enabled = !searching,
-                                    onClick = { searchMarket() },
-                                )
-                            }
                         }
                     }
                 }
                 market?.let { snapshot ->
                     if (snapshot.statuses.isNotEmpty()) {
-                        item(key = "market_sources_status") {
-                            SmallTitle("来源状态")
-                            SourceHealthCard(snapshot)
+                        item("market_sources_status") {
+                            val failedCount = snapshot.statuses.count { !it.succeeded }
+                            CapabilityGroup {
+                                CapabilityDisclosure(
+                                    title = "来源状态",
+                                    summary = if (failedCount > 0) "${failedCount} 个来源读取失败"
+                                    else "${snapshot.statuses.size} 个来源已响应",
+                                    expanded = showMarketSourceStatus,
+                                    onClick = { showMarketSourceStatus = !showMarketSourceStatus },
+                                )
+                                if (showMarketSourceStatus) {
+                                    CapabilityDivider()
+                                    SourceHealthDetails(snapshot)
+                                }
+                            }
                         }
                     }
                     item(key = "market_result_title") {
-                        SmallTitle("结果 " + visibleMarketItems.size)
+                        val label = if (searchedQuery.isBlank()) "全部来源结果" else "“$searchedQuery”的搜索结果"
+                        SmallTitle("$label · ${visibleMarketItems.size}")
                     }
                     if (visibleMarketItems.isEmpty()) {
                         item(key = "market_empty") {
-                            Card(Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
+                            CapabilityGroup {
                                 CapabilityEmptyRow(
                                     icon = Icons.Rounded.Search,
-                                    title = if (snapshot.items.isEmpty()) {
-                                        if (query.isBlank()) "来源中没有可用 Skill" else "没有匹配的 Skill"
+                                    title = if (localData?.skills == null && filters.versionState != VersionFilter.ALL) {
+                                        "无法核对已安装 Skill"
+                                    } else if (snapshot.items.isEmpty()) {
+                                        when {
+                                            snapshot.statuses.isEmpty() -> "此次没有来源返回结果"
+                                            snapshot.statuses.none { it.succeeded } -> "未能从来源读取 Skill"
+                                            snapshot.statuses.any { !it.succeeded } -> "已响应的来源中没有结果"
+                                            searchedQuery.isBlank() -> "来源中没有可用 Skill"
+                                            else -> "没有匹配的 Skill"
+                                        }
                                     } else {
                                         "当前筛选没有结果"
                                     },
-                                    subtitle = if (filters.activeCount > 0) {
+                                    subtitle = if (localData?.skills == null && filters.versionState != VersionFilter.ALL) {
+                                        "可清除安装状态筛选，或返回后刷新能力信息"
+                                    } else if (filters.activeCount > 0) {
                                         "调整筛选条件，或清除筛选查看全部结果"
                                     } else {
-                                        "可以更换关键词，或在来源页添加自定义目录"
+                                        "可更换关键词，或在能力设置中管理来源"
                                     },
                                 )
                             }
@@ -706,174 +920,48 @@ internal fun CapabilityCenterScreen(
                 }
             }
 
-            TAB_CONNECTIONS -> {
-                item(key = "connections_intro") {
-                    SmallTitle("外部连接")
-                    Card(Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
-                        DetailListRow(title = "插件与沙盒包", icon = Icons.Rounded.Inventory2, tone = NexoIconTone.TOOL,
-                            onClick = { showPackages = true })
-                        DetailListRow(title = "DSH 主机", icon = Icons.Rounded.Hub, tone = NexoIconTone.TOOL,
-                            onClick = { showDsh = true })
-                        DetailListRow(
-                            title = "MCP 服务",
-                            subtitle = "工具、资源与提示词",
-                            icon = Icons.Rounded.Hub,
-                            tone = NexoIconTone.TOOL,
-                            value = if (!hasCapabilitySnapshot(localDataState)) "—" else when (mcpLoadState) {
-                                McpServersLoadState.Loading -> stringResource(R.string.mcp_servers_loading)
-                                McpServersLoadState.Failed -> "—"
-                                is McpServersLoadState.Loaded -> mcpServers.size.toString() + " 个已配置"
-                            },
-                            onClick = onOpenMcp,
-                        )
-                        DetailListRow(
-                            title = "REST API",
-                            subtitle = "OpenAPI 与逐操作授权",
-                            icon = Icons.Rounded.Link,
-                            tone = NexoIconTone.DATA,
-                            value = if (hasCapabilitySnapshot(localDataState)) apiConnectors.size.toString() + " 个已配置" else "—",
-                            onClick = onOpenApiConnectors,
-                        )
-                        DetailListRow(
-                            title = "A2A Agent 协作",
-                            subtitle = "Agent Card、双向任务与流式事件",
-                            icon = Icons.Rounded.Groups,
-                            tone = NexoIconTone.AUTOMATION,
-                            value = "Agent 网络",
-                            onClick = onOpenA2A,
-                        )
-                        DetailListRow(
-                            title = "统一连接中心",
-                            subtitle = "MCP、API、Intent 与本机服务",
-                            icon = Icons.Rounded.Hub,
-                            tone = NexoIconTone.TOOL,
-                            value = "Connector SDK",
-                            onClick = onOpenConnectorCenter,
-                        )
-                    }
-                }
-                item(key = "connections_health") {
-                    SmallTitle("连接配置与最近检查")
-                    NexoSettingsGroup {
-                        if (!hasCapabilitySnapshot(localDataState)) {
-                            LocalCapabilityDataStatus(localLoading, onRetry = { refreshLocal() })
-                        } else when (mcpLoadState) {
-                            McpServersLoadState.Loading -> Text(
-                                stringResource(R.string.mcp_servers_loading),
-                                modifier = Modifier.padding(16.dp),
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            )
-                            McpServersLoadState.Failed -> Column(Modifier.padding(16.dp)) {
-                                Text(stringResource(R.string.mcp_servers_load_failed))
-                                TextButton(
-                                    text = stringResource(R.string.action_retry),
-                                    onClick = { mcpRefreshKey++ },
-                                )
-                            }
-                            is McpServersLoadState.Loaded -> {
-                                if (mcpServers.isEmpty() && apiConnectors.isEmpty()) {
-                                    CapabilityEmptyRow(
-                                        icon = Icons.Rounded.Link,
-                                        title = "尚未连接外部工具",
-                                        subtitle = "先添加 MCP 服务，再按需启用具体工具",
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                if (!hasCapabilitySnapshot(localDataState) || mcpLoadState is McpServersLoadState.Loaded) {
-                    mcpServers.forEach { server ->
-                        item(key = "connection-mcp:${server.id}") {
-                            NexoSettingsGroup { McpCapabilityRow(server) }
-                        }
-                    }
-                    if (hasCapabilitySnapshot(localDataState)) apiConnectors.forEach { connector ->
-                        item(key = "connection-api:${connector.id}") {
-                            NexoSettingsGroup { ApiCapabilityRow(connector) }
-                        }
-                    }
-                }
-                item(key = "connections_security") {
-                    SmallTitle("安全边界")
-                    Card(Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
-                        DetailListRow(
-                            title = "连接凭据按设备加密保存",
-                            subtitle = "令牌不会进入对话",
-                            icon = Icons.Rounded.Security,
-                            tone = NexoIconTone.RISK,
-                            onClick = onOpenMcp,
-                        )
-                    }
-                }
-            }
-
             TAB_SOURCES -> {
-                item(key = "sources_header") {
+                item("sources_header") {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("Skill 来源", style = MiuixTheme.textStyles.body1)
-                            Text(
-                                "${sources.count(SkillSourceDefinition::enabled)} 个来源已启用",
-                                style = MiuixTheme.textStyles.footnote1,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            )
-                        }
+                        if (localData?.sources != null) Text(
+                            text = "已启用 ${sources.count(SkillSourceDefinition::enabled)} / ${sources.size}",
+                            modifier = Modifier.weight(1f),
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        ) else Spacer(Modifier.weight(1f))
                         TextButton(
-                            text = "添加",
+                            text = "添加来源",
+                            enabled = canChangeSources,
                             onClick = { showAddSource = true },
                         )
                     }
                 }
-                item(key = "sources_list") {
-                    SmallTitle(
-                        if (hasCapabilitySnapshot(localDataState)) "来源列表 ${sources.size}"
-                        else stringResource(if (localLoading) R.string.capability_local_data_loading else R.string.capability_local_data_failed),
-                    )
-                    Card(Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
-                        if (sources.isEmpty() && hasCapabilitySnapshot(localDataState)) {
+                item("sources_list") {
+                    CapabilityGroup {
+                        if (sourceWorking) AbilitySectionNote("正在保存来源…")
+                        if (localData?.sources == null) {
+                            LocalCapabilityDataStatus(localLoading, onRetry = { refreshGeneration++ })
+                        } else if (sources.isEmpty()) {
                             CapabilityEmptyRow(
                                 icon = Icons.Rounded.Source,
                                 title = "没有 Skill 来源",
                                 subtitle = "添加 GitHub 仓库或 Nexo Skill 目录",
                             )
-                        } else if (sources.isEmpty()) {
-                            LocalCapabilityDataStatus(localLoading, onRetry = { refreshLocal() })
                         } else {
-                            sources.forEach { source ->
+                            sources.forEachIndexed { index, source ->
+                                if (index > 0) CapabilityDivider()
                                 SourceRow(
                                     source = source,
                                     status = market?.statuses?.firstOrNull { it.sourceId == source.id },
+                                    enabled = canChangeSources,
                                     onToggle = { enabled ->
-                                        scope.launch {
-                                            runCatching {
-                                                withContext(Dispatchers.IO) {
-                                                    service.setSourceEnabled(source.id, enabled)
-                                                }
-                                            }.onSuccess {
-                                                sources = it
-                                                market = null
-                                            }.onFailure {
-                                                notice = CapabilityNotice("来源更新失败", safeMessage(it), true)
-                                            }
-                                        }
+                                        changeSources("来源更新失败") { service.setSourceEnabled(source.id, enabled) }
                                     },
                                     onDelete = {
-                                        scope.launch {
-                                            runCatching {
-                                                withContext(Dispatchers.IO) {
-                                                    service.deleteSource(source.id)
-                                                }
-                                            }.onSuccess {
-                                                sources = it
-                                                market = null
-                                            }.onFailure {
-                                                notice = CapabilityNotice("无法删除来源", safeMessage(it), true)
-                                            }
-                                        }
+                                        changeSources("无法删除来源") { service.deleteSource(source.id) }
                                     },
                                 )
                             }
@@ -881,7 +969,7 @@ internal fun CapabilityCenterScreen(
                     }
                 }
                 item(key = "sources_reset") {
-                    Card(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    CapabilityGroup {
                         ArrowPreference(
                             title = "恢复内置来源",
                             summary = "保留自定义来源，重新启用 OpenAI 精选 Skill 来源",
@@ -892,18 +980,8 @@ internal fun CapabilityCenterScreen(
                                     tint = MiuixTheme.colorScheme.primary,
                                 )
                             },
-                            onClick = {
-                                scope.launch {
-                                    runCatching {
-                                        withContext(Dispatchers.IO) { service.resetBuiltinSources() }
-                                    }.onSuccess {
-                                        sources = it
-                                        market = null
-                                    }.onFailure {
-                                        notice = CapabilityNotice("无法恢复内置来源", safeMessage(it), true)
-                                    }
-                                }
-                            },
+                            enabled = canChangeSources,
+                            onClick = { changeSources("无法恢复内置来源") { service.resetBuiltinSources() } },
                         )
                     }
                 }
@@ -916,11 +994,6 @@ internal fun CapabilityCenterScreen(
             }
         }
 
-        if (localLoading) {
-            item(key = "local_loading") {
-                LoadingCapabilityRow()
-            }
-        }
     }
 
     details?.let { current ->
@@ -983,26 +1056,13 @@ internal fun CapabilityCenterScreen(
 
     if (showAddSource) {
         AddSourceDialog(
-            onDismiss = { showAddSource = false },
+            working = sourceWorking,
+            onDismiss = { if (!sourceWorking) showAddSource = false },
             onAdd = { type, name, location, ref, path ->
-                scope.launch {
-                    runCatching {
-                        withContext(Dispatchers.IO) {
-                            service.addSource(type, name, location, ref, path)
-                        }
-                    }.onSuccess {
-                        sources = it
-                        market = null
-                        showAddSource = false
-                        notice = CapabilityNotice(
-                            "来源已添加",
-                            name.trim() + " 已启用，可在发现页搜索",
-                            false,
-                        )
-                    }.onFailure {
-                        notice = CapabilityNotice("来源无效", safeMessage(it), true)
-                    }
-                }
+                changeSources("来源无效", onSuccess = {
+                    showAddSource = false
+                    notice = CapabilityNotice("来源已添加", "已启用，可在「查找 Skill」中搜索。", false)
+                }) { service.addSource(type, name, location, ref, path) }
             },
         )
     }
@@ -1020,6 +1080,21 @@ internal fun CapabilityCenterScreen(
         )
     }
 
+    selectedInventoryKey?.let { key ->
+        inventory.firstOrNull { it.key == key }?.let { entry ->
+            val (label, open) = ownerAction(entry)
+            InventoryDetailDialog(entry, label to {
+                selectedInventoryKey = null
+                open()
+            }, onDismiss = { selectedInventoryKey = null })
+        }
+    }
+    selectedCall?.let { event -> AbilityCallDetailDialog(event, onDismiss = { selectedCall = null }) }
+    selectedTask?.let { task ->
+        val current = (tasksState as? AbilityTasksState.Loaded)?.tasks?.firstOrNull { it.localId == task.localId } ?: task
+        val agentName = localData?.a2aAgents?.firstOrNull { it.id == current.agentId }?.displayName
+        AbilityTaskDetailDialog(current, agentName, onDismiss = { selectedTask = null })
+    }
     notice?.let { current ->
         WindowDialog(
             show = true,
@@ -1175,104 +1250,49 @@ private fun FilterSectionLabel(text: String) {
 }
 
 @Composable
-private fun CapabilityMetricsCard(
-    skillCount: Int?,
-    connectionCount: Int?,
-    sourceCount: Int?,
-) {
-    Card(Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 18.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-        ) {
-            CapabilityMetric(skillCount, "启用 Skill", Icons.Rounded.AutoAwesome, Modifier.weight(1f))
-            CapabilityMetric(connectionCount, "外部连接", Icons.Rounded.Hub, Modifier.weight(1f))
-            CapabilityMetric(sourceCount, "可用来源", Icons.Rounded.Source, Modifier.weight(1f))
-        }
-    }
-}
-
-@Composable
-private fun CapabilityMetric(
-    value: Int?,
-    label: String,
-    icon: ImageVector,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        NexoIconTile(icon, tone = NexoIconTone.TOOL, size = 34.dp, glyphSize = 18.dp)
-        Crossfade(
-            targetState = value,
-            animationSpec = NexoMotion.standard(),
-            label = "capability-metric-value",
-        ) { current ->
-            Text(
-                text = current?.toString() ?: "—",
-                style = MiuixTheme.textStyles.title3,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-            )
-        }
-        Text(
-            text = label,
-            style = MiuixTheme.textStyles.footnote1,
-            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
-private fun SourceHealthCard(snapshot: SkillMarketSnapshot) {
-    Card(Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-            snapshot.statuses.forEachIndexed { index, status ->
-                if (index > 0) {
-                    Spacer(Modifier.height(1.dp).fillMaxWidth())
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = if (status.succeeded) {
-                            Icons.Rounded.CheckCircle
-                        } else {
-                            Icons.Rounded.Security
-                        },
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        tint = if (status.succeeded) {
-                            MiuixTheme.colorScheme.primary
-                        } else {
-                            MiuixTheme.colorScheme.error
-                        },
+private fun SourceHealthDetails(snapshot: SkillMarketSnapshot) {
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        snapshot.statuses.forEachIndexed { index, status ->
+            if (index > 0) {
+                Spacer(Modifier.height(1.dp).fillMaxWidth())
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = if (status.succeeded) {
+                        Icons.Rounded.CheckCircle
+                    } else {
+                        Icons.Rounded.Security
+                    },
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    tint = if (status.succeeded) {
+                        MiuixTheme.colorScheme.primary
+                    } else {
+                        MiuixTheme.colorScheme.error
+                    },
+                )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = status.sourceName,
+                        style = MiuixTheme.textStyles.body2,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = status.sourceName,
-                            style = MiuixTheme.textStyles.body2,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = if (status.succeeded) {
-                                status.itemCount.toString() + " 个 Skill"
-                            } else {
-                                status.message ?: "暂时不可用"
-                            },
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    Text(
+                        text = if (status.succeeded) {
+                            status.itemCount.toString() + " 个 Skill"
+                        } else {
+                            status.message ?: "暂时不可用"
+                        },
+                        style = MiuixTheme.textStyles.footnote1,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
@@ -1286,12 +1306,12 @@ private fun MarketItemCard(
     updateAvailable: Boolean,
     onClick: () -> Unit,
 ) {
-    Card(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+    CapabilityGroup {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.Top,
         ) {
@@ -1515,87 +1535,10 @@ private fun DetailFactRow(label: String, value: String) {
 }
 
 @Composable
-private fun ApiCapabilityRow(connector: ApiConnectorDefinition) {
-    val status = when {
-        !connector.enabled -> "已停用"
-        connector.actions.none { it.enabled } -> "待配置操作"
-        else -> connector.activeActions.size.toString() + " 个操作已启用"
-    }
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        PreferenceIcon(Icons.Rounded.Link)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(
-                text = connector.name,
-                style = MiuixTheme.textStyles.body2,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = status + " · " + connector.baseUrl,
-                style = MiuixTheme.textStyles.footnote1,
-                color = if (connector.enabled && connector.actions.any { it.enabled }) {
-                    MiuixTheme.colorScheme.onSurfaceVariantSummary
-                } else {
-                    MiuixTheme.colorScheme.error
-                },
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
-private fun McpCapabilityRow(server: McpServerSetting) {
-    val stale = server.toolsExpireAt?.let { it < System.currentTimeMillis() } == true
-    val status = when {
-        !server.enabled -> "已停用"
-        server.lastError != null -> "最近检查失败 · 请打开 MCP 查看"
-        stale -> "工具目录待刷新"
-        server.lastCheckedAt == null -> "尚未检查连接"
-        server.activeTools.isNotEmpty() -> server.activeTools.size.toString() + " 个工具已启用"
-        else -> "尚未启用工具"
-    }
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        PreferenceIcon(Icons.Rounded.Hub)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(
-                text = server.name,
-                style = MiuixTheme.textStyles.body2,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = status + if (server.lastProtocolVersion != null) {
-                    " · " + server.lastProtocolVersion
-                } else {
-                    ""
-                },
-                style = MiuixTheme.textStyles.footnote1,
-                color = if (server.enabled && !stale) {
-                    MiuixTheme.colorScheme.onSurfaceVariantSummary
-                } else {
-                    MiuixTheme.colorScheme.error
-                },
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
 private fun SourceRow(
     source: SkillSourceDefinition,
     status: io.github.mangi.nexo.agent.capability.SkillSourceFetchStatus?,
+    enabled: Boolean,
     onToggle: (Boolean) -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -1623,6 +1566,7 @@ private fun SourceRow(
                 }
             },
             checked = source.enabled,
+            enabled = enabled,
             onCheckedChange = onToggle,
             startAction = {
                 PreferenceIcon(
@@ -1635,7 +1579,7 @@ private fun SourceRow(
             },
             endActions = {
                 if (!source.builtIn) {
-                    IconButton(onClick = onDelete) {
+                    IconButton(enabled = enabled, onClick = onDelete) {
                         Icon(
                             Icons.Rounded.DeleteOutline,
                             contentDescription = capabilitySourceDeleteDescription(
@@ -1656,6 +1600,7 @@ internal fun capabilitySourceDeleteDescription(deleteLabel: String, sourceName: 
 
 @Composable
 private fun AddSourceDialog(
+    working: Boolean,
     onDismiss: () -> Unit,
     onAdd: (String, String, String, String?, String?) -> Unit,
 ) {
@@ -1729,7 +1674,8 @@ private fun AddSourceDialog(
             MiuixDialogActions(
                 modifier = Modifier.padding(top = 16.dp),
                 confirmText = "添加来源",
-                confirmEnabled = name.isNotBlank() && location.isNotBlank(),
+                cancelEnabled = !working,
+                confirmEnabled = !working && name.isNotBlank() && location.isNotBlank(),
                 onCancel = onDismiss,
                 onConfirm = {
                     onAdd(
@@ -1811,7 +1757,7 @@ private fun LocalCapabilityDataStatus(localLoading: Boolean, onRetry: () -> Unit
             modifier = Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(stringResource(R.string.capability_local_data_failed), color = MiuixTheme.colorScheme.error)
+            Text("部分能力信息无法读取", color = MiuixTheme.colorScheme.error)
             TextButton(text = stringResource(R.string.action_retry), onClick = onRetry)
         }
     }
@@ -1868,22 +1814,16 @@ private fun safeMessage(failure: Throwable): String = failure.message
     .orEmpty()
     .ifBlank { "未知错误，请稍后重试" }
 
-private fun formatCapabilityTime(timestamp: Long?): String {
-    if (timestamp == null || timestamp <= 0L) return "时间未知"
-    return SimpleDateFormat("M月d日", Locale.getDefault()).format(Date(timestamp))
-}
-
 private fun skillUpdateStatus(state: SkillUpdateState): String = when {
-    state.error != null -> state.error
-    state.checkedAt <= 0L -> "尚未检查。检查只读取来源目录和版本信息。"
-    state.updates.isEmpty() -> "上次检查：${formatCapabilityDateTime(state.checkedAt)} · 已是最新"
+    state.error != null -> "上次检查未完成，可重试"
+    state.checkedAt <= 0L -> "尚无检查记录"
+    state.failedSourceCount > 0 -> "上次检查有 ${state.failedSourceCount} 个来源失败"
+    state.updates.isEmpty() -> "上次检查：${formatCapabilityDateTime(state.checkedAt)} · 未发现更新"
     else -> "上次检查：${formatCapabilityDateTime(state.checkedAt)}"
 }
 
 private fun formatCapabilityDateTime(timestamp: Long): String =
     SimpleDateFormat("M月d日 HH:mm", Locale.getDefault()).format(Date(timestamp))
-
-private fun Int?.orZero(): Int = this ?: 0
 
 private const val MAX_VISIBLE_MARKET_ITEMS = 100
 private const val MAX_FILTER_TAGS = 16

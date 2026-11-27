@@ -58,6 +58,9 @@ internal data class OnlineImageGenerationConfig(
 internal data class ImageModelBinding(val providerId: String, val modelId: String)
 
 @Serializable
+internal data class VideoModelBinding(val providerId: String, val modelId: String)
+
+@Serializable
 internal data class CloudToolsSettings(
     val enabled: Boolean = false,
     val onlineImage: OnlineImageGenerationConfig = OnlineImageGenerationConfig(),
@@ -70,6 +73,9 @@ internal data class CloudToolsSettings(
     val defaultImageEditing: ImageModelBinding? = null,
     val deepSeekAccountId: String? = null,
     val bailianAccountId: String? = null,
+    val defaultMusicGeneration: ImageModelBinding? = null,
+    val defaultVideoGeneration: VideoModelBinding? = null,
+    val defaultImageToVideo: VideoModelBinding? = null,
 )
 
 /** These values are encrypted separately and must never be serialized into ordinary backups. */
@@ -126,6 +132,7 @@ internal object CloudCapabilities {
         CloudCapabilityDefinition("media_tasks", "当前会话媒体任务", listOf("bailian")),
         CloudCapabilityDefinition("speech_transcribe", "DeepSeek 语音转写", listOf("deepseek")),
         CloudCapabilityDefinition("speech_synthesize", "DeepSeek 语音合成", listOf("deepseek")),
+        CloudCapabilityDefinition("music_generate", "音乐生成", listOf("elevenlabs")),
     )
 
     fun defaultRoutes(): Map<String, CloudCapabilityRoute> = definitions.associate {

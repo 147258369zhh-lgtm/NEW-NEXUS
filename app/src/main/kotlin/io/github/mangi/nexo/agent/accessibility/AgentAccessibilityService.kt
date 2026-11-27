@@ -103,6 +103,7 @@ open class AgentAccessibilityService : AccessibilityService() {
         instance = this
         AgentAccessibilityHealth.onConnected(this)
         RootAccessibilityRecovery.clearPendingAfterUserConnection(this)
+        runCatching { contentResolver.notifyChange(AgentAccessibilityBridge.STATE_URI, null) }
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -120,9 +121,26 @@ open class AgentAccessibilityService : AccessibilityService() {
         if (instance === this) {
             instance = null
             AgentAccessibilityHealth.onDisconnected(this, reason)
+            runCatching { contentResolver.notifyChange(AgentAccessibilityBridge.STATE_URI, null) }
         }
         scrollEventObservationGate.clear()
         signalWindowChanged()
+    }
+
+    private val cachedSnapshots = object : LinkedHashMap<String, NodeSnapshot>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, NodeSnapshot>?): Boolean = size > 12
+    }
+
+    internal fun findCachedSnapshot(snapshotId: String): NodeSnapshot? =
+        synchronized(cachedSnapshots) { cachedSnapshots[snapshotId] }
+
+    internal fun showGestureOverlayTap(x: Int, y: Int, longPress: Boolean, durationMs: Int) {
+        if (longPress) io.github.mangi.nexo.agent.overlay.GestureIndicator.showLongPress(this, x, y, durationMs)
+        else io.github.mangi.nexo.agent.overlay.GestureIndicator.showTap(this, x, y)
+    }
+
+    internal fun showGestureOverlaySwipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int) {
+        io.github.mangi.nexo.agent.overlay.GestureIndicator.showSwipe(this, x1, y1, x2, y2, durationMs)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -181,6 +199,7 @@ open class AgentAccessibilityService : AccessibilityService() {
             indexedNodes = indexedNodes.toList(),
             displayId = displayId,
         ).also { snapshot ->
+            synchronized(cachedSnapshots) { cachedSnapshots[snapshot.id] = snapshot }
             AndroidAgentLogger.debug {
                 "Agent accessibility action=observe_tree observation=${snapshot.id} " +
                     "display=$displayId nodes=${snapshot.nodes.size} visited=${traversal.visitedNodes} " +
@@ -472,6 +491,7 @@ open class AgentAccessibilityService : AccessibilityService() {
         snapshot: NodeSnapshot,
         index: Int,
         expectedLease: VirtualDisplayLease? = null,
+        verifyLeaseInProcess: Boolean = true,
     ): NodeActionResult =
         withValidatedIndexedNode(snapshot, index) { indexed ->
             val node = indexed.node
@@ -484,7 +504,7 @@ open class AgentAccessibilityService : AccessibilityService() {
             } else if (actionable != null) {
                 when (performNodeAction(
                     actionable, AccessibilityNodeInfo.ACTION_CLICK, expectedLease = expectedLease,
-                    displayId = snapshot.displayId,
+                    displayId = snapshot.displayId, verifyLeaseInProcess = verifyLeaseInProcess,
                 )) {
                     ActionDispatch.ACCEPTED -> NodeActionResult.success(method = "ACTION_CLICK")
                     ActionDispatch.REJECTED ->
@@ -499,6 +519,7 @@ open class AgentAccessibilityService : AccessibilityService() {
                 } else gestureTap(
                     bounds.centerX().toFloat(), bounds.centerY().toFloat(),
                     displayId = snapshot.displayId, expectedLease = expectedLease,
+                    verifyLeaseInProcess = verifyLeaseInProcess,
                 )
             }
         }
@@ -508,6 +529,7 @@ open class AgentAccessibilityService : AccessibilityService() {
         index: Int,
         durationMs: Long,
         expectedLease: VirtualDisplayLease? = null,
+        verifyLeaseInProcess: Boolean = true,
     ): NodeActionResult = withValidatedIndexedNode(snapshot, index) { indexed ->
         val node = indexed.node
         val actionable = indexed.longClickTarget?.resolveFor(node)
@@ -519,7 +541,7 @@ open class AgentAccessibilityService : AccessibilityService() {
         } else if (actionable != null) {
             when (performNodeAction(
                 actionable, AccessibilityNodeInfo.ACTION_LONG_CLICK, expectedLease = expectedLease,
-                displayId = snapshot.displayId,
+                displayId = snapshot.displayId, verifyLeaseInProcess = verifyLeaseInProcess,
             )) {
                 ActionDispatch.ACCEPTED -> NodeActionResult.success(method = "ACTION_LONG_CLICK")
                 ActionDispatch.REJECTED ->
@@ -538,6 +560,7 @@ open class AgentAccessibilityService : AccessibilityService() {
                     durationMs = durationMs.coerceIn(300L, 3_000L),
                     displayId = snapshot.displayId,
                     expectedLease = expectedLease,
+                    verifyLeaseInProcess = verifyLeaseInProcess,
                 ).let { result ->
                     if (result.ok) result.copy(method = "GESTURE_LONG_PRESS") else result
                 }
@@ -551,6 +574,7 @@ open class AgentAccessibilityService : AccessibilityService() {
         direction: ScrollDirection,
         amount: ScrollAmount = ScrollAmount.PAGE,
         expectedLease: VirtualDisplayLease? = null,
+        verifyLeaseInProcess: Boolean = true,
     ): ScrollActionResult {
         val validation = runOnMainSync { validateNode(snapshot, index) }
             ?: return ScrollActionResult.failure(
@@ -586,6 +610,7 @@ open class AgentAccessibilityService : AccessibilityService() {
         return executeScroll(
             scrollable, direction, targetIndex = index, amount = amount,
             displayId = snapshot.displayId, expectedLease = expectedLease,
+            verifyLeaseInProcess = verifyLeaseInProcess,
         )
     }
 
@@ -594,6 +619,7 @@ open class AgentAccessibilityService : AccessibilityService() {
         amount: ScrollAmount = ScrollAmount.PAGE,
         displayId: Int = android.view.Display.DEFAULT_DISPLAY,
         expectedLease: VirtualDisplayLease? = null,
+        verifyLeaseInProcess: Boolean = true,
     ): ScrollActionResult {
         val target = runOnMainSync {
             activeRootOnDisplay(displayId)?.let { root -> findBestScrollableNode(root, direction, displayId) }
@@ -605,6 +631,7 @@ open class AgentAccessibilityService : AccessibilityService() {
         return executeScroll(
             target, direction, targetIndex = null, amount = amount,
             displayId = displayId, expectedLease = expectedLease,
+            verifyLeaseInProcess = verifyLeaseInProcess,
         )
     }
 
@@ -615,6 +642,7 @@ open class AgentAccessibilityService : AccessibilityService() {
         amount: ScrollAmount,
         displayId: Int = android.view.Display.DEFAULT_DISPLAY,
         expectedLease: VirtualDisplayLease? = null,
+        verifyLeaseInProcess: Boolean = true,
     ): ScrollActionResult = scrollActionLock.withLock {
         val startedAt = SystemClock.elapsedRealtime()
         val refreshed = runOnMainSync { target.refresh() } == true
@@ -645,7 +673,14 @@ open class AgentAccessibilityService : AccessibilityService() {
         var methodName = method?.name.orEmpty()
         return withScrollEventObservation(packageName, windowId) {
             val nodeDispatch = method?.let { selected ->
-                performNodeAction(target, selected.actionId, selected.args, expectedLease, displayId)
+                performNodeAction(
+                    target,
+                    selected.actionId,
+                    selected.args,
+                    expectedLease,
+                    displayId,
+                    verifyLeaseInProcess = verifyLeaseInProcess,
+                )
             }
             if (nodeDispatch == ActionDispatch.LEASE_EXPIRED) {
                 return ScrollActionResult.failure(
@@ -697,6 +732,7 @@ open class AgentAccessibilityService : AccessibilityService() {
                     SCROLL_GESTURE_DURATION_MS,
                     displayId = displayId,
                     expectedLease = expectedLease,
+                    verifyLeaseInProcess = verifyLeaseInProcess,
                 )
                 if (!gestureResult.ok) {
                     return ScrollActionResult.failure(
@@ -997,6 +1033,7 @@ open class AgentAccessibilityService : AccessibilityService() {
         displayId: Int = android.view.Display.DEFAULT_DISPLAY,
         expectedLease: VirtualDisplayLease? = null,
         manualTarget: VirtualDisplayGestureTarget? = null,
+        verifyLeaseInProcess: Boolean = true,
     ): NodeActionResult =
         dispatchGestureResult(
             Path().apply {
@@ -1008,6 +1045,7 @@ open class AgentAccessibilityService : AccessibilityService() {
             displayId = displayId,
             expectedLease = expectedLease,
             manualTarget = manualTarget,
+            verifyLeaseInProcess = verifyLeaseInProcess,
         )
 
     internal fun gestureSwipe(
@@ -1019,6 +1057,7 @@ open class AgentAccessibilityService : AccessibilityService() {
         displayId: Int = android.view.Display.DEFAULT_DISPLAY,
         expectedLease: VirtualDisplayLease? = null,
         manualTarget: VirtualDisplayGestureTarget? = null,
+        verifyLeaseInProcess: Boolean = true,
     ): NodeActionResult =
         dispatchGestureResult(
             Path().apply {
@@ -1030,6 +1069,7 @@ open class AgentAccessibilityService : AccessibilityService() {
             displayId = displayId,
             expectedLease = expectedLease,
             manualTarget = manualTarget,
+            verifyLeaseInProcess = verifyLeaseInProcess,
         )
 
     fun globalActionResult(name: String): NodeActionResult {
@@ -1964,11 +2004,12 @@ open class AgentAccessibilityService : AccessibilityService() {
         args: Bundle? = null,
         expectedLease: VirtualDisplayLease? = null,
         displayId: Int = android.view.Display.DEFAULT_DISPLAY,
+        verifyLeaseInProcess: Boolean = true,
     ): ActionDispatch {
         var accepted = false
         val invoke = { accepted = if (args == null) node.performAction(action) else node.performAction(action, args) }
         val result = callOnMainSync {
-            if (CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
+            if (verifyLeaseInProcess && CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
                 if (!VirtualDisplayController.dispatchIfLeaseCurrent(expectedLease, invoke)) {
                     return@callOnMainSync ActionDispatch.LEASE_EXPIRED
                 }
@@ -1999,6 +2040,7 @@ open class AgentAccessibilityService : AccessibilityService() {
         displayId: Int = android.view.Display.DEFAULT_DISPLAY,
         expectedLease: VirtualDisplayLease? = null,
         manualTarget: VirtualDisplayGestureTarget? = null,
+        verifyLeaseInProcess: Boolean = true,
     ): NodeActionResult {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             return NodeActionResult.failure(
@@ -2052,7 +2094,10 @@ open class AgentAccessibilityService : AccessibilityService() {
                     dispatchThrew = true
                 }
             }
-            val leaseCurrent = if (manualTarget != null) {
+            val leaseCurrent = if (!verifyLeaseInProcess) {
+                invokeDispatch()
+                true
+            } else if (manualTarget != null) {
                 manualTarget.lease.displayId == displayId && manualTarget.lease == expectedLease &&
                     VirtualDisplayController.dispatchIfManualTargetCurrent(manualTarget, invokeDispatch)
             } else if (CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
@@ -2332,8 +2377,9 @@ open class AgentAccessibilityService : AccessibilityService() {
         val truncated: Boolean,
         internal val indexedNodes: List<IndexedNode>,
         val displayId: Int = android.view.Display.DEFAULT_DISPLAY,
+        prebuiltNodes: List<UiNode>? = null,
     ) {
-        val nodes: List<UiNode> = indexedNodes.map(IndexedNode::toUiNode)
+        val nodes: List<UiNode> = prebuiltNodes ?: indexedNodes.map(IndexedNode::toUiNode)
 
         internal fun hasUnambiguousIdentity(target: IndexedNode): Boolean {
             if (!target.hasStrongIdentity()) return false

@@ -428,6 +428,19 @@ internal class SkillMarketService(
                 isCancelled = isCancelled,
             )
             transaction.finish(result)
+            if (result is SkillInstallResult.Success) {
+                runCatching {
+                    provenanceStore.recordAll(result.installed.map { skill ->
+                        SkillProvenance(
+                            skillId = skill.id,
+                            sourceId = "local-zip",
+                            sourceName = "本地导入",
+                            sourceType = "local_zip",
+                            archiveSha256 = archiveSha256,
+                        )
+                    })
+                }
+            }
             result
         } finally {
             staged.file.delete()

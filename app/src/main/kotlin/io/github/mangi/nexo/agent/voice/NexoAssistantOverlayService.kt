@@ -1,5 +1,8 @@
 package io.github.mangi.nexo.agent.voice
 
+import io.github.mangi.nexo.agent.runtime.RuntimePhase
+import io.github.mangi.nexo.agent.runtime.RuntimePhaseMetrics
+import io.github.mangi.nexo.agent.runtime.RuntimePhaseOutcome
 import io.github.zhh_lgtm.nexo.voice.LocalVoiceSessionCoordinator
 import io.github.zhh_lgtm.nexo.voice.SpeechAudioCapture
 import io.github.zhh_lgtm.nexo.voice.VoiceSessionPhase
@@ -827,7 +830,7 @@ internal open class NexoAssistantOverlayService : Service(), LifecycleOwner, Sav
                 conversationKey = conversationKey,
                 title = normalized.take(40),
             )
-            val result = runtimeClient.run(
+            fun runVoiceRequest() = runtimeClient.run(
                 request = AgentRuntimeWire.RunRequest(
                     runId = runId,
                     prompt = normalized,
@@ -844,6 +847,15 @@ internal open class NexoAssistantOverlayService : Service(), LifecycleOwner, Sav
                 ),
                 onEvent = { event -> handleRuntimeEvent(runId, event) },
             )
+            val result = if (!fromSpeech) runVoiceRequest() else {
+                val timing = RuntimePhaseMetrics.Timer(applicationContext, RuntimePhase.VOICE_AGENT)
+                try {
+                    runVoiceRequest().also { timing.finish(if (it.ok) RuntimePhaseOutcome.SUCCESS else RuntimePhaseOutcome.FAILURE) }
+                } catch (error: Exception) {
+                    timing.finish(RuntimePhaseMetrics.outcome(error))
+                    throw error
+                }
+            }
             val shouldStopAfterResult = withContext(Dispatchers.Main.immediate) {
                 if (activeRunId != runId) return@withContext false
                 flushPendingDelta(runId)

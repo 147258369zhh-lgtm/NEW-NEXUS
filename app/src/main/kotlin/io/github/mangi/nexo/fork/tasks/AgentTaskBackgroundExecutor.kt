@@ -10,6 +10,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runInterruptible
 
 /** Keeps resumed runs alive when the task-center page leaves composition. */
 internal object AgentTaskBackgroundExecutor {
@@ -25,13 +27,25 @@ internal object AgentTaskBackgroundExecutor {
                 val coordinator = AgentTaskCoordinator(
                     dao = AgentTaskDatabase.get(appContext).agentTaskDao(),
                     runner = DefaultAgentTaskRunner(appContext),
-                    runtimeCanceller = AgentTaskRuntimeCanceller(client::cancelRun),
+                    runtimeCanceller = AgentTaskRuntimeCanceller { id -> runInterruptible(Dispatchers.IO) { client.cancelRun(id) } },
                     remoteCanceller = AgentTaskRemoteCanceller { agentId, remoteTaskId ->
                         cancelRemoteA2ATask(appContext, agentId, remoteTaskId)
                     },
                     resultStore = AgentTaskResultStore(appContext),
                 )
-                coordinator.resumeWaiting(runId, continuationInput.trim())
+                coroutineScope {
+                    coordinator.resumeWaiting(runId, continuationInput.trim()) {
+                        launch {
+                            try {
+                                AgentTaskWorkScheduler.refreshNextDeadline(appContext)
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (failure: Exception) {
+                                AndroidAgentLogger.warn("Task resume deadline refresh failed: type=${failure.safeLogType()}")
+                            }
+                        }
+                    }
+                }
                 AgentTaskWorkScheduler.refreshNextDeadline(appContext)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled

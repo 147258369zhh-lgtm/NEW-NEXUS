@@ -47,12 +47,14 @@ internal object NexoExecutionGate {
         }
         val nexoControlAction = if (toolName == "nexo_control") arguments.optString("action").lowercase() else ""
         val delegatedNexoControl = nexoControlAction in setOf("execute", "undo")
+        val pluginReadOnly = toolName == "plugin" &&
+            arguments.optString("action").lowercase() in io.github.mangi.nexo.agent.plugin2.Plugin2AgentTool.READ_ONLY_ACTIONS
         val directory = NexoCapabilityDirectory.get(context)
         val nativeDescriptor = directory.describe(toolName)
         // Plan admission and effect downgrades resolve from the local catalog or classifier only.
         // A host, plugin or remote peer labelling a write as READ must not widen the boundary.
         val localDescriptor = (nativeDescriptor ?: externalDescriptor(toolName)).let { local ->
-            if (toolName == "nexo_control" && nexoControlAction in NEXO_CONTROL_READ_ACTIONS) {
+            if ((toolName == "nexo_control" && nexoControlAction in NEXO_CONTROL_READ_ACTIONS) || pluginReadOnly) {
                 local.copy(effectClass = EffectClass.READ)
             } else if (NexoToolEffectClassifier.isProvenReadOnlyCall(toolName, arguments)) {
                 local.copy(effectClass = EffectClass.READ)
@@ -61,7 +63,7 @@ internal object NexoExecutionGate {
         val descriptor = toolDescriptor ?: localDescriptor
         require(descriptor.id == toolName) { "TOOL_DESCRIPTOR_MISMATCH" }
         val effectiveDescriptor = when {
-            toolName == "nexo_control" && nexoControlAction in NEXO_CONTROL_READ_ACTIONS ->
+            (toolName == "nexo_control" && nexoControlAction in NEXO_CONTROL_READ_ACTIONS) || pluginReadOnly ->
                 descriptor.copy(effectClass = EffectClass.READ)
             nativeDescriptor != null -> descriptor.copy(effectClass = localDescriptor.effectClass)
             else -> descriptor

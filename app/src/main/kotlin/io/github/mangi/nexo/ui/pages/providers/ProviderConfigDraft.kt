@@ -10,6 +10,7 @@ import io.github.mangi.nexo.data.model.AnthropicProviderSetting
 import io.github.mangi.nexo.data.model.CustomHeader
 import io.github.mangi.nexo.data.model.CustomProviderSetting
 import io.github.mangi.nexo.data.model.OpenAiCompatibleProviderSetting
+import io.github.mangi.nexo.data.model.EmbeddedMagpieConnection
 import io.github.mangi.nexo.data.model.OpenAiEndpointMode
 import io.github.mangi.nexo.data.model.ProviderAuthModes
 import io.github.mangi.nexo.data.model.ProviderEndpoint
@@ -236,6 +237,13 @@ internal fun validateProviderDraft(context: android.content.Context, draft: Prov
     val uri = runCatching { java.net.URI(base.trim()) }.getOrNull()
     if (uri == null || uri.scheme !in setOf("http", "https") || uri.host.isNullOrBlank()) {
         return context.getString(R.string.page_base_url_must_be_a_valid_http_s_address_0e7d58)
+    }
+    if (draft.endpointMode == EmbeddedMagpieConnection.MODE) {
+        if (!EmbeddedMagpieConnection.validEndpoint(base)) return context.getString(R.string.provider_magpie_https_required)
+        if (draft.isEnabled && !EmbeddedMagpieConnection.validKey(draft.apiKey.trim())) {
+            return context.getString(R.string.provider_magpie_key_required)
+        }
+        if (draft.headers.isNotEmpty()) return context.getString(R.string.provider_magpie_no_custom_fields)
     }
     return CustomHeaderFilter.validationError(draft.headers.map { it.header })
 }

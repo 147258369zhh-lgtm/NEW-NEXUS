@@ -5,6 +5,8 @@ import android.content.Context
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -273,6 +275,28 @@ class AgentRuntimeResultStoreTest {
         assertEquals(runId, AgentRuntimeResultStore.pendingPage(context).single().result.contextSnapshotRef)
         val restored = AgentRuntimeResultStore.readOwned(context, runId, handoff.payload)!!.result
         assertEquals(pause, restored.pause)
+    }
+
+    @Test
+    fun scheduledRecoveryRejectsWrongOwnerSourceAttemptAndPausedResult() = runBlocking {
+        val source = AgentRuntimeWire.SCHEDULED_TASK_HANDOFF_SOURCE
+        val owner = "scheduled-definition"
+        val prefix = "scheduled-outbox-${System.nanoTime()}"
+        suspend fun saveAndRead(suffix: String, handoffSource: String = source, handoffId: String? = null,
+            pause: AgentRuntimeWire.RunPause? = null, expectedOwner: String = owner): AgentRuntimeWire.RunResult? {
+            val runId = "$prefix-$suffix"
+            assertTrue(AgentRuntimeResultStore.add(context, AgentRuntimeWire.CompletedRun(
+                AgentRuntimeWire.EntryHandoff(handoffId ?: runId, handoffSource, owner),
+                AgentRuntimeWire.RunResult(runId, true, "terminal", pause = pause), 1_000,
+            )))
+            return AgentRuntimeResultStore.readScheduledResult(context, runId, expectedOwner)
+        }
+
+        assertEquals("terminal", saveAndRead("valid")?.content)
+        assertNull(saveAndRead("owner", expectedOwner = "other-definition"))
+        assertNull(saveAndRead("source", handoffSource = AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE))
+        assertNull(saveAndRead("attempt", handoffId = "other-runtime-attempt"))
+        assertNull(saveAndRead("paused", pause = AgentRuntimeWire.RunPause(AgentRuntimeWire.RunPause.KIND_INPUT_REQUIRED)))
     }
 
     @Test

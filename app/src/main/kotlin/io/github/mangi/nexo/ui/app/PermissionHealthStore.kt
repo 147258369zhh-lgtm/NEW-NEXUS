@@ -221,14 +221,6 @@ private fun buildPermissionHealthState(context: Context, permissionMode: AgentPe
             ),
             accessibilityPermissionHealthItem(context),
             PermissionHealthItemUi(
-                id = NexoAndroidPermissionRegistry.RUNTIME_EXTENDED_ID,
-                title = "扩展设备与个人数据权限",
-                summary = "通讯录、电话、短信、媒体、蓝牙、附近 Wi‑Fi、活动识别和身体传感器等工具的运行时权限。已授予 ${NexoAndroidPermissionRegistry.grantedCount(context)}/${NexoAndroidPermissionRegistry.runtimePermissions.size} 项；拒绝后对应工具会保持不可用。",
-                status = if (NexoAndroidPermissionRegistry.missingRuntimePermissions(context).isEmpty()) PermissionStatusUi.Available else PermissionStatusUi.Missing,
-                primaryActionLabel = if (NexoAndroidPermissionRegistry.missingRuntimePermissions(context).isEmpty()) "检查系统设置" else "请求权限",
-                requiredForCore = false,
-            ),
-            PermissionHealthItemUi(
                 id = "write_settings",
                 title = "修改系统设置",
                 summary = "允许亮度、息屏时间和系统开关工具在获得用户授权后写入系统设置。",
@@ -267,7 +259,17 @@ private fun buildPermissionHealthState(context: Context, permissionMode: AgentPe
                 primaryActionLabel = if (rootEnabled) null else context.getString(R.string.state_ui_to_open_13ec17),
                 requiredForCore = false,
             ),
-        )
+        ) + NexoAndroidPermissionRegistry.individualRuntimeSpecs.map { spec ->
+            val granted = NexoAndroidPermissionRegistry.isGranted(context, spec.permission)
+            PermissionHealthItemUi(
+                id = "${NexoAndroidPermissionRegistry.INDIVIDUAL_PERMISSION_PREFIX}${spec.permission}",
+                title = spec.title,
+                summary = spec.summary,
+                status = if (granted) PermissionStatusUi.Available else PermissionStatusUi.Missing,
+                primaryActionLabel = if (granted) null else "授权",
+                requiredForCore = false,
+            )
+        }
     )
 }
 

@@ -27,21 +27,22 @@ internal object LiteRtLmAgentProvider : AgentProviderClient {
         require(config.model.isNotBlank()) { "本地模型记录 ID 为空" }
         onEvent(ProviderEvent.RequestStarted)
         onEvent(ProviderEvent.ResponseHeaders(200))
-        onEvent(ProviderEvent.BlockStart(AssistantBlockKind.TEXT, 0))
+        val effectiveTools = request.effectiveTools
         val (messages, exposedTools) = LocalTextToolProtocol.projectMessages(
             source = request.messages,
-            tools = request.effectiveTools,
+            tools = effectiveTools,
             contextWindow = config.knownContextWindow,
         )
-        LocalTextToolProtocol.bootstrapCall(request.messages, request.effectiveTools)?.let { call ->
+        LocalTextToolProtocol.bootstrapCall(request.messages, effectiveTools)?.let { call ->
             val decoded = LocalTextToolProtocol.Decoded("", listOf(call), exposedTools)
+            onEvent(ProviderEvent.BlockStart(AssistantBlockKind.TEXT, 0))
             LocalTextToolProtocol.emitCalls(decoded.calls, decoded.visibleText, onEvent = onEvent)
             val assistant = LocalTextToolProtocol.assistantMessage(decoded, "stop")
             onEvent(ProviderEvent.Completed(assistant.optString("finish_reason")))
             return ProviderResponse(assistant)
         }
         val startedElapsedMs = SystemClock.elapsedRealtime()
-        val streamFilter = LocalTextToolProtocol.StreamingFilter()
+        val bridge = LocalModelEventStreamBridge(exposedTools, onEvent)
         val result = try {
             LiteRtLmRuntimeManager.complete(
                 recordId = config.model,
@@ -49,11 +50,15 @@ internal object LiteRtLmAgentProvider : AgentProviderClient {
                 messages = messages,
                 runController = runController,
                 outputTokenCeiling = request.localOutputTokenCeiling(),
+                allowSpeculativeText = LiteRtLmSpeculationPolicy.isConversationalTurnEligible(
+                    isChat = request.purpose == ProviderRequestPurpose.CHAT,
+                    messages = request.messages,
+                ),
             ) { delta ->
-                val visible = streamFilter.accept(delta)
-                if (visible.isNotEmpty()) onEvent(ProviderEvent.BlockDelta(AssistantBlockKind.TEXT, 0, visible))
+                bridge.accept(delta)
             }
         } catch (failure: Throwable) {
+            bridge.flushPartial()
             LocalRuntimeFailureTelemetry.emit(
                 onEvent = onEvent,
                 format = "LITERTLM",
@@ -71,7 +76,7 @@ internal object LiteRtLmAgentProvider : AgentProviderClient {
                 "本地模型没有返回文本",
             )
         }
-        LocalTextToolProtocol.emitCalls(decoded.calls, decoded.visibleText, onEvent = onEvent)
+        bridge.finishWithDecoded(decoded)
         val usage = AgentTokenUsage(
             contextTokens = result.contextTokenCount,
             inputTokens = result.metrics?.promptTokens,

@@ -180,6 +180,9 @@ internal interface AgentTaskDao {
     @Query("SELECT MIN(expires_at) FROM agent_task_leases")
     suspend fun earliestLeaseExpiry(): Long?
 
+    @Query("SELECT EXISTS(SELECT 1 FROM agent_task_runs AS run WHERE run.state IN ('LEASED','RUNNING') AND NOT EXISTS (SELECT 1 FROM agent_task_leases AS lease WHERE lease.run_id = run.id))")
+    suspend fun hasUnleasedExecutions(): Boolean
+
     @Query("UPDATE agent_task_runs SET state = 'QUEUED', scheduled_for = :until, local_run_id = NULL, updated_at = :now WHERE id = :id AND state = 'RUNNING'")
     suspend fun deferRow(id: String, until: Long, now: Long): Int
 
@@ -319,31 +322,37 @@ internal interface AgentTaskDao {
 
     @Query(
         """
-        SELECT lease.run_id AS run_id, run.state AS state, run.local_run_id AS local_run_id,
-               run.a2a_task_id AS a2a_task_id,
-               run.a2a_message_id AS a2a_message_id,
-               run.workflow_checkpoint_json AS workflow_checkpoint_json
-        FROM agent_task_leases AS lease
-        INNER JOIN agent_task_runs AS run ON run.id = lease.run_id
-        WHERE lease.expires_at <= :now AND run.state IN ('LEASED', 'RUNNING')
-        ORDER BY lease.expires_at, lease.run_id
+        SELECT run.id AS run_id, run.definition_id AS definition_id,
+               (lease.run_id IS NULL) AS lease_missing, run.state AS state,
+               run.local_run_id AS local_run_id, run.a2a_task_id AS a2a_task_id,
+               run.a2a_message_id AS a2a_message_id, run.workflow_checkpoint_json AS workflow_checkpoint_json
+        FROM agent_task_runs AS run
+        LEFT JOIN agent_task_leases AS lease ON lease.run_id = run.id
+        WHERE run.state IN ('LEASED', 'RUNNING') AND (lease.run_id IS NULL OR lease.expires_at <= :now)
+        ORDER BY lease.expires_at, run.id
         """,
     )
-    suspend fun expiredLeases(now: Long): List<AgentTaskExpiredLeaseRow>
+    suspend fun staleExecutions(now: Long): List<AgentTaskStaleExecutionRow>
 
     @Transaction
     suspend fun recoverReceipt(
         runId: String,
+        definitionId: String,
         ok: Boolean,
         resultRef: String,
         output: String,
         errorCode: String,
         errorMessage: String,
         now: Long,
+        owner: String? = null,
     ): Boolean {
         val current = run(runId) ?: return false
-        val currentLease = lease(runId) ?: return false
-        if (current.state != AgentTaskState.RUNNING || currentLease.expiresAt > now) return false
+        if (current.state != AgentTaskState.RUNNING || current.definitionId != definitionId ||
+            current.localRunId != resultRef) return false
+        val currentLease = lease(runId)
+        if (owner == null) {
+            if (currentLease != null && currentLease.expiresAt > now) return false
+        } else if (currentLease?.let { it.owner == owner && it.expiresAt > now } != true) return false
         if (current.workflowCheckpointJson.trim() != "{}") return false
         if (!current.a2aTaskId.isNullOrBlank() || !current.a2aMessageId.isNullOrBlank()) return false
         if (ok) {
@@ -415,6 +424,9 @@ internal interface AgentTaskDao {
         insertSchedule(schedule)
     }
 
+    @Query("SELECT MAX(created_at) FROM agent_task_events WHERE run_id = :runId AND event_type = 'MISSED_RUN_ACCEPTED'")
+    suspend fun missedRunQueuedAt(runId: String): Long?
+
     @Transaction
     suspend fun claimNextQueued(
         owner: String,
@@ -434,7 +446,12 @@ internal interface AgentTaskDao {
         insertLease(AgentTaskLeaseEntity(runId = runId, owner = owner, expiresAt = leaseExpiresAt, heartbeatAt = now))
         val eventType = if (claimedState == AgentTaskState.WAITING_REMOTE) "REMOTE_POLL_CLAIMED" else "CLAIMED"
         appendEvent(runId, eventType, "{\"owner\":${owner.jsonString()}}", now)
-        return AgentTaskClaim(runId, requireNotNull(run(runId)).definitionId, owner, leaseExpiresAt)
+        // A missed run is initially WAITING_INPUT, not queued. For that case the acceptance
+        // event is written in the same transaction that actually puts it on the queue.
+        val firstQueuedAt = if (claimedState == AgentTaskState.QUEUED && claimable.attempt == 1 && claimable.startedAt == null) {
+            missedRunQueuedAt(runId) ?: claimable.createdAt
+        } else null
+        return AgentTaskClaim(runId, claimable.definitionId, owner, leaseExpiresAt, firstQueuedAt)
     }
 
     @Transaction
@@ -479,6 +496,20 @@ internal interface AgentTaskDao {
         resolveRunAttentionRows(runId, now)
         appendEvent(runId, "FAILED", "{\"code\":${code.jsonString()}}", now)
         return true
+    }
+
+    /** Settles just this attempt. An already dispatched remote action must remain reviewable. */
+    @Transaction
+    suspend fun failInterruptedExecution(
+        runId: String, owner: String, runtimeRunId: String, code: String, message: String, now: Long,
+    ): Boolean {
+        if (lease(runId)?.let { it.owner == owner && it.expiresAt > now } != true) return false
+        val current = run(runId) ?: return false
+        if (current.state != AgentTaskState.RUNNING || current.localRunId != runtimeRunId) return false
+        if (!current.a2aMessageId.isNullOrBlank() || !current.a2aTaskId.isNullOrBlank()) {
+            return markA2AReview(runId, owner, runtimeRunId, "A2A_DISPATCH_UNKNOWN", message, now)
+        }
+        return fail(runId, owner, code, message, now)
     }
 
     /** Queues one bounded retry only while the owning schedule is still active. */
@@ -585,7 +616,21 @@ internal interface AgentTaskDao {
         var failed = 0
         var resumedRemote = 0
         var resumedWorkflow = 0
-        expiredLeases(now).forEach { expired ->
+        staleExecutions(now).forEach { expired ->
+            if (expired.leaseMissing) {
+                val message = "执行租约丢失，结果未确认；未自动重放"
+                if (!expired.a2aMessageId.isNullOrBlank() || !expired.a2aTaskId.isNullOrBlank()) {
+                    if (markA2AReviewRow(expired.runId, "A2A_DISPATCH_UNKNOWN", message, now) == 1) {
+                        failed++
+                        appendEvent(expired.runId, "A2A_DISPATCH_UNKNOWN", "{}", now)
+                    }
+                } else if (markFailedRow(expired.runId, "LEASE_MISSING", message, now) == 1) {
+                    failed++
+                    resolveRunAttentionRows(expired.runId, now)
+                    appendEvent(expired.runId, "LEASE_MISSING_FAILED", "{}", now)
+                }
+                return@forEach
+            }
             when (expired.state) {
                 AgentTaskState.LEASED -> {
                     if (compareAndSetState(expired.runId, AgentTaskState.LEASED, AgentTaskState.QUEUED, now) == 1) {
@@ -852,7 +897,13 @@ internal interface AgentTaskDao {
     }
 
     @Transaction
-    suspend fun markA2AReview(runId: String, code: String, message: String, now: Long): Boolean {
+    suspend fun markA2AReview(runId: String, owner: String, runtimeRunId: String, code: String, message: String, now: Long): Boolean {
+        if (lease(runId)?.let { it.owner == owner && it.expiresAt > now } != true) return false
+        if (run(runId)?.let { it.state == AgentTaskState.RUNNING && it.localRunId == runtimeRunId } != true) return false
+        return commitA2AReview(runId, code, message, now)
+    }
+
+    private suspend fun commitA2AReview(runId: String, code: String, message: String, now: Long): Boolean {
         if (markA2AReviewRow(runId, code, message, now) == 0) return false
         deleteLease(runId)
         appendEvent(runId, "A2A_REVIEW_REQUIRED", "{\"code\":${code.jsonString()}}", now)
@@ -976,16 +1027,27 @@ internal interface AgentTaskDao {
     )
     suspend fun markRemoteWaitingRow(runId: String, nextPollAt: Long, now: Long): Int
 
-    /** Parks a logical run on its remote task until [nextPollAt] without failing it. */
+    /** Parks the current attempt for another status check, or closes an overdue wait for review. */
     @Transaction
     suspend fun waitForRemote(
         runId: String,
         owner: String,
+        runtimeRunId: String,
         nextPollAt: Long,
         status: String,
         now: Long,
     ): Boolean {
-        if (lease(runId)?.let { it.owner == owner && it.expiresAt > now } != true) return false
+        val currentLease = lease(runId) ?: return false
+        if (currentLease.owner != owner) return false
+        val current = run(runId) ?: return false
+        if (current.state != AgentTaskState.RUNNING || current.localRunId != runtimeRunId) return false
+        if (current.a2aDeadlineAt != null && current.a2aDeadlineAt <= now &&
+            (!current.a2aMessageId.isNullOrBlank() || !current.a2aTaskId.isNullOrBlank())
+        ) {
+            // An elapsed lease may close this unchanged attempt for review, never schedule another poll.
+            return commitA2AReview(runId, "A2A_WAIT_EXPIRED", "等待 A2A 结果已超时，请核对远端任务", now)
+        }
+        if (currentLease.expiresAt <= now) return false
         if (markRemoteWaitingRow(runId, nextPollAt, now) == 0) return false
         setA2ADeadline(runId, saturatingAdd(now, A2A_REVIEW_TIMEOUT_MILLIS), now)
         deleteLease(runId)

@@ -19,6 +19,8 @@ import io.github.mangi.nexo.ui.model.UserMessageUi
 import io.github.mangi.nexo.data.repository.NexoContentParts
 import io.github.mangi.nexo.data.repository.NexoArtifactMedia
 import io.github.mangi.nexo.agent.runtime.AgentArtifactReference
+import io.github.mangi.nexo.agent.runtime.AgentRuntimeWire
+import io.github.mangi.nexo.agent.runtime.RuntimeDirectMediaActions
 import io.github.zhh_lgtm.nexo.kernel.api.AudioPart
 import io.github.zhh_lgtm.nexo.kernel.api.ContentPart
 import io.github.zhh_lgtm.nexo.kernel.api.FilePart
@@ -534,20 +536,6 @@ internal class AgentRunMessageProjector(
         return appendArtifacts("artifact-$runId-${event.round}-${event.toolCallId}", artifacts, updated)
     }
 
-    private fun appendArtifacts(baseId: String, artifacts: List<AgentArtifactReference>, messages: List<AgentChatMessageUi>): List<AgentChatMessageUi> {
-        if (artifacts.isEmpty()) return messages
-        val additions = artifacts.distinctBy { it.id }.mapIndexedNotNull { index, artifact ->
-            // Keep the first attachment's historical message ID, including old persisted conversations.
-            val id = artifactMessageId(baseId, index, artifact.id)
-            if (messages.any { it.id == id }) null else AgentMessageUi(id, artifact.name,
-                contentParts = listOf(nexoArtifactContentPart(id, artifact.id, artifact.name, artifact.mediaType)))
-        }
-        return if (additions.isEmpty()) messages else messages + additions
-    }
-
-    private fun artifactMessageId(baseId: String, index: Int, artifactId: String): String =
-        if (index == 0) baseId else "$baseId:$artifactId"
-
     private fun AgentEvent.ToolFinished.artifactReferences(): List<AgentArtifactReference> = artifacts.ifEmpty {
         artifactId?.let { listOf(AgentArtifactReference(it, artifactName?.takeIf(String::isNotBlank) ?: "文件")) }.orEmpty()
     }
@@ -771,6 +759,26 @@ internal class AgentRunMessageProjector(
         "$runId-tool-$round-${toolCallId.ifBlank { "unknown" }}"
 
     companion object {
+        fun applyDirectMediaArtifacts(runId: String, result: AgentRuntimeWire.RunResult,
+            messages: List<AgentChatMessageUi>): List<AgentChatMessageUi> {
+            val direct = RuntimeDirectMediaActions
+            return appendArtifacts("artifact-$runId-${direct.CALL_ROUND}-${direct.CALL_ID}", direct.resultArtifacts(result), messages)
+        }
+
+        private fun appendArtifacts(baseId: String, artifacts: List<AgentArtifactReference>, messages: List<AgentChatMessageUi>): List<AgentChatMessageUi> {
+            if (artifacts.isEmpty()) return messages
+            val additions = artifacts.distinctBy { it.id }.mapIndexedNotNull { index, artifact ->
+                // Keep the first attachment's historical message ID, including old persisted conversations.
+                val id = artifactMessageId(baseId, index, artifact.id)
+                if (messages.any { it.id == id }) null else AgentMessageUi(id, artifact.name,
+                    contentParts = listOf(nexoArtifactContentPart(id, artifact.id, artifact.name, artifact.mediaType)))
+            }
+            return if (additions.isEmpty()) messages else messages + additions
+        }
+
+        private fun artifactMessageId(baseId: String, index: Int, artifactId: String): String =
+            if (index == 0) baseId else "$baseId:$artifactId"
+
         /**
          * 手动压缩 run 的结果与压缩事件共用同一条时间线标记：事件标记已携带压缩前后的
          * token 信息，成功时原样保留；仍在进行中、失败或事件缺失时才改写或补写。

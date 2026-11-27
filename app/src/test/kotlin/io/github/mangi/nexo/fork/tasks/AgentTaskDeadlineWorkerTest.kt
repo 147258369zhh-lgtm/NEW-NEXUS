@@ -2,8 +2,11 @@ package io.github.mangi.nexo.fork.tasks
 
 import android.app.AlarmManager
 import android.app.Application
+import android.content.Intent
 import android.os.Looper
 import androidx.work.Configuration
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import java.util.concurrent.TimeUnit
@@ -20,6 +23,100 @@ import kotlinx.coroutines.runBlocking
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = TaskTestApplication::class)
 class AgentTaskDeadlineWorkerTest {
+    @Test fun manifestReceivesBothClockBroadcastsWithoutExportingReceiver() {
+        val context = RuntimeEnvironment.getApplication()
+        for (action in listOf(Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED)) {
+            val receiver = context.packageManager.queryBroadcastReceivers(Intent(action).setPackage(context.packageName), 0)
+                .single { it.activityInfo.name == AutomationSystemReceiver::class.java.name }
+            assertFalse(receiver.activityInfo.exported)
+        }
+    }
+
+    @Test fun clockChangesRefreshWakeupsWithoutChangingScheduleOrQueuedExecution() = withClockChangeFixture { dao, manager ->
+        val context = RuntimeEnvironment.getApplication()
+        val now = System.currentTimeMillis()
+        val schedule = createClockChangeSchedule(dao, now)
+        val dueAt = requireNotNull(schedule.nextRunAt)
+        val queuedExecution = OneTimeWorkRequestBuilder<AgentTaskWorker>()
+            .setInitialDelay(1, TimeUnit.DAYS).build()
+        manager.enqueueUniqueWork("clock-fixture-execution", ExistingWorkPolicy.KEEP, queuedExecution)
+            .result.get(5, TimeUnit.SECONDS)
+
+        // A timezone change restores a missing wake without changing the rule's pinned zone.
+        AutomationTriggers.rescheduleAfterClockChange(context, wallClockChanged = false)
+        val before = pendingDeadline(manager)
+        assertTrue(shadowOf(context.getSystemService(AlarmManager::class.java)).scheduledAlarms.any { it.triggerAtMs == dueAt })
+        AutomationTriggers.rescheduleAfterClockChange(context, wallClockChanged = false)
+        assertEquals(before.id, pendingDeadline(manager).id)
+
+        // A wall-clock change rebuilds the relative delay even when the stored epoch is unchanged.
+        AutomationTriggers.rescheduleAfterClockChange(context, wallClockChanged = true)
+        assertNotEquals(before.id, pendingDeadline(manager).id)
+        assertEquals(schedule, dao.schedule(schedule.id))
+        assertTrue(dao.runsForDefinition(schedule.definitionId).isEmpty())
+        assertEquals(WorkInfo.State.ENQUEUED, manager.getWorkInfoById(queuedExecution.id).get(5, TimeUnit.SECONDS).state)
+    }
+
+    @Test fun clockChangeDoesNotAdvanceRecoveryOfAnApparentlyExpiredRunningLease() = withClockChangeFixture { dao, manager ->
+        val context = RuntimeEnvironment.getApplication()
+        val now = System.currentTimeMillis()
+        val schedule = createClockChangeSchedule(dao, now)
+        AgentTaskWorkScheduler.refreshNextDeadline(context)
+        val before = pendingDeadline(manager)
+        ExactTaskAlarm.sync(context, null)
+        val runId = requireNotNull(AgentTaskRepository(dao, clock = { now - 10_000 }).runNow(schedule.definitionId))
+        val owner = "clock-fixture-owner"
+        val claim = requireNotNull(dao.claimNextQueued(owner, now - 10_000, now - 1_000))
+        assertEquals(runId, claim.runId)
+        assertTrue(dao.markRunning(runId, owner, "clock-fixture-live", now - 9_000, now - 1_000))
+        val run = requireNotNull(dao.run(runId))
+        val lease = requireNotNull(dao.lease(runId))
+        assertEquals(AgentTaskState.RUNNING, run.state)
+        assertTrue(lease.expiresAt < now)
+        val events = dao.events(runId)
+
+        for (wallClockChanged in listOf(true, false)) {
+            AutomationTriggers.rescheduleAfterClockChange(context, wallClockChanged)
+            assertEquals(before.id, pendingDeadline(manager).id)
+            assertEquals(run, dao.run(runId))
+            assertEquals(lease, dao.lease(runId))
+            assertEquals(events, dao.events(runId))
+            assertEquals(schedule, dao.schedule(schedule.id))
+        }
+        assertTrue(shadowOf(context.getSystemService(AlarmManager::class.java)).scheduledAlarms.any { it.triggerAtMs == schedule.nextRunAt })
+    }
+
+    private fun pendingDeadline(manager: WorkManager): WorkInfo =
+        manager.getWorkInfosForUniqueWork("nexo_agent_task_next_deadline").get(5, TimeUnit.SECONDS)
+            .single { it.state == WorkInfo.State.ENQUEUED }
+
+    private suspend fun createClockChangeSchedule(dao: AgentTaskDao, now: Long): AgentTaskScheduleEntity {
+        val ids = AgentTaskRepository(dao, clock = { now }).create(AgentTaskDraft(
+            title = "Clock fixture", runKind = AgentTaskRunKind.CHAT, targetId = "default", promptTemplate = "Task",
+            schedule = AgentScheduleRule(AgentScheduleKind.DAILY, now + TimeUnit.DAYS.toMillis(1),
+                localHour = 9, localMinute = 30, timeZoneId = "Pacific/Auckland"),
+            missedRunPolicy = MissedRunPolicy.RUN_ONCE,
+        ))
+        return requireNotNull(dao.schedule(ids.scheduleId))
+    }
+
+    private fun withClockChangeFixture(block: suspend (AgentTaskDao, WorkManager) -> Unit) = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val manager = WorkManager.getInstance(context)
+        manager.cancelAllWork().result.get(5, TimeUnit.SECONDS)
+        AgentTaskDatabase.closeForTests()
+        context.deleteDatabase("nexo_task.db")
+        try {
+            ShadowAlarmManager.setCanScheduleExactAlarms(true)
+            block(AgentTaskDatabase.get(context).agentTaskDao(), manager)
+        } finally {
+            ExactTaskAlarm.sync(context, null)
+            ShadowAlarmManager.setCanScheduleExactAlarms(false)
+            manager.cancelAllWork().result.get(5, TimeUnit.SECONDS)
+            AgentTaskDatabase.closeForTests()
+        }
+    }
+
     @Test fun exactAlarmArmsOnlyWhenPermittedAndReplacesOrCancelsOnePendingWake() {
         val context = RuntimeEnvironment.getApplication()
         val shadow = shadowOf(context.getSystemService(AlarmManager::class.java))

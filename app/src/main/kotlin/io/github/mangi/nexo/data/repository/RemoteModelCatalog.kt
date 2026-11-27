@@ -14,6 +14,7 @@ internal class RemoteModelCatalog(
     val models: List<Model>,
     val connection: ProviderSetting,
     val accountBinding: ProviderCredentialBinding?,
+    val publishedPresets: Boolean = false,
 ) {
     fun matches(provider: ProviderSetting): Boolean =
         connection.id == provider.id && connection.authMode == provider.authMode &&

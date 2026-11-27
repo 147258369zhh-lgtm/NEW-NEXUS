@@ -2,10 +2,10 @@ package io.github.mangi.nexo.ui.pages.providers
 
 import android.widget.Toast
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -22,7 +22,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun ImageModelPreferences(providers: List<ProviderSetting>, onOpenExisting: () -> Unit) {
+internal fun ImageModelPreferences(providers: List<ProviderSetting>) {
     val settings by remember { CloudToolsSettingsRepository.settingsFlow() }.collectAsState(initial = null)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -34,38 +34,38 @@ internal fun ImageModelPreferences(providers: List<ProviderSetting>, onOpenExist
         OnlineImageGeneration.candidates(providers, edit = true).filter(OnlineImageGeneration::candidateValid)
     }
     ProviderSection(title = "图片模型") {
-        if (settings?.onlineImage?.enabled == true) {
-            io.github.mangi.nexo.ui.components.NexoSettingsArrowPreference(
-                title = "已有独立图片连接正在启用",
-                summary = "建议把模型添加到对应提供商并在下方选为默认；可查看并关闭旧连接",
-                onClick = onOpenExisting,
-            )
-        }
         for (edit in listOf(false, true)) {
             val entries = if (edit) editing else generation
             val selected = if (edit) settings?.defaultImageEditing else settings?.defaultImageGeneration
+            val disabledByPolicy = settings?.routes?.get(if (edit) "image_edit" else "image_generate")?.enabled == false
             val bindings = entries.map { (provider, model) -> ImageModelBinding(provider.id, model.id) }
             val missing = selected != null && selected !in bindings
             val labels = listOf("未指定默认") + entries.map { (provider, model) -> "${model.displayName} · ${provider.name}" } +
                 if (missing) listOf("已选模型不可用") else emptyList()
-            NexoSettingsDropdownPreference(
-                items = labels, selectedIndex = if (missing) labels.lastIndex else bindings.indexOf(selected) + 1,
-                title = if (edit) "默认改图" else "默认生图",
-                summary = if (entries.isEmpty()) "先到对应提供商启用支持此用途的图片模型" else "复用所选提供商的连接与 API Key",
-                modifier = Modifier.fillMaxWidth(), enabled = settings != null && !saving && (entries.isNotEmpty() || missing),
-                maxHeight = 320.dp,
-                onSelectedIndexChange = { index ->
-                    if (index <= bindings.size && !saving) {
-                        saving = true
-                        scope.launch {
-                            try { CloudToolsSettingsRepository.setDefaultImageModel(edit, bindings.getOrNull(index - 1)) }
-                            catch (error: CancellationException) { throw error }
-                            catch (_: Exception) { Toast.makeText(context, "未能保存图片模型，请重试", Toast.LENGTH_SHORT).show() }
-                            finally { saving = false }
+            key(bindings, labels) {
+                NexoSettingsDropdownPreference(
+                    items = labels, selectedIndex = if (missing) labels.lastIndex else bindings.indexOf(selected) + 1,
+                    title = if (edit) "默认改图" else "默认生图",
+                    summary = when {
+                        disabledByPolicy -> "此能力已关闭；选择模型不会开启它"
+                        entries.isEmpty() -> "先到对应提供商启用支持此用途的图片模型"
+                        else -> "复用所选提供商的连接与 API Key"
+                    },
+                    modifier = Modifier.fillMaxWidth(), enabled = settings != null && !saving && (entries.isNotEmpty() || missing),
+                    maxHeight = 320.dp,
+                    onSelectedIndexChange = { index ->
+                        if (index in 0..bindings.size && !saving) {
+                            saving = true
+                            scope.launch {
+                                try { CloudToolsSettingsRepository.setDefaultImageModel(edit, bindings.getOrNull(index - 1)) }
+                                catch (error: CancellationException) { throw error }
+                                catch (_: Exception) { Toast.makeText(context, "未能保存图片模型，请重试", Toast.LENGTH_SHORT).show() }
+                                finally { saving = false }
+                            }
                         }
-                    }
-                },
-            )
+                    },
+                )
+            }
         }
     }
 }

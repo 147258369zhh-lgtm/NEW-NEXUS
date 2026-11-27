@@ -92,7 +92,11 @@ const FFmpegTools = (function () {
         console.log(JSON.stringify(executeResult, null, 2));
         console.log("\n[3/3] Testing ffmpeg_convert (example)...");
         console.log("Skipping ffmpeg_convert test as it requires input files.");
-        complete({ success: true, message: "Test finished." });
+        complete({
+            success: infoResult.success && executeResult.success,
+            message: "Test finished; conversion was not tested.",
+            checks: { info: infoResult.success, execute: executeResult.success, convert: "skipped" }
+        });
     }
     return {
         ffmpeg_execute: (params) => wrapToolExecution(ffmpeg_execute, params),

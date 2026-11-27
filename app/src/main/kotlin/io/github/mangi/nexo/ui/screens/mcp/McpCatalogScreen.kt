@@ -97,7 +97,7 @@ internal fun McpCatalogScreen(serverId: String, onBack: () -> Unit) {
         try {
             val connection = withContext(Dispatchers.IO) { requireNotNull(McpServerRepository.connectionSnapshot(server.id)) }
             require(connection.server.sameConnectionAs(server)) { "MCP 连接已变化，请刷新" }
-            val loaded = inspectMcp(connection.server, connection.token) { it.discoverCatalog() }
+            val loaded = inspectMcp(connection) { it.discoverCatalog() }
             if (generation == catalogGeneration) {
                 catalogCredentialRevision = connection.credentialRevision
                 catalog = loaded
@@ -129,7 +129,7 @@ internal fun McpCatalogScreen(serverId: String, onBack: () -> Unit) {
                 val connection = withContext(Dispatchers.IO) { requireNotNull(McpServerRepository.connectionSnapshot(current.id)) }
                 require(connection.server.sameConnectionAs(current)) { "MCP 连接已变化，请刷新" }
                 require(connection.credentialRevision == catalogCredentialRevision) { "MCP 凭据已变化，请刷新目录" }
-                val content = inspectMcp(connection.server, connection.token, operation = operation)
+                val content = inspectMcp(connection, operation = operation)
                 if (generation == readGeneration) preview = content
             } catch (failure: TimeoutCancellationException) {
                 if (generation == readGeneration) previewError = resources.getString(R.string.mcp_catalog_timeout)

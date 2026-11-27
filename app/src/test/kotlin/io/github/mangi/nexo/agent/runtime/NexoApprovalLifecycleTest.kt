@@ -320,4 +320,37 @@ class NexoApprovalLifecycleTest {
             recorder.finish(AgentRuntimeWire.RunResult(request.runId,false,"","fixture"),false)
         }
     }
+
+    @Test fun smartReviewerAllowCannotReplaceALocalDecisionForAnApprovalRequiredTool() = runBlocking {
+        val settings = io.github.mangi.nexo.data.datastore.SettingsDataStore
+        settings.init(context)
+        val modes = io.github.zhh_lgtm.nexo.approval.AgentPermissionMode.SMART_APPROVAL
+        val previous = settings.agentPermissionState().mode
+        settings.setAgentPermissionMode(modes)
+        try {
+            val state = settings.agentPermissionState()
+            val request = legacy()
+            val controller = AgentRunController()
+            val policy = io.github.zhh_lgtm.nexo.approval.RunPolicySnapshot(request.runId, System.currentTimeMillis(), state.revision, modes, request.toolPolicy)
+            controller.bindApprovalPolicy(policy, reviewer = {
+                io.github.zhh_lgtm.nexo.approval.ApprovalReview("allow", "simulated recommendation")
+            }, session = io.github.mangi.nexo.agent.approval.RunApprovalSession(context, "fixture", "project:fixture"))
+            val execution = async(Dispatchers.Default) {
+                NexoExecutionGate.authorize(context, request, "terminal", JSONObject().put("command", "fixture"),
+                    controller, System.currentTimeMillis() + 60_000)
+            }
+            try {
+                val pending = withTimeout(3_000) { NexoAppControlConfirmation.pending.filterNotNull().first() }
+                assertTrue(pending.summary.contains("没有可复用的明确授权"))
+                assertFalse(execution.isCompleted)
+                assertTrue(NexoAppControlConfirmation.approve(pending.id))
+                assertEquals(CapabilityAuthorization.Allowed, withTimeout(3_000) { execution.await() })
+            } finally {
+                execution.cancelAndJoin()
+            }
+        } finally {
+            settings.setAgentPermissionMode(previous)
+        }
+    }
+
 }

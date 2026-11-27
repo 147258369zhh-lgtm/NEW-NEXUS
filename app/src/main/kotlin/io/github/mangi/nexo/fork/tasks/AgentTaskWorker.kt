@@ -10,6 +10,7 @@ import io.github.mangi.nexo.fork.diagnostics.RuntimeDebugTrace
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
 /** WorkManager entry point for schedule materialization and one serialized task dispatch. */
@@ -32,7 +33,7 @@ internal class AgentTaskWorker(
             val coordinator = AgentTaskCoordinator(
                 dao = AgentTaskDatabase.get(applicationContext).agentTaskDao(),
                 runner = DefaultAgentTaskRunner(applicationContext),
-                runtimeCanceller = AgentTaskRuntimeCanceller(runtimeClient::cancelRun),
+                runtimeCanceller = AgentTaskRuntimeCanceller { runId -> runInterruptible(Dispatchers.IO) { runtimeClient.cancelRun(runId) } },
                 remoteCanceller = AgentTaskRemoteCanceller { agentId, remoteTaskId ->
                     cancelRemoteA2ATask(applicationContext, agentId, remoteTaskId)
                 },
@@ -41,7 +42,7 @@ internal class AgentTaskWorker(
             )
             val summary = coroutineScope {
                 coordinator.tick(maxRuns = maxConcurrentRuns) {
-                    // The slot is durable now. Rearm concurrently; claiming does not wait on WM IPC.
+                    // Leases are durable now. Rearm concurrently, before waiting for execution.
                     launch {
                         try {
                             AgentTaskWorkScheduler.refreshNextDeadline(applicationContext)

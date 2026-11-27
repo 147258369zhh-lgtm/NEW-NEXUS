@@ -4,6 +4,7 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -13,10 +14,17 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
+import androidx.room.withTransaction
 import io.github.mangi.nexo.agent.memory.MemoryReviewRepository
+import io.github.mangi.nexo.agent.memory.MemoryWriteOrigin
+import io.github.mangi.nexo.agent.skill.SkillRecipe
+import io.github.mangi.nexo.agent.skill.SkillRecipeVersion
 import io.github.mangi.nexo.R
+import io.github.mangi.nexo.data.model.AppearanceGlassStyle
 import io.github.mangi.nexo.data.model.AppearanceSettings
+import io.github.mangi.nexo.data.model.AppearanceSkin
 import io.github.mangi.nexo.data.model.AppearanceThemeMode
 import io.github.zhh_lgtm.nexo.memory.AgentMemoryScope
 import io.github.mangi.nexo.fork.learning.*
@@ -25,6 +33,10 @@ import io.github.mangi.nexo.ui.model.AgentMemoryUiState
 import io.github.mangi.nexo.ui.screens.learning.LearningSettingsScreen
 import java.io.File
 import java.time.Duration
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
+import java.time.ZoneId
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -47,35 +59,68 @@ class MemoryLearningPresentationTest {
         // Keep the singleton connection alive for repository.observe(), but isolate test rows.
         LearningDatabase.get(RuntimeEnvironment.getApplication()).clearAllTables()
     }
-    @Test fun emptyMemoryCategoriesRemainDiscoverableWithoutCreatingDocuments() = runBlocking {
-        panel("memory-categories") { AgentMemoryScreen(AgentMemoryUiState(isLoading = false), {}) }.use { panel ->
-            panel.click("文档")
-            panel.click("记忆归属")
-            panel.await { panel.texts().containsAll(listOf("全局", "会话", "会议室", "任务", "角色")) }
-            assertFalse(panel.texts().contains("项目"))
-            panel.click("会议室")
-            panel.await { panel.texts().contains("暂无会议室对象") }
+    @Test fun memoryHomeOpensAllFourLayersEvenWhenEmpty() = runBlocking {
+        panel("memory-layers") { AgentMemoryScreen(AgentMemoryUiState(isLoading = false), {}) }.use { p ->
+            val layers = listOf("个人记忆", "项目记忆", "工作记忆", "知识与经验")
+            p.await { p.texts().containsAll(layers + "分层记忆") }
+            assertTrue(p.texts().none { it in listOf("记忆库", "文档", "策略") })
+            p.capture("memory-workspace-home")
+
+            layers.forEach { layer ->
+                p.click(layer)
+                p.await { "暂无$layer" in p.texts() }
+                assertTrue("Wrong layer page: $layer", layer in p.texts())
+                assertTrue("Other layer rows still shown: $layer", p.texts().none { it in layers && it != layer })
+                p.memoryBack()
+                p.await { p.texts().containsAll(layers + "分层记忆") }
+            }
         }
     }
 
-    @Test fun memoryLibraryShowsCandidatesAndSettingsWithExistingTheme() = runBlocking {
+    @Test fun classicMemoryGearOpensActivityDetailAndSettingsPages() = runBlocking {
+        verifyMemoryGearRoutes(AppearanceSkin.CLASSIC)
+    }
+
+    @Test fun clearMemoryGearOpensActivityDetailAndSettingsPages() = runBlocking {
+        verifyMemoryGearRoutes(AppearanceSkin.LIQUID_GLASS)
+    }
+
+    private suspend fun verifyMemoryGearRoutes(skin: AppearanceSkin) {
         val context = RuntimeEnvironment.getApplication()
-        val db = LearningDatabase.get(context)
-        val repo = MemoryReviewRepository(db)
-        repo.propose(AgentMemoryScope.GLOBAL, "core", "回答语言与表达", "默认用中文，先给结论，然后解释必要细节。", "默认用中文，先给结论", "conversation:example")
-        panel("memory-library") { AgentMemoryScreen(AgentMemoryUiState(isLoading = false), {}) }.use { p ->
-            p.await { p.texts().containsAll(listOf("已生效", "写入动态", "待确认")) }
-            assertFalse(p.texts().contains("回答语言与表达"))
-            p.capture("memory-library")
-            p.click("待确认")
-            p.scrollUntil("回答语言与表达")
-            p.click("策略")
-            p.await { p.texts().contains("本轮记忆预算") }
-            assertTrue(p.texts().any { it.contains("核心最多 333 字符") && it.contains("合计最多 666 字符") })
-            p.click(context.getString(R.string.settings_tab_memory_schedule))
-            p.scrollUntil("空闲时自动整理")
-            p.await { p.texts().contains("空闲时自动整理") }
-            p.capture("memory-settings")
+        // Match the calendar's local date, independent of the simulated Android clock.
+        val today = LocalDate.now()
+        val noon = today.atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val repo = MemoryReviewRepository(LearningDatabase.get(context), clock = { noon })
+        val topic = "周报交付格式"
+        val body = "周报使用 Markdown，先列结论再列核对结果。"
+        writeMemory(repo, topic, body)
+
+        Panel(skin = skin) { AgentMemoryScreen(AgentMemoryUiState(isLoading = false), {}) }.use { p ->
+            p.await { "分层记忆" in p.texts() }
+            assertFalse("Activity rows must not be shown on Home", topic in p.texts())
+            p.openMemoryMenu("记忆活动")
+            p.assertMainPage("记忆活动", previousTitle = "记忆与自学习")
+            p.await { p.texts().containsAll(listOf(topic, "写入")) }
+            assertTrue("Missing the calendar's month navigation", "上个月" in p.descriptions())
+            p.scrollUntil(topic, requireVisible = true)
+            p.click(topic)
+
+            p.assertMainPage("记忆详情", previousTitle = "记忆活动")
+            p.await { p.visibleTextsInScrollerContaining(body).containsAll(listOf(topic, body)) }
+            assertFalse("The activity calendar must not remain beneath the detail", "上个月" in p.descriptions())
+            p.memoryBack()
+            p.assertMainPage("记忆活动", previousTitle = "记忆详情")
+            p.await { topic in p.texts() && "上个月" in p.descriptions() }
+            p.memoryBack()
+            p.assertMainPage("记忆与自学习", previousTitle = "记忆活动")
+            p.await { "分层记忆" in p.texts() }
+
+            p.openMemoryMenu("自动记忆与学习设置")
+            p.assertMainPage("自动记忆与学习设置", previousTitle = "记忆与自学习")
+            p.await { p.texts().containsAll(listOf("主动记忆提取", "Skill 自进化")) }
+            p.memoryBack()
+            p.assertMainPage("记忆与自学习", previousTitle = "自动记忆与学习设置")
+            p.await { "分层记忆" in p.texts() }
         }
     }
 
@@ -95,84 +140,257 @@ class MemoryLearningPresentationTest {
         }
     }
 
-    @Test fun memorySecondaryTabsReturnToTheStableModuleTabRow() = runBlocking {
-        panel("memory-navigation") { AgentMemoryScreen(AgentMemoryUiState(isLoading = false), {}) }.use { panel ->
-            panel.await { panel.texts().contains("文档") }
-            panel.click("文档")
-            panel.await { panel.texts().contains(RuntimeEnvironment.getApplication().getString(R.string.memory_scope_label)) }
-            assertTrue(panel.texts().containsAll(listOf("记忆库", "文档", "策略")))
-            panel.capture("memory-document-with-module-tabs")
-            panel.click("记忆库")
-            panel.await { panel.texts().contains("记忆概况") }
-
-            assertFalse(panel.texts().contains("经验库"))
-            panel.click("策略")
-            panel.await { panel.texts().contains("自动提取记忆") }
-            assertTrue(panel.texts().containsAll(listOf("记忆库", "文档", "策略")))
-            panel.capture("memory-policy-with-module-tabs")
-            panel.click("记忆库")
-            panel.await { panel.texts().containsAll(listOf("记忆库", "文档", "策略")) }
-
-            // Re-entering a secondary module must not leave the previous BackHandler active.
-            // This catches callback overlap where one stale handler consumes every later back press.
-            panel.click("文档")
-            panel.await { panel.texts().contains(RuntimeEnvironment.getApplication().getString(R.string.memory_scope_label)) }
-            panel.back()
-            panel.await { panel.texts().containsAll(listOf("记忆库", "文档", "策略")) }
-        }
-    }
-
-    @Test fun returningFromDocumentPreservesLibraryScrollPosition() = runBlocking {
-        val context = RuntimeEnvironment.getApplication()
-        val repository = MemoryReviewRepository(LearningDatabase.get(context))
-        repeat(18) { index ->
-            assertNotNull(repository.propose(
-                AgentMemoryScope.GLOBAL,
-                "core",
-                "导航条目 $index",
-                "${listOf("红松", "白桦", "竹林", "湖泊", "海岸", "风车", "古桥", "峡谷", "瀑布", "花田", "石塔", "云杉", "枫树", "雪地", "山峰", "草原", "沙漠", "港口")[index]}路线记录，序号为 $index。",
-                "导航条目 $index",
-                "scroll:fixture:$index",
-                explicitlyRequested = true,
-            ))
-        }
-        assertEquals(18, LearningDatabase.get(context).memoryDao().entries().size)
-        panel("memory-scroll-preservation") { AgentMemoryScreen(AgentMemoryUiState(isLoading = false), {}) }.use { panel ->
-            panel.scrollUntil("导航条目 0")
-            val savedPosition = panel.verticalScrollPosition()
-            assertTrue("The fixture must actually scroll before testing restoration", savedPosition > 0f)
-            panel.click("文档")
-            panel.await { panel.texts().contains(RuntimeEnvironment.getApplication().getString(R.string.memory_scope_label)) }
-            panel.back()
-            panel.await { panel.texts().containsAll(listOf("记忆库", "文档", "策略")) }
-            panel.await { panel.texts().contains("导航条目 0") }
-            panel.await { kotlin.math.abs(panel.verticalScrollPosition() - savedPosition) < 1f }
+    @Test @Config(qualifiers = "zh-rCN-w411dp-h560dp-xhdpi")
+    fun importPageStaysSeparateFromActiveMemory() = runBlocking {
+        val repo = MemoryReviewRepository(LearningDatabase.get(RuntimeEnvironment.getApplication()))
+        val topic = "常用交付格式"
+        val body = "汇报使用 Markdown，先列结论再列核对结果。"
+        writeMemory(repo, topic, body)
+        panel("memory-import") { AgentMemoryScreen(AgentMemoryUiState(isLoading = false), {}) }.use { p ->
+            p.click("个人记忆")
+            p.await { "编辑笔记" in p.descriptions() }
+            p.click("变更时间线")
+            p.assertInlineNote(topic, body)
+            p.clickDescription("导入笔记")
+            p.assertMainPage("导入记忆", previousTitle = "个人记忆")
+            p.await { "选择 Markdown 文件" in p.texts() }
+            assertTrue(p.texts().none { it == topic || it == body })
+            p.memoryBack()
+            p.assertMainPage("个人记忆", previousTitle = "导入记忆")
+            p.assertInlineNote(topic, body)
         }
     }
 
     @Test @Config(qualifiers = "zh-rCN-w320dp-h720dp-xhdpi")
-    fun memoryConflictCanBeReviewedWithLargeTextOnNarrowScreen() = runBlocking {
-        val context = RuntimeEnvironment.getApplication()
-        val db = LearningDatabase.get(context)
-        val repo = MemoryReviewRepository(db)
-        val old = requireNotNull(repo.propose(AgentMemoryScope.GLOBAL, "core", "回复语言",
-            "以后请使用中文回答", "以后请使用中文回答", "conversation:first"))
-        repo.decide(old.id, old.updatedAt, "confirm")
-        repo.propose(AgentMemoryScope.GLOBAL, "core", "回复语言", "以后请使用英文回答", "以后请使用英文回答", "conversation:second")
+    fun memoryDetailShowsHistoryWithLargeTextOnNarrowScreen() = runBlocking {
+        val repo = MemoryReviewRepository(LearningDatabase.get(RuntimeEnvironment.getApplication()))
+        val topic = "回复语言"
+        val previous = "以后请使用中文回答"
+        val current = "以后请使用英文回答"
+        val old = writeMemory(repo, topic, previous)
+        writeMemory(repo, topic, current, expectedVersion = old.id)
         panel("memory-large", fontScale = 1.3f) { AgentMemoryScreen(AgentMemoryUiState(isLoading = false), {}) }.use { p ->
-            p.click("冲突")
-            p.scrollUntil("回复语言")
-            p.capture("memory-narrow-large-font")
-            p.click("回复语言")
-            p.await { p.texts().contains("已有内容") }
-            assertTrue(p.texts().contains("以后请使用中文回答"))
-            assertTrue(p.texts().contains("以后请使用英文回答"))
-            p.capture("memory-conflict-narrow-large-font")
+            p.click("个人记忆")
+            p.await { current in p.texts() && "编辑笔记" in p.descriptions() }
+            assertFalse("The old body must not appear in the Markdown reader", previous in p.texts())
+            p.click("变更时间线")
+            p.assertInlineNote(topic, current)
+            p.await { p.texts().any { it.startsWith("修订版本 · ") } }
+            p.clickDescription("历史与管理")
+            p.assertMainPage("记忆详情", previousTitle = "个人记忆")
+            p.await { "历史版本" in p.texts() }
+            assertFalse("Previous revisions must start collapsed", previous in p.texts())
+            p.scrollUntil("历史版本", requireVisible = true)
+            p.click("历史版本")
+            p.scrollUntil(previous, requireVisible = true)
+            p.capture("memory-detail-narrow-large-font")
+            p.click("收起历史版本")
+            p.await { "历史版本" in p.texts() && previous !in p.texts() }
+            p.memoryBack()
+            p.assertMainPage("个人记忆", previousTitle = "记忆详情")
+            p.assertInlineNote(topic, current)
+            p.scrollUntil(previous, requireVisible = true)
+            p.await { p.texts().any { it.startsWith("新增版本 · ") } }
         }
     }
 
-    private fun panel(name: String, dark: Boolean = false, fontScale: Float = 1f, content: @Composable () -> Unit): Panel = Panel(dark, fontScale, content)
-    internal class Panel(dark: Boolean = false, fontScale: Float = 1f, content: @Composable () -> Unit) : AutoCloseable {
+    @Test fun layerOpensOnMarkdownAndSwipesToRecordedChanges() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        var now = System.currentTimeMillis() - 10_000
+        val repo = MemoryReviewRepository(LearningDatabase.get(context), clock = { now++ })
+        val titles = (1..9).map { "个人偏好第${it}项" }
+        val bodies = (1..9).map { "每月第${it}天整理读书笔记。" }.toMutableList()
+        val latestBody = listOf(
+            "先为当天读过的章节写摘要。",
+            "再补上出处和页码。",
+            "记录有待核对的引文。",
+            "最后保留完整的章节索引。",
+        ).joinToString("\n")
+        bodies[bodies.lastIndex] = latestBody
+        titles.zip(bodies).forEach { (title, body) -> writeMemory(repo, title, body) }
+        val projectTitle = "项目内的专属约定"
+        val projectBody = "项目验收前核对构建产物。"
+        val workingTitle = "会话中的暂存事项"
+        val workingBody = "在本次会话记录待核对的附件。"
+        val experienceTitle = "全局可复用经验"
+        val experienceBody = "复用前先验证输入约束。"
+        writeMemory(repo, projectTitle, projectBody, scope = AgentMemoryScope.project("presentation"), layer = "project")
+        writeMemory(repo, workingTitle, workingBody, scope = AgentMemoryScope.conversation("presentation"), layer = "working")
+        writeMemory(repo, experienceTitle, experienceBody, layer = "experience")
+        val otherLayers = listOf(projectTitle, projectBody, workingTitle, workingBody, experienceTitle, experienceBody)
+
+        panel("memory-layer") { AgentMemoryScreen(AgentMemoryUiState(isLoading = false), {}) }.use { p ->
+            p.click("个人记忆")
+            p.assertMarkdownReader(titles.last(), latestBody)
+            p.assertMainPage("个人记忆", previousTitle = "分层记忆")
+            assertTrue("Other layers leaked into the Markdown reader", p.texts().none { it in otherLayers })
+            p.clickDescription("编辑笔记")
+            p.await { p.hasSetTextAction() && "Markdown 正文" in p.texts() }
+            p.click("取消")
+            p.assertMarkdownReader(titles.last(), latestBody)
+
+            // Swipe the reader itself, not the tabs or the scope-filter row.
+            p.swipeReaderLeft(latestBody)
+            p.assertInlineNote(titles.last(), latestBody)
+            p.assertMainPage("个人记忆", previousTitle = "记忆详情")
+            assertTrue("Other layers leaked into the timeline", p.texts().none { it in otherLayers })
+            p.scrollUntil(bodies.first(), requireVisible = true)
+            p.assertInlineNote(titles.first(), bodies.first())
+
+            p.click("Markdown")
+            p.assertMarkdownReader(titles.last(), latestBody)
+            p.memoryBack()
+            p.assertMemoryHome()
+        }
+    }
+
+    @Test fun allProjectAndExperienceNotesIncludeRowsOlderThanTheRecentFeed() = runBlocking {
+        val db = LearningDatabase.get(RuntimeEnvironment.getApplication())
+        val now = System.currentTimeMillis()
+        val repo = MemoryReviewRepository(db, clock = { now - 2_000 })
+        val projectTitle = "旧项目约定"
+        val projectBody = "按归档目录核对材料。"
+        val experienceTitle = "旧复用经验"
+        val experienceBody = "先验证样例，再整理共通步骤。"
+        val project = writeMemory(repo, projectTitle, projectBody, scope = AgentMemoryScope.project("old"), layer = "project")
+        writeMemory(repo, experienceTitle, experienceBody, scope = AgentMemoryScope.project("old"), layer = "experience")
+        val expiredTitle = "已过期的项目便签"
+        val archivedTitle = "已归档的事项"
+        // Fill the recent feed without adding 1,000 active cards to either layer.
+        db.withTransaction {
+            val dao = db.memoryDao()
+            dao.insert(project.copy(id = "expired-project", topic = expiredTitle, expiresAt = now - 1))
+            repeat(1_000) { index ->
+                dao.insert(project.copy(id = "archive-$index", topic = archivedTitle, status = "archived", updatedAt = now))
+            }
+        }
+
+        panel("memory-complete-layers") { AgentMemoryScreen(AgentMemoryUiState(isLoading = false), {}) }.use { p ->
+            p.click("项目记忆")
+            p.assertMarkdownReader(projectTitle, projectBody)
+            assertTrue("The project reader must exclude inactive entries and experience notes",
+                p.texts().none { it in listOf(expiredTitle, archivedTitle, experienceTitle) })
+            p.memoryBack()
+            p.click("知识与经验")
+            p.assertMarkdownReader(experienceTitle, experienceBody)
+            assertTrue("Project notes must not leak into experience", projectTitle !in p.texts())
+            p.click("变更时间线")
+            p.assertInlineNote(experienceTitle, experienceBody)
+        }
+    }
+
+    @Test fun activitySelectsADayImmediatelyAndKeepsASelectionWhenPagingMonths() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val today = LocalDate.now()
+        val month = YearMonth.from(today)
+        val otherDay = month.atDay(if (today.dayOfMonth == 1) 2 else 1)
+        val repo = MemoryReviewRepository(LearningDatabase.get(context), clock = {
+            today.atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        })
+        val topic = "当日偏好样例"
+        writeMemory(repo, topic, "阅读时先看摘要。")
+        val dayFormat = DateTimeFormatter.ofPattern("uuuu年M月d日")
+        panel("memory-activity-date") { AgentMemoryScreen(AgentMemoryUiState(isLoading = false), {}) }.use { p ->
+            p.openMemoryMenu("记忆活动")
+            p.await { topic in p.texts() }
+            p.clickDescription("${otherDay.format(dayFormat)}，0 条活动")
+            p.await { "${otherDay.format(dayFormat)} · 0 条活动" in p.texts() && "当天没有记忆活动" in p.texts() }
+            assertFalse(topic in p.texts())
+            p.clickDescription("上个月")
+            val previous = month.minusMonths(1).atDay(otherDay.dayOfMonth)
+            p.await { "${previous.format(dayFormat)} · 0 条活动" in p.texts() }
+        }
+    }
+
+    @Test fun activityDateClampsToTheLastDayOfShorterMonths() {
+        assertEquals(LocalDate.of(2024, 2, 29), memoryActivityDateInMonth(LocalDate.of(2024, 1, 31), YearMonth.of(2024, 2)))
+        assertEquals(LocalDate.of(2025, 2, 28), memoryActivityDateInMonth(LocalDate.of(2025, 1, 31), YearMonth.of(2025, 2)))
+    }
+
+    @Test fun clearThemeShowsNotebookAndSkillVersionHistory() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val db = LearningDatabase.get(context)
+        val topic = "周报交付格式"
+        val body = "周报使用 Markdown，先列结论再列核对结果。"
+        writeMemory(MemoryReviewRepository(db), topic, body)
+        val recipe = SkillRecipe("presentation-review", "global", "项目文档验收", "核对变更后的项目文档", "逐条核对标题与输出。",
+            "read_file", state = "active", version = 2, updatedAt = System.currentTimeMillis())
+        db.skillEvolutionDao().save(recipe)
+        db.skillEvolutionDao().version(SkillRecipeVersion(recipe.id, 1, recipe.title, recipe.description,
+            "检查输出是否齐全。", recipe.tools, recipe.updatedAt - 1))
+        db.skillEvolutionDao().version(SkillRecipeVersion(recipe.id, 2, recipe.title, recipe.description,
+            recipe.body, recipe.tools, recipe.updatedAt))
+        Panel(skin = AppearanceSkin.LIQUID_GLASS) { AgentMemoryScreen(AgentMemoryUiState(isLoading = false), {}) }.use { p ->
+            p.await { "分层记忆" in p.texts() }
+            p.capture("memory-workspace-clear")
+            p.click("个人记忆")
+            p.assertMarkdownReader(topic, body)
+            p.assertMainPage("个人记忆", previousTitle = "分层记忆")
+            p.capture("memory-notebook-clear")
+            p.swipeReaderLeft(body)
+            p.assertInlineNote(topic, body)
+            p.assertMainPage("个人记忆", previousTitle = "记忆详情")
+            p.capture("memory-note-cards-clear")
+            p.memoryBack()
+            p.assertMemoryHome()
+            p.click("自学 Skill")
+            p.await { recipe.title in p.texts() }
+            p.capture("memory-skill-list-clear")
+            p.click(recipe.title)
+            p.assertMainPage("Skill 详情", previousTitle = "自学 Skill")
+            p.await { "版本记录" in p.texts() && "v1" in p.texts() }
+            p.capture("memory-skill-detail-clear")
+            p.click("v1")
+            p.await { "版本 v1" in p.texts() && "检查输出是否齐全。" in p.texts() }
+        }
+    }
+
+    private suspend fun writeMemory(
+        repo: MemoryReviewRepository,
+        topic: String,
+        body: String,
+        expectedVersion: String? = null,
+        scope: AgentMemoryScope = AgentMemoryScope.GLOBAL,
+        layer: String = "core",
+    ) = requireNotNull(repo.writeActive(scope, layer, topic, body, body, "conversation:presentation-fixture",
+        MemoryWriteOrigin.USER, expectedVersion = expectedVersion))
+
+    private fun Panel.assertMemoryHome() {
+        assertMainPage("记忆与自学习", previousTitle = "变更时间线")
+        assertTrue("Back must return to the workspace layer menu", texts().containsAll(listOf("分层记忆", "个人记忆")))
+        assertFalse("The Markdown tab must not remain on Home", "Markdown" in texts())
+    }
+
+    private fun Panel.assertMarkdownReader(topic: String, body: String) {
+        await {
+            visibleTextsInScrollerContaining(body).containsAll(listOf(topic, body)) &&
+                descriptions().containsAll(listOf("编辑笔记", "导出 Markdown")) &&
+                "历史与管理" !in visibleDescriptionsInScrollerContaining(body)
+        }
+        assertTrue("The reader and timeline must be tabs on the layer page", texts().containsAll(listOf("Markdown", "变更时间线")))
+    }
+
+    private fun Panel.assertInlineNote(topic: String, body: String) {
+        await {
+            visibleTextsInScrollerContaining(body).containsAll(listOf(topic, body)) &&
+                visibleDescriptionsInScrollerContaining(body).containsAll(listOf("编辑记忆", "历史与管理")) &&
+                "编辑笔记" !in descriptions()
+        }
+        assertTextNotTruncated(body)
+    }
+
+    private fun Panel.openMemoryMenu(item: String) {
+        await { "记忆设置与管理" in descriptions() }
+        clickDescription("记忆设置与管理")
+        await { texts().containsAll(listOf("记忆活动", "自动记忆与学习设置")) }
+        assertTrue("Review entries must not appear in the gear menu", texts().none { it in listOf("待确认记忆", "全部记忆") })
+        click(item)
+    }
+
+    private fun Panel.memoryBack() = clickDescription(RuntimeEnvironment.getApplication().getString(R.string.action_back))
+
+    private fun panel(name: String, dark: Boolean = false, fontScale: Float = 1f, content: @Composable () -> Unit): Panel = Panel(dark, fontScale, content = content)
+    internal class Panel(dark: Boolean = false, fontScale: Float = 1f, skin: AppearanceSkin = AppearanceSkin.CLASSIC, content: @Composable () -> Unit) : AutoCloseable {
         private val activityController = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
         private val activity = activityController.get()
         private val clock = BroadcastFrameClock()
@@ -183,7 +401,8 @@ class MemoryLearningPresentationTest {
             val view = ComposeView(activity)
             view.setParentCompositionContext(recomposer)
             view.setContent {
-                AgentAppTheme(AppearanceSettings(themeMode = if (dark) AppearanceThemeMode.DARK else AppearanceThemeMode.LIGHT, blurEnabled = false), applyInterfaceScale = false) {
+                AgentAppTheme(AppearanceSettings(skin = skin, themeMode = if (dark) AppearanceThemeMode.DARK else AppearanceThemeMode.LIGHT,
+                    glassStyle = AppearanceGlassStyle.CLEAR, blurEnabled = false), applyInterfaceScale = false) {
                     CompositionLocalProvider(LocalSquircleEnabled provides false,
                         LocalDensity provides Density(LocalDensity.current.density, fontScale)) { content() }
                 }
@@ -216,6 +435,14 @@ class MemoryLearningPresentationTest {
         private fun allNodes() = roots().flatMap { nodes(it.semanticsOwner.unmergedRootSemanticsNode) }
         fun texts(): List<String> = allNodes().flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } }
         fun descriptions(): List<String> = allNodes().flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+        fun assertMainPage(title: String, previousTitle: String) {
+            val mainNodes = nodes(root().semanticsOwner.unmergedRootSemanticsNode)
+            assertTrue("$title is not in the activity's main Compose root", mainNodes.any { node ->
+                node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == title } == true
+            })
+            assertFalse("Previous page $previousTitle is still present under $title", previousTitle in texts())
+            assertEquals("$title must not open a popup or dialog window", 1, roots().size)
+        }
         fun click(text: String) {
             await { texts().contains(text) }
             val action = allNodes().asSequence().filter { node ->
@@ -259,21 +486,88 @@ class MemoryLearningPresentationTest {
             assertTrue(action(androidx.compose.ui.text.AnnotatedString(value)))
             advance()
         }
-        fun scrollUntil(text: String) {
+        fun scrollUntil(text: String, requireVisible: Boolean = false) {
+            fun targetPresent() = allNodes().any { node ->
+                (!requireVisible || (node.boundsInRoot.width > 0 && node.boundsInRoot.height > 0)) &&
+                    node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true
+            }
             repeat(30) {
-                if (texts().any { it == text }) return
+                if (targetPresent()) return
                 val action = verticalScrollNode().config.getOrNull(SemanticsActions.ScrollBy)?.action
                     ?: error("Missing vertical scroll action")
                 action(0f, 500f)
                 advance()
             }
-            assertTrue("Missing scroll target: $text", texts().contains(text))
+            assertTrue("Missing scroll target: $text", targetPresent())
         }
         private fun verticalScrollNode(): SemanticsNode = allNodes().firstOrNull {
             it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null &&
                 it.config.getOrNull(SemanticsActions.ScrollBy)?.action != null
         } ?: error("Missing vertical scroll container; visible text: ${texts()}")
         fun verticalScrollPosition(): Float = verticalScrollNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+        fun hasSetTextAction(): Boolean = allNodes().any { it.config.getOrNull(SemanticsActions.SetText) != null }
+        fun visibleTextsInScrollerContaining(text: String): List<String> = visibleScrollerNodesContaining(text)
+            .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { item -> item.text } }
+
+        fun visibleDescriptionsInScrollerContaining(text: String): List<String> = visibleScrollerNodesContaining(text)
+            .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+
+        private fun visibleScrollerNodesContaining(text: String): List<SemanticsNode> {
+            val scroller = allNodes().asSequence()
+                .filter { hasVisibleBounds(it) && hasText(it, text) }
+                .mapNotNull { marker -> generateSequence(marker) { it.parent }.firstOrNull {
+                    it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null
+                } }
+                .firstOrNull { node ->
+                    // A pager can retain both pages in the semantics tree after a transition.
+                    // Only inspect the list whose horizontal center is inside the pager viewport.
+                    val bounds = horizontalScrollerContaining(node)?.boundsInRoot
+                    val centerX = node.positionInRoot.x + node.size.width / 2f
+                    bounds == null || (centerX >= bounds.left && centerX < bounds.right)
+                } ?: return emptyList()
+            return nodes(scroller).filter(::hasVisibleBounds)
+        }
+        private fun hasVisibleBounds(node: SemanticsNode): Boolean =
+            node.boundsInRoot.width > 0 && node.boundsInRoot.height > 0
+
+        private fun hasText(node: SemanticsNode, text: String): Boolean =
+            node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true
+
+        private fun horizontalScrollerContaining(node: SemanticsNode): SemanticsNode? =
+            generateSequence(node) { it.parent }.firstOrNull {
+                it.config.getOrNull(SemanticsProperties.HorizontalScrollAxisRange) != null
+            }
+
+        fun assertTextNotTruncated(text: String) {
+            val marker = visibleScrollerNodesContaining(text).firstOrNull { hasText(it, text) }
+                ?: error("Missing visible note body: $text")
+            val layouts = mutableListOf<TextLayoutResult>()
+            val getLayout = marker.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action
+            assertTrue("Missing layout for note body: $text", getLayout?.invoke(layouts) == true && layouts.isNotEmpty())
+            assertTrue("Note body is truncated: $text", layouts.none { it.didOverflowHeight })
+        }
+        fun swipeReaderLeft(body: String) {
+            val marker = visibleScrollerNodesContaining(body).firstOrNull { hasText(it, body) }
+                ?: error("Missing visible reader body: $body")
+            val pager = horizontalScrollerContaining(marker) ?: error("Reader has no horizontal pager")
+            val bounds = pager.boundsInRoot
+            val view = root().view
+            val downTime = SystemClock.uptimeMillis()
+            fun send(action: Int, fraction: Float) {
+                val x = bounds.left + bounds.width * fraction
+                val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, bounds.center.y, 0)
+                try {
+                    view.dispatchTouchEvent(event)
+                } finally {
+                    event.recycle()
+                }
+                shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+            }
+            send(MotionEvent.ACTION_DOWN, 0.84f)
+            repeat(10) { index -> send(MotionEvent.ACTION_MOVE, 0.84f - 0.068f * (index + 1)) }
+            send(MotionEvent.ACTION_UP, 0.16f)
+            advance()
+        }
         fun capture(name: String) {
             val view = roots().last().view
             assertTrue(view.width > 0 && view.height > 0)

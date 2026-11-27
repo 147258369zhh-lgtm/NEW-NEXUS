@@ -29,7 +29,7 @@ class MemorySearchToolTest {
             readDocument = { scope, _, _ ->
                 visited += scope.key
                 if (scope == AgentMemoryScope.GLOBAL) error("document unavailable") else read("release details")
-            }, isEnabled = { true })
+            }, isEnabled = { true }, includeArchivedDocuments = true)
         val result = JSONObject(tool.execute(call).content)
         assertTrue(result.getBoolean("ok"))
         assertTrue(result.getBoolean("partial"))
@@ -52,7 +52,7 @@ class MemorySearchToolTest {
     @Test fun allSourcesFailIsNotReportedAsSuccess() {
         val tool = MemorySearchTool(RuntimeEnvironment.getApplication(), listOf(project),
             searchReviewed = { _, _, _ -> error("database unavailable") },
-            readDocument = { _, _, _ -> error("document unavailable") }, isEnabled = { true })
+            readDocument = { _, _, _ -> error("document unavailable") }, isEnabled = { true }, includeArchivedDocuments = true)
         val result = JSONObject(tool.execute(call).content)
         assertFalse(result.getBoolean("ok"))
         assertEquals(2, result.getJSONArray("unavailable_sources").length())

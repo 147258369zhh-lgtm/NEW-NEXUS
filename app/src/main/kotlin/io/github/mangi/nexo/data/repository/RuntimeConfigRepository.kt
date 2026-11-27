@@ -9,6 +9,7 @@ import io.github.mangi.nexo.agent.model.ModelCandidateSelector
 import io.github.mangi.nexo.agent.model.ModelCandidateSource
 import io.github.mangi.nexo.config.Prefs
 import io.github.mangi.nexo.data.datastore.SettingsDataStore
+import io.github.mangi.nexo.data.model.EntryTextModelRole
 import io.github.mangi.nexo.data.model.GeminiProviderSetting
 import io.github.mangi.nexo.data.model.AnthropicProviderSetting
 import io.github.mangi.nexo.data.model.CustomProviderSetting
@@ -137,10 +138,58 @@ internal object RuntimeConfigRepository {
                 .put("learningProviderId", settings.learningProviderId ?: org.json.JSONObject.NULL)
                 .put("learningModelId", settings.learningModelId ?: org.json.JSONObject.NULL)
                 .put("transcriptProviderId", settings.transcriptProviderId ?: org.json.JSONObject.NULL)
-                .put("transcriptModelId", settings.transcriptModelId ?: org.json.JSONObject.NULL),
+                .put("transcriptModelId", settings.transcriptModelId ?: org.json.JSONObject.NULL)
+                .put("notebookProviderId", settings.notebookProviderId ?: org.json.JSONObject.NULL)
+                .put("notebookModelId", settings.notebookModelId ?: org.json.JSONObject.NULL)
+                .put("appManagerProviderId", settings.appManagerProviderId ?: org.json.JSONObject.NULL)
+                .put("appManagerModelId", settings.appManagerModelId ?: org.json.JSONObject.NULL)
+                .put("floatingAssistantProviderId", settings.floatingAssistantProviderId ?: org.json.JSONObject.NULL)
+                .put("floatingAssistantModelId", settings.floatingAssistantModelId ?: org.json.JSONObject.NULL)
+                .put("floatingAssistantEffort", settings.floatingAssistantEffort ?: org.json.JSONObject.NULL),
             io.github.zhh_lgtm.nexo.application.api.SettingsActorKind.LOCAL_USER,
         )
     }
+
+    /** Patch a single allow-listed field pair through the audited settings control plane. */
+    suspend fun setModelRoleBinding(keyPrefix: String, binding: ModelRoleBinding?) {
+        io.github.mangi.nexo.agent.control.NexoSettingsControlPlane.get(SettingsDataStore.applicationContext()).applyJson(
+            "settings.model_roles",
+            org.json.JSONObject()
+                .put("${keyPrefix}ProviderId", binding?.providerId ?: org.json.JSONObject.NULL)
+                .put("${keyPrefix}ModelId", binding?.modelId ?: org.json.JSONObject.NULL),
+            io.github.zhh_lgtm.nexo.application.api.SettingsActorKind.LOCAL_USER,
+        )
+    }
+
+    suspend fun setFloatingAssistantEffort(effort: io.github.mangi.nexo.data.model.ReasoningEffort?) {
+        io.github.mangi.nexo.agent.control.NexoSettingsControlPlane.get(SettingsDataStore.applicationContext()).applyJson(
+            "settings.model_roles", org.json.JSONObject().put("floatingAssistantEffort", effort?.wireValue ?: org.json.JSONObject.NULL),
+            io.github.zhh_lgtm.nexo.application.api.SettingsActorKind.LOCAL_USER,
+        )
+    }
+
+    suspend fun floatingAssistantRuntimeConfig(): AgentModelClient.ModelConfig? {
+        val role = EntryTextModelRole.FLOATING_ASSISTANT
+        val config = entryTextRuntimeConfig(role) ?: return null
+        val effort = io.github.mangi.nexo.data.model.ReasoningEffort.fromWireValue(modelRoleSettings().floatingAssistantEffort)
+            ?.let { config.reasoningCapabilities?.normalize(it) } ?: return config
+        return config.copy(reasoningEffort = effort, thinkingEnabled = effort.enablesReasoning)
+    }
+
+    /** Prefer a dedicated binding without mutating the active selection or the global order. */
+    suspend fun entryTextRuntimeConfig(role: EntryTextModelRole): AgentModelClient.ModelConfig? {
+        val binding = modelRoleSettings().entryBinding(role) ?: return currentRuntimeConfig()
+        ProviderRepository.ensureBuiltInsMerged()
+        val selected = resolveEntryTextModel(role, binding, ProviderRepository.allProviders())
+        return selected?.let { buildRuntimeConfig(it.provider, it.model) } ?: currentRuntimeConfig()
+    }
+
+    internal fun resolveEntryTextModel(
+        role: EntryTextModelRole,
+        binding: ModelRoleBinding,
+        providers: List<ProviderSetting>,
+    ): ProviderModel? = providers.enabledModel(binding.modelId, binding.providerId)
+        ?.takeIf { role.accepts(it.model) }
 
     /** Resolves the configured compaction model; the active chat model is the final fallback. */
     suspend fun compactionRuntimeConfig(

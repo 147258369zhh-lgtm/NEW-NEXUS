@@ -292,6 +292,30 @@ class AgentTaskA2ADurabilityTest {
         assertEquals(AgentTaskState.A2A_REVIEW, review.state)
         assertEquals("A2A_WAIT_EXPIRED", review.errorCode)
         assertTrue(review.a2aDeadlineAt!! < now)
+        assertNull(dao.lease(review.id))
+        assertTrue(dao.events(review.id).none { it.eventType == "A2A_WAITING_REMOTE" })
+    }
+
+    @Test
+    fun expiredLeaseCannotParkRemoteWaitOrReviewAnotherAttempt() = runBlocking {
+        val runId = "run-deadline-fence"
+        seedTask(context, "definition-deadline-fence", "peer", runId)
+        val dao = AgentTaskDatabase.get(context).agentTaskDao()
+        val claim = requireNotNull(dao.claimNextQueued("current-owner", 1_000, 2_000))
+        assertEquals(runId, claim.runId)
+        assertTrue(dao.markRunning(runId, "current-owner", "current-runtime", 1_100, 2_000))
+        assertTrue(dao.recordA2ADispatchIntent(runId, "peer", "a2a-run:run-deadline-fence:0", 0, 1_200))
+        val deadline = requireNotNull(dao.run(runId)?.a2aDeadlineAt)
+
+        assertFalse(dao.waitForRemote(runId, "current-owner", "current-runtime", 62_001, "TASK_STATE_WORKING", 2_001))
+        assertFalse(dao.waitForRemote(runId, "old-owner", "current-runtime", deadline + 60_000, "TASK_STATE_WORKING", deadline))
+        assertFalse(dao.waitForRemote(runId, "current-owner", "old-runtime", deadline + 60_000, "TASK_STATE_WORKING", deadline))
+        assertEquals(AgentTaskState.RUNNING, dao.run(runId)?.state)
+        assertEquals("current-owner", dao.lease(runId)?.owner)
+
+        assertTrue(dao.cancel(runId, deadline))
+        assertFalse(dao.waitForRemote(runId, "current-owner", "current-runtime", deadline + 60_000, "TASK_STATE_WORKING", deadline))
+        assertEquals(AgentTaskState.CANCELED, dao.run(runId)?.state)
     }
 
     @Test

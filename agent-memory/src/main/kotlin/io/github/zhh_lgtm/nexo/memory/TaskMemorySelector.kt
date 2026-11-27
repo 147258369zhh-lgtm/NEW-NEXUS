@@ -7,6 +7,7 @@ data class TaskMemoryItem(
     val source: String,
     val core: Boolean = false,
     val title: String = "",
+    val layer: String? = null,
 )
 
 data class TaskMemorySelection(val selected: List<TaskMemoryItem>, val omitted: Map<String, String>) {
@@ -98,7 +99,8 @@ object TaskMemorySelector {
         fun flush() {
             val content = body.toString().trim()
             if (content.isNotEmpty()) result += TaskMemoryItem("$scope:doc:${result.size}", scope, content,
-                "MEMORY.md@$revision", core, heading)
+                "MEMORY.md@$revision", core, heading,
+                MemoryLayer.entries.firstOrNull { it.heading == heading }?.name?.lowercase())
             body.clear()
         }
         markdown.lineSequence().forEach { line ->

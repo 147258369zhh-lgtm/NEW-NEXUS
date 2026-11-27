@@ -1,0 +1,186 @@
+id	category	catalog_auth	install_kind	setup_auth	icon_mark	icon_tint	url_check	catalog_url	install_metadata	live_disposition
+aihot	DATA	PUBLIC	remote_mcp_draft	none	热	#FF4D4F	valid_https_syntax	https://aihot.news/api/mcp	disabled HTTP draft	candidate_discovery_only_not_run
+airtable	DATA	OAUTH	remote_mcp_draft	oauth	A	#FCB400	valid_https_syntax	https://mcp.airtable.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+akshare	DATA	COMMAND	proot_stdio_recipe	none	股	#D32F2F	not_applicable		disabled PRoot/debian|alpine; runner=uvx; argv=--offline akshare-one-mcp	excluded_local_recipe
+alipay	COMMERCE	COMMAND	proot_stdio_recipe	stdio_env	支	#1677FF	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- @alipay/mcp-server-alipay; required_env=AP_APP_ID,AP_APP_KEY,AP_PUB_KEY	excluded_local_recipe
+aliyun_exmail	EMAIL	EMAIL	native_mail	CODE|PASSWORD	阿里企	#FF6A00	not_applicable		imap=imap.qiye.aliyun.com; smtp=smtp.qiye.aliyun.com:465	excluded_mail_account
+aliyun_ops	DEV	COMMAND	proot_stdio_recipe	stdio_env	阿	#FF6A00	not_applicable		disabled PRoot/debian|alpine; runner=uvx; argv=--offline --python 3.12 alibaba-cloud-ops-mcp-server --visible-tools OSS_ListBuckets,OSS_ListObjects,CMS_GetCpuUsageData,CMS_GetMemUsageData,ECS_DescribeInstances; required_env=ALIBABA_CLOUD_ACCESS_KEY_ID,ALIBABA_CLOUD_ACCESS_KEY_SECRET	excluded_local_recipe
+amap	DATA	URL_KEY	remote_mcp_draft	url_key	高	#00A6FB	valid_https_syntax	https://mcp.amap.com/mcp	disabled HTTP draft; fields=key	excluded_credentialed_remote
+amplitude	DATA	OAUTH	remote_mcp_draft	oauth	A	#1B64F2	valid_https_syntax	https://mcp.amplitude.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+antv_chart	DATA	COMMAND	proot_stdio_recipe	none	图表	#1890FF	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- @antv/mcp-server-chart	excluded_local_recipe
+aol_mail	EMAIL	EMAIL	native_mail	APP_PASSWORD	AOL	#2681C8	not_applicable		imap=imap.aol.com; smtp=smtp.aol.com:465	excluded_mail_account
+apifox	DEV	COMMAND	proot_stdio_recipe	stdio_env	A	#9061F9	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- apifox-mcp-server --project-id=PROJECT_ID; required_env=APIFOX_ACCESS_TOKEN	excluded_local_recipe
+asana	COLLAB	COMMAND	proot_stdio_recipe	stdio_env	A	#F06A6A	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- @duytnb79/asana-mcp; required_env=ASANA_ACCESS_TOKEN	excluded_local_recipe
+atlassian	DEV	OAUTH	remote_mcp_draft	oauth	A	#0052CC	valid_https_syntax	https://mcp.atlassian.com/v1/mcp	disabled HTTP draft	excluded_credentialed_remote
+attio	COLLAB	OAUTH	remote_mcp_draft	oauth	AT	#2C6BF2	valid_https_syntax	https://mcp.attio.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+baidu_aisearch	DATA	BEARER	remote_mcp_draft	bearer	搜	#2932E1	valid_https_syntax	https://qianfan.baidubce.com/v2/ai_search/mcp	disabled HTTP draft	excluded_credentialed_remote
+baidu_map	DATA	URL_KEY	remote_mcp_draft	url_key	百	#2932E1	valid_https_syntax	https://mcp.map.baidu.com/mcp	disabled HTTP draft; fields=ak	excluded_credentialed_remote
+baidu_netdisk	CLOUD	BEARER	remote_mcp_draft	bearer	百	#2932E1	valid_https_syntax	https://mcp-pan.baidu.com/sse	disabled HTTP draft	excluded_credentialed_remote
+baizhi	DEV	BEARER	remote_mcp_draft	bearer	百	#6366F1	valid_https_syntax	https://capybrowser.app.baizhi.cloud/mcp	disabled HTTP draft	excluded_credentialed_remote
+bilibili	DATA	COMMAND	proot_stdio_recipe	stdio_env	B	#FB7299	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- bilibili-mcp-server; optional_env=BILIBILI_COOKIE	excluded_local_recipe
+bitbucket	DEV	COMMAND	proot_stdio_recipe	stdio_env	B	#0052CC	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- bitbucket-mcp; required_env=BITBUCKET_URL,BITBUCKET_TOKEN,BITBUCKET_WORKSPACE	excluded_local_recipe
+bocha	DATA	BEARER	remote_mcp_draft	bearer	博	#2B5AED	valid_https_syntax	https://mcp.bochaai.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+box	CLOUD	OAUTH	remote_mcp_draft	oauth	B	#0061D5	valid_https_syntax	https://mcp.box.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+caiyun	DATA	COMMAND	proot_stdio_recipe	stdio_env	彩	#5AC8FA	not_applicable		disabled PRoot/debian|alpine; runner=uvx; argv=--offline --with mcp<2 mcp-caiyun-weather; required_env=CAIYUN_WEATHER_API_TOKEN	excluded_local_recipe
+calcom	COLLAB	OAUTH	remote_mcp_draft	oauth	Cal	#111111	valid_https_syntax	https://mcp.cal.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+canva	DESIGN	OAUTH	remote_mcp_draft	oauth	C	#00C4CC	valid_https_syntax	https://mcp.canva.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+chelaile	DATA	COMMAND	proot_stdio_recipe	none	车	#00B96B	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- chelaile-mcp-server	excluded_local_recipe
+chuanglan	COMMERCE	COMMAND	proot_stdio_recipe	stdio_env	创	#1E6FFF	not_applicable		disabled PRoot/debian|alpine; runner=uvx; argv=--offline chuanglan-mcp; required_env=CHUANGLAN_ACCOUNT,CHUANGLAN_PASSWORD	excluded_local_recipe
+clickup	COLLAB	OAUTH	remote_mcp_draft	oauth	C	#7B68EE	valid_https_syntax	https://mcp.clickup.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+cloudbase	DEV	COMMAND	proot_stdio_recipe	stdio_env	云	#0052D9	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- @cloudbase/npm-launcher@1.2.0 @cloudbase/cloudbase-mcp@latest; optional_env=TCB_SITE	excluded_local_recipe
+cloudflare	DEV	OAUTH	remote_mcp_draft	oauth	CF	#F38020	valid_https_syntax	https://mcp.cloudflare.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+cls	DEV	COMMAND	proot_stdio_recipe	stdio_env	志	#006EFF	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- cls-mcp-server; required_env=TENCENTCLOUD_SECRET_ID,TENCENTCLOUD_SECRET_KEY	excluded_local_recipe
+coding	DEV	COMMAND	proot_stdio_recipe	stdio_env	C	#0052D9	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- coding-mcp; required_env=CODING_PERSONAL_ACCESS_TOKEN; default_env=CODING_API_BASE_URL	excluded_local_recipe
+context7	DEV	BEARER	remote_mcp_draft	bearer	C7	#0EA5E9	valid_https_syntax	https://mcp.context7.com/mcp	disabled HTTP draft	excluded_nexo_bearer
+cos	DATA	COMMAND	proot_stdio_recipe	stdio_env	存	#006EFF	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- cos-mcp; required_env=SecretId,SecretKey,Bucket; default_env=Region	excluded_local_recipe
+custom	LOCAL	CUSTOM	custom	USER_CONFIGURED	+	#757575	not_applicable		no preset; user supplies connection	excluded_no_catalog_endpoint
+didi	COMMERCE	URL_KEY	remote_mcp_draft	url_key	滴	#FF7A45	valid_https_syntax	https://mcp.didichuxing.com/mcp-servers	disabled HTTP draft; fields=key	excluded_credentialed_remote
+dingtalk	OFFICE	COMMAND	proot_stdio_recipe	stdio_env	钉	#007FFF	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- dingtalk-mcp@latest; required_env=DINGTALK_Client_ID,DINGTALK_Client_Secret,ACTIVE_PROFILES	excluded_local_recipe
+docusign	OFFICE	OAUTH	remote_mcp_draft	oauth	DS	#C79B3B	valid_https_syntax	https://mcp.docusign.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+edgeone_pages	DEV	COMMAND	proot_stdio_recipe	stdio_env	EO	#0057FF	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- edgeone-pages-mcp; required_env=EDGEONE_PAGES_API_TOKEN	excluded_local_recipe
+fastmail	EMAIL	EMAIL	native_mail	APP_PASSWORD	FM	#0067B9	not_applicable		imap=imap.fastmail.com; smtp=smtp.fastmail.com:465	excluded_mail_account
+feishu	OFFICE	OAUTH	remote_mcp_draft	oauth	飞	#3370FF	valid_https_syntax	https://mcp.feishu.cn/mcp	disabled HTTP draft	excluded_credentialed_remote
+feishu_local	OFFICE	COMMAND	proot_stdio_recipe	stdio_env	飞	#3370FF	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- @larksuiteoapi/lark-mcp mcp; required_env=APP_ID,APP_SECRET	excluded_local_recipe
+feishu_mail	EMAIL	EMAIL	native_mail	PASSWORD	飞书	#3370FF	not_applicable		imap=imap.feishu.cn; smtp=smtp.feishu.cn:465	excluded_mail_account
+feishu_project	COLLAB	HEADERS	remote_mcp_draft	headers	项	#3370FF	valid_https_syntax	https://project.feishu.cn/mcp_server/v1	disabled HTTP draft; fields=X-Mcp-Token	excluded_credentialed_remote
+fetch	LOCAL	COMMAND	proot_stdio_recipe	none	F	#8BC34A	not_applicable		disabled PRoot/debian|alpine; runner=uvx; argv=--offline mcp-server-fetch	excluded_local_recipe
+figma	DESIGN	COMMAND	proot_stdio_recipe	stdio_env	F	#F24E1E	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- figma-developer-mcp --stdio; required_env=FIGMA_API_KEY	excluded_local_recipe
+filesystem	LOCAL	COMMAND	proot_stdio_recipe	none	FS	#607D8B	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- @modelcontextprotocol/server-filesystem /workspace	excluded_local_recipe
+fireflies	COLLAB	OAUTH	remote_mcp_draft	oauth	FF	#EF4B4B	valid_https_syntax	https://mcp.fireflies.ai/mcp	disabled HTTP draft	excluded_credentialed_remote
+flomo	OFFICE	COMMAND	proot_stdio_recipe	stdio_env	浮	#2E7D5B	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- flomo-mcp; required_env=FLOMO_API_URL	excluded_local_recipe
+flowus	OFFICE	OAUTH	remote_mcp_draft	oauth	F	#2E6BE6	valid_https_syntax	https://mcp.flowus.cn/message	disabled HTTP draft	excluded_credentialed_remote
+fofa	DEV	COMMAND	proot_stdio_recipe	stdio_env	F	#2F6BFF	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- fofa-mcp; required_env=FOFA_API_KEY,FOFA_EMAIL	excluded_local_recipe
+getnote	OFFICE	COMMAND	proot_stdio_recipe	stdio_env	笔	#D4A017	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- @getnote/mcp; required_env=GETNOTE_API_KEY,GETNOTE_CLIENT_ID	excluded_local_recipe
+git	LOCAL	COMMAND	proot_stdio_recipe	none	G	#F05032	not_applicable		disabled PRoot/debian|alpine; runner=uvx; argv=--offline mcp-server-git	excluded_local_recipe
+gitcode	DEV	COMMAND	proot_stdio_recipe	stdio_env	G	#E02020	not_applicable		disabled PRoot/debian|alpine; runner=uvx; argv=--offline --from gitcode-api[mcp] gitcode-api serve; required_env=GITCODE_ACCESS_TOKEN	excluded_local_recipe
+gitee	DEV	COMMAND	proot_stdio_recipe	stdio_env	Gitee	#C71D23	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- mcp-gitee; required_env=GITEE_ACCESS_TOKEN	excluded_local_recipe
+github	DEV	BEARER	remote_mcp_draft	bearer	GH	#24292F	valid_https_syntax	https://api.githubcopilot.com/mcp/	disabled HTTP draft	excluded_credentialed_remote
+github_local	DEV	COMMAND	proot_stdio_recipe	stdio_env	GH	#24292F	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- @modelcontextprotocol/server-github; required_env=GITHUB_PERSONAL_ACCESS_TOKEN	excluded_local_recipe
+gitlab	DEV	OAUTH	remote_mcp_draft	oauth	GL	#FC6D26	valid_https_syntax	https://gitlab.com/api/v4/mcp	disabled HTTP draft	excluded_credentialed_remote
+gmail	EMAIL	EMAIL	native_mail	APP_PASSWORD|TOKEN	G	#EA4335	not_applicable		imap=imap.gmail.com; smtp=smtp.gmail.com:587	excluded_mail_account
+gmx_mail	EMAIL	EMAIL	native_mail	PASSWORD	GMX	#1C449B	not_applicable		imap=imap.gmx.com; smtp=mail.gmx.com:587	excluded_mail_account
+grafana	DATA	OAUTH	remote_mcp_draft	oauth	G	#F46800	valid_https_syntax	https://mcp.grafana.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+h3yun	OFFICE	OAUTH	remote_mcp_draft	oauth	氚	#1E6FFF	valid_https_syntax	https://www.h3yun.com/v1/agent/mcp	disabled HTTP draft	excluded_credentialed_remote
+honeycomb	DEV	OAUTH	remote_mcp_draft	oauth	H	#FFB000	valid_https_syntax	https://mcp.honeycomb.io/mcp	disabled HTTP draft	excluded_credentialed_remote
+howtocook	LOCAL	COMMAND	proot_stdio_recipe	none	菜	#FF7043	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- howtocook-mcp	excluded_local_recipe
+huawei_ecs	DEV	COMMAND	proot_stdio_recipe	stdio_env	华	#C7000B	not_applicable		disabled PRoot/debian|alpine; runner=uvx; argv=--offline --from huaweicloud-mcp-server --with mcp<2 mcp-server-ecs; required_env=HUAWEI_ACCESS_KEY,HUAWEI_SECRET_KEY,HUAWEI_PROJECT_ID; default_env=MCP_SERVER_MODE	excluded_local_recipe
+huawei_obs	DATA	COMMAND	proot_stdio_recipe	stdio_env	存	#C7000B	not_applicable		disabled PRoot/debian|alpine; runner=uvx; argv=--offline --from huaweicloud-mcp-server --with mcp<2 mcp-server-obs; required_env=HUAWEI_ACCESS_KEY,HUAWEI_SECRET_KEY,HUAWEI_PROJECT_ID; default_env=MCP_SERVER_MODE	excluded_local_recipe
+huawei_projectman	COLLAB	COMMAND	proot_stdio_recipe	stdio_env	项	#C7000B	not_applicable		disabled PRoot/debian|alpine; runner=uvx; argv=--offline --from huaweicloud-mcp-server --with mcp<2 mcp-server-projectman; required_env=HUAWEI_ACCESS_KEY,HUAWEI_SECRET_KEY,HUAWEI_PROJECT_ID; default_env=MCP_SERVER_MODE	excluded_local_recipe
+icloud_mail	EMAIL	EMAIL	native_mail	APP_PASSWORD	iC	#3693F3	not_applicable		imap=imap.mail.me.com; smtp=smtp.mail.me.com:587	excluded_mail_account
+ima	OFFICE	COMMAND	proot_stdio_recipe	stdio_env	IMA	#0F6BFF	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- ima-mcp; required_env=IMA_OPENAPI_CLIENTID,IMA_OPENAPI_APIKEY	excluded_local_recipe
+iwencai	DATA	COMMAND	proot_stdio_recipe	stdio_env	问	#E60012	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- iwencai-mcp; required_env=IWENCAI_API_KEY; default_env=IWENCAI_BASE_URL	excluded_local_recipe
+jiandaoyun	OFFICE	OAUTH	remote_mcp_draft	oauth	简	#2C6ECB	valid_https_syntax	https://mcp.jiandaoyun.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+jihulab	DEV	COMMAND	proot_stdio_recipe	stdio_env	狐	#E24329	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- @zereight/mcp-gitlab; required_env=GITLAB_PERSONAL_ACCESS_TOKEN; default_env=GITLAB_API_URL	excluded_local_recipe
+jinshuju	OFFICE	OAUTH	remote_mcp_draft	oauth	金	#2E7CF6	valid_https_syntax	https://mcp.jinshuju.net/mcp	disabled HTTP draft	excluded_credentialed_remote
+jsdesign	DESIGN	COMMAND	proot_stdio_recipe	none	即	#3D7EFF	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- jsdesign-mcp	excluded_local_recipe
+juejin	DEV	COMMAND	proot_stdio_recipe	stdio_env	掘	#1E80FF	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- juejin-mcp-server; optional_env=JUEJIN_COOKIE	excluded_local_recipe
+juhe	DATA	HEADERS	remote_mcp_draft	headers	聚	#1F8BFF	valid_https_syntax	https://mcp.juhe.cn/mcp	disabled HTTP draft; fields=Authorization	excluded_credentialed_remote
+jwb	OFFICE	OAUTH	remote_mcp_draft	oauth	教	#3B82F6	valid_https_syntax	https://card.jwbpro.com/open/jwb/mcp	disabled HTTP draft	excluded_credentialed_remote
+klaviyo	COMMERCE	OAUTH	remote_mcp_draft	oauth	K	#231F20	valid_https_syntax	https://mcp.klaviyo.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+kling	DESIGN	OAUTH	remote_mcp_draft	oauth	可	#00BFA5	valid_https_syntax	https://klingai.com/mcp/plugin	disabled HTTP draft	excluded_credentialed_remote
+kuaidi100	DATA	COMMAND	proot_stdio_recipe	stdio_env	快	#00B38A	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- @kuaidi100-mcp/kuaidi100-mcp-server; required_env=KUAIDI100_API_KEY	excluded_local_recipe
+launchdarkly	DEV	OAUTH	remote_mcp_draft	oauth	LD	#405CF5	valid_https_syntax	https://mcp.launchdarkly.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+lava	DATA	BEARER	remote_mcp_draft	bearer	熔	#FF5A00	valid_https_syntax	https://lava.ai-dolphin.com/subscribe/v1/mcp	disabled HTTP draft	excluded_credentialed_remote
+lexiang	OFFICE	MANUAL	manual_prefill	MANUAL	享	#07C160	valid_https_syntax	https://mcp.lexiang-app.com/mcp	no preset; supply company_from and bearer token	excluded_manual_setup
+linear	DEV	OAUTH	remote_mcp_draft	oauth	L	#5E6AD2	valid_https_syntax	https://mcp.linear.app/mcp	disabled HTTP draft	excluded_credentialed_remote
+luckin	COMMERCE	BEARER	remote_mcp_draft	bearer	瑞	#0033A0	valid_https_syntax	https://gwmcp.lkcoffee.com/order/user/mcp	disabled HTTP draft	excluded_credentialed_remote
+lunar	LOCAL	COMMAND	proot_stdio_recipe	none	月	#5C6BC0	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- lunar-mcp	excluded_local_recipe
+mail_126	EMAIL	EMAIL	native_mail	CODE	126	#E05252	not_applicable		imap=imap.126.com; smtp=smtp.126.com:465	excluded_mail_account
+mail_139	EMAIL	EMAIL	native_mail	CODE	139	#0096D6	not_applicable		imap=imap.139.com; smtp=smtp.139.com:465	excluded_mail_account
+mail_163	EMAIL	EMAIL	native_mail	CODE	163	#D93A3A	not_applicable		imap=imap.163.com; smtp=smtp.163.com:465	excluded_mail_account
+mail_189	EMAIL	EMAIL	native_mail	CODE	189	#0B6FCB	not_applicable		imap=imap.189.cn; smtp=smtp.189.cn:465	excluded_mail_account
+mail_21cn	EMAIL	EMAIL	native_mail	CODE	21	#1BA39C	not_applicable		imap=imap.21cn.com; smtp=smtp.21cn.com:465	excluded_mail_account
+mailchimp	COMMERCE	OAUTH	remote_mcp_draft	oauth	MC	#FFC439	valid_https_syntax	https://mcp.mailchimp.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+mastergo	DESIGN	COMMAND	proot_stdio_recipe	stdio_env	M	#6C5CE7	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- @mastergo/magic-mcp; required_env=MG_MCP_TOKEN; default_env=API_BASE_URL	excluded_local_recipe
+mcd	COMMERCE	BEARER	remote_mcp_draft	bearer	麦	#DA291C	valid_https_syntax	https://mcp.mcd.cn	disabled HTTP draft	excluded_credentialed_remote
+memory	LOCAL	COMMAND	proot_stdio_recipe	none	M	#9C27B0	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- @modelcontextprotocol/server-memory	excluded_local_recipe
+metaso	DATA	BEARER	remote_mcp_draft	bearer	秘	#111111	valid_https_syntax	https://metaso.cn/api/mcp	disabled HTTP draft	excluded_credentialed_remote
+mineru	DATA	COMMAND	proot_stdio_recipe	stdio_env	M	#4C6EF5	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- mineru-mcp; required_env=MINERU_API_KEY	excluded_local_recipe
+minimax	DEV	COMMAND	proot_stdio_recipe	stdio_env	MM	#1F6BFF	not_applicable		disabled PRoot/debian|alpine; runner=uvx; argv=--offline minimax-mcp; required_env=MINIMAX_API_KEY	excluded_local_recipe
+miro	DESIGN	OAUTH	remote_mcp_draft	oauth	M	#FFD02F	valid_https_syntax	https://mcp.miro.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+mixpanel	DATA	OAUTH	remote_mcp_draft	oauth	MX	#7856FF	valid_https_syntax	https://mcp.mixpanel.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+modao	DESIGN	HEADERS	remote_mcp_draft	headers	墨	#E8542F	valid_https_syntax	https://modao.cc/agent-py/ai/mcp	disabled HTTP draft; fields=modao-token	excluded_credentialed_remote
+modelscope	DEV	COMMAND	proot_stdio_recipe	stdio_env	魔	#624AFF	not_applicable		disabled PRoot/debian|alpine; runner=uvx; argv=--offline modelscope-mcp-server; required_env=MODELSCOPE_API_TOKEN	excluded_local_recipe
+mongodb	DEV	COMMAND	proot_stdio_recipe	none	M	#00684A	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- mongodb-mcp-server --connectionString mongodb://127.0.0.1:27017	excluded_local_recipe
+neon	DATA	OAUTH	remote_mcp_draft	oauth	N	#00E599	valid_https_syntax	https://mcp.neon.tech/mcp	disabled HTTP draft	excluded_credentialed_remote
+netease_qiye	EMAIL	EMAIL	native_mail	CODE|PASSWORD	网易企	#2C6BED	not_applicable		imap=imap.qiye.163.com; smtp=smtp.qiye.163.com:465	excluded_mail_account
+netlify	DEV	OAUTH	remote_mcp_draft	oauth	N	#00C7B7	valid_https_syntax	https://mcp.netlify.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+newrelic	DEV	OAUTH	remote_mcp_draft	oauth	NR	#1CE783	valid_https_syntax	https://mcp.newrelic.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+niutrans	DATA	COMMAND	proot_stdio_recipe	stdio_env	牛	#E60012	not_applicable		disabled PRoot/debian|alpine; runner=uvx; argv=--offline --with mcp<2 mcp-translation-text; required_env=NIUTRANS_API_KEY	excluded_local_recipe
+notify	COLLAB	COMMAND	proot_stdio_recipe	stdio_env	通	#FF9500	not_applicable		disabled PRoot/debian|alpine; runner=uvx; argv=--offline mcp-notify; optional_env=WEWORK_BOT_KEY,DINGTALK_BOT_KEY,FEISHU_BOT_KEY	excluded_local_recipe
+notion	OFFICE	OAUTH	remote_mcp_draft	oauth	N	#111111	valid_https_syntax	https://mcp.notion.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+outlook_mail	EMAIL	EMAIL	native_mail	TOKEN	O	#0078D4	not_applicable		imap=outlook.office365.com; smtp=smtp.office365.com:587	excluded_mail_account
+pagerduty	DEV	COMMAND	proot_stdio_recipe	stdio_env	PD	#06AC38	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- @vineethnkrishnan/pagerduty-mcp; required_env=PAGERDUTY_API_KEY	excluded_local_recipe
+pan115	CLOUD	CLOUD_DRIVE	native_drive	APP_ID+QR_GRANT	115	#1F6FEB	not_applicable		adapter=CloudDrive115	excluded_drive_account
+pan123	CLOUD	CLOUD_DRIVE	native_drive	CLIENT_ID+CLIENT_SECRET	123	#1890FF	not_applicable		adapter=CloudDrive123	excluded_drive_account
+patsnap	DATA	URL_KEY	remote_mcp_draft	url_key	慧	#00A3E0	valid_https_syntax	https://connect.zhihuiya.com/2b0355/logic-mcp	disabled HTTP draft; fields=apikey	excluded_credentialed_remote
+paypal	COMMERCE	OAUTH	remote_mcp_draft	oauth	P	#003087	valid_https_syntax	https://mcp.paypal.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+pcloud	CLOUD	OAUTH	remote_mcp_draft	oauth	PC	#1E90FF	valid_https_syntax	https://mcp.pcloud.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+pixso	DESIGN	OAUTH	remote_mcp_draft	oauth	P	#6C4CF1	valid_https_syntax	https://pixso.cn/mcp	disabled HTTP draft	excluded_credentialed_remote
+playwright	LOCAL	COMMAND	proot_stdio_recipe	none	P	#2EAD33	not_applicable		disabled PRoot/debian; runner=nexo-playwright-mcp; prepared package=@playwright/mcp@0.0.86	excluded_local_recipe
+posthog	DATA	OAUTH	remote_mcp_draft	oauth	PH	#F54E00	valid_https_syntax	https://mcp.posthog.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+postman	DEV	OAUTH	remote_mcp_draft	oauth	PM	#FF6C37	valid_https_syntax	https://mcp.postman.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+pushplus	COLLAB	COMMAND	proot_stdio_recipe	stdio_env	推	#07C160	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- @perk-net/pushplus-mcp-server; required_env=PUSHPLUS_TOKEN	excluded_local_recipe
+qcc	DATA	OAUTH	remote_mcp_draft	oauth	查	#0A84FF	valid_https_syntax	https://agent.qcc.com/mcp/company/stream	disabled HTTP draft	excluded_credentialed_remote
+qingflow	OFFICE	COMMAND	proot_stdio_recipe	stdio_env	轻	#00B8A9	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- qingflow-mcp; required_env=QINGFLOW_ACCESS_TOKEN; default_env=QINGFLOW_BASE_URL	excluded_local_recipe
+qiniu	DATA	COMMAND	proot_stdio_recipe	stdio_env	七	#00A0E9	not_applicable		disabled PRoot/debian|alpine; runner=uvx; argv=--offline --with mcp<2 qiniu-mcp-server; required_env=QINIU_ACCESS_KEY,QINIU_SECRET_KEY	excluded_local_recipe
+qq_mail	EMAIL	EMAIL	native_mail	CODE	QQ	#12B7F5	not_applicable		imap=imap.qq.com; smtp=smtp.qq.com:465	excluded_mail_account
+qweather	DATA	COMMAND	proot_stdio_recipe	stdio_env	天	#0B65C2	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- qweather-mcp; required_env=QWEATHER_API_KEY	excluded_local_recipe
+railway	DEV	OAUTH	remote_mcp_draft	oauth	R	#0B0D0E	valid_https_syntax	https://mcp.railway.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+sentry	DEV	OAUTH	remote_mcp_draft	oauth	S	#362D59	valid_https_syntax	https://mcp.sentry.dev/mcp	disabled HTTP draft	excluded_credentialed_remote
+shimo	OFFICE	COMMAND	proot_stdio_recipe	stdio_env	石	#2C6ECB	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- rush-shimo-cli mcp; required_env=SHIMO_TOKEN	excluded_local_recipe
+siliconflow	DESIGN	COMMAND	proot_stdio_recipe	stdio_env	硅	#6E56CF	not_applicable		disabled PRoot/debian|alpine; runner=uvx; argv=--offline --with mcp<2 siliconflow-mcp; required_env=SILICONFLOW_API_KEY	excluded_local_recipe
+sina_mail	EMAIL	EMAIL	native_mail	CODE	Sina	#E6162D	not_applicable		imap=imap.sina.com; smtp=smtp.sina.com:465	excluded_mail_account
+siyuan	OFFICE	COMMAND	proot_stdio_recipe	stdio_env	思	#D23F31	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- siyuan-mcp; required_env=SIYUAN_URL,SIYUAN_TOKEN	excluded_local_recipe
+slack	COLLAB	BEARER	remote_mcp_draft	bearer	S	#4A154B	valid_https_syntax	https://mcp.slack.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+smartsheet	OFFICE	OAUTH	remote_mcp_draft	oauth	SS	#005A8C	valid_https_syntax	https://mcp.smartsheet.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+sohu_mail	EMAIL	EMAIL	native_mail	CODE	Sohu	#F5A623	not_applicable		imap=imap.sohu.com; smtp=smtp.sohu.com:465	excluded_mail_account
+sonarqube	DEV	COMMAND	proot_stdio_recipe	stdio_env	SQ	#4E9BCD	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- mcp-sonarqube; required_env=SONARQUBE_URL,SONARQUBE_TOKEN	excluded_local_recipe
+starrocks	DATA	COMMAND	proot_stdio_recipe	stdio_env	SR	#5B8FF9	not_applicable		disabled PRoot/debian|alpine; runner=uvx; argv=--offline --with fastmcp<2 mcp-server-starrocks; required_env=STARROCKS_HOST,STARROCKS_USER,STARROCKS_PASSWORD,STARROCKS_DB; default_env=STARROCKS_PORT	excluded_local_recipe
+supabase	DATA	OAUTH	remote_mcp_draft	oauth	S	#3ECF8E	valid_https_syntax	https://mcp.supabase.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+tapd	COLLAB	COMMAND	proot_stdio_recipe	stdio_env	T	#0052D9	not_applicable		disabled PRoot/debian|alpine; runner=uvx; argv=--offline mcp-server-tapd; required_env=TAPD_API_USER,TAPD_API_PASSWORD; default_env=TAPD_API_BASE_URL	excluded_local_recipe
+tencent_docs	OFFICE	OAUTH	remote_mcp_draft	oauth	腾	#2BA0F4	valid_https_syntax	https://docs.qq.com/openapi/mcp	disabled HTTP draft	excluded_credentialed_remote
+tencent_exmail	EMAIL	EMAIL	native_mail	CODE|PASSWORD	腾讯企	#2B7DE9	not_applicable		imap=imap.exmail.qq.com; smtp=smtp.exmail.qq.com:465	excluded_mail_account
+tencent_lbs	DATA	URL_KEY	remote_mcp_draft	url_key	地	#12B7F5	valid_https_syntax	https://mcp.map.qq.com/mcp	disabled HTTP draft; fields=key	excluded_credentialed_remote
+tencent_meeting	COLLAB	OAUTH	remote_mcp_draft	bearer	会	#006EFF	valid_https_syntax	https://mcp.meeting.tencent.com/mcp/wemeet-open/v1	disabled HTTP draft; official personal-token handoff, not DCR	excluded_credentialed_remote
+tencent_rtc	DEV	COMMAND	proot_stdio_recipe	stdio_env	腾	#0052D9	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- @tencentcloud/sdk-mcp@latest; optional_env=SDKAPPID,SECRETKEY	excluded_local_recipe
+tencent_websearch	DATA	HEADERS	remote_mcp_draft	headers	搜	#12B7F5	valid_https_syntax	https://agent.html5.qq.com/prosearch/sse	disabled HTTP draft; fields=TENCENTCLOUD_SECRET_ID,TENCENTCLOUD_SECRET_KEY,source	excluded_credentialed_remote
+textin	DATA	COMMAND	proot_stdio_recipe	stdio_env	合	#2B5AED	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- @intsig/server-textin; required_env=APP_ID,APP_SECRET	excluded_local_recipe
+threatbook	DEV	COMMAND	proot_stdio_recipe	stdio_env	微	#1E88E5	not_applicable		disabled PRoot/debian|alpine; runner=uvx; argv=--offline --with mcp<2 mcp-server-threatbook; required_env=THREATBOOK_APIKEY	excluded_local_recipe
+tianyancha	DATA	HEADERS	remote_mcp_draft	headers	天	#F5731B	valid_https_syntax	https://mcp.tianyancha.com/mcp	disabled HTTP draft; fields=Authorization	excluded_credentialed_remote
+ticket12306	DATA	COMMAND	proot_stdio_recipe	none	票	#1E88E5	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- 12306-mcp	excluded_local_recipe
+ticktick	COLLAB	OAUTH	remote_mcp_draft	oauth	滴	#4A6CF7	valid_https_syntax	https://mcp.dida365.com	disabled HTTP draft	excluded_credentialed_remote
+time	LOCAL	COMMAND	proot_stdio_recipe	none	T	#3F51B5	not_applicable		disabled PRoot/debian|alpine; runner=uvx; argv=--offline mcp-server-time	excluded_local_recipe
+todoist	COLLAB	OAUTH	remote_mcp_draft	oauth	T	#E44332	valid_https_syntax	https://ai.todoist.net/mcp	disabled HTTP draft	excluded_credentialed_remote
+tuniu	COMMERCE	HEADERS	remote_mcp_draft	headers	途	#39B54A	valid_https_syntax	https://openapi.tuniu.cn/mcp/hotel	disabled HTTP draft; fields=apiKey	excluded_credentialed_remote
+tushare	DATA	COMMAND	proot_stdio_recipe	stdio_env	T	#1565C0	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- @tushare/mcp; required_env=TUSHARE_TOKEN	excluded_local_recipe
+tuya	DATA	COMMAND	proot_stdio_recipe	stdio_env	涂	#FF6A00	not_applicable		disabled PRoot/debian|alpine; runner=uvx; argv=--offline mcp-server-tuya; required_env=TUYA_ACCESS_ID,TUYA_ACCESS_KEY; default_env=TUYA_API_ENDPOINT	excluded_local_recipe
+variflight	DATA	COMMAND	proot_stdio_recipe	stdio_env	飞	#005BAC	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- @variflight-ai/variflight-mcp; required_env=VARIFLIGHT_API_KEY	excluded_local_recipe
+vercel	DEV	OAUTH	remote_mcp_draft	oauth	V	#000000	valid_https_syntax	https://mcp.vercel.com	disabled HTTP draft	excluded_credentialed_remote
+vidu	DESIGN	COMMAND	proot_stdio_recipe	stdio_env	V	#6C4CF1	not_applicable		disabled PRoot/debian|alpine; runner=uvx; argv=--offline --with mcp<2 vidu-mcp; required_env=VIDU_API_KEY; default_env=VIDU_API_HOST	excluded_local_recipe
+vika	OFFICE	COMMAND	proot_stdio_recipe	stdio_env	维	#7B61FF	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- vika-mcp; required_env=VIKA_TOKEN; default_env=VIKA_HOST	excluded_local_recipe
+volc_ecs	DEV	COMMAND	proot_stdio_recipe	stdio_env	火	#1664FF	not_applicable		disabled PRoot/debian|alpine; runner=uvx; argv=--offline --python 3.12 mcp-server-ecs; required_env=VOLCENGINE_ACCESS_KEY,VOLCENGINE_SECRET_KEY; default_env=VOLCENGINE_REGION	excluded_local_recipe
+wecom	COLLAB	COMMAND	proot_stdio_recipe	stdio_env	企	#0082EF	not_applicable		disabled PRoot/debian|alpine; runner=uvx; argv=--offline wecom-bot-mcp-server; required_env=WECOM_WEBHOOK_URL	excluded_local_recipe
+wecom_api	OFFICE	COMMAND	proot_stdio_recipe	stdio_env	企	#07C160	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- @qwang007/wecom-mcp; required_env=WECOM_CORP_ID,WECOM_CORP_SECRET,WECOM_ADMIN_USERID	excluded_local_recipe
+weibo	DATA	COMMAND	proot_stdio_recipe	stdio_env	微	#E6162D	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- weibo-mcp; required_env=WEIBO_APP_ID,WEIBO_APP_SECRET	excluded_local_recipe
+weiyun	CLOUD	OAUTH	remote_mcp_draft	oauth	微	#12B7F5	valid_https_syntax	https://www.weiyun.com/api/v3/mcpserver	disabled HTTP draft	excluded_credentialed_remote
+wenjuan	OFFICE	HEADERS	remote_mcp_draft	headers	卷	#2B6DE5	valid_https_syntax	https://mcp.wenjuan.com	disabled HTTP draft; fields=API-Key	excluded_credentialed_remote
+wenyan	OFFICE	COMMAND	proot_stdio_recipe	stdio_env	文	#07C160	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- @wenyan-md/mcp; required_env=WECHAT_APP_ID,WECHAT_APP_SECRET	excluded_local_recipe
+weread	OFFICE	COMMAND	proot_stdio_recipe	stdio_env	读	#2F80ED	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- weread-mcp; required_env=WEREAD_API_KEY	excluded_local_recipe
+wolai	OFFICE	COMMAND	proot_stdio_recipe	stdio_env	我	#2C2C2C	not_applicable		disabled PRoot/debian|alpine; runner=uvx; argv=--offline --with mcp[cli]<2 wolai-mcp; required_env=WOLAI_APP_ID,WOLAI_APP_SECRET	excluded_local_recipe
+wps365	OFFICE	HEADERS	remote_mcp_draft	headers	W	#2B5AED	valid_https_syntax	https://openapi.wps.cn/mcp/v2/kso-yundoc/message	disabled HTTP draft; fields=Authorization	excluded_credentialed_remote
+xuangubao	DATA	BEARER	remote_mcp_draft	bearer	选	#E02020	valid_https_syntax	https://xgb-mcp-api.xuangubao.cn/mcp	disabled HTTP draft	excluded_credentialed_remote
+xueqiu	DATA	COMMAND	proot_stdio_recipe	none	雪	#E35D5D	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- xueqiu-mcp	excluded_local_recipe
+yahoo_mail	EMAIL	EMAIL	native_mail	APP_PASSWORD	Y!	#6001D2	not_applicable		imap=imap.mail.yahoo.com; smtp=smtp.mail.yahoo.com:465	excluded_mail_account
+yuandian	DATA	OAUTH	remote_mcp_draft	oauth	元	#7C4DFF	valid_https_syntax	https://open.chineselaw.com/mcp/law/stream	disabled HTTP draft	excluded_credentialed_remote
+yunxiao	DEV	BEARER	remote_mcp_draft	bearer	效	#FF6A00	valid_https_syntax	https://openapi-rdc.aliyuncs.com/ai/mcp	disabled HTTP draft	excluded_credentialed_remote
+yunxin	DEV	COMMAND	proot_stdio_recipe	none	云	#E60012	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- yunxin-sdk-mcp	excluded_local_recipe
+yuque	OFFICE	COMMAND	proot_stdio_recipe	stdio_env	语	#00B96B	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- yuque-mcp; required_env=YUQUE_PERSONAL_TOKEN	excluded_local_recipe
+zendesk	COLLAB	OAUTH	remote_mcp_draft	oauth	Z	#03363D	valid_https_syntax	https://mcp.zendesk.com/mcp	disabled HTTP draft	excluded_credentialed_remote
+zentao	COLLAB	COMMAND	proot_stdio_recipe	stdio_env	禅	#1E88E5	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- zentao-mcp; required_env=ZENTAO_BASE_URL,ZENTAO_ACCOUNT,ZENTAO_PASSWORD	excluded_local_recipe
+zhihu	DATA	COMMAND	proot_stdio_recipe	stdio_env	知	#0084FF	not_applicable		disabled PRoot/debian|alpine; runner=npx; argv=--offline --no -- zhihu-mcp-proxy; required_env=ZHIHU_ACCESS_SECRET	excluded_local_recipe
+zhipu_reader	DATA	BEARER	remote_mcp_draft	bearer	读	#3859FF	valid_https_syntax	https://open.bigmodel.cn/api/mcp/web_reader/mcp	disabled HTTP draft	excluded_credentialed_remote
+zhipu_search	DATA	BEARER	remote_mcp_draft	bearer	智	#3859FF	valid_https_syntax	https://open.bigmodel.cn/api/mcp/web_search_prime/mcp	disabled HTTP draft	excluded_credentialed_remote
+zhipu_zread	DATA	BEARER	remote_mcp_draft	bearer	览	#3859FF	valid_https_syntax	https://open.bigmodel.cn/api/mcp/zread/mcp	disabled HTTP draft	excluded_credentialed_remote
+zoho_mail	EMAIL	EMAIL	native_mail	APP_PASSWORD|PASSWORD	Z	#E42527	not_applicable		imap=imap.zoho.com; smtp=smtp.zoho.com:465	excluded_mail_account
+zoomeye	DEV	COMMAND	proot_stdio_recipe	stdio_env	Z	#2B2B2B	not_applicable		disabled PRoot/debian|alpine; runner=uvx; argv=--offline mcp-server-zoomeye; required_env=ZOOMEYE_API_KEY	excluded_local_recipe

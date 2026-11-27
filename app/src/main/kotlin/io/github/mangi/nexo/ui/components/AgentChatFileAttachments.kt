@@ -101,7 +101,7 @@ internal val ChatInputActionSize = 48.dp
 internal val ChatInputActionIconSize = 24.dp
 internal val ChatInputPopupWidth = 224.dp
 
-private enum class AttachmentPopupSection { MCP, SKILLS }
+private enum class AttachmentPopupSection { MCP, SKILLS, DIRECT_MEDIA }
 
 @Composable
 internal fun AgentAttachmentPickerButton(
@@ -123,6 +123,7 @@ internal fun AgentAttachmentPickerButton(
     onRetrySkillChoices: () -> Unit = {},
     showSkillPicker: Boolean = true,
     modifier: Modifier = Modifier,
+    directMediaContent: (@Composable (() -> Unit) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     var showPopup by remember { mutableStateOf(false) }
@@ -157,17 +158,25 @@ internal fun AgentAttachmentPickerButton(
         if (uri != null) onAttachFolder(uri.toString())
     }
 
+    val iconRotation by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (showPopup) 45f else 0f,
+        animationSpec = NexoMotion.jellyBounceSpring(),
+        label = "attach-plus-rotate",
+    )
     Box(modifier = modifier.padding(end = 4.dp)) {
         NexoGlassIconButton(
-            onClick = { popupSection = null; showPopup = true },
+            onClick = { popupSection = null; showPopup = !showPopup },
             size = 36.dp,
-            elevated = false,
+            selected = showPopup,
+            elevated = true,
+            shadowElevation = 1.dp,
         ) {
             NexoSculptedIcon(
                 icon = ConversationActionIcons.AttachAndTools,
                 contentDescription = "附件与工具",
-                size = ChatInputActionIconSize,
-                tint = MiuixTheme.colorScheme.onSurface,
+                size = 20.dp,
+                tint = if (showPopup) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+                modifier = Modifier.graphicsLayer { rotationZ = iconRotation },
             )
         }
         ComposerPopup(
@@ -196,7 +205,15 @@ internal fun AgentAttachmentPickerButton(
                     onTools = onOpenTools?.let { open -> { showPopup = false; open() } },
                     onPlugins = openPlugins?.let { open -> { showPopup = false; open() } },
                     onSkills = if (showSkillPicker) ({ popupSection = AttachmentPopupSection.SKILLS }) else null,
+                    onDirectMedia = if (directMediaContent != null) ({ popupSection = AttachmentPopupSection.DIRECT_MEDIA }) else null,
                 )
+                AttachmentPopupSection.DIRECT_MEDIA -> Column(
+                    Modifier.width(ChatInputPopupWidth).verticalScroll(rememberScrollState()).padding(7.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    AttachmentPopupGroupLabel("直接媒体")
+                    directMediaContent?.invoke { showPopup = false }
+                }
                 AttachmentPopupSection.MCP -> {
                     val mcpEntries = activeMcpServers.map { server ->
                         DropdownItem(text = server.name, onClick = {
@@ -284,6 +301,7 @@ private fun AttachmentPopupMain(
     onTools: (() -> Unit)?,
     onPlugins: (() -> Unit)?,
     onSkills: (() -> Unit)?,
+    onDirectMedia: (() -> Unit)?,
 ) {
     Column(
         modifier = Modifier.width(ChatInputPopupWidth)
@@ -314,9 +332,9 @@ private fun AttachmentPopupMain(
         AttachmentPopupOption("文件", Icons.Rounded.Description, NexoIconTone.MODEL.accent, onClick = onFile)
         AttachmentPopupOption("文件夹", Icons.Rounded.FolderOpen, NexoIconTone.MEMORY.accent, onClick = onFolder)
         AttachmentPopupOption("路径", Icons.Rounded.Link, NexoIconTone.SYSTEM.accent, onClick = onPath)
-        if (onMcp != null || onTools != null || onPlugins != null || onSkills != null) AttachmentPopupGroupLabel("工具与技能")
+        if (onMcp != null || onPlugins != null || onSkills != null || onDirectMedia != null) AttachmentPopupGroupLabel("工具与技能")
+        if (onDirectMedia != null) AttachmentPopupOption("直接媒体", Icons.Rounded.Image, NexoIconTone.DATA.accent, true, onDirectMedia)
         if (onMcp != null) AttachmentPopupOption("MCP", Icons.Rounded.Hub, NexoIconTone.AUTOMATION.accent, true, onMcp)
-        if (onTools != null) AttachmentPopupOption("工具", Icons.Rounded.Build, NexoIconTone.TOOL.accent, onClick = onTools)
         if (onPlugins != null) AttachmentPopupOption("插件", Icons.Rounded.Extension, NexoIconTone.TOOL.accent, onClick = onPlugins)
         if (onSkills != null) AttachmentPopupOption("技能", Icons.Rounded.Extension, NexoIconTone.SYSTEM.accent, true, onSkills)
     }
@@ -634,15 +652,19 @@ internal class InputPopupPositionProvider(
             else -> anchorBounds.left + popupMargin.left
         }
         val maxX = (windowBounds.right - popupContentSize.width - popupMargin.right)
-            .coerceAtLeast(windowBounds.left)
+            .coerceAtLeast(windowBounds.left + popupMargin.left)
+        val minX = (windowBounds.left + popupMargin.left).coerceAtMost(maxX)
         val requestedY = inputContainerTopPx - popupContentSize.height - popupMargin.bottom
         val maxY = windowBounds.bottom - popupContentSize.height - popupMargin.bottom
         val minY = (windowBounds.top + popupMargin.top).coerceAtMost(maxY)
         return IntOffset(
-            x = requestedX.coerceIn(windowBounds.left, maxX),
+            x = requestedX.coerceIn(minX, maxX),
             y = requestedY.coerceIn(minY, maxY),
         )
     }
 
-    override fun getMargins(): PaddingValues = PaddingValues(vertical = ChatInputPopupMargin)
+    override fun getMargins(): PaddingValues = PaddingValues(
+        horizontal = 14.dp,
+        vertical = ChatInputPopupMargin,
+    )
 }

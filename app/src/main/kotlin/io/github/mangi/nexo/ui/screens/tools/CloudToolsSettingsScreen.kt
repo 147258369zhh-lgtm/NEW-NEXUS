@@ -1,5 +1,7 @@
 package io.github.mangi.nexo.ui.screens.tools
 
+import io.github.mangi.nexo.application.capability.ConfiguredCapabilities
+import io.github.mangi.nexo.data.repository.ProviderRepository
 import io.github.mangi.nexo.data.provider.SharedProviderCredentials
 import io.github.mangi.nexo.ui.pages.providers.SharedModelAccountPreference
 import io.github.mangi.nexo.ui.navigation.EntryBackHandler
@@ -15,8 +17,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -32,8 +32,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.R
@@ -50,8 +48,6 @@ import io.github.mangi.nexo.ui.components.StatusWarning
 import io.github.mangi.nexo.ui.navigation.AppRoute
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
-import top.yukonga.miuix.kmp.basic.Icon
-import io.github.mangi.nexo.ui.components.NexoIconButton as IconButton
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import io.github.mangi.nexo.ui.components.NexoTextButton as TextButton
@@ -65,34 +61,31 @@ import io.github.mangi.nexo.ui.components.NexoSettingsSmallTitle as SmallTitle
 import io.github.mangi.nexo.ui.components.NexoSettingsSwitchPreference as SwitchPreference
 
 @Composable
-internal fun CloudToolsSettingsScreen(onBack: () -> Unit, onNavigate: (AppRoute) -> Unit) {
+internal fun CloudToolsSettingsScreen(
+    onBack: () -> Unit,
+    onNavigate: (AppRoute) -> Unit,
+) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val store = remember(context, scope) { CloudToolsSettingsStore(context, scope) }
-    val webStore = remember(context, scope) { WebToolsSettingsStore(context, scope) }
+    var draftGeneration by remember { mutableIntStateOf(0) }
+    val store = key(draftGeneration) {
+        val scope = rememberCoroutineScope()
+        remember(context, scope) { CloudToolsSettingsStore(context, scope) }
+    }
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    var operation by rememberSaveable { mutableStateOf(WebToolsCapability.SEARCH.operation) }
+    var selectedOperation by rememberSaveable { mutableStateOf(cloudCapabilityGroups.first().operations.first()) }
     var provider by rememberSaveable { mutableStateOf("deepseek") }
     var leaveAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val capabilitiesList = rememberLazyListState()
     val providersList = rememberLazyListState()
-    val group = cloudCapabilityGroups.indexOfFirst { operation in it.operations }.coerceAtLeast(0)
-    val webCapability = WebToolsCapability.entries.firstOrNull { it.operation == operation }
-    val editingWeb = tab == 0 && webCapability != null
-    val currentSaving = if (editingWeb) webStore.saving else store.saving
-    val currentEditable = if (editingWeb) webStore.editable else store.editable
-    val currentHasChanges = if (editingWeb) webStore.hasUnsavedChanges else store.hasUnsavedChanges
-    fun saveCurrentDraft() {
-        // The two settings owners save independently; this action only saves the visible owner.
-        if (editingWeb) webStore.save() else store.save()
-    }
+    val group = cloudCapabilityGroups.indexOfFirst { selectedOperation in it.operations }.coerceAtLeast(0)
+    val chosen = cloudCapabilityGroups[group]
+    // Older saved screen state may still point to the removed web group.
+    val operation = selectedOperation.takeIf { it in chosen.operations } ?: chosen.operations.first()
     fun leave(action: () -> Unit) {
-        if (store.saving || webStore.saving) return
-        if (store.hasUnsavedChanges || webStore.hasUnsavedChanges) leaveAction = action else action()
+        if (store.saving) return
+        if (store.hasUnsavedChanges) leaveAction = action else action()
     }
-    EntryBackHandler(enabled = store.saving || webStore.saving || store.hasUnsavedChanges || webStore.hasUnsavedChanges) {
-        leave(onBack)
-    }
+    EntryBackHandler(enabled = store.saving || store.hasUnsavedChanges) { leave(onBack) }
 
     MiuixScaffoldPage(
         title = stringResource(R.string.cloud_tools_title),
@@ -109,9 +102,9 @@ internal fun CloudToolsSettingsScreen(onBack: () -> Unit, onNavigate: (AppRoute)
         },
         actions = {
             TextButton(
-                text = stringResource(if (currentSaving) R.string.cloud_tools_saving else R.string.cloud_tools_save),
-                onClick = ::saveCurrentDraft,
-                enabled = currentEditable && currentHasChanges,
+                text = stringResource(if (store.saving) R.string.cloud_tools_saving else R.string.cloud_tools_save),
+                onClick = store::save,
+                enabled = store.editable && store.hasUnsavedChanges,
             )
         },
         overlay = {
@@ -129,7 +122,12 @@ internal fun CloudToolsSettingsScreen(onBack: () -> Unit, onNavigate: (AppRoute)
                         onConfirm = {
                             val action = leaveAction
                             leaveAction = null
-                            action?.invoke()
+                            if (action != null && !store.saving) {
+                                // Credential links can push another route while this entry is retained.
+                                // Discard here too, rather than only relying on the entry being disposed.
+                                draftGeneration++
+                                action()
+                            }
                         },
                     )
                 }
@@ -141,35 +139,24 @@ internal fun CloudToolsSettingsScreen(onBack: () -> Unit, onNavigate: (AppRoute)
                 SmallTitle(stringResource(R.string.cloud_tools_tab_capabilities))
                 CloudCard {
                     val groups = cloudCapabilityGroups
-                    val chosen = groups[group.coerceIn(groups.indices)]
                     DropdownPreference(
                         title = stringResource(R.string.cloud_tools_group),
                         items = groups.map { stringResource(it.title) },
-                        selectedIndex = group.coerceIn(groups.indices),
+                        selectedIndex = group,
                         onSelectedIndexChange = { index ->
                             groups.getOrNull(index)?.let {
-                                operation = it.operations.first()
+                                selectedOperation = it.operations.first()
                             }
                         },
                     )
                     DropdownPreference(
                         title = stringResource(R.string.cloud_tools_capability),
                         items = chosen.operations.map { cloudCapabilityLabel(it) },
-                        selectedIndex = chosen.operations.indexOf(operation).coerceAtLeast(0),
-                        onSelectedIndexChange = { index -> chosen.operations.getOrNull(index)?.let { operation = it } },
+                        selectedIndex = chosen.operations.indexOf(operation),
+                        onSelectedIndexChange = { index -> chosen.operations.getOrNull(index)?.let { selectedOperation = it } },
                     )
                 }
             }
-        }
-        if (editingWeb) {
-            item(key = "route-$operation") {
-                key(operation) {
-                    WebToolsCapabilitySection(webStore, requireNotNull(webCapability),
-                        onOpenConnections = { leave { onNavigate(AppRoute.ServiceConnections("网页")) } })
-                }
-            }
-            item(key = "web-save") { WebToolsSaveBlock(webStore, showPendingState = true) }
-            return@MiuixScaffoldPage
         }
         if (!store.loaded) {
             item(key = "loading") {
@@ -209,18 +196,11 @@ internal fun CloudToolsSettingsScreen(onBack: () -> Unit, onNavigate: (AppRoute)
                 CloudCapabilitySection(
                     store = store,
                     definition = definition,
-                    onProvider = { provider = it; tab = 1 },
+                    onProvider = {
+                        if (it == "elevenlabs") leave { onNavigate(AppRoute.ModelProviders) }
+                        else { provider = it; tab = 1 }
+                    },
                 )
-            }
-            item(key = "existing_settings") {
-                SmallTitle(stringResource(R.string.cloud_tools_existing_settings))
-                CloudCard {
-                    ArrowPreference(
-                        title = stringResource(R.string.cloud_tools_speech),
-                        summary = stringResource(R.string.cloud_tools_speech_summary),
-                        onClick = { leave { onNavigate(AppRoute.SpeechSettings) } },
-                    )
-                }
             }
         } else {
             item(key = "provider_selector") {
@@ -228,7 +208,7 @@ internal fun CloudToolsSettingsScreen(onBack: () -> Unit, onNavigate: (AppRoute)
                 CloudCard {
                     DropdownPreference(
                         title = stringResource(R.string.cloud_tools_provider),
-                        items = cloudProviders.map { stringResource(providerName(it)) },
+                        items = cloudProviders.map { stringResource(cloudToolProviderLabel(it)) },
                         selectedIndex = cloudProviders.indexOf(provider).coerceAtLeast(0),
                         onSelectedIndexChange = { index -> cloudProviders.getOrNull(index)?.let { provider = it } },
                     )
@@ -250,8 +230,8 @@ internal fun CloudToolsSettingsScreen(onBack: () -> Unit, onNavigate: (AppRoute)
             }
             item(key = "credential_center") {
                 CloudCard {
-                    ArrowPreference(title = "服务账户与凭据", summary = "优先复用模型提供商中已保存的 Key；只在需要独立认证时填写",
-                        onClick = { leave { onNavigate(AppRoute.ServiceConnections("云能力")) } })
+                    ArrowPreference(title = "服务账户与凭据",
+                        onClick = { leave { onNavigate(AppRoute.ModelProviders) } })
                 }
             }
             item(key = "provider-$provider") {
@@ -263,12 +243,35 @@ internal fun CloudToolsSettingsScreen(onBack: () -> Unit, onNavigate: (AppRoute)
 }
 
 @Composable
-private fun CloudCapabilitySection(store: CloudToolsSettingsStore, definition: CloudCapabilityDefinition,
+internal fun CloudCapabilitySection(store: CloudToolsSettingsStore, definition: CloudCapabilityDefinition,
     onProvider: (String) -> Unit) {
     val route = store.settings.routes[definition.operation]
         ?: CloudCapabilityRoute(primary = definition.providers.first())
-    val primaryOptions = definition.providers
-    val backupOptions = listOf("") + definition.providers.filter { it != route.primary }
+    val providers by remember { ProviderRepository.providersFlow() }.collectAsState(initial = emptyList())
+    val configured = remember(definition, store.settings, store.credentials, providers) {
+        ConfiguredCapabilities.cloudChoices(definition, store.settings, store.credentials, providers)
+    }
+    fun current(backend: String): ConfiguredCapabilities.CloudChoice? {
+        val id = ConfiguredCapabilities.cloudAccountId(store.settings, backend)
+        val entries = configured.filter { it.backend == backend }
+        if (id != null) return entries.singleOrNull { it.accountId == id }
+        return entries.firstOrNull { it.accountId == null } ?: entries.singleOrNull()?.takeUnless {
+            backend == "bailian" && store.settings.bailian.baseUrl.isBlank()
+        }
+    }
+    val primary = current(route.primary)
+    val backup = current(route.backup)
+    val primaryOptions = listOf(primary) + configured.filterNot { it == primary }
+    val backupOptions = if (route.backup.isNotBlank()) listOf(backup, null) + configured.filterNot {
+        it.backend == route.primary || it == backup
+    } else listOf(null) + configured.filterNot { it.backend == route.primary }
+    fun apply(choice: ConfiguredCapabilities.CloudChoice, isBackup: Boolean) {
+        val settings = store.settings
+        val next = ConfiguredCapabilities.selectCloudAccount(settings, choice)
+        val updated = if (isBackup) route.copy(backup = choice.backend) else route.copy(primary = choice.backend,
+            backup = route.backup.takeUnless { it == choice.backend }.orEmpty())
+        store.edit(next.copy(routes = next.routes + (definition.operation to updated)))
+    }
     val timeoutOptions = (listOf(30, 60, 120, 180, 300, 600) + route.timeoutSeconds).distinct().sorted()
     val sizeOptions = (listOf(1, 5, 8, 10, 20, 32, 64, 100) + route.maxFileMiB).distinct().sorted()
     Column {
@@ -280,25 +283,25 @@ private fun CloudCapabilitySection(store: CloudToolsSettingsStore, definition: C
                 enabled = store.editable,
                 onCheckedChange = { store.editRoute(definition.operation, route.copy(enabled = it)) },
             )
-            DropdownPreference(
-                title = stringResource(R.string.cloud_tools_primary),
-                items = primaryOptions.map { stringResource(providerName(it)) },
-                selectedIndex = primaryOptions.indexOf(route.primary).coerceAtLeast(0),
-                enabled = store.editable,
-                onSelectedIndexChange = { index -> primaryOptions.getOrNull(index)?.let { selected ->
-                    store.editRoute(definition.operation, route.copy(primary = selected,
-                        backup = route.backup.takeUnless { it == selected }.orEmpty()))
-                } },
-            )
-            DropdownPreference(
-                title = stringResource(R.string.cloud_tools_backup),
-                items = backupOptions.map { stringResource(if (it.isEmpty()) R.string.cloud_tools_backup_none else providerName(it)) },
-                selectedIndex = backupOptions.indexOf(route.backup).coerceAtLeast(0),
-                enabled = store.editable && primaryOptions.size > 1,
-                onSelectedIndexChange = { index -> backupOptions.getOrNull(index)?.let {
-                    store.editRoute(definition.operation, route.copy(backup = it))
-                } },
-            )
+            key(primaryOptions, route.primary) {
+                DropdownPreference(title = stringResource(R.string.cloud_tools_primary),
+                    summary = if (route.primary in setOf("deepseek", "bailian")) "同一服务商的云工具共用账户" else null,
+                    items = primaryOptions.map { choice -> choice?.accountName ?: choice?.let { stringResource(cloudToolProviderLabel(it.backend)) }
+                        ?: "${stringResource(cloudToolProviderLabel(route.primary))} · 待配置" }, selectedIndex = 0,
+                    enabled = store.editable && primaryOptions.size > 1, maxHeight = 320.dp,
+                    onSelectedIndexChange = { index -> if (index > 0) primaryOptions.getOrNull(index)?.let { apply(it, false) } })
+            }
+            key(backupOptions, route.backup) {
+                DropdownPreference(title = stringResource(R.string.cloud_tools_backup),
+                    items = backupOptions.mapIndexed { i, choice -> choice?.accountName ?: choice?.let { stringResource(cloudToolProviderLabel(it.backend)) }
+                        ?: if (i == 0 && route.backup.isNotBlank()) "${stringResource(cloudToolProviderLabel(route.backup))} · 待配置"
+                        else stringResource(R.string.cloud_tools_backup_none) }, selectedIndex = 0,
+                    enabled = store.editable && backupOptions.size > 1, maxHeight = 320.dp,
+                    onSelectedIndexChange = { index -> if (index in 1 until backupOptions.size) {
+                        val choice = backupOptions[index]
+                        if (choice == null) store.editRoute(definition.operation, route.copy(backup = "")) else apply(choice, true)
+                    } })
+            }
             DropdownPreference(
                 title = stringResource(R.string.cloud_tools_timeout),
                 items = timeoutOptions.map { stringResource(R.string.cloud_tools_seconds, it) },
@@ -319,8 +322,9 @@ private fun CloudCapabilitySection(store: CloudToolsSettingsStore, definition: C
                 } },
             )
             ArrowPreference(
-                title = stringResource(R.string.cloud_tools_configure_provider, stringResource(providerName(route.primary))),
-                summary = credentialStatus(store, route.primary),
+                title = stringResource(R.string.cloud_tools_configure_provider, stringResource(cloudToolProviderLabel(route.primary))),
+                summary = if (route.primary == "elevenlabs") stringResource(R.string.provider_music_models)
+                    else credentialStatus(store, route.primary),
                 onClick = { onProvider(route.primary) },
             )
         }
@@ -330,10 +334,9 @@ private fun CloudCapabilitySection(store: CloudToolsSettingsStore, definition: C
 }
 
 @Composable
-private fun CloudProviderSection(store: CloudToolsSettingsStore, provider: String) {
+internal fun CloudProviderSection(store: CloudToolsSettingsStore, provider: String) {
     val settings = store.settings
     val credentials = store.credentials
-    val secretsEditable = store.editable && store.credentialsReadable
     when (provider) {
         "deepseek" -> {
             CloudCard {
@@ -356,11 +359,6 @@ private fun CloudProviderSection(store: CloudToolsSettingsStore, provider: Strin
             val config = settings.bailian
             var selectedModel by rememberSaveable { mutableIntStateOf(0) }
             val models = listOf(
-                CloudModelField(R.string.cloud_tools_model_image, config.imageModel) { config.copy(imageModel = it) },
-                CloudModelField(R.string.cloud_tools_model_image_edit, config.imageEditModel) { config.copy(imageEditModel = it) },
-                CloudModelField(R.string.cloud_tools_model_video_understand, config.videoUnderstandingModel) { config.copy(videoUnderstandingModel = it) },
-                CloudModelField(R.string.cloud_tools_model_video_generate, config.videoGenerationModel) { config.copy(videoGenerationModel = it) },
-                CloudModelField(R.string.cloud_tools_model_image_video, config.imageToVideoModel) { config.copy(imageToVideoModel = it) },
                 CloudModelField(R.string.cloud_tools_model_embedding, config.embeddingModel) { config.copy(embeddingModel = it) },
                 CloudModelField(R.string.cloud_tools_model_rerank, config.rerankModel) { config.copy(rerankModel = it) },
                 CloudModelField(R.string.cloud_tools_model_translation, config.translationModel) { config.copy(translationModel = it) },
@@ -401,12 +399,6 @@ private fun CloudProviderSection(store: CloudToolsSettingsStore, provider: Strin
         "baidu" -> {
             CloudCard {
                 CloudFields {
-                    CloudField(stringResource(R.string.cloud_tools_api_key), credentials.baiduApiKey,
-                        secret = true, enabled = secretsEditable,
-                        onChange = { store.editCredentials(credentials.copy(baiduApiKey = it.trim())) })
-                    CloudField(stringResource(R.string.cloud_tools_secret_key), credentials.baiduSecretKey,
-                        secret = true, enabled = secretsEditable,
-                        onChange = { store.editCredentials(credentials.copy(baiduSecretKey = it.trim())) })
                     CloudField(stringResource(R.string.cloud_tools_base_url), settings.baidu.baseUrl,
                         enabled = store.editable, url = true,
                         onChange = { store.edit(settings.copy(baidu = settings.baidu.copy(baseUrl = it.trim()))) })
@@ -418,12 +410,6 @@ private fun CloudProviderSection(store: CloudToolsSettingsStore, provider: Strin
             val config = settings.tencent
             CloudCard {
                 CloudFields {
-                    CloudField(stringResource(R.string.cloud_tools_secret_id), credentials.tencentSecretId,
-                        secret = true, enabled = secretsEditable,
-                        onChange = { store.editCredentials(credentials.copy(tencentSecretId = it.trim())) })
-                    CloudField(stringResource(R.string.cloud_tools_secret_key), credentials.tencentSecretKey,
-                        secret = true, enabled = secretsEditable,
-                        onChange = { store.editCredentials(credentials.copy(tencentSecretKey = it.trim())) })
                     CloudField(stringResource(R.string.cloud_tools_region), config.region,
                         enabled = store.editable,
                         onChange = { store.edit(settings.copy(tencent = config.copy(region = it.trim()))) })
@@ -469,10 +455,8 @@ private fun CloudFields(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun CloudField(label: String, value: String, enabled: Boolean, secret: Boolean = false,
+private fun CloudField(label: String, value: String, enabled: Boolean,
     url: Boolean = false, onChange: (String) -> Unit) {
-    if (secret) return // Dedicated credentials are edited only in ServiceConnectionsScreen.
-    var visible by remember(label) { mutableStateOf(false) }
     TextField(
         value = value,
         onValueChange = onChange,
@@ -481,20 +465,10 @@ private fun CloudField(label: String, value: String, enabled: Boolean, secret: B
         singleLine = true,
         maxLines = 1,
         modifier = Modifier.fillMaxWidth(),
-        keyboardOptions = KeyboardOptions(keyboardType = when {
-            secret -> KeyboardType.Password
-            url -> KeyboardType.Uri
-            else -> KeyboardType.Text
-        }, autoCorrectEnabled = false),
-        visualTransformation = if (secret && !visible) PasswordVisualTransformation() else VisualTransformation.None,
-        trailingIcon = if (secret) {
-            {
-                IconButton(onClick = { visible = !visible }, enabled = enabled) {
-                    Icon(if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                        contentDescription = stringResource(if (visible) R.string.cloud_tools_hide_key else R.string.cloud_tools_show_key))
-                }
-            }
-        } else null,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = if (url) KeyboardType.Uri else KeyboardType.Text,
+            autoCorrectEnabled = false,
+        ),
     )
 }
 
@@ -510,7 +484,7 @@ private fun CloudNote(text: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun CloudSaveBlock(store: CloudToolsSettingsStore) {
+internal fun CloudSaveBlock(store: CloudToolsSettingsStore) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
@@ -532,30 +506,27 @@ private fun CloudSaveBlock(store: CloudToolsSettingsStore) {
     }
 }
 
-private val cloudProviders = listOf("deepseek", "bailian", "baidu", "tencent")
+internal val cloudProviders = listOf("deepseek", "bailian", "baidu", "tencent")
 private data class CloudCapabilityGroup(@StringRes val title: Int, val operations: List<String>)
 private val cloudCapabilityGroups = listOf(
-    CloudCapabilityGroup(R.string.web_tools_settings_title, WebToolsCapability.entries.map { it.operation }),
     CloudCapabilityGroup(R.string.cloud_tools_group_documents, listOf("ocr", "file_upload", "file_question", "file_status",
         "file_list", "file_delete", "baidu_ocr", "document_parse", "document_status", "table_recognize")),
     CloudCapabilityGroup(R.string.cloud_tools_group_visual, listOf("vision", "image_generate", "image_edit", "image_status",
         "video_understand", "video_generate", "video_status", "media_tasks")),
+    CloudCapabilityGroup(R.string.provider_music_models, listOf("music_generate")),
     CloudCapabilityGroup(R.string.cloud_tools_group_retrieval, listOf("embedding", "rerank", "translate")),
     CloudCapabilityGroup(R.string.cloud_tools_group_moderation, listOf("moderate")),
 )
 
-@Composable
-private fun cloudCapabilityLabel(operation: String): String {
-    val webCapability = WebToolsCapability.entries.firstOrNull { it.operation == operation }
-    return if (webCapability != null) stringResource(webCapability.title)
-    else CloudCapabilities.definitions.firstOrNull { it.operation == operation }?.label.orEmpty()
-}
+private fun cloudCapabilityLabel(operation: String): String =
+    CloudCapabilities.definitions.firstOrNull { it.operation == operation }?.label.orEmpty()
 
 private data class CloudModelField(@StringRes val title: Int, val value: String,
     val update: (String) -> io.github.mangi.nexo.data.model.CloudBailianConfig)
 
 @StringRes
-private fun providerName(provider: String): Int = when (provider) {
+internal fun cloudToolProviderLabel(provider: String): Int = when (provider) {
+    "elevenlabs" -> R.string.cloud_tools_provider_elevenlabs
     "bailian" -> R.string.cloud_tools_provider_bailian
     "baidu" -> R.string.cloud_tools_provider_baidu
     "tencent" -> R.string.cloud_tools_provider_tencent
@@ -573,6 +544,7 @@ private fun capabilityDescription(operation: String): Int = when (operation) {
     "vision", "video_understand" -> R.string.cloud_tools_description_understand
     "image_generate", "image_edit", "image_status" -> R.string.cloud_tools_description_image
     "video_generate", "video_status" -> R.string.cloud_tools_description_video
+    "music_generate" -> R.string.cloud_tools_description_music
     "media_tasks" -> R.string.cloud_tools_description_tasks
     "embedding", "rerank" -> R.string.cloud_tools_description_retrieval
     "translate" -> R.string.cloud_tools_description_translation

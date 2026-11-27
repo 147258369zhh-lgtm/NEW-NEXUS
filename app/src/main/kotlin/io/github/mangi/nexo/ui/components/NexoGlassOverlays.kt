@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.mangi.nexo.data.model.AppearanceGlassStyle
+import io.github.mangi.nexo.ui.app.LocalAppearanceSettings
 import io.github.mangi.nexo.ui.app.LocalBlurEnabled
 import io.github.mangi.nexo.ui.app.LocalNexoDesignTokens
 import top.yukonga.miuix.kmp.basic.Scaffold
@@ -143,8 +144,8 @@ internal fun NexoGlassWindowHost(
                 LocalNexoOverlayHostAvailable provides true,
                 LocalNexoInDialogWindow provides inDialogWindow,
                 LocalNexoOverlayTracker provides tracker,
-                LocalNexoRootBackdrop provides hostBackdrop,
-                LocalNexoBackdrop provides hostBackdrop,
+                LocalNexoRootBackdrop provides hostBackdrop.takeIf { recordHostBackdrop },
+                LocalNexoBackdrop provides hostBackdrop.takeIf { recordHostBackdrop },
             ) {
                 MiuixPopupHost()
             }
@@ -154,9 +155,9 @@ internal fun NexoGlassWindowHost(
             LocalNexoOverlayHostAvailable provides true,
             LocalNexoInDialogWindow provides inDialogWindow,
             LocalNexoOverlayTracker provides tracker,
-            // 仅当宿主的整屏 layerBackdrop 处于激活录制状态时才向下游暴露 RootBackdrop，
-            // 避免未打开任何弹窗时下游浮层或子页面采样到尚未录制/未挂载的 hostBackdrop。
-            LocalNexoRootBackdrop provides hostBackdrop.takeIf { recordHostBackdrop },
+            // 主内容树本身位于 Modifier.layerBackdrop(hostBackdrop) 内部，绝不能在主内容树内采样 hostBackdrop（否则会导致 RenderNode 递归自绘闪退）；
+            // 仅在同级隔离的 popupHost 树内暴露 LocalNexoRootBackdrop。
+            LocalNexoRootBackdrop provides null,
         ) {
             Box(
                 modifier = Modifier
@@ -195,17 +196,33 @@ internal fun NexoFluidSegmentedTabs(
         val widestLabel = tabs.maxOf { textMeasurer.measure(it, labelStyle, maxLines = 1).size.width }
         with(density) { widestLabel.toDp() } + 28.dp
     }
-    val outerShape = remember { smoothShape(18.dp) }
-    val pillShape = remember { smoothShape(14.dp) }
+    val outerRadius = (if (glass) 18.dp else 10.dp).scaledNexoCorner(tokens.cornerRadiusScale)
+    val pillRadius = (if (glass) 14.dp else 8.dp).scaledNexoCorner(tokens.cornerRadiusScale)
+    val outerShape = remember(outerRadius) { smoothShape(outerRadius) }
+    val pillShape = remember(pillRadius) { smoothShape(pillRadius) }
     val trackFill = when {
-        !glass -> if (dark) Color(0xFF1F2128) else Color(0xFFE7E8EC)
-        dark -> Color.Black.copy(alpha = if (clear) 0.34f else 0.42f)
-        else -> Color(0xFF1C1C1E).copy(alpha = if (clear) 0.052f else 0.048f)
+        !glass -> if (dark) Color(0x1AFFFFFF) else Color(0x0F000000)
+        dark -> Color.Black.copy(alpha = if (clear) 0.30f else 0.38f)
+        else -> Color(0xFF0F172A).copy(alpha = if (clear) 0.055f else 0.050f)
     }
     val trackBorder = when {
-        dark -> Color.White.copy(alpha = if (glass) 0.12f else 0.10f)
-        else -> Color(0xFF0F172A).copy(alpha = if (glass) 0.06f else 0.07f)
+        !glass -> Color.Transparent
+        tokens.borderIntensity <= 0.02f -> Color.Transparent
+        dark -> Color.White.copy(alpha = (0.11f * tokens.borderIntensity).coerceIn(0f, 0.5f))
+        else -> Color(0xFF0F172A).copy(alpha = (0.055f * tokens.borderIntensity).coerceIn(0f, 0.35f))
     }
+    val pillFill = when {
+        !glass -> if (dark) Color(0xFF2C2E33) else Color.White
+        dark -> Color.White.copy(alpha = if (clear) 0.16f else 0.20f)
+        else -> Color.White.copy(alpha = if (clear) 0.82f else 0.92f)
+    }
+    val pillBorder = when {
+        !glass -> if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.04f)
+        dark -> Color.White.copy(alpha = 0.24f)
+        else -> Color.White.copy(alpha = 0.90f)
+    }
+    val trackPadding = if (glass) 4.dp else 3.dp
+    val tabHeight = if (glass) 38.dp else 36.dp
 
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         BoxWithConstraints(
@@ -214,10 +231,16 @@ internal fun NexoFluidSegmentedTabs(
                 .fillMaxWidth()
                 .clip(outerShape)
                 .background(trackFill, outerShape)
-                .border(width = 0.65.dp, color = trackBorder, shape = outerShape)
-                .padding(4.dp),
+                .then(
+                    if (trackBorder != Color.Transparent) {
+                        Modifier.border(width = 0.65.dp, color = trackBorder, shape = outerShape)
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(trackPadding),
         ) {
-            val spacing = 4.dp
+            val spacing = if (glass) 4.dp else 3.dp
             val equalWidth = (maxWidth - spacing * (tabs.size - 1)) / tabs.size
             if (tabs.size <= 4 && requiredItemWidth <= equalWidth) {
                 val safeIndex = selectedTabIndex.coerceIn(0, tabs.lastIndex)
@@ -232,23 +255,27 @@ internal fun NexoFluidSegmentedTabs(
                     label = "fluid-tab-offset",
                 )
                 Box(modifier = Modifier.fillMaxWidth()) {
-                    // 滑动液态玻璃高光胶囊底座：在 offset/graphicsLayer 渲染期读取动画状态，CLEAR 呈现水滴般弹性拉伸
+                    // 滑动高光胶囊底座：Glasmio 采用晶透白琉璃胶囊，COUI 采用纯白无边框微阴影滑块
                     Box(
                         modifier = Modifier
                             .offset { IntOffset(indicatorOffsetState.value.roundToPx(), 0) }
                             .graphicsLayer {
                                 val deltaRatio = (kotlin.math.abs(targetOffsetPx - indicatorOffsetState.value.toPx()) / equalWidthPx).coerceIn(0f, 1f)
-                                scaleX = if (clearTabs) 1f + deltaRatio * 0.065f else 1f + deltaRatio * 0.025f
-                                scaleY = if (clearTabs) 1f + deltaRatio * 0.036f else 1f + deltaRatio * 0.015f
+                                scaleX = if (clearTabs) 1f + deltaRatio * 0.085f else 1f + deltaRatio * 0.045f
+                                scaleY = if (clearTabs) 1f - deltaRatio * 0.032f else 1f - deltaRatio * 0.018f
                             }
                             .width(equalWidth)
-                            .height(40.dp)
-                            .nexoControlSurface(
-                                cornerRadius = 14.dp,
-                                elevated = true,
-                                selected = true,
-                                shadowElevation = if (clearTabs) 2.dp else 2.5.dp,
-                            ),
+                            .height(tabHeight)
+                            .shadow(
+                                elevation = if (glass) 1.5.dp else 1.dp,
+                                shape = pillShape,
+                                clip = false,
+                                ambientColor = Color.Black.copy(alpha = if (dark) 0.22f else 0.06f),
+                                spotColor = Color.Black.copy(alpha = if (dark) 0.28f else 0.08f),
+                            )
+                            .clip(pillShape)
+                            .background(pillFill, pillShape)
+                            .border(width = 0.5.dp, color = pillBorder, shape = pillShape),
                     )
                     Row(
                         modifier = Modifier
@@ -264,7 +291,7 @@ internal fun NexoFluidSegmentedTabs(
                                 onClick = { if (index != selectedTabIndex) onTabSelected(index) },
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(40.dp),
+                                    .height(tabHeight),
                             )
                         }
                     }
@@ -287,15 +314,20 @@ internal fun NexoFluidSegmentedTabs(
                         Box(
                             modifier = Modifier
                                 .width(requiredItemWidth.coerceIn(88.dp, 240.dp))
-                                .height(40.dp)
+                                .height(tabHeight)
                                 .then(
                                     if (selected) {
-                                        Modifier.nexoControlSurface(
-                                            cornerRadius = 14.dp,
-                                            elevated = true,
-                                            selected = true,
-                                            shadowElevation = 1.5.dp,
-                                        )
+                                        Modifier
+                                            .shadow(
+                                                elevation = 1.dp,
+                                                shape = pillShape,
+                                                clip = false,
+                                                ambientColor = Color.Black.copy(alpha = if (dark) 0.20f else 0.05f),
+                                                spotColor = Color.Black.copy(alpha = if (dark) 0.24f else 0.07f),
+                                            )
+                                            .clip(pillShape)
+                                            .background(pillFill, pillShape)
+                                            .border(0.5.dp, pillBorder, pillShape)
                                     } else {
                                         Modifier.clip(pillShape)
                                     },
@@ -305,7 +337,7 @@ internal fun NexoFluidSegmentedTabs(
                                 text = title,
                                 selected = selected,
                                 onClick = { if (index != selectedTabIndex) onTabSelected(index) },
-                                modifier = Modifier.fillMaxWidth().height(40.dp),
+                                modifier = Modifier.fillMaxWidth().height(tabHeight),
                             )
                         }
                     }
@@ -369,10 +401,18 @@ internal fun NexoGlassPopupSurface(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val tokens = LocalNexoDesignTokens.current
+    val appearance = LocalAppearanceSettings.current
     val glass = tokens.skin.isGlass
-    val backdrop = LocalNexoRootBackdrop.current ?: LocalNexoBackdrop.current
-    val shape = remember(cornerRadius) { smoothShape(cornerRadius) }
-    val resolvedShadow = shadowElevation ?: if (glass) 14.dp else 10.dp
+    val backdrop = LocalNexoBackdrop.current ?: LocalNexoRootBackdrop.current
+    val dialogCornerRatio = (appearance.dialogCornerRadiusDp.coerceIn(14f, 38f) / 26f)
+    val scaledRadius = (cornerRadius.value * dialogCornerRatio).dp.scaledNexoCorner(tokens.cornerRadiusScale)
+    val shape = remember(scaledRadius) { smoothShape(scaledRadius) }
+    val shadowMul = appearance.shadowIntensity.coerceIn(0f, 1.8f)
+    val resolvedShadow = if (!tokens.surfaceShadowEnabled || shadowMul <= 0.02f) {
+        0.dp
+    } else {
+        ((shadowElevation ?: if (glass) 10.dp else 8.dp).value * shadowMul).dp
+    }
     Box(
         modifier = modifier
             .then(
@@ -381,8 +421,8 @@ internal fun NexoGlassPopupSurface(
                         elevation = resolvedShadow,
                         shape = shape,
                         clip = false,
-                        ambientColor = Color.Black.copy(alpha = 0.14f),
-                        spotColor = Color.Black.copy(alpha = 0.18f),
+                        ambientColor = Color.Black.copy(alpha = 0.12f),
+                        spotColor = Color.Black.copy(alpha = 0.16f),
                     )
                 } else {
                     Modifier
@@ -419,7 +459,7 @@ internal fun NexoGlassPopupSurface(
 
 /**
  * 统一底部滑出面板表面（BottomSheet / 预览抽屉 / 结果卡）：
- * 顶部 28dp 连续曲率 + 标准化胶囊抓手条（Grabber）+ iOS 27 玻璃光学层。
+ * 顶部连续曲率 + 标准化胶囊抓手条（Grabber）+ 低开销光学玻璃层。
  */
 @Composable
 internal fun NexoGlassSheetSurface(
@@ -430,25 +470,33 @@ internal fun NexoGlassSheetSurface(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
+    val tokens = LocalNexoDesignTokens.current
     val dark = colors.surface.luminance() < 0.42f
-    val glass = LocalNexoDesignTokens.current.skin.isGlass
+    val glass = tokens.skin.isGlass
     val backdrop = LocalNexoRootBackdrop.current ?: LocalNexoBackdrop.current
-    val shape = remember(cornerRadius) {
+    val scaledRadius = cornerRadius.scaledNexoCorner(tokens.cornerRadiusScale)
+    val shape = remember(scaledRadius) {
         NexoSmoothShape(
-            topStart = cornerRadius,
-            topEnd = cornerRadius,
-            bottomStart = cornerRadius,
-            bottomEnd = cornerRadius,
+            topStart = scaledRadius,
+            topEnd = scaledRadius,
+            bottomStart = scaledRadius,
+            bottomEnd = scaledRadius,
         )
     }
     Box(
         modifier = modifier
-            .shadow(
-                elevation = if (glass) 20.dp else 12.dp,
-                shape = shape,
-                clip = false,
-                ambientColor = Color.Black.copy(alpha = if (dark) 0.42f else 0.14f),
-                spotColor = Color.Black.copy(alpha = if (dark) 0.48f else 0.18f),
+            .then(
+                if (tokens.surfaceShadowEnabled) {
+                    Modifier.shadow(
+                        elevation = if (glass) 12.dp else 8.dp,
+                        shape = shape,
+                        clip = false,
+                        ambientColor = Color.Black.copy(alpha = if (dark) 0.34f else 0.10f),
+                        spotColor = Color.Black.copy(alpha = if (dark) 0.40f else 0.14f),
+                    )
+                } else {
+                    Modifier
+                },
             )
             .clip(shape),
     ) {

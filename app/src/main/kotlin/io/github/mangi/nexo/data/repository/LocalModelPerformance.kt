@@ -24,6 +24,14 @@ internal data class LocalModelPerformanceResult(
     val completionTokens: Int?,
     val tokensPerSecond: Double?,
     val measuredAt: Long = System.currentTimeMillis(),
+    val requestedBackend: String? = null,
+    val actualBackend: String? = null,
+    val firstTokenMs: Long? = null,
+    val prefillMs: Long? = null,
+    val decodeMs: Long? = null,
+    val engineLoadMs: Long? = null,
+    val temperatureBeforeC: Float? = null,
+    val temperatureAfterC: Float? = null,
 )
 
 internal data class LocalModelServiceDiscovery(
@@ -207,7 +215,8 @@ internal object LocalModelPerformanceMonitor {
         val threads = if (snapshot.isFindX7Ultra) {
             4
         } else {
-            (snapshot.cpuCores - 1).coerceIn(2, 4)
+            val perfThreads = io.github.mangi.nexo.agent.model.AndroidCpuTopology.recommendedInferenceThreads()
+            if (perfThreads > 0) perfThreads else (snapshot.cpuCores - 1).coerceIn(2, 6)
         }
         val gpuLayers = when (record.format) {
             // CPU is the portable baseline. GPU offload is an opt-in benchmark comparison.
@@ -289,7 +298,12 @@ internal object LocalModelPerformanceMonitor {
             val config = requireNotNull(RuntimeConfigRepository.runtimeConfigForSelection(record.boundModelSelectionId)) {
                 "本地模型尚未连接到可用的模型选择器"
             }
-            return@withContext LocalModelNativeBenchmark.benchmark(record, config)
+            val context = io.github.mangi.nexo.agent.runtime.AgentAppContext.resolve()
+            val before = context?.let { runCatching { capture(it) }.getOrNull() }
+            val result = LocalModelNativeBenchmark.benchmark(record, config)
+            val after = context?.let { runCatching { capture(it) }.getOrNull() }
+            return@withContext result.copy(temperatureBeforeC = before?.batteryTemperatureC,
+                temperatureAfterC = after?.batteryTemperatureC)
         }
         val baseUrl = LocalModelRepository.validateServiceEndpoint(record.serviceEndpoint)
         require(record.serverModelId.isNotBlank()) { "请先填写本地服务模型 ID" }

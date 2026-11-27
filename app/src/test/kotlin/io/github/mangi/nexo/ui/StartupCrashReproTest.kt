@@ -1,4 +1,4 @@
-package io.github.mangi.nexo.ui
+﻿package io.github.mangi.nexo.ui
 
 import android.app.Application
 import android.os.Looper
@@ -79,11 +79,6 @@ class StartupCrashReproTest {
                         onSearchConversations = {},
                         onConversationPaneModeChange = { _, _ -> },
                         onOpenTerminal = {},
-                        onLaunchKimiWeb = {},
-                        kimiWebLabel = "Kimi",
-                        canStopKimiWeb = false,
-                        onStopKimiWeb = {},
-                        onRefreshKimiWeb = {},
                         onOpenBrowser = {},
                         onOpenBranches = {},
                         onSelectConversation = {},

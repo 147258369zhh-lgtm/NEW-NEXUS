@@ -2,6 +2,8 @@ package io.github.mangi.nexo.ui.screens.metrics
 
 import io.github.zhh_lgtm.nexo.metrics.AgentMetricStatus
 import io.github.zhh_lgtm.nexo.metrics.AgentMetricsActivity
+import io.github.zhh_lgtm.nexo.metrics.AgentModelRequestStatistics
+import io.github.zhh_lgtm.nexo.metrics.ModelRequestStatistics
 import io.github.zhh_lgtm.nexo.metrics.AgentRunMetrics
 import io.github.zhh_lgtm.nexo.metrics.MetricModel
 import io.github.zhh_lgtm.nexo.metrics.MetricOverview
@@ -82,11 +84,6 @@ internal fun AgentMetricsScreen(onBack: () -> Unit, onOpenRun: (String) -> Unit,
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     LaunchedEffect(selectedTab) { if (selectedTab !in 0..2) selectedTab = 0 }
     val overviewListState = rememberLazyListState()
-    val relayState = remember { RelayMetricsState() }
-    val relayStations = remember(providerSettings) { configuredRelayStations(providerSettings) }
-    LaunchedEffect(providerSettings) { relayState.reconcile(providerSettings) }
-    var selectedRelayId by rememberSaveable { mutableStateOf<String?>(null) }
-    val selectedRelay = relayStations.firstOrNull { it.id == selectedRelayId } ?: relayStations.firstOrNull()
     val historyListState = rememberLazyListState()
     val managementListState = rememberLazyListState()
     val allLabel = stringResource(R.string.metrics_filter_all)
@@ -112,7 +109,7 @@ internal fun AgentMetricsScreen(onBack: () -> Unit, onOpenRun: (String) -> Unit,
     val data = projection ?: MetricScreenData.Empty
     val options = projected?.second ?: MetricScreenData.Empty
     val (sources, models, historicalProviders) = options
-    val providers = remember(historicalProviders, relayStations) { (historicalProviders + relayStations.map { it.id }).distinct().sorted() }
+    val providers = remember(historicalProviders) { historicalProviders.distinct().sorted() }
     val (_, _, _, filtered, selectedModels, usages, approvalUsages,
         modelDistribution, sourceDistribution, timeline, modelsByRun, ids) = data
     val day = selectedDay?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
@@ -130,6 +127,47 @@ internal fun AgentMetricsScreen(onBack: () -> Unit, onOpenRun: (String) -> Unit,
     }
     LaunchedEffect(source, model, provider, status) { selectedDay = null; selectedEndDay = null; selectedWindowStart = null; selectedWindowEnd = null }
     val activeFilters = listOf(source, model, provider, status).count { it != null }
+    val modelRequestStatistics = if (selectedTab == 0) {
+        val samples by remember(context, reload) {
+            RunMetricsActions.queries(context).modelRequestSamples().catch { emit(emptyList()) }
+        }.collectAsStateWithLifecycle(initialValue = emptyList())
+        val requestStats by produceState<Pair<MetricScreenFilters, List<ModelRequestStatistics>>?>(
+            null, samples, filters, ids, projectionReady,
+        ) {
+            value = if (!projectionReady) null else filters to withContext(Dispatchers.Default) {
+                AgentModelRequestStatistics.aggregate(samples.asSequence().filter {
+                    it.recordId in ids && (provider == null || it.providerId == provider) &&
+                        (model == null || "${it.providerId}:${it.modelId}" == model)
+                })
+            }
+        }
+        requestStats?.takeIf { projectionReady && it.first == filters }?.second.orEmpty()
+    } else emptyList()
+
+    val phaseStats = if (selectedTab == 0 && !invalidCustom) {
+        val zone = java.time.ZoneId.systemDefault()
+        val start = when (period) {
+            0 -> today
+            1 -> today.minusDays(6)
+            2 -> today.minusDays(29)
+            3 -> customStart
+            else -> null
+        }?.atStartOfDay(zone)?.toInstant()?.toEpochMilli() ?: 0L
+        val end = (if (period == 3) customEnd else today)?.plusDays(1)?.atStartOfDay(zone)
+            ?.toInstant()?.toEpochMilli() ?: Long.MAX_VALUE
+        val phases by remember(context, start, end, reload) {
+            RunMetricsActions.runtimePhases(context, start, end).catch { emit(emptyList()) }
+        }.collectAsStateWithLifecycle(initialValue = emptyList())
+        phases
+    } else emptyList()
+
+    val localSamples by remember(context, reload) {
+        RunMetricsActions.localModelSamples(context, limit = 200).catch { emit(emptyList()) }
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val liveLocalRuntime by RunMetricsActions.liveLocalRuntime().collectAsStateWithLifecycle()
+    val filteredLocalSamples = remember(localSamples, ids, projectionReady) {
+        if (!projectionReady) localSamples else localSamples.filter { it.runId in ids }
+    }
 
     MiuixScaffoldPage(title = stringResource(R.string.route_agent_metrics), onBack = onBack,
         listState = when (selectedTab) {
@@ -217,14 +255,24 @@ internal fun AgentMetricsScreen(onBack: () -> Unit, onOpenRun: (String) -> Unit,
         if (selectedTab == 0) item("overview") {
             AgentMetricsOverview(filtered, selectedModels, usages, costAvailable = projectionReady)
         }
-        if (selectedTab == 0 && selectedRelay != null) item("relay_totals") { relayState.Overview(selectedRelay) }
         if (selectedTab == 0) item("request_timing") {
             val timing = remember(timingSummaries, ids, provider, model) {
                 timingSummaries.filter { it.recordId in ids && (provider == null || it.providerId == provider) && (model == null || "${it.providerId}:${it.modelId}" == model) }
             }
             AgentRequestTimingCard(timing)
         }
-        if (selectedTab == 1) item("monitoring") { AgentMetricsMonitoring(filtered, usages, approvalUsages) }
+        if (selectedTab == 0 && phaseStats.isNotEmpty() && activeFilters == 0) item("phase_timing") {
+            AgentRuntimePhaseCard(phaseStats)
+        }
+        if (selectedTab == 1) item("monitoring") {
+            AgentMetricsMonitoring(filtered, usages, approvalUsages)
+            LocalModelHardwareMetricsCard(
+                samples = filteredLocalSamples,
+                liveRuntime = liveLocalRuntime,
+                title = "本地大模型性能与实时监测",
+                showSampleList = true,
+            )
+        }
         item("load_status") {
             if (loading || projection == null && !failed) BasicComponent(title = "正在加载运行记录")
             if (failed) ArrowPreference(title = "记录加载失败，点击重试", onClick = { loading = true; reload++ })
@@ -269,6 +317,14 @@ internal fun AgentMetricsScreen(onBack: () -> Unit, onOpenRun: (String) -> Unit,
                 })
             }
         }
+        if (modelRequestStatistics.isNotEmpty()) {
+            item("model_request_statistics_title") { SmallTitle("模型请求表现") }
+            items(modelRequestStatistics, key = {
+                "model-request:${it.key.providerId.length}:${it.key.providerId}${it.key.modelId}"
+            }) { stats ->
+                AgentModelRequestStatisticsCard(stats, providerName(stats.key.providerId))
+            }
+        }
         if (selectedTab == 1) {
             item("monitoring_heatmap") { AgentMetricsHeatmap(timeline) { start, end ->
                 selectedWindowStart = start; selectedWindowEnd = end
@@ -300,13 +356,6 @@ internal fun AgentMetricsScreen(onBack: () -> Unit, onOpenRun: (String) -> Unit,
             }
         }
         if (selectedTab == 2) {
-            item("relay_management") {
-                relayState.Manage(relayStations, selectedRelay, scope, onSelected = { selectedRelayId = it }) { providerId ->
-                    provider = providerId
-                    model = null
-                    selectedTab = 0
-                }
-            }
             item("management") {
                 SmallTitle("统计管理")
                 NexoSettingsCard(Modifier.padding(horizontal = 16.dp)) {

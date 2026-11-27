@@ -33,6 +33,7 @@ internal data class LocalModelMetricSummary(
 internal interface LocalModelMetricsRepository {
     fun record(context: Context, sample: LocalModelMetricSample)
     fun samples(context: Context, modelId: String? = null, limit: Int = 500): Flow<List<LocalModelMetricSample>>
+    fun samplesForRuns(context: Context, runIds: List<String>): Flow<List<LocalModelMetricSample>>
     fun summary(context: Context, modelId: String? = null): Flow<LocalModelMetricSummary?>
     suspend fun clear(context: Context)
 }
@@ -78,6 +79,13 @@ internal object LocalModelMetricsStore : LocalModelMetricsRepository {
     override fun samples(context: Context, modelId: String?, limit: Int): Flow<List<LocalModelMetricSample>> =
         LocalModelMetricsDatabase.get(context).dao()
             .samplesFlow(modelId?.take(256), limit.coerceIn(1, MAX_SAMPLES))
+            .map { rows -> rows.map { it.toSample() } }
+            .flowOn(Dispatchers.IO)
+
+    override fun samplesForRuns(context: Context, runIds: List<String>): Flow<List<LocalModelMetricSample>> =
+        if (runIds.isEmpty()) kotlinx.coroutines.flow.flowOf(emptyList())
+        else LocalModelMetricsDatabase.get(context).dao()
+            .samplesForRunsFlow(runIds.take(500))
             .map { rows -> rows.map { it.toSample() } }
             .flowOn(Dispatchers.IO)
 

@@ -1088,6 +1088,12 @@ internal class AgentBrowserSession(
     private fun hostOf(url: String): String =
         runCatching { Uri.parse(url).host.orEmpty() }.getOrDefault("")
 
+    private fun isLoopbackOAuthCallback(uri: Uri?): Boolean {
+        uri ?: return false
+        return uri.scheme.equals("http", ignoreCase = true) &&
+            uri.host?.lowercase() in setOf("127.0.0.1", "localhost")
+    }
+
     private fun setNavigationErrorOnMain(code: String, message: String) {
         navigationGeneration.incrementAndGet()
         currentLoading = false
@@ -1131,6 +1137,13 @@ internal class AgentBrowserSession(
     }
 
     private inner class BrowserClient : WebViewClient() {
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+            if (request.isForMainFrame && isLoopbackOAuthCallback(request.url)) {
+                return false
+            }
+            return super.shouldOverrideUrlLoading(view, request)
+        }
+
         override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
             if (webView !== view) return
             cancelPageRequestsOnMain()
@@ -1256,9 +1269,10 @@ internal class AgentBrowserSession(
                     if (!request.isForMainFrame) return false
                     mainHandler.post {
                         if (popupViews.remove(child)) child.destroy()
-                        if (webView === view && canShowUserPrompt() &&
+                        if (webView === view && canShowUserPrompt() && (
+                            isLoopbackOAuthCallback(request.url) ||
                             BrowserInteractionPolicy.confirmedQrWebAddress(target) != null
-                        ) view.loadUrl(target)
+                        )) view.loadUrl(target)
                     }
                     return true
                 }

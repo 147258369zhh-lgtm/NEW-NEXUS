@@ -39,6 +39,16 @@
       "hasReferences": false,
       "hasAssets": false,
       "hasEvals": false
+    },
+    {
+      "id": "nexo-plugin-dev",
+      "name": "Nexo Plugin Studio 2.0",
+      "description": "使用 scaffold / validate / install / reload / rollback 闭环开发带完整 HTML5 UI、原生 Compose 接管、styleTokens 与交互卡片的 Plugin 2.0 扩展包。",
+      "assetPath": "builtin_skills/nexo-plugin-dev",
+      "hasScripts": false,
+      "hasReferences": false,
+      "hasAssets": false,
+      "hasEvals": false
     }
   ]
 }

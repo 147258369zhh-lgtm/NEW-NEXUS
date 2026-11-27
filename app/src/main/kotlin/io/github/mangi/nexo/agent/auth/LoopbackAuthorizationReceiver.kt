@@ -11,7 +11,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal class LoopbackAuthorizationReceiver(port: Int = CodexOAuth.CALLBACK_PORT) : AutoCloseable {
     private val server = ServerSocket(port, 4, InetAddress.getByName("127.0.0.1")).apply { soTimeout = 1_000 }
-    val redirectUri: String = "http://127.0.0.1:${server.localPort}/auth/callback"
+    val redirectUri: String = "http://localhost:${server.localPort}/auth/callback"
 
     fun awaitCode(state: String, controller: AgentRunController): String {
         val deadline = System.nanoTime() + 600_000_000_000L
@@ -89,8 +89,12 @@ internal class LoopbackAuthorizationReceiver(port: Int = CodexOAuth.CALLBACK_POR
                 val lines = bytes.toString(Charsets.US_ASCII.name()).split("\r\n")
                 val request = lines.first().split(' ')
                 val hosts = lines.drop(1).filter { it.startsWith("Host:", ignoreCase = true) }
+                val allowedHosts = setOf(
+                    "127.0.0.1:${server.localPort}",
+                    "localhost:${server.localPort}",
+                )
                 if (request.size == 3 && request[0] == "GET" && request[2] in setOf("HTTP/1.1", "HTTP/1.0") &&
-                    hosts.size == 1 && hosts.single().substringAfter(':').trim() == "127.0.0.1:${server.localPort}") {
+                    hosts.size == 1 && hosts.single().substringAfter(':').trim().lowercase() in allowedHosts) {
                     return request[1]
                 }
                 break

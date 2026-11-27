@@ -71,12 +71,32 @@ internal fun linuxPackageInstallScript(
     append("set -e\nexport LC_ALL=C DEBIAN_FRONTEND=noninteractive\n")
     if (!alpine) append(debianNoServiceStartScript())
     append("printf %s ").append(shellQuote(mirrorScript)).append(" > ").append(helper).append("\nchmod 0755 ").append(helper).append('\n')
+    if (alpine && repair) appendLine("nexo_before=${'$'}(apk list --manifest)")
     append("printf 'NEXO_STAGE=DOWNLOADING\\n'\n")
     append(helper).append(" install ")
-    if (force) append(if (alpine) "--upgrade " else "--reinstall ")
+    if (force && alpine) append("--upgrade ")
+    if (!alpine && (force || repair)) append("--reinstall ")
     if (alpine) append("--progress-fd 2 ") else append("-o Dpkg::Use-Pty=0 -o APT::Status-Fd=2 ")
     append(arguments).append('\n')
-    if (alpine && repair) {
-        append("printf 'NEXO_STAGE=INSTALLING\\n'\napk fix --reinstall --progress-fd 2 ").append(arguments).append('\n')
-    }
+    if (alpine && repair) append(alpineRepairUnchangedPackagesScript(arguments))
 }
+
+/** Fix only named, already-installed packages whose version did not change during apk add. */
+private fun alpineRepairUnchangedPackagesScript(arguments: String): String = """
+    nexo_after=${'$'}(apk list --manifest)
+    nexo_package_version() {
+      printf '%s\n' "${'$'}1" | awk -v name="${'$'}2" '${'$'}1 == name { print ${'$'}2; exit }'
+    }
+    set --
+    for nexo_package in $arguments; do
+      nexo_old=${'$'}(nexo_package_version "${'$'}nexo_before" "${'$'}nexo_package")
+      nexo_new=${'$'}(nexo_package_version "${'$'}nexo_after" "${'$'}nexo_package")
+      if [ -n "${'$'}nexo_old" ] && [ "${'$'}nexo_old" = "${'$'}nexo_new" ]; then
+        set -- "${'$'}@" "${'$'}nexo_package"
+      fi
+    done
+    if [ "${'$'}#" -gt 0 ]; then
+      printf 'NEXO_STAGE=INSTALLING\n'
+      apk fix --reinstall --progress-fd 2 "${'$'}@"
+    fi
+""".trimIndent() + "\n"

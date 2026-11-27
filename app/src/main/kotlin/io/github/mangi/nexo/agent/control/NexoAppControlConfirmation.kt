@@ -1,5 +1,8 @@
 package io.github.mangi.nexo.agent.control
 
+import io.github.mangi.nexo.agent.runtime.RuntimePhase
+import io.github.mangi.nexo.agent.runtime.RuntimePhaseMetrics
+import io.github.mangi.nexo.agent.runtime.RuntimePhaseOutcome
 import java.util.UUID
 import java.util.ArrayDeque
 import kotlinx.coroutines.CompletableDeferred
@@ -70,23 +73,20 @@ internal object NexoAppControlConfirmation {
             controller?.recordPolicyApproval(runToolId(info.id))
             return true
         }
+        var approvalCause: io.github.zhh_lgtm.nexo.approval.ApprovalReviewCause? = null
         if (!ownerDecisionOnly && session != null && scope != null && controller != null) {
             val review = session.review(mode, controller, scope, parameters)
-            session.store.auditDecision(scope, runId, review.decision, review.reason, parameters)
+            controller.throwIfStopped()
             val latestMode = io.github.mangi.nexo.agent.permission.AgentPermissionPolicy.effectiveMode(controller)
-            if (review.decision == "deny" && latestMode == io.github.zhh_lgtm.nexo.approval.AgentPermissionMode.SMART_APPROVAL) return false
-            val latestPreference = session.store.matching(scope)
-            val preferenceBlocksReuse = latestPreference?.revoked == true || (latestPreference?.refusals ?: 0) > 0
-            val evidenceExpiresAt = review.evidenceExpiresAt
-            if (review.decision == "allow" &&
-                !preferenceBlocksReuse &&
-                (evidenceExpiresAt == null || System.currentTimeMillis() < evidenceExpiresAt) &&
-                (!review.usesLearnedPreference || session.store.learningEnabled()) &&
-                latestMode == io.github.zhh_lgtm.nexo.approval.AgentPermissionMode.SMART_APPROVAL) {
-                session.store.consumeSingleActionGrant(scope, runId, "independent_review", System.currentTimeMillis() + timeoutMillis)
-                controller.recordPolicyApproval(runToolId(info.id))
-                return true
+            approvalCause = when {
+                latestMode == io.github.zhh_lgtm.nexo.approval.AgentPermissionMode.MANUAL_APPROVAL ->
+                    io.github.zhh_lgtm.nexo.approval.ApprovalReviewCause.MANUAL_MODE
+                // This path is entered only after policy requires approval. A model answer or
+                // accumulated one-time approvals are not an explicit reusable resource grant.
+                review.decision == "allow" -> io.github.zhh_lgtm.nexo.approval.ApprovalReviewCause.NO_SCOPED_GRANT
+                else -> review.cause
             }
+            session.store.auditDecision(scope, runId, "ask_user", approvalCause.message)
         }
         val wait = controller?.beginApproval(
             runToolId(info.id),
@@ -98,13 +98,15 @@ internal object NexoAppControlConfirmation {
         val completion = CompletableDeferred<Boolean>()
         val cancellation = controller?.register { completion.cancel() }
         var pending: Pending? = null
+        var timing: RuntimePhaseMetrics.Timer? = null
+        var outcome = RuntimePhaseOutcome.FAILURE
         return try {
             controller?.throwIfStopped()
             val request = NexoAppControlConfirmationRequest(
                 id = wait?.id ?: requestId ?: UUID.randomUUID().toString(),
                 capabilityId = info.id,
                 title = info.title,
-                summary = info.summary,
+                summary = listOfNotNull(info.summary.takeIf(String::isNotBlank), approvalCause?.message).joinToString("\n"),
                 parameters = parameters.confirmationDetails(),
             )
             pending = Pending(request, completion, System.currentTimeMillis() + timeoutMillis) { approved ->
@@ -121,10 +123,12 @@ internal object NexoAppControlConfirmation {
                     }
                     queue.addLast(pending)
                 }
+                timing = RuntimePhaseMetrics.Timer(io.github.mangi.nexo.agent.runtime.AgentAppContext.resolve(), RuntimePhase.APPROVAL_WAIT)
                 publishLocked()
             }
             val approved = withTimeoutOrNull(timeoutMillis) { completion.await() }
             if (approved == null) {
+                outcome = RuntimePhaseOutcome.TIMED_OUT
                 wait?.resolve(RunApprovalPhase.TIMED_OUT)
                 throw NexoControlException(
                     "CONFIRMATION_TIMEOUT",
@@ -136,17 +140,21 @@ internal object NexoAppControlConfirmation {
             controller?.throwIfCancelled()
             if (approved && session != null && scope != null) session.store.consumeSingleActionGrant(
                 scope, runId, "local_user", System.currentTimeMillis() + timeoutMillis)
+            outcome = if (approved) RuntimePhaseOutcome.SUCCESS else RuntimePhaseOutcome.REJECTED
             approved
         } catch (failure: CancellationException) {
+            outcome = RuntimePhaseOutcome.CANCELLED
             wait?.resolve(RunApprovalPhase.CANCELLED)
             throw failure
         } catch (failure: AgentRunCancelledException) {
+            outcome = RuntimePhaseOutcome.CANCELLED
             wait?.resolve(RunApprovalPhase.CANCELLED)
             throw failure
         } catch (failure: Exception) {
             wait?.resolve(RunApprovalPhase.FAILED)
             throw failure
         } finally {
+            timing?.finish(outcome)
             synchronized(lock) {
                 if (active === pending) {
                     active = null

@@ -1,8 +1,8 @@
 package io.github.mangi.nexo.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -15,7 +15,6 @@ import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.data.model.AppearanceGlassStyle
 import io.github.mangi.nexo.ui.app.LocalNexoDesignTokens
 import top.yukonga.miuix.kmp.basic.PopupPositionProvider
-import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import io.github.mangi.nexo.ui.components.NexoWindowListPopup as WindowListPopup
 
@@ -37,9 +36,9 @@ internal fun ComposerPopup(
     val containerFill = if (glass) {
         Color.Transparent
     } else if (light) {
-        Color(0xFFEEF0F5)
+        Color(0xFFF5F4F2)
     } else {
-        Color(0xFF292B32)
+        Color(0xFF26272C)
     }
     val colors = base.copy(surfaceContainer = containerFill)
     val provider = remember(anchorTopPx) { InputPopupPositionProvider(anchorTopPx) }
@@ -63,13 +62,15 @@ internal fun ComposerPopup(
                     content()
                 }
             } else {
+                val shape = remember { smoothShape(16.dp) }
                 Box(
                     Modifier
                         .width(ChatInputPopupWidth)
-                        .squircleBorder(
+                        .clip(shape)
+                        .border(
                             0.5.dp,
-                            if (light) Color(0xFFCDD2DD).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.10f),
-                            16.dp,
+                            if (light) Color(0xFFD6D5D1).copy(alpha = 0.60f) else Color.White.copy(alpha = 0.10f),
+                            shape,
                         ),
                 ) {
                     content()
@@ -86,8 +87,8 @@ internal fun composerPopupItemColor(): Color {
     val clear = glass && tokens.glassStyle == AppearanceGlassStyle.CLEAR
     val light = MiuixTheme.colorScheme.background.luminance() > 0.5f
     return when {
-        !glass -> if (light) Color.White else Color(0xFF34363F)
-        light -> Color.White.copy(alpha = if (clear) 0.30f else 0.44f)
-        else -> Color(0xFF242B3E).copy(alpha = if (clear) 0.32f else 0.48f)
+        !glass -> if (light) Color.White else Color(0xFF32343B)
+        light -> Color.White.copy(alpha = if (clear) 0.34f else 0.48f)
+        else -> Color(0xFF202227).copy(alpha = if (clear) 0.34f else 0.50f)
     }
 }

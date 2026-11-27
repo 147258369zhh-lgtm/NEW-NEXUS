@@ -25,7 +25,9 @@ data class MemoryEntry(
     override val expiresAt: Long? = null,
     val conflictIds: String = "",
     val supersedes: String = "",
-) : MemoryRetrievalEntry
+) : MemoryRetrievalEntry {
+    fun category() = io.github.zhh_lgtm.nexo.memory.MemoryCategory.classify(topic, content)
+}
 
 @Entity(tableName = "memory_jobs", indices = [Index("status"), Index("createdAt")])
 internal data class MemoryJob(

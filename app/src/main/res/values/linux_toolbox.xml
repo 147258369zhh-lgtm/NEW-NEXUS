@@ -27,6 +27,8 @@
     <string name="linux_toolbox_version">Verified version: %1$s</string>
     <string name="linux_toolbox_version_unknown">Version information unavailable</string>
     <string name="linux_toolbox_repair_needed">Version %1$s detected; this capability needs repair.</string>
+    <string name="linux_toolbox_maintain">Update / repair</string>
+    <string name="linux_toolbox_retrying_download">Retrying download</string>
     <string name="linux_toolbox_upgrade">Upgrade</string>
     <string name="linux_toolbox_repair">Repair</string>
     <string name="linux_toolbox_terminal_summary">Select this Linux environment in the terminal to run commands or configure services.</string>
@@ -46,6 +48,9 @@
     <string name="linux_toolbox_profile_c_cpp_summary">Compile native programs with compilers and build tools.</string>
     <string name="linux_toolbox_profile_go">Go</string>
     <string name="linux_toolbox_profile_go_summary">Build and run Go programs.</string>
+    <string name="linux_toolbox_profile_frida">Frida</string>
+    <string name="linux_toolbox_frida_unverified">No working Frida client detected</string>
+    <string name="linux_toolbox_profile_playwright">Playwright</string>
     <string name="linux_toolbox_profile_rust">Rust</string>
     <string name="linux_toolbox_profile_rust_summary">Build programs with the Rust toolchain and Cargo.</string>
     <string name="linux_toolbox_profile_java">Java</string>

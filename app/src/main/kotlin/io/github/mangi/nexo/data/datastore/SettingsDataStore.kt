@@ -16,7 +16,9 @@ import androidx.datastore.preferences.preferencesDataStoreFile
 import io.github.mangi.nexo.data.model.AppearanceAccentColor
 import io.github.mangi.nexo.data.model.AppearanceFontFamily
 import io.github.mangi.nexo.data.model.AppearanceGlassStyle
+import io.github.mangi.nexo.data.model.AppearanceIconStyle
 import io.github.mangi.nexo.data.model.AppearancePaletteStyle
+import io.github.mangi.nexo.data.model.AppearancePerformanceMode
 import io.github.mangi.nexo.data.model.AppearanceSettings
 import io.github.mangi.nexo.data.model.MessageTypographySettings
 import io.github.mangi.nexo.data.model.AppearanceSkin
@@ -359,9 +361,25 @@ internal object SettingsDataStore {
     private val APPEARANCE_GLASS_OPACITY_MULTIPLIER = floatPreferencesKey("appearance_glass_opacity_multiplier")
     private val APPEARANCE_GLASS_BLUR_MULTIPLIER = floatPreferencesKey("appearance_glass_blur_multiplier")
     private val APPEARANCE_GLASS_REFRACTION_ENABLED = booleanPreferencesKey("appearance_glass_refraction_enabled")
+    private val APPEARANCE_GLASS_BORDER_INTENSITY = floatPreferencesKey("appearance_glass_border_intensity")
+    private val APPEARANCE_ATMOSPHERE_INTENSITY = floatPreferencesKey("appearance_atmosphere_intensity")
+    private val APPEARANCE_CORNER_RADIUS_SCALE = floatPreferencesKey("appearance_corner_radius_scale")
+    private val APPEARANCE_SURFACE_SHADOW_ENABLED = booleanPreferencesKey("appearance_surface_shadow_enabled")
+    private val APPEARANCE_PERFORMANCE_MODE = stringPreferencesKey("appearance_performance_mode")
     private val APPEARANCE_PRESS_FEEDBACK_ENABLED = booleanPreferencesKey("appearance_press_feedback_enabled")
     private val APPEARANCE_HOME_MODE_SWIPE_ENABLED = booleanPreferencesKey("appearance_home_mode_swipe_enabled")
     private val APPEARANCE_HOME_MODE_SWIPE_THRESHOLD_DP = floatPreferencesKey("appearance_home_mode_swipe_threshold_dp")
+    private val APPEARANCE_CUSTOM_ACCENT_ENABLED = booleanPreferencesKey("appearance_custom_accent_enabled")
+    private val APPEARANCE_CUSTOM_ACCENT_HUE = floatPreferencesKey("appearance_custom_accent_hue")
+    private val APPEARANCE_CUSTOM_ACCENT_SATURATION = floatPreferencesKey("appearance_custom_accent_saturation")
+    private val APPEARANCE_CUSTOM_ACCENT_LIGHTNESS = floatPreferencesKey("appearance_custom_accent_lightness")
+    private val APPEARANCE_ICON_STYLE = stringPreferencesKey("appearance_icon_style")
+    private val APPEARANCE_ICON_VIBRANCY = floatPreferencesKey("appearance_icon_vibrancy")
+    private val APPEARANCE_CARD_SPACING_SCALE = floatPreferencesKey("appearance_card_spacing_scale")
+    private val APPEARANCE_DIVIDER_ALPHA_SCALE = floatPreferencesKey("appearance_divider_alpha_scale")
+    private val APPEARANCE_FONT_WEIGHT_OFFSET = intPreferencesKey("appearance_font_weight_offset")
+    private val APPEARANCE_BOUNCE_INTENSITY = floatPreferencesKey("appearance_bounce_intensity")
+    private val APPEARANCE_DIY_SNAPSHOT_JSON = stringPreferencesKey("appearance_diy_snapshot_v2")
     private val MESSAGE_TYPOGRAPHY = stringPreferencesKey("message_typography_v1")
     private val APPEARANCE_DEFAULT_SKIN_VERSION = intPreferencesKey("appearance_default_skin_version")
     private const val SELECTED_MODEL_BY_PROVIDER_PREFIX = "selected_model_id_by_provider."
@@ -601,56 +619,106 @@ internal object SettingsDataStore {
         appearance = toAppearanceSettings(),
     )
 
-    private fun Preferences.toAppearanceSettings(): AppearanceSettings = AppearanceSettings(
-        skin = if (this[APPEARANCE_SKIN] == null && (this[APPEARANCE_DEFAULT_SKIN_VERSION] ?: 0) < CURRENT_APPEARANCE_DEFAULT_SKIN_VERSION) {
-            AppearanceSkin.CLASSIC
-        } else AppearanceSkin.fromPersistedValue(this[APPEARANCE_SKIN]),
-        themeMode = AppearanceThemeMode.fromPersistedValue(this[APPEARANCE_THEME_MODE]),
-        monetEnabled = this[APPEARANCE_MONET_ENABLED] ?: false,
-        paletteStyle = AppearancePaletteStyle.fromPersistedValue(this[APPEARANCE_PALETTE_STYLE]),
-        accentColor = AppearanceAccentColor.fromPersistedValue(this[APPEARANCE_ACCENT_COLOR]),
-        pureBlackEnabled = this[APPEARANCE_PURE_BLACK_ENABLED] ?: false,
-        blurEnabled = this[APPEARANCE_BLUR_ENABLED] ?: true,
-        topBarBlurStyle = AppearanceTopBarBlurStyle.fromPersistedValue(
-            this[APPEARANCE_TOP_BAR_BLUR_STYLE],
-        ),
-        swipeDismissEnabled = this[APPEARANCE_SWIPE_DISMISS_ENABLED] ?: true,
-        predictiveBackEnabled = this[APPEARANCE_PREDICTIVE_BACK_ENABLED] ?: true,
-        interfaceScale = this[APPEARANCE_INTERFACE_SCALE] ?: 1f,
-        fontFamily = AppearanceFontFamily.fromPersistedValue(this[APPEARANCE_FONT_FAMILY]),
-        glassStyle = AppearanceGlassStyle.fromPersistedValue(this[APPEARANCE_GLASS_STYLE]),
-        glassOpacityMultiplier = this[APPEARANCE_GLASS_OPACITY_MULTIPLIER] ?: 1f,
-        glassBlurMultiplier = this[APPEARANCE_GLASS_BLUR_MULTIPLIER] ?: 1f,
-        glassRefractionEnabled = this[APPEARANCE_GLASS_REFRACTION_ENABLED] ?: true,
-        pressFeedbackEnabled = this[APPEARANCE_PRESS_FEEDBACK_ENABLED] ?: true,
-        homeModeSwipeEnabled = this[APPEARANCE_HOME_MODE_SWIPE_ENABLED] ?: true,
-        homeModeSwipeThresholdDp = this[APPEARANCE_HOME_MODE_SWIPE_THRESHOLD_DP] ?: 56f,
-        messageTypography = this[MESSAGE_TYPOGRAPHY]?.let { raw ->
-            runCatching { speechJson.decodeFromString<MessageTypographySettings>(raw).normalized() }.getOrNull()
-        } ?: MessageTypographySettings(),
-    ).normalized()
+    private fun Preferences.toAppearanceSettings(): AppearanceSettings {
+        val base = this[APPEARANCE_DIY_SNAPSHOT_JSON]?.let { raw ->
+            val migratedRaw = raw
+                .replace("\"GLASS_BADGE\"", "\"DUOTONE\"")
+                .replace("\"SOLID_BADGE\"", "\"DUOTONE\"")
+                .replace("\"MINIMAL\"", "\"DUOTONE\"")
+                .replace("\"DOPAMINE_CLASH\"", "\"CLASSIC_WARM_HARMONY\"")
+                .replace("\"NEON_PRISM\"", "\"CLASSIC_CRYSTAL_RELIEF\"")
+                .replace("\"CANDY_POP\"", "\"CLASSIC_CRYSTAL_RELIEF\"")
+                .replace("\"NOTO_SERIF_SC\"", "\"SYSTEM\"")
+                .replace("\"FANGSONG_GB2312\"", "\"SYSTEM\"")
+                .replace("\"KAITI_GB2312\"", "\"SYSTEM\"")
+                .replace("\"YOUYUAN\"", "\"SANS_CLEAN_SQUARE\"")
+                .replace("\"HUMANIST\"", "\"SANS_GEOMETRIC_STD\"")
+                .replace("\"EDITORIAL\"", "\"SYSTEM\"")
+            runCatching { speechJson.decodeFromString<AppearanceSettings>(migratedRaw) }.getOrNull()
+        } ?: AppearanceSettings()
+        return base.copy(
+            skin = if (this[APPEARANCE_SKIN] == null && (this[APPEARANCE_DEFAULT_SKIN_VERSION] ?: 0) < CURRENT_APPEARANCE_DEFAULT_SKIN_VERSION) {
+                AppearanceSkin.CLASSIC
+            } else AppearanceSkin.fromPersistedValue(this[APPEARANCE_SKIN] ?: base.skin.persistedValue),
+            themeMode = AppearanceThemeMode.fromPersistedValue(this[APPEARANCE_THEME_MODE] ?: base.themeMode.persistedValue),
+            monetEnabled = this[APPEARANCE_MONET_ENABLED] ?: base.monetEnabled,
+            paletteStyle = AppearancePaletteStyle.fromPersistedValue(this[APPEARANCE_PALETTE_STYLE] ?: base.paletteStyle.persistedValue),
+            accentColor = AppearanceAccentColor.fromPersistedValue(this[APPEARANCE_ACCENT_COLOR] ?: base.accentColor.persistedValue),
+            pureBlackEnabled = this[APPEARANCE_PURE_BLACK_ENABLED] ?: base.pureBlackEnabled,
+            blurEnabled = this[APPEARANCE_BLUR_ENABLED] ?: base.blurEnabled,
+            topBarBlurStyle = AppearanceTopBarBlurStyle.fromPersistedValue(
+                this[APPEARANCE_TOP_BAR_BLUR_STYLE] ?: base.topBarBlurStyle.persistedValue,
+            ),
+            swipeDismissEnabled = this[APPEARANCE_SWIPE_DISMISS_ENABLED] ?: base.swipeDismissEnabled,
+            predictiveBackEnabled = this[APPEARANCE_PREDICTIVE_BACK_ENABLED] ?: base.predictiveBackEnabled,
+            interfaceScale = this[APPEARANCE_INTERFACE_SCALE] ?: base.interfaceScale,
+            fontFamily = AppearanceFontFamily.fromPersistedValue(this[APPEARANCE_FONT_FAMILY] ?: base.fontFamily.persistedValue),
+            glassStyle = AppearanceGlassStyle.fromPersistedValue(this[APPEARANCE_GLASS_STYLE] ?: base.glassStyle.persistedValue),
+            glassOpacityMultiplier = this[APPEARANCE_GLASS_OPACITY_MULTIPLIER] ?: base.glassOpacityMultiplier,
+            glassBlurMultiplier = this[APPEARANCE_GLASS_BLUR_MULTIPLIER] ?: base.glassBlurMultiplier,
+            glassRefractionEnabled = this[APPEARANCE_GLASS_REFRACTION_ENABLED] ?: base.glassRefractionEnabled,
+            glassBorderIntensity = this[APPEARANCE_GLASS_BORDER_INTENSITY] ?: base.glassBorderIntensity,
+            atmosphereIntensity = this[APPEARANCE_ATMOSPHERE_INTENSITY] ?: base.atmosphereIntensity,
+            cornerRadiusScale = this[APPEARANCE_CORNER_RADIUS_SCALE] ?: base.cornerRadiusScale,
+            surfaceShadowEnabled = this[APPEARANCE_SURFACE_SHADOW_ENABLED] ?: base.surfaceShadowEnabled,
+            performanceMode = AppearancePerformanceMode.fromPersistedValue(this[APPEARANCE_PERFORMANCE_MODE] ?: base.performanceMode.persistedValue),
+            pressFeedbackEnabled = this[APPEARANCE_PRESS_FEEDBACK_ENABLED] ?: base.pressFeedbackEnabled,
+            homeModeSwipeEnabled = this[APPEARANCE_HOME_MODE_SWIPE_ENABLED] ?: base.homeModeSwipeEnabled,
+            homeModeSwipeThresholdDp = this[APPEARANCE_HOME_MODE_SWIPE_THRESHOLD_DP] ?: base.homeModeSwipeThresholdDp,
+            customAccentEnabled = this[APPEARANCE_CUSTOM_ACCENT_ENABLED] ?: base.customAccentEnabled,
+            customAccentHue = this[APPEARANCE_CUSTOM_ACCENT_HUE] ?: base.customAccentHue,
+            customAccentSaturation = this[APPEARANCE_CUSTOM_ACCENT_SATURATION] ?: base.customAccentSaturation,
+            customAccentLightness = this[APPEARANCE_CUSTOM_ACCENT_LIGHTNESS] ?: base.customAccentLightness,
+            iconStyle = AppearanceIconStyle.fromPersistedValue(this[APPEARANCE_ICON_STYLE] ?: base.iconStyle.persistedValue),
+            iconVibrancy = this[APPEARANCE_ICON_VIBRANCY] ?: base.iconVibrancy,
+            cardSpacingScale = this[APPEARANCE_CARD_SPACING_SCALE] ?: base.cardSpacingScale,
+            dividerAlphaScale = this[APPEARANCE_DIVIDER_ALPHA_SCALE] ?: base.dividerAlphaScale,
+            fontWeightOffset = this[APPEARANCE_FONT_WEIGHT_OFFSET] ?: base.fontWeightOffset,
+            bounceIntensity = this[APPEARANCE_BOUNCE_INTENSITY] ?: base.bounceIntensity,
+            messageTypography = this[MESSAGE_TYPOGRAPHY]?.let { raw ->
+                runCatching { speechJson.decodeFromString<MessageTypographySettings>(raw).normalized() }.getOrNull()
+            } ?: base.messageTypography,
+        ).normalized()
+    }
 
     private fun MutablePreferences.putAppearance(settings: AppearanceSettings) {
-        this[APPEARANCE_SKIN] = settings.skin.persistedValue
-        this[APPEARANCE_THEME_MODE] = settings.themeMode.persistedValue
-        this[APPEARANCE_MONET_ENABLED] = settings.monetEnabled
-        this[APPEARANCE_PALETTE_STYLE] = settings.paletteStyle.persistedValue
-        this[APPEARANCE_ACCENT_COLOR] = settings.accentColor.persistedValue
-        this[APPEARANCE_PURE_BLACK_ENABLED] = settings.pureBlackEnabled
-        this[APPEARANCE_BLUR_ENABLED] = settings.blurEnabled
-        this[APPEARANCE_TOP_BAR_BLUR_STYLE] = settings.topBarBlurStyle.persistedValue
-        this[APPEARANCE_SWIPE_DISMISS_ENABLED] = settings.swipeDismissEnabled
-        this[APPEARANCE_PREDICTIVE_BACK_ENABLED] = settings.predictiveBackEnabled
-        this[APPEARANCE_INTERFACE_SCALE] = settings.interfaceScale
-        this[APPEARANCE_FONT_FAMILY] = settings.fontFamily.persistedValue
-        this[APPEARANCE_GLASS_STYLE] = settings.glassStyle.persistedValue
-        this[APPEARANCE_GLASS_OPACITY_MULTIPLIER] = settings.glassOpacityMultiplier
-        this[APPEARANCE_GLASS_BLUR_MULTIPLIER] = settings.glassBlurMultiplier
-        this[APPEARANCE_GLASS_REFRACTION_ENABLED] = settings.glassRefractionEnabled
-        this[APPEARANCE_PRESS_FEEDBACK_ENABLED] = settings.pressFeedbackEnabled
-        this[APPEARANCE_HOME_MODE_SWIPE_ENABLED] = settings.homeModeSwipeEnabled
-        this[APPEARANCE_HOME_MODE_SWIPE_THRESHOLD_DP] = settings.homeModeSwipeThresholdDp
-        this[MESSAGE_TYPOGRAPHY] = speechJson.encodeToString(settings.messageTypography.normalized())
+        val normalized = settings.normalized()
+        this[APPEARANCE_DIY_SNAPSHOT_JSON] = speechJson.encodeToString(normalized)
+        this[APPEARANCE_SKIN] = normalized.skin.persistedValue
+        this[APPEARANCE_THEME_MODE] = normalized.themeMode.persistedValue
+        this[APPEARANCE_MONET_ENABLED] = normalized.monetEnabled
+        this[APPEARANCE_PALETTE_STYLE] = normalized.paletteStyle.persistedValue
+        this[APPEARANCE_ACCENT_COLOR] = normalized.accentColor.persistedValue
+        this[APPEARANCE_PURE_BLACK_ENABLED] = normalized.pureBlackEnabled
+        this[APPEARANCE_BLUR_ENABLED] = normalized.blurEnabled
+        this[APPEARANCE_TOP_BAR_BLUR_STYLE] = normalized.topBarBlurStyle.persistedValue
+        this[APPEARANCE_SWIPE_DISMISS_ENABLED] = normalized.swipeDismissEnabled
+        this[APPEARANCE_PREDICTIVE_BACK_ENABLED] = normalized.predictiveBackEnabled
+        this[APPEARANCE_INTERFACE_SCALE] = normalized.interfaceScale
+        this[APPEARANCE_FONT_FAMILY] = normalized.fontFamily.persistedValue
+        this[APPEARANCE_GLASS_STYLE] = normalized.glassStyle.persistedValue
+        this[APPEARANCE_GLASS_OPACITY_MULTIPLIER] = normalized.glassOpacityMultiplier
+        this[APPEARANCE_GLASS_BLUR_MULTIPLIER] = normalized.glassBlurMultiplier
+        this[APPEARANCE_GLASS_REFRACTION_ENABLED] = normalized.glassRefractionEnabled
+        this[APPEARANCE_GLASS_BORDER_INTENSITY] = normalized.glassBorderIntensity
+        this[APPEARANCE_ATMOSPHERE_INTENSITY] = normalized.atmosphereIntensity
+        this[APPEARANCE_CORNER_RADIUS_SCALE] = normalized.cornerRadiusScale
+        this[APPEARANCE_SURFACE_SHADOW_ENABLED] = normalized.surfaceShadowEnabled
+        this[APPEARANCE_PERFORMANCE_MODE] = normalized.performanceMode.persistedValue
+        this[APPEARANCE_PRESS_FEEDBACK_ENABLED] = normalized.pressFeedbackEnabled
+        this[APPEARANCE_HOME_MODE_SWIPE_ENABLED] = normalized.homeModeSwipeEnabled
+        this[APPEARANCE_HOME_MODE_SWIPE_THRESHOLD_DP] = normalized.homeModeSwipeThresholdDp
+        this[APPEARANCE_CUSTOM_ACCENT_ENABLED] = normalized.customAccentEnabled
+        this[APPEARANCE_CUSTOM_ACCENT_HUE] = normalized.customAccentHue
+        this[APPEARANCE_CUSTOM_ACCENT_SATURATION] = normalized.customAccentSaturation
+        this[APPEARANCE_CUSTOM_ACCENT_LIGHTNESS] = normalized.customAccentLightness
+        this[APPEARANCE_ICON_STYLE] = normalized.iconStyle.persistedValue
+        this[APPEARANCE_ICON_VIBRANCY] = normalized.iconVibrancy
+        this[APPEARANCE_CARD_SPACING_SCALE] = normalized.cardSpacingScale
+        this[APPEARANCE_DIVIDER_ALPHA_SCALE] = normalized.dividerAlphaScale
+        this[APPEARANCE_FONT_WEIGHT_OFFSET] = normalized.fontWeightOffset
+        this[APPEARANCE_BOUNCE_INTENSITY] = normalized.bounceIntensity
+        this[MESSAGE_TYPOGRAPHY] = speechJson.encodeToString(normalized.messageTypography.normalized())
         this[APPEARANCE_DEFAULT_SKIN_VERSION] = CURRENT_APPEARANCE_DEFAULT_SKIN_VERSION
     }
 

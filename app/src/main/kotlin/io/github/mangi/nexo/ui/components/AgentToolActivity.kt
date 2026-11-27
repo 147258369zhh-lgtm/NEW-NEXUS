@@ -345,6 +345,10 @@ private fun ToolActivityDetail(
         }
         val result = message.resultSummary?.takeIf(String::isNotBlank)
         if (result != null) {
+            io.github.mangi.nexo.ui.screens.plugin2.Plugin2InlineToolCard(
+                toolName = message.toolName,
+                resultText = result,
+            )
             SelectionContainer {
                 Text(
                     text = result,

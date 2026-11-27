@@ -10,8 +10,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,6 +40,7 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.core.content.ContextCompat
 import io.github.mangi.nexo.agent.voice.ComposerVoiceCapture
+import io.github.mangi.nexo.ui.components.nexoGlassSurface
 import kotlinx.coroutines.flow.MutableStateFlow
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -159,8 +163,10 @@ internal fun ComposerVoiceDropOverlay(
             onAnimationFinished()
         }
     }
-    val topInset = 64.dp
+    val topInset = 72.dp
     val rise = with(density) { target.rise.toDp() }
+    val colors = MiuixTheme.colorScheme
+    val accent = colors.primary
     Popup(
         alignment = Alignment.TopCenter,
         offset = IntOffset(0, with(density) { (17.5.dp - rise - topInset).roundToPx() }),
@@ -169,37 +175,81 @@ internal fun ComposerVoiceDropOverlay(
             dismissOnBackPress = false, dismissOnClickOutside = false,
         ),
     ) {
-        Box(Modifier.size(width = 196.dp, height = topInset + rise + 20.dp)) {
-            ComposerVoiceOrb(
-                active = true,
-                level = { level?.value ?: 0f },
-                emphasis = { if (thrown != null) (1f - flight.value * .5f) else if (target.contains(pointer.value)) 1f else 0f },
-                modifier = Modifier.align(Alignment.TopCenter).offset(y = topInset - 56.dp).size(112.dp),
-            )
-            Text(
-                text = if (transcribing) "正在转写…" else "记入笔记",
-                modifier = Modifier.align(Alignment.TopCenter).offset(y = topInset + 38.dp),
-                style = MiuixTheme.textStyles.footnote1,
-                color = if (highlighted || thrown != null) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
-            )
+        Box(Modifier.size(width = 232.dp, height = topInset + rise + 28.dp)) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .offset(y = topInset - 50.dp)
+                    .nexoGlassSurface(
+                        cornerRadius = 26.dp,
+                        accent = accent,
+                        elevated = true,
+                        selected = false,
+                        shadowElevation = 6.dp,
+                    )
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier.size(64.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ComposerVoiceOrb(
+                        active = true,
+                        level = { level?.value ?: 0f },
+                        emphasis = { if (thrown != null) (1f - flight.value * .5f) else if (highlighted) 1f else 0.25f },
+                        modifier = Modifier.size(64.dp),
+                    )
+                }
+                NexoFluidSpectrumWave(
+                    active = !transcribing,
+                    level = { level?.value ?: 0f },
+                    modifier = Modifier.size(width = 116.dp, height = 16.dp),
+                    barCount = 15,
+                    primaryColor = accent,
+                    secondaryColor = Color(0xFFA855F7),
+                )
+                Text(
+                    text = when {
+                        transcribing -> "正在转写语音…"
+                        highlighted || thrown != null -> "松开记入独立笔记"
+                        else -> "正在录音 · 上滑记入笔记"
+                    },
+                    style = MiuixTheme.textStyles.footnote1.copy(
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                    ),
+                    color = if (highlighted || thrown != null) accent else colors.onSurface,
+                )
+            }
             Canvas(Modifier.matchParentSize()) {
                 if (transcribing) return@Canvas
-                val center = Offset(size.width / 2, topInset.toPx())
+                val center = Offset(size.width / 2, topInset.toPx() + 8.dp.toPx())
                 val p = thrown ?: pointer.value
                 val progress = if (thrown != null) flight.value else 0f
-                if (thrown == null && p.y > -18.dp.toPx()) return@Canvas
+                if (thrown == null && p.y > -14.dp.toPx()) return@Canvas
                 val from = (center + Offset(p.x, target.rise + p.y)).let {
-                    Offset(it.x.coerceIn(10.dp.toPx(), size.width - 10.dp.toPx()), it.y.coerceIn(0f, size.height))
+                    Offset(it.x.coerceIn(12.dp.toPx(), size.width - 12.dp.toPx()), it.y.coerceIn(0f, size.height))
                 }
                 val pull = if (thrown != null) (progress * 1.3f).coerceAtMost(1f) else 0f
                 val distance = (from - center).getDistance()
-                val arc = if (thrown != null) 4f * pull * (1f - pull) * minOf(12.dp.toPx(), distance * .25f) else 0f
+                val arc = if (thrown != null) 4f * pull * (1f - pull) * minOf(14.dp.toPx(), distance * .25f) else 0f
                 val spot = from + (center - from) * pull - Offset(0f, arc)
                 val alpha = (1f - progress).coerceIn(0f, 1f)
-                val color = lerp(Color(0xFF73C9FF), Color(0xFF60F3BC), if (highlighted) .8f else pull)
-                drawCircle(color.copy(alpha = .16f * alpha), 14.dp.toPx() * alpha, spot)
-                drawCircle(color.copy(alpha = .8f * alpha), 6.dp.toPx() * alpha, spot)
-                drawCircle(Color.White.copy(alpha = .75f * alpha), 2.4.dp.toPx() * alpha, spot)
+                val color = lerp(Color(0xFF38BDF8), Color(0xFFA855F7), if (highlighted) .85f else pull)
+                // 磁吸能量轨迹虚线微粒
+                for (step in 1..3) {
+                    val f = step / 4f
+                    val trailPt = spot + (center - spot) * f
+                    drawCircle(
+                        color = color.copy(alpha = (0.28f * (1f - f) * alpha)),
+                        radius = (3.2f - step * 0.6f).dp.toPx(),
+                        center = trailPt,
+                    )
+                }
+                drawCircle(color.copy(alpha = .20f * alpha), 15.dp.toPx() * alpha, spot)
+                drawCircle(color.copy(alpha = .85f * alpha), 6.2.dp.toPx() * alpha, spot)
+                drawCircle(Color.White.copy(alpha = .85f * alpha), 2.5.dp.toPx() * alpha, spot)
             }
         }
     }

@@ -101,12 +101,12 @@ internal class McpRequestContinuationStore(context: Context) {
     companion object {
         private val lock = Any()
         private const val MAX_BYTES = 24L * 1024 * 1024
-        fun fingerprint(server: McpServerSetting, token: String?): String = digest(JSONObject()
+        fun fingerprint(server: McpServerSetting, token: String?, boundRevision: String? = null): String = digest(JSONObject()
             .put("id", server.id).put("url", server.url).put("transport", server.transportType)
             .put("protocol", server.protocolMode).put("authorization", server.authorizationType)
             .put("stdio_command", server.stdioCommand).put("stdio_arguments", JSONArray(server.stdioArguments))
             .put("launch", server.launchCommand).put("working_directory", server.workingDirectory)
-            .put("credential_digest", digest(token.orEmpty())).toString())
+            .put("credential_digest", digest(boundRevision ?: token.orEmpty())).toString())
         private fun digest(text: String): String = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
             .joinToString("") { "%02x".format(it.toInt() and 255) }
     }
@@ -128,7 +128,7 @@ internal class McpRecoveryContext(val context: Context, val tool: McpRunTool, va
         require(method in setOf("tools/call", "resources/read", "prompts/get"))
         val body = JSONObject().put("protocol", McpProtocolMode.LATEST).put("origin_run_id", owner.runId.value)
             .put("tool_call_id", call.id).put("model_tool_name", call.name).put("model_arguments", call.argumentsJson)
-            .put("server_id", tool.server.id).put("server_fingerprint", McpRequestContinuationStore.fingerprint(tool.server, tool.bearerToken))
+            .put("server_id", tool.server.id).put("server_fingerprint", McpRequestContinuationStore.fingerprint(tool.server, tool.bearerToken, tool.oauthGrantRevision ?: tool.credentialRevision.takeIf { tool.credential != null }))
             .put("tool_definition", definitionJson(tool.definition)).put("resource_reader", tool.resourceReader)
             .put("method", method).put("base_params", JSONObject(base.toString()))
             .put("request_state", opaque).put("server_result", JSONObject(result.toString()))
@@ -203,11 +203,11 @@ internal object McpContinuationRecovery {
         val connection = runBlocking(Dispatchers.IO + RuntimeInvocationScope.coroutineContext()) { McpServerRepository.connectionSnapshot(body.getString("server_id")) }
             ?: error("MCP_SERVER_UNAVAILABLE")
         require(connection.server.enabled && connection.server.protocolMode != McpProtocolMode.LEGACY &&
-            McpRequestContinuationStore.fingerprint(connection.server, connection.token) == body.getString("server_fingerprint")) { "MCP_CONTINUATION_CONNECTION_CHANGED" }
+            McpRequestContinuationStore.fingerprint(connection.server, connection.token, connection.oauthGrantRevision ?: connection.credentialRevision.takeIf { connection.credential != null }) == body.getString("server_fingerprint")) { "MCP_CONTINUATION_CONNECTION_CHANGED" }
         val definition = McpRecoveryContext.definition(body.getJSONObject("tool_definition"))
         val resourceReader = body.optBoolean("resource_reader")
         require(resourceReader || connection.server.activeTools.any { it == definition }) { "MCP_CONTINUATION_TOOL_CHANGED" }
-        return body to McpRunTool(body.getString("model_tool_name"), connection.server, definition, connection.token, resourceReader)
+        return body to McpRunTool(body.getString("model_tool_name"), connection.server, definition, connection.token, resourceReader, connection.credential, connection.credentialRevision, connection.oauthGrantRevision)
     }
     fun isRecoverable(context: Context, continuationId: String, originRunId: String, toolCallId: String): Boolean = runCatching {
         val (body, _) = bound(context, continuationId, originRunId, toolCallId)
@@ -255,7 +255,7 @@ internal object McpContinuationRecovery {
             val bridge = McpElicitationBridge(context, tool.server)
             bridge.acceptRecovered(session, inputRequestId, inputPage, input.getJSONObject("params"), answerResult)
             val recovery = McpRecoveryContext(context, tool, AgentModelClient.ToolCall(toolCallId, tool.modelName, body.getString("model_arguments")), session)
-            val client = McpClientFactory.create(tool.server, tool.bearerToken, bridge::handle, recovery)
+            val client = McpClientFactory.create(tool.server, tool.bearerToken, bridge::handle, recovery, tool.credential)
             val cancellation = controller.register(client::close)
             try {
                 controller.throwIfStopped()

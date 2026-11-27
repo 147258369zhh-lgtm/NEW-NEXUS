@@ -117,6 +117,13 @@ internal class CloudToolsSettingsStore(context: Context, private val scope: Coro
         providerCredential(credentials, provider) != providerCredential(it, provider)
     } ?: false
 
+    fun discardDraft() {
+        if (saving) return
+        savedSettings?.let { settings = it }
+        savedCredentials?.let { credentials = it }
+        message = null
+    }
+
     fun save() {
         if (!editable || !hasUnsavedChanges) return
         val config = settings
@@ -183,8 +190,8 @@ internal class CloudToolsSettingsStore(context: Context, private val scope: Coro
             !value.tencent.region.matches(Regex("[a-z][a-z0-9-]{1,40}"))) {
             invalid(R.string.cloud_tools_invalid_region)
         }
-        val models = with(value.bailian) { listOf(imageModel, imageEditModel, videoUnderstandingModel,
-            videoGenerationModel, imageToVideoModel, embeddingModel, rerankModel, translationModel) } + value.deepSeek.model
+        // Legacy media models stay stored for old jobs but are no longer edited in this screen.
+        val models = with(value.bailian) { listOf(embeddingModel, rerankModel, translationModel) } + value.deepSeek.model
         if (models.any { !it.matches(Regex("[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")) }) {
             invalid(R.string.cloud_tools_invalid_model)
         }

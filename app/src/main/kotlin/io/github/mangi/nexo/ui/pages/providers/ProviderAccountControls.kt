@@ -45,6 +45,8 @@ internal fun ProviderAccountControls(
             ProviderLoginPhase.Disconnecting -> "正在退出登录…"
             ProviderLoginPhase.Authorizing -> if (prompt == null) "正在准备授权…" else "请在浏览器中完成授权"
             ProviderLoginPhase.SyncingModels -> "登录成功，正在拉取最新模型…"
+            ProviderLoginPhase.AwaitingProbe -> "已同步模型目录，等待你确认试跑"
+            ProviderLoginPhase.Probing -> "正在验证选中的模型…"
             ProviderLoginPhase.Idle -> when {
                 account == null -> if (authMode == ProviderAuthModes.OPENAI_CHATGPT) {
                     "使用 ChatGPT 账号登录 Codex"
@@ -73,7 +75,7 @@ internal fun ProviderAccountControls(
                 if (prompt != null) {
                     TextButton(text = "打开浏览器", onClick = onOpenBrowser, modifier = Modifier.weight(1f))
                 }
-                if (state.phase in setOf(ProviderLoginPhase.Saving, ProviderLoginPhase.Authorizing, ProviderLoginPhase.SyncingModels)) {
+                if (state.phase in setOf(ProviderLoginPhase.Saving, ProviderLoginPhase.Authorizing, ProviderLoginPhase.SyncingModels, ProviderLoginPhase.AwaitingProbe, ProviderLoginPhase.Probing)) {
                     TextButton(text = "取消", onClick = onCancel, modifier = Modifier.weight(1f))
                 }
             } else {
@@ -95,11 +97,33 @@ internal fun ProviderAccountControls(
     }
 }
 
-internal fun openProviderAccountLink(context: Context, url: String): String? = try {
-    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-    null
-} catch (_: ActivityNotFoundException) {
-    "未找到可用浏览器"
-} catch (_: SecurityException) {
-    "无法打开浏览器，请检查系统设置"
+internal fun openProviderAccountLink(context: Context, url: String): String? {
+    val uri = runCatching { Uri.parse(url.trim()) }.getOrNull() ?: return "授权链接无效"
+    val needsNewTask = context !is android.app.Activity
+    val customTabIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+        val extras = android.os.Bundle().apply {
+            putBinder("android.support.customtabs.extra.SESSION", null)
+        }
+        putExtras(extras)
+        putExtra("android.support.customtabs.extra.TITLE_VISIBILITY", 1)
+        putExtra("android.support.customtabs.extra.SHARE_MENU_ITEM", true)
+        if (needsNewTask) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    return try {
+        context.startActivity(customTabIntent)
+        null
+    } catch (_: Exception) {
+        try {
+            val fallback = Intent(Intent.ACTION_VIEW, uri).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+                if (needsNewTask) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(fallback)
+            null
+        } catch (_: ActivityNotFoundException) {
+            "未找到可用系统浏览器，请点击复制链接后在外部浏览器中打开"
+        } catch (_: SecurityException) {
+            "无法拉起系统浏览器，请检查浏览器权限或复制链接手动打开"
+        }
+    }
 }

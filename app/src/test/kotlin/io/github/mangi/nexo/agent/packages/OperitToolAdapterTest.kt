@@ -42,6 +42,19 @@ class OperitToolAdapterTest {
         org.junit.Assert.assertEquals("你好", result.getJSONObject("data").getString("text"))
         org.junit.Assert.assertEquals("stop", result.getJSONObject("data").getString("finishReason"))
     }
+    @Test fun ffmpegInfoDispatchesOnlyAFixedProbeWithoutAcceptingCallerParameters() {
+        val result = OperitToolAdapter.invoke("ffmpeg_info", JSONObject().put("command", "ignored")) { name, parameters ->
+            assertEquals("terminal", name)
+            assertEquals("ffmpeg_info", parameters.getString("action"))
+            assertEquals(1, parameters.length())
+            JSONObject().put("ok", true).put("exit_code", 0).put("stdout", "ffmpeg version fixture")
+        }
+        assertEquals("ffmpeg version fixture", result.getJSONObject("data").getString("output"))
+        assertEquals("PACKAGE_FFMPEG_METHOD_UNSUPPORTED", OperitToolAdapter.invoke("ffmpeg_convert", JSONObject()) { _, _ ->
+            error("an unsupported method must never dispatch to the shell")
+        }.getString("code"))
+    }
+
     private val context get() = RuntimeEnvironment.getApplication()
 
     @Test fun actualFileBackendCreatesReadsCopiesMovesAndDeletesWithCanonicalPermissionNames() {

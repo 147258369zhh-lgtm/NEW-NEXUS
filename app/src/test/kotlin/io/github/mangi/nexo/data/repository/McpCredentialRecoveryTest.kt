@@ -61,7 +61,7 @@ class McpCredentialRecoveryTest {
     @Test fun userCanRemoveAuthenticationDespiteInvalidOldCiphertext() = runBlocking(Dispatchers.IO) {
         seed()
         McpServerRepository.update(server, server.copy(authorizationType = McpAuthorizationType.NONE), bearerToken = "",
-            expectedCredentialRevision = "broken-ciphertext")
+            expectedCredentialRevision = McpServerRepository.credentialRevision(server.id))
         assertEquals(McpAuthorizationType.NONE, McpServerRepository.serverById(server.id)!!.authorizationType)
         assertFalse(prefs.contains("bearer_${server.id}"))
     }
@@ -80,7 +80,7 @@ class McpCredentialRecoveryTest {
         )
         val failure = runCatching {
             McpServerRepository.update(server, server.copy(authorizationType = McpAuthorizationType.NONE), bearerToken = "",
-                expectedCredentialRevision = "broken-ciphertext")
+                expectedCredentialRevision = McpServerRepository.credentialRevision(server.id))
         }.exceptionOrNull()
         assertNotNull(failure)
         assertEquals(McpAuthorizationType.BEARER, McpServerRepository.serverById(server.id)!!.authorizationType)

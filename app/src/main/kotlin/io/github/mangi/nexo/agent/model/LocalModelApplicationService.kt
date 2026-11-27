@@ -72,6 +72,24 @@ internal class LocalModelApplicationService {
         }
     }
 
+    /** Silently warms a conversation-scoped local model without modifying global model selection. */
+    suspend fun warmConversationText(record: LocalModelRecord) {
+        val current = LocalModelRepository.runtime.value
+        if (current.recordId == record.id && current.state in setOf(
+                LocalModelRuntimeState.READY,
+                LocalModelRuntimeState.GENERATING,
+                LocalModelRuntimeState.STARTING,
+            )
+        ) {
+            return
+        }
+        loadText(record, automatic = true) {
+            if (!io.github.mangi.nexo.core.NexoUiPresence.isForeground) {
+                throw CancellationException("Conversation warm-up deferred while app backgrounded")
+            }
+        }
+    }
+
     private suspend fun loadText(record: LocalModelRecord, automatic: Boolean, beforeLoad: suspend () -> Unit): LocalModelRuntimeSnapshot {
         require(record.format in setOf(LocalModelFormat.LITERT_LM, LocalModelFormat.GGUF, LocalModelFormat.MNN)) {
             "LOCAL_TEXT_FORMAT_UNSUPPORTED"

@@ -55,6 +55,7 @@ class McpRunContextTest {
                 id = "server",
                 name = "Server",
                 url = server.url(),
+                authorizationType = io.github.mangi.nexo.data.model.McpAuthorizationType.BEARER,
                 lastProtocolVersion = McpProtocolMode.LATEST,
                 tools = listOf(definition),
                 enabledToolNames = setOf(definition.name),

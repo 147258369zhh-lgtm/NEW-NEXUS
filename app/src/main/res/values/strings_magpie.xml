@@ -1,0 +1,33 @@
+<resources>
+    <string name="provider_magpie_mode">Embedded Magpie · Chat API</string>
+    <string name="provider_magpie_summary">Nexo runs the Magpie core on this device and sends requests to the selected provider. Requires an authorized API key; this is not a subscription sign-in.</string>
+    <string name="provider_magpie_https_required">Enter a public HTTPS API base URL without credentials or a query string.</string>
+    <string name="provider_magpie_key_required">Enter an API key authorized by this provider.</string>
+    <string name="provider_magpie_no_custom_fields">Embedded Magpie does not use custom request headers or body fields. Remove them or choose the standard Chat API.</string>
+    <string name="magpie_accounts_title">Magpie</string>
+    <string name="magpie_accounts_entry_summary">Connect and manage software accounts separately from API keys</string>
+    <string name="magpie_account_add_heading">Connect a software account</string>
+    <string name="magpie_account_intro">An account appears in Providers only after authorization, catalog sync and a confirmed model trial.</string>
+    <string name="magpie_account_name">%1$s · Account %2$d</string>
+    <string name="magpie_native_account">Use the existing Nexo browser sign-in</string>
+    <string name="magpie_workbuddy_unavailable">Requires a provider-approved third-party inference scope.</string>
+    <string name="magpie_trae_unavailable">Third-party model authorization is not available in Nexo.</string>
+    <string name="magpie_account_existing_heading">Software connections</string>
+    <string name="magpie_account_load_failed">Unable to load connections</string>
+    <string name="magpie_account_loading">Loading connections…</string>
+    <string name="magpie_account_empty">No software accounts connected</string>
+    <string name="magpie_account_disabled">Disabled</string>
+    <string name="magpie_account_reauthorize">Open to check or renew authorization</string>
+    <string name="magpie_account_model_count">%1$d enabled models</string>
+    <string name="magpie_account_named_model_count">%1$s · %2$d enabled models</string>
+    <string name="magpie_legacy_accounts">Existing Magpie API relays</string>
+    <string name="magpie_legacy_account_summary">Uses an API key. This is not a subscription sign-in.</string>
+    <string name="magpie_trial_title">Verify a model</string>
+    <string name="magpie_trial_summary">Choose one model to send a short text-only test to the provider. The request may use your quota. Only this model will be enabled initially.</string>
+    <string name="magpie_trial_action">Run a text-only test</string>
+    <string name="magpie_platform_status">Connection requirements</string>
+    <string name="magpie_not_connected">Not connected</string>
+    <string name="magpie_workbuddy_status_detail">The public OpenAPI covers authorization, assistants and cloud tasks. Nexo does not have confirmed access to a general model catalog, inference or subscription-credit billing. No account or model has been added.</string>
+    <string name="magpie_trae_status_detail">Nexo does not have a verified third-party model login for either regional edition, a callable model catalog or inference billing. No account or model has been added.</string>
+    <string name="magpie_platform_official_docs">View official documentation</string>
+</resources>

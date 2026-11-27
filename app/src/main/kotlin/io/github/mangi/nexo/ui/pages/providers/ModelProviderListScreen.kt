@@ -1,5 +1,8 @@
 package io.github.mangi.nexo.ui.pages.providers
 
+import io.github.mangi.nexo.data.model.usesEmbeddedMagpie
+import io.github.mangi.nexo.data.model.usesMagpieGateway
+
 import io.github.mangi.nexo.ui.navigation.EntryBackHandler
 import io.github.mangi.nexo.application.metrics.RunMetricsActions
 import android.content.SharedPreferences
@@ -70,6 +73,9 @@ import io.github.mangi.nexo.config.Prefs
 import io.github.mangi.nexo.data.model.Model
 import io.github.mangi.nexo.data.model.ModelCandidateBinding
 import io.github.mangi.nexo.data.model.ModelCandidateSettings
+import io.github.mangi.nexo.data.model.ReasoningEffort
+import io.github.mangi.nexo.data.model.EntryTextModelRole
+import io.github.mangi.nexo.data.model.ModelRoleBinding
 import io.github.mangi.nexo.data.model.ModelRoleSettings
 import io.github.mangi.nexo.data.model.ProviderAuthModes
 import io.github.mangi.nexo.data.model.ProviderSetting
@@ -162,6 +168,8 @@ internal fun ModelProviderListScreen(
     }
     var searchQuery by remember { mutableStateOf("") }
     var showCandidateModels by rememberSaveable { mutableStateOf(false) }
+    val mediaSettings by remember { io.github.mangi.nexo.data.repository.CloudToolsSettingsRepository.settingsFlow() }
+        .collectAsState(initial = null)
     var providerToDelete by remember { mutableStateOf<ProviderSetting?>(null) }
     var candidatePickerOpen by remember { mutableStateOf(false) }
     var savingOrder by remember { mutableStateOf(false) }
@@ -183,9 +191,9 @@ internal fun ModelProviderListScreen(
         }
     }
     var rolePickerTarget by remember { mutableStateOf<ModelRolePickerTarget?>(null) }
-    suspend fun saveRoleSettings(settings: ModelRoleSettings) {
+    suspend fun saveRoleSettings(save: suspend () -> Unit) {
         try {
-            RuntimeConfigRepository.setModelRoleSettings(settings)
+            save()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -207,7 +215,7 @@ internal fun ModelProviderListScreen(
                 provider.name.contains(query, ignoreCase = true) ||
                 provider.baseUrl.contains(query, ignoreCase = true) ||
                 provider.typeLabel.contains(query, ignoreCase = true)
-        }
+        }.sortedByDescending { it.usesMagpieGateway || it.usesEmbeddedMagpie }
     }
     val usableProviders = remember(providers, providerCredentialState) {
         providers.filter { provider ->
@@ -257,8 +265,14 @@ internal fun ModelProviderListScreen(
                 ?.let { FallbackProviderChoice(choice.provider, it) }
         }
     }
-    val selectedAuxiliary = remember(usableProviders, modelRoleSettings.auxiliaryModelId, modelRoleSettings.auxiliaryProviderId) {
-        usableProviders.firstNotNullOfOrNull { choice ->
+    val textRoleProviders = remember(usableProviders) {
+        usableProviders.mapNotNull { choice ->
+            choice.models.filter { it.isChatModel() }.takeIf(List<Model>::isNotEmpty)
+                ?.let { FallbackProviderChoice(choice.provider, it) }
+        }
+    }
+    val selectedAuxiliary = remember(textRoleProviders, modelRoleSettings.auxiliaryModelId, modelRoleSettings.auxiliaryProviderId) {
+        textRoleProviders.firstNotNullOfOrNull { choice ->
             if (modelRoleSettings.auxiliaryProviderId != null && choice.provider.id != modelRoleSettings.auxiliaryProviderId) {
                 return@firstNotNullOfOrNull null
             }
@@ -267,18 +281,18 @@ internal fun ModelProviderListScreen(
         }
     }
     fun chooseRole(modelId: String?, providerId: String?): FallbackModelSelection? =
-        usableProviders.firstNotNullOfOrNull { choice ->
+        textRoleProviders.firstNotNullOfOrNull { choice ->
             if (providerId != null && choice.provider.id != providerId) return@firstNotNullOfOrNull null
             choice.models.firstOrNull { it.id == modelId }
                 ?.let { FallbackModelSelection(choice.provider, it) }
         }
-    val selectedMemory = remember(usableProviders, modelRoleSettings.memoryModelId, modelRoleSettings.memoryProviderId) {
+    val selectedMemory = remember(textRoleProviders, modelRoleSettings.memoryModelId, modelRoleSettings.memoryProviderId) {
         chooseRole(modelRoleSettings.memoryModelId, modelRoleSettings.memoryProviderId)
     }
-    val selectedLearning = remember(usableProviders, modelRoleSettings.learningModelId, modelRoleSettings.learningProviderId) {
+    val selectedLearning = remember(textRoleProviders, modelRoleSettings.learningModelId, modelRoleSettings.learningProviderId) {
         chooseRole(modelRoleSettings.learningModelId, modelRoleSettings.learningProviderId)
     }
-    val selectedTranscript = remember(usableProviders, modelRoleSettings.transcriptModelId, modelRoleSettings.transcriptProviderId) {
+    val selectedTranscript = remember(textRoleProviders, modelRoleSettings.transcriptModelId, modelRoleSettings.transcriptProviderId) {
         chooseRole(modelRoleSettings.transcriptModelId, modelRoleSettings.transcriptProviderId)
     }
     fun effectiveRole(explicit: String?, selected: FallbackModelSelection?): FallbackModelSelection? =
@@ -294,16 +308,36 @@ internal fun ModelProviderListScreen(
     val effectiveMemory = effectiveRole(modelRoleSettings.memoryModelId, selectedMemory)
     val effectiveLearning = effectiveRole(modelRoleSettings.learningModelId, selectedLearning)
     val effectiveTranscript = effectiveRole(modelRoleSettings.transcriptModelId, selectedTranscript)
+    fun selectedEntryModel(role: EntryTextModelRole): FallbackModelSelection? {
+        val binding = modelRoleSettings.entryBinding(role) ?: return null
+        return chooseRole(binding.modelId, binding.providerId)?.takeIf { role.accepts(it.model) }
+    }
     if (rolePickerTarget != null) {
         val target = rolePickerTarget ?: return
+        val entryRole = target.entryRole
+        val pickerProviders = if (entryRole == null) textRoleProviders else textRoleProviders.mapNotNull { choice ->
+            choice.models.filter(entryRole::accepts).takeIf(List<Model>::isNotEmpty)
+                ?.let { FallbackProviderChoice(choice.provider, it) }
+        }
+        fun updateBinding(binding: ModelRoleBinding?) {
+            rolePickerTarget = null
+            scope.launch {
+                saveRoleSettings {
+                    RuntimeConfigRepository.setModelRoleBinding(target.keyPrefix, binding)
+                }
+            }
+        }
         FallbackModelPickerPage(
-            providers = usableProviders,
+            providers = pickerProviders,
             selected = when (target) {
                 ModelRolePickerTarget.AUXILIARY -> selectedAuxiliary
                 ModelRolePickerTarget.COMPACTION -> effectiveCompaction
                 ModelRolePickerTarget.MEMORY -> effectiveMemory
                 ModelRolePickerTarget.LEARNING -> effectiveLearning
                 ModelRolePickerTarget.TRANSCRIPT -> effectiveTranscript
+                ModelRolePickerTarget.NOTEBOOK -> selectedEntryModel(EntryTextModelRole.NOTEBOOK)
+                ModelRolePickerTarget.APP_MANAGER -> selectedEntryModel(EntryTextModelRole.APP_MANAGER)
+                ModelRolePickerTarget.FLOATING_ASSISTANT -> selectedEntryModel(EntryTextModelRole.FLOATING_ASSISTANT)
             },
             clearTitle = when (target) {
                 ModelRolePickerTarget.AUXILIARY -> "清除辅助模型"
@@ -311,66 +345,11 @@ internal fun ModelProviderListScreen(
                 ModelRolePickerTarget.MEMORY -> "清除记忆模型，恢复继承"
                 ModelRolePickerTarget.LEARNING -> "清除自学习模型，恢复继承"
                 ModelRolePickerTarget.TRANSCRIPT -> "清除语音整理模型，恢复继承"
+                ModelRolePickerTarget.NOTEBOOK, ModelRolePickerTarget.APP_MANAGER, ModelRolePickerTarget.FLOATING_ASSISTANT -> "清除专属模型，跟随全局顺序"
             },
             onDismissRequest = { rolePickerTarget = null },
-            onSelect = { provider, model ->
-                rolePickerTarget = null
-                scope.launch {
-                    saveRoleSettings(
-                        when (target) {
-                            ModelRolePickerTarget.AUXILIARY -> modelRoleSettings.copy(
-                                auxiliaryProviderId = provider.id,
-                                auxiliaryModelId = model.id,
-                            )
-                            ModelRolePickerTarget.COMPACTION -> modelRoleSettings.copy(
-                                compactionProviderId = provider.id,
-                                compactionModelId = model.id,
-                            )
-                            ModelRolePickerTarget.MEMORY -> modelRoleSettings.copy(
-                                memoryProviderId = provider.id,
-                                memoryModelId = model.id,
-                            )
-                            ModelRolePickerTarget.LEARNING -> modelRoleSettings.copy(
-                                learningProviderId = provider.id,
-                                learningModelId = model.id,
-                            )
-                            ModelRolePickerTarget.TRANSCRIPT -> modelRoleSettings.copy(
-                                transcriptProviderId = provider.id,
-                                transcriptModelId = model.id,
-                            )
-                        },
-                    )
-                }
-            },
-            onClear = {
-                rolePickerTarget = null
-                scope.launch {
-                    saveRoleSettings(
-                        when (target) {
-                            ModelRolePickerTarget.AUXILIARY -> modelRoleSettings.copy(
-                                auxiliaryProviderId = null,
-                                auxiliaryModelId = null,
-                            )
-                            ModelRolePickerTarget.COMPACTION -> modelRoleSettings.copy(
-                                compactionProviderId = null,
-                                compactionModelId = null,
-                            )
-                            ModelRolePickerTarget.MEMORY -> modelRoleSettings.copy(
-                                memoryProviderId = null,
-                                memoryModelId = null,
-                            )
-                            ModelRolePickerTarget.LEARNING -> modelRoleSettings.copy(
-                                learningProviderId = null,
-                                learningModelId = null,
-                            )
-                            ModelRolePickerTarget.TRANSCRIPT -> modelRoleSettings.copy(
-                                transcriptProviderId = null,
-                                transcriptModelId = null,
-                            )
-                        },
-                    )
-                }
-            },
+            onSelect = { provider, model -> updateBinding(ModelRoleBinding(model.id, provider.id)) },
+            onClear = { updateBinding(null) },
         )
         return
     }
@@ -485,7 +464,6 @@ internal fun ModelProviderListScreen(
             }
         }
         if (pageTab == 1) {
-            item(key = "image_roles") { ImageModelPreferences(providers, onOpenExisting = { onNavigate(AppRoute.ExistingImageConnection) }) }
             item(key = "model_roles") {
                 ProviderSection(title = "处理模型") {
                     FailoverModelRow(
@@ -529,6 +507,36 @@ internal fun ModelProviderListScreen(
                         fallbackText = primarySummary,
                         onClick = { rolePickerTarget = ModelRolePickerTarget.TRANSCRIPT },
                     )
+                    listOf(
+                        "记事本" to ModelRolePickerTarget.NOTEBOOK,
+                        "软件管家" to ModelRolePickerTarget.APP_MANAGER,
+                        "悬浮助手" to ModelRolePickerTarget.FLOATING_ASSISTANT,
+                    ).forEach { (title, target) ->
+                        val role = requireNotNull(target.entryRole)
+                        val selected = selectedEntryModel(role)
+                        val label = when {
+                            selected != null -> title
+                            modelRoleSettings.entryBinding(role) != null -> "$title · 已回退到全局顺序"
+                            else -> "$title · 跟随全局顺序"
+                        }
+                        FailoverModelRow(
+                            role = label,
+                            provider = (selected ?: primary)?.provider,
+                            model = (selected ?: primary)?.model,
+                            fallbackText = primarySummary,
+                            onClick = { rolePickerTarget = target },
+                        )
+                    }
+                    val floatingEfforts = listOf(null, ReasoningEffort.OFF, ReasoningEffort.DEFAULT, ReasoningEffort.LOW,
+                        ReasoningEffort.MEDIUM, ReasoningEffort.HIGH)
+                    io.github.mangi.nexo.ui.components.NexoSettingsDropdownPreference(
+                        title = "悬浮助手思考等级",
+                        items = floatingEfforts.map { it?.displayName ?: "跟随模型" },
+                        selectedIndex = floatingEfforts.indexOf(ReasoningEffort.fromWireValue(modelRoleSettings.floatingAssistantEffort)).coerceAtLeast(0),
+                        onSelectedIndexChange = { index -> scope.launch {
+                            saveRoleSettings { RuntimeConfigRepository.setFloatingAssistantEffort(floatingEfforts[index]) }
+                        } },
+                    )
                 }
             }
         }
@@ -549,6 +557,28 @@ internal fun ModelProviderListScreen(
         }
 
         if (pageTab == 0) {
+            if (searchQuery.isBlank()) {
+                item(key = "account_connections") {
+                    ProviderSection(title = "账号接入") {
+                        ArrowPreference(
+                            title = stringResource(R.string.magpie_accounts_title),
+                            summary = "内置喜鹊常驻反代网关 · Codex / ChatGPT / Copilot / Gemini / Antigravity / Grok 多账号融合",
+                            onClick = { onNavigate(AppRoute.MagpieAccounts) },
+                        )
+                        ArrowPreference(
+                            title = "服务账户与凭据",
+                            onClick = { onNavigate(AppRoute.ServiceConnections()) },
+                        )
+                        if (mediaSettings?.onlineImage?.enabled == true) {
+                            ArrowPreference(
+                                title = "已有独立图片连接",
+                                summary = "查看或关闭以前配置的图片接口；新模型请加到所属提供商",
+                                onClick = { onNavigate(AppRoute.ExistingImageConnection) },
+                            )
+                        }
+                    }
+                }
+            }
             item(key = "list_heading") {
                 SmallTitle(
                     text = pluralStringResource(R.plurals.provider_configured_count, filteredProviders.size, filteredProviders.size),
@@ -884,7 +914,16 @@ private data class FallbackModelSelection(
     val model: Model,
 )
 
-private enum class ModelRolePickerTarget { AUXILIARY, COMPACTION, MEMORY, LEARNING, TRANSCRIPT }
+private enum class ModelRolePickerTarget(val keyPrefix: String, val entryRole: EntryTextModelRole? = null) {
+    AUXILIARY("auxiliary"),
+    COMPACTION("compaction"),
+    MEMORY("memory"),
+    LEARNING("learning"),
+    TRANSCRIPT("transcript"),
+    NOTEBOOK(EntryTextModelRole.NOTEBOOK.keyPrefix, EntryTextModelRole.NOTEBOOK),
+    APP_MANAGER(EntryTextModelRole.APP_MANAGER.keyPrefix, EntryTextModelRole.APP_MANAGER),
+    FLOATING_ASSISTANT(EntryTextModelRole.FLOATING_ASSISTANT.keyPrefix, EntryTextModelRole.FLOATING_ASSISTANT),
+}
 
 @Composable
 private fun FallbackModelPickerPage(

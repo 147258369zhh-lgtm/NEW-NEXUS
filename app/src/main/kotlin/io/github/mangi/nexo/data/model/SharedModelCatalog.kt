@@ -1,9 +1,9 @@
 package io.github.mangi.nexo.data.model
 
-/** Advertised/configured capabilities, not the outcome of a connection probe. */
+/** Catalog capabilities and (when requested) explicitly labeled runtime assumptions. */
 internal enum class CatalogCapability(val label: String) {
     TEXT("文本"), TOOLS("工具调用"), VISION("看图"), IMAGE_GENERATION("生图"),
-    ASR("语音识别"), TTS("语音合成"),
+    ASR("语音识别"), TTS("语音合成"), MUSIC("音乐生成"), VIDEO("视频生成"), TOOLS_AUTO_TRY("工具调用：自动尝试"),
 }
 
 internal fun catalogCapabilities(
@@ -16,17 +16,31 @@ internal fun catalogCapabilities(
     if (imageGeneration || output.any { it.equals("image", true) }) add(CatalogCapability.IMAGE_GENERATION)
     if (input.any { it.equals("audio", true) } && output.any { it.equals("text", true) }) add(CatalogCapability.ASR)
     if (input.any { it.equals("text", true) } && output.any { it.equals("audio", true) }) add(CatalogCapability.TTS)
+    if (output.any { it.equals("music", true) }) add(CatalogCapability.MUSIC)
+    if (output.any { it.equals("video", true) }) add(CatalogCapability.VIDEO)
 }
 
-internal fun Model.catalogCapabilities(): List<CatalogCapability> = catalogCapabilities(
-    input = inputModalities,
-    output = outputModalities,
-    text = catalogAcceptsChat(),
-    tools = toolCall == true,
-    // Explicitly disabled vision takes precedence over the advertised input modality.
-    vision = attachment == true,
-    imageGeneration = modelId.isDedicatedOpenAiImageModel(),
-).filterNot { it == CatalogCapability.VISION && attachment == false }
+internal fun Model.catalogCapabilities(): List<CatalogCapability> = catalogCapabilities(includeAutoTryTools = false)
+
+internal fun Model.catalogCapabilities(includeAutoTryTools: Boolean): List<CatalogCapability> = buildList {
+    addAll(catalogCapabilities(
+        input = inputModalities,
+        output = outputModalities,
+        text = catalogAcceptsChat(),
+        tools = toolMode == ModelToolMode.SUPPORTED,
+        vision = attachment == true,
+        imageGeneration = modelId.isDedicatedOpenAiImageModel(),
+    ).filterNot { it == CatalogCapability.VISION && attachment == false })
+    val declaredKind = when (DedicatedMediaKind.fromId(modelId)) {
+        DedicatedMediaKind.TRANSCRIPTION -> CatalogCapability.ASR
+        DedicatedMediaKind.SPEECH -> CatalogCapability.TTS
+        DedicatedMediaKind.MUSIC -> CatalogCapability.MUSIC
+        DedicatedMediaKind.VIDEO -> CatalogCapability.VIDEO
+        null -> null
+    }
+    if (declaredKind != null && declaredKind !in this) add(declaredKind)
+    if (includeAutoTryTools && toolMode == ModelToolMode.AUTO_TRY) add(CatalogCapability.TOOLS_AUTO_TRY)
+}
 
 internal fun Model.catalogAcceptsChat(): Boolean = isChatModel() &&
     (inputModalities.isEmpty() || inputModalities.any { it.equals(Model.TEXT_MODALITY, true) })
@@ -36,6 +50,7 @@ internal fun ProviderSetting.chatSelectionIssue(model: Model): String? = when {
     !model.isEnabled -> "模型已停用"
     authMode != ProviderAuthModes.API_KEY && !ProviderAuthModes.isOAuth(authMode) -> "不支持的连接方式"
     !hasUsableConnection() -> "连接未配置"
+    !isMagpieModelCompatible(model) -> "此模型的自定义请求头或请求体不受内置喜鹊支持"
     !model.catalogAcceptsChat() -> "此处需要支持文本对话的模型"
     else -> null
 }

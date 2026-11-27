@@ -13,6 +13,10 @@ internal class NexoSettingsControlPlane(private val context: Context) : Settings
     private val appContext = context.applicationContext
     private val grantStore = SettingsGrantStore(appContext)
 
+    init {
+        io.github.mangi.nexo.data.datastore.SettingsDataStore.init(appContext)
+    }
+
     override fun list(category: String?): List<SettingsDescriptor> = NexoAppControlRegistry.list(category.orEmpty())
         .filter { it.id.startsWith("settings.") }.map(::descriptor)
 

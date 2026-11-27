@@ -95,6 +95,7 @@ import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.R
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
+import io.github.mangi.nexo.agent.runtime.RuntimeDirectMediaActions.Action
 import io.github.mangi.nexo.data.model.ReasoningEffort
 import io.github.mangi.nexo.ui.app.LocalBlurEnabled
 import io.github.mangi.nexo.ui.app.LocalNexoDesignTokens
@@ -182,6 +183,7 @@ internal fun AgentChatBody(
     onConfigureContextBudget: () -> Unit = {},
     canCompactContext: Boolean,
     onModelSelected: (String) -> Unit,
+    onDirectMedia: ((String, Action) -> Boolean)? = null,
     onSubmit: (String) -> Boolean,
     onInterruptAndSubmit: (String) -> Boolean = onSubmit,
     onSteerQueuedMessage: (String) -> Unit = {},
@@ -326,6 +328,7 @@ internal fun AgentChatBody(
             onConfigureContextBudget = onConfigureContextBudget,
             canCompactContext = canCompactContext,
             onModelSelected = onModelSelected,
+            onDirectMedia = onDirectMedia,
             onStop = onStop,
             onAttachImage = onAttachImage,
             onRemoveImage = onRemoveImage,
@@ -355,8 +358,9 @@ internal fun AgentChatBody(
             historyLoadState = historyLoadState,
             onLoadEarlierMessages = onLoadEarlierMessages,
             onHistoryViewportChanged = onHistoryViewportChanged,
-                modifier = Modifier.fillMaxSize(),
-            )
+            isDrawerOpen = isDrawerOpen,
+            modifier = Modifier.fillMaxSize(),
+        )
             if (onOpenNotepad != null && visibleMessages.isNotEmpty()) {
                 NexoNotepadPullHandle(
                     onOpen = onOpenNotepad,
@@ -408,6 +412,7 @@ private fun AgentChatScaffold(
     onConfigureContextBudget: () -> Unit = {},
     canCompactContext: Boolean,
     onModelSelected: (String) -> Unit,
+    onDirectMedia: ((String, Action) -> Boolean)? = null,
     onStop: () -> Unit,
     onAttachImage: (String) -> Unit,
     onRemoveImage: (String) -> Unit,
@@ -437,6 +442,7 @@ private fun AgentChatScaffold(
     historyLoadState: ConversationHistoryLoadState,
     onLoadEarlierMessages: () -> Unit,
     onHistoryViewportChanged: (Boolean) -> Unit,
+    isDrawerOpen: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val frostEnabled = rememberGlassRenderPolicy().sampleBackdrop
@@ -488,6 +494,7 @@ private fun AgentChatScaffold(
                 onConfigureContextBudget = onConfigureContextBudget,
                 canCompactContext = canCompactContext,
                 onModelSelected = onModelSelected,
+                onDirectMedia = onDirectMedia,
                 onStop = onStop,
                 onAttachImage = onAttachImage,
                 onRemoveImage = onRemoveImage,
@@ -496,7 +503,10 @@ private fun AgentChatScaffold(
                 onAttachFilePath = onAttachFilePath,
                 onRemoveFileReference = onRemoveFileReference,
                 onCancelMessageEdit = onCancelMessageEdit,
-                onNewConversation = onNewConversation,
+                onNewConversation = {
+                    NexoEmptyStageRotation.advance()
+                    onNewConversation()
+                },
                 onOpenMcp = onOpenMcp,
                 onOpenTools = onOpenTools,
                 onOpenSettings = onOpenSettings,
@@ -507,6 +517,7 @@ private fun AgentChatScaffold(
         val glassBackdropCanvas = io.github.mangi.nexo.ui.app.LocalNexoDesignTokens.current.skin.isGlass
         if (!hasMessages) {
             EmptyChatState(
+                active = !isDrawerOpen,
                 modifier = Modifier
                     .fillMaxSize()
                     .then(if (frostEnabled && messageBackdrop != null) Modifier.layerBackdrop(messageBackdrop) else Modifier)
@@ -1184,6 +1195,7 @@ private fun AgentChatBottomBar(
     onConfigureContextBudget: () -> Unit = {},
     canCompactContext: Boolean,
     onModelSelected: (String) -> Unit,
+    onDirectMedia: ((String, Action) -> Boolean)? = null,
     onStop: () -> Unit,
     onAttachImage: (String) -> Unit,
     onRemoveImage: (String) -> Unit,
@@ -1205,24 +1217,24 @@ private fun AgentChatBottomBar(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-
                 .navigationBarsPadding()
                 .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
         ) {
-            io.github.mangi.nexo.ui.screens.control.PendingRunDecisionChip(
-                io.github.mangi.nexo.ui.screens.control.LocalRunInputChatId.current)
-            workflowSnapshot?.let { snapshot ->
-                NexoWorkflowStatusCard(
-                    snapshot = snapshot,
-                    selectedMode = workflowMode,
-                    running = isStreaming,
-                    onResumeGoal = { onSubmit("继续这个持久目标。以当前保存的目标和验收条件为准；若没有关联计划，先创建。先核对实际结果，不重复已完成的动作。") },
-                    onResumeChecklist = { onSubmit("继续当前清单。保留已完成的步骤，先核对上次未结算的操作，再做剩余步骤。") },
-                    modifier = Modifier.padding(bottom = 8.dp),
+            CompositionLocalProvider(LocalNexoBackdrop provides messageBackdrop) {
+                io.github.mangi.nexo.ui.screens.control.PendingRunDecisionChip(
+                    io.github.mangi.nexo.ui.screens.control.LocalRunInputChatId.current,
                 )
-            }
-            Box(modifier = Modifier.fillMaxWidth()) {
-                CompositionLocalProvider(LocalNexoBackdrop provides messageBackdrop) {
+                workflowSnapshot?.let { snapshot ->
+                    NexoWorkflowStatusCard(
+                        snapshot = snapshot,
+                        selectedMode = workflowMode,
+                        running = isStreaming,
+                        onResumeGoal = { onSubmit("继续这个持久目标。以当前保存的目标和验收条件为准；若没有关联计划，先创建。先核对实际结果，不重复已完成的动作。") },
+                        onResumeChecklist = { onSubmit("继续当前清单。保留已完成的步骤，先核对上次未结算的操作，再做剩余步骤。") },
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                }
+                Box(modifier = Modifier.fillMaxWidth()) {
                     AgentChatInputBar(
                         input = input,
                         modelPickerState = modelPickerState,
@@ -1259,6 +1271,7 @@ private fun AgentChatBottomBar(
                         onConfigureContextBudget = onConfigureContextBudget,
                         canCompactContext = canCompactContext,
                         onModelSelected = onModelSelected,
+                        onDirectMedia = onDirectMedia,
                         onStop = onStop,
                         onAttachImage = onAttachImage,
                         onRemoveImage = onRemoveImage,
@@ -1367,17 +1380,17 @@ internal fun shouldRequestInitialBottom(
 ): Boolean = isStreaming && keepBottomAnchored && !isUserDragging
 
 @Composable
-private fun EmptyChatState(modifier: Modifier = Modifier) {
+private fun EmptyChatState(
+    active: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
     val character = LocalRoleplayChat.current
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         if (character == null) {
-            // Scale the actual lettering, not a font size: both axes stay inside the safe viewport.
-            Image(
-                painter = painterResource(R.drawable.nexo_drawing_wordmark),
-                contentDescription = stringResource(R.string.app_name),
-                contentScale = ContentScale.Fit,
-                colorFilter = ColorFilter.tint(MiuixTheme.colorScheme.onSurface),
-                modifier = Modifier.fillMaxSize().horizontalCutoutPadding().padding(horizontal = 16.dp, vertical = 12.dp),
+            NexoLogoParticleStage(
+                active = active,
+                contentDescriptionText = stringResource(R.string.app_name),
+                modifier = Modifier.fillMaxSize(),
             )
         } else {
             Column(Modifier.padding(bottom = 56.dp), horizontalAlignment = Alignment.CenterHorizontally) {

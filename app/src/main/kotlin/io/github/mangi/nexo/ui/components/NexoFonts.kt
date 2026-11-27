@@ -1,5 +1,6 @@
 package io.github.mangi.nexo.ui.components
 
+import androidx.compose.ui.text.font.DeviceFontFamilyName
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -15,18 +16,35 @@ internal val NexoMonospace = FontFamily(
     Font(R.font.jetbrains_mono_bold, FontWeight.Bold),
 )
 
-/** 经典皮肤的“清润人文”预设；CJK 字形由系统回退，英文与数字保持轻人文节奏。 */
-internal val NexoHumanist = FontFamily(
+/** 现代几何标准黑体（Manrope 几何方正西文 + 系统标准黑体回退）。 */
+internal val NexoGeometricSans = FontFamily(
     Font(R.font.manrope_variable, FontWeight.Normal),
     Font(R.font.manrope_variable, FontWeight.Medium),
     Font(R.font.manrope_variable, FontWeight.SemiBold),
     Font(R.font.manrope_variable, FontWeight.Bold),
 )
 
-/** 书刊标题预设仅用于标题与阅读的开场层，正文保持系统无衬线。 */
-internal val NexoEditorial = FontFamily(
-    Font(R.font.newsreader_variable, FontWeight.Normal),
-    Font(R.font.newsreader_variable, FontWeight.Medium),
-    Font(R.font.newsreader_variable, FontWeight.SemiBold),
-    Font(R.font.newsreader_variable, FontWeight.Bold),
+/** 清朗屏显方正黑体（优先匹配系统内置 sans-serif-medium / OPPO Sans / MiSans / HarmonyOS Sans 标准黑体族）。 */
+internal val NexoCleanSquareSans = FontFamily(
+    Font(DeviceFontFamilyName("sans-serif"), FontWeight.Normal),
+    Font(DeviceFontFamilyName("sans-serif-medium"), FontWeight.Medium),
+    Font(DeviceFontFamilyName("sans-serif-medium"), FontWeight.SemiBold),
+    Font(DeviceFontFamilyName("sans-serif"), FontWeight.Bold),
 )
+
+/** 思源黑体（Noto Sans SC）：主流应用标准现代方正黑体。 */
+internal val NexoNotoSansSc = FontFamily(
+    Font(R.font.noto_sans_sc, FontWeight.Normal),
+    Font(R.font.noto_sans_sc, FontWeight.Medium),
+    Font(R.font.noto_sans_sc, FontWeight.SemiBold),
+    Font(R.font.noto_sans_sc, FontWeight.Bold),
+)
+
+/** 标准现代等线黑体（DengXian）：横竖匀称、端正利落的现代黑体。 */
+internal val NexoDengXianSc = FontFamily(
+    Font(R.font.dengxian_sc, FontWeight.Normal),
+    Font(R.font.dengxian_sc, FontWeight.Medium),
+    Font(R.font.dengxian_sc, FontWeight.SemiBold),
+    Font(R.font.dengxian_sc, FontWeight.Bold),
+)
+

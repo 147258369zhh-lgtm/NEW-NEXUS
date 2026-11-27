@@ -21,6 +21,7 @@ import io.github.mangi.nexo.agent.skill.SkillCompatibilityChecker
 import io.github.mangi.nexo.agent.skill.SkillRuntime
 import io.github.mangi.nexo.agent.workflow.GoalPlanNotepadStore
 import io.github.mangi.nexo.ui.components.ConversationStage
+import io.github.mangi.nexo.agent.runtime.RuntimeDirectMediaActions.Action
 import io.github.mangi.nexo.data.model.ConversationSubject
 import io.github.mangi.nexo.ui.model.AgentChatHomeUiState
 import io.github.mangi.nexo.ui.model.ConversationHistoryLoadState
@@ -51,6 +52,7 @@ internal fun AgentHomeScreen(
     onNewConversation: () -> Unit,
     onOpenMcp: () -> Unit = {},
     onOpenTools: () -> Unit = {},
+    onDirectMedia: ((String, Action) -> Boolean)? = null,
     onSaveWorkflowGoal: (suspend (String, io.github.mangi.nexo.agent.workflow.OwnerGoalEdit) -> Unit)? = null,
     isLoadingConversation: Boolean = false,
     conversationLoadFailed: Boolean = false,
@@ -96,9 +98,11 @@ internal fun AgentHomeScreen(
     }
     val availableSkills = skillLoad?.getOrNull().orEmpty()
     val unavailableLabel = stringResource(io.github.mangi.nexo.R.string.chat_unavailable_skill)
-    val skillChoices = availableSkills + state.selectedSkillIds
-        .filterNot { selectedId -> availableSkills.any { it.id == selectedId } }
-        .map { id -> SkillChoiceUi(id, "$id · $unavailableLabel") }
+    val skillChoices = remember(availableSkills, state.selectedSkillIds, unavailableLabel) {
+        availableSkills + state.selectedSkillIds
+            .filterNot { selectedId -> availableSkills.any { it.id == selectedId } }
+            .map { id -> SkillChoiceUi(id, "$id · $unavailableLabel") }
+    }
     val tracksWorkflow = state.workflowMode != io.github.zhh_lgtm.nexo.application.api.WorkflowMode.CHAT
     val workflowSnapshot by produceState<WorkflowSnapshot?>(null, conversationKey, tracksWorkflow) {
         value = null
@@ -132,14 +136,27 @@ internal fun AgentHomeScreen(
             val browser = remember(conversationKey) {
                 BrowserSessionRegistry.get(conversationKey ?: BrowserSessionRegistry.MANUAL_SESSION_KEY)
             }
-            CompositionLocalProvider(
-                LocalRoleplayChat provides state.roleplayChatUi(),
-                LocalAgentBrowserSession provides browser,
-                io.github.mangi.nexo.ui.components.LocalConversationQuestionNavigation provides io.github.mangi.nexo.ui.components.ConversationQuestionNavigation(
-                    conversationKey, questionNodes,
+            val roleplayUi = remember(state.roleplay) { state.roleplayChatUi() }
+            val canNavigateQuestions = state.messageEdit == null
+            val questionNavigation = remember(context, conversationKey, questionNodes, canNavigateQuestions) {
+                io.github.mangi.nexo.ui.components.ConversationQuestionNavigation(
+                    conversationKey,
+                    questionNodes,
                     { id, page -> conversationKey?.let { AgentConversationStore.questionWindow(context, it, id, page) }.orEmpty() },
-                    state.messageEdit == null),
+                    canNavigateQuestions,
+                )
+            }
+            CompositionLocalProvider(
+                LocalRoleplayChat provides roleplayUi,
+                LocalAgentBrowserSession provides browser,
+                io.github.mangi.nexo.ui.components.LocalConversationQuestionNavigation provides questionNavigation,
             ) {
+                val p2Screen = io.github.mangi.nexo.ui.screens.plugin2.rememberPlugin2TakeoverScreen(
+                    io.github.mangi.nexo.agent.plugin2.Plugin2ScreenTargets.CHAT,
+                )
+                if (p2Screen != null) {
+                    io.github.mangi.nexo.ui.screens.plugin2.Plugin2DslScreen(entry = p2Screen, modifier = modifier)
+                } else {
                 AgentChatBody(
                     messages = state.messages,
                     modelPickerState = modelPickerState,
@@ -171,6 +188,7 @@ internal fun AgentHomeScreen(
                     onConfigureContextBudget = { onAction(AgentHomeAction.ConfigureContextBudget) },
                     canCompactContext = state.canCompactContext,
                     onModelSelected = { onAction(AgentHomeAction.ModelSelected(it)) },
+                    onDirectMedia = onDirectMedia,
                     onSubmit = { text -> onSubmitMessage(text, false) },
                     onInterruptAndSubmit = { text -> onSubmitMessage(text, true) },
                     onSteerQueuedMessage = { id -> onAction(AgentHomeAction.SteerQueuedMessage(id)) },
@@ -207,6 +225,7 @@ internal fun AgentHomeScreen(
                     onHistoryViewportChanged = { onAction(AgentHomeAction.HistoryViewportChanged(it)) },
                     modifier = modifier,
                 )
+                }
             }
         }
     }

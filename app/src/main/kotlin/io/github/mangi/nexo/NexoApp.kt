@@ -66,8 +66,9 @@ class NexoApp : Application(), XposedServiceHelper.OnServiceListener, androidx.w
     }
 
     private fun initializeProcess() {
-        if (!android.os.Process.isApplicationUid(android.os.Process.myUid()) ||
-            AppProcessPolicy.isPackageSandbox(Application.getProcessName(), packageName)) return
+        if (!android.os.Process.isApplicationUid(android.os.Process.myUid())) return
+        io.github.mangi.nexo.agent.accessibility.AgentAccessibilityBridge.initHostContext(this)
+        if (AppProcessPolicy.isLightweightIsolatedProcess(Application.getProcessName(), packageName)) return
         io.github.mangi.nexo.core.RuntimeThemeHost.install { appearance, content ->
             io.github.mangi.nexo.ui.app.AgentAppTheme(appearance, applyInterfaceScale = false, content = content)
         }

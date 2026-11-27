@@ -43,7 +43,6 @@ internal object MemoryAutomationSettingsStore {
             .putInt("retention", s.retentionDays).putBoolean("preferences", s.capturePreferences)
             .putBoolean("decisions", s.captureDecisions).putBoolean("procedures", s.captureProcedures).commit()) { "MEMORY_POLICY_SAVE_FAILED" }
         MemoryMaintenanceScheduler.sync(context)
-        if (s.idleEnabled) io.github.mangi.nexo.agent.skill.SkillEvolution.enqueue(context)
     }
     fun observe(context: Context) = callbackFlow {
         val p = prefs(context)

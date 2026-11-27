@@ -186,30 +186,40 @@ private fun Modifier.conversationRowSurface(
     val tokens = LocalNexoDesignTokens.current
     val skin = tokens.skin
     if (skin.isGlass) {
-        return nexoGlassSurface(
-            cornerRadius = ConversationPanelMetrics.RowCornerRadius,
-            elevated = selected,
-            selected = selected,
-            shadowElevation = if (selected) 1.5.dp else 0.dp,
-        )
+        return this
+            .nexoTactileBounce(pressedScale = 0.974f, label = "conv-row-glass")
+            .nexoGlassSurface(
+                cornerRadius = ConversationPanelMetrics.RowCornerRadius,
+                elevated = selected,
+                selected = selected,
+                shadowElevation = if (selected) 1.5.dp else 0.dp,
+            )
     }
-    val surface = background(color, ConversationRowShape)
-    return surface.border(.5.dp, rim, ConversationRowShape).clip(ConversationRowShape)
+    val scaledRadius = ConversationPanelMetrics.RowCornerRadius.scaledNexoCorner(tokens.cornerRadiusScale)
+    val rowShape = remember(scaledRadius) { smoothShape(scaledRadius) }
+    return this
+        .nexoTactileBounce(pressedScale = 0.974f, label = "conv-row-classic")
+        .background(color, rowShape)
+        .then(if (tokens.borderIntensity > 0.02f) Modifier.border(0.5.dp, rim.copy(alpha = (rim.alpha * tokens.borderIntensity).coerceIn(0f, 1f)), rowShape) else Modifier)
+        .clip(rowShape)
 }
 
 @Composable
 private fun conversationPaneRowColor(): Color {
     val tokens = LocalNexoDesignTokens.current
+    val opacityMul = io.github.mangi.nexo.ui.app.LocalAppearanceSettings.current.normalized().glassOpacityMultiplier
     val light = MiuixTheme.colorScheme.background.luminance() > 0.5f
     if (tokens.skin.isGlass) {
         val clear = tokens.glassStyle == AppearanceGlassStyle.CLEAR
+        val alpha = ((if (clear) 0.42f else 0.68f) * opacityMul).coerceIn(0.08f, 0.94f)
         return if (light) {
-            Color.White.copy(alpha = if (clear) 0.56f else 0.74f)
+            Color.White.copy(alpha = alpha)
         } else {
-            Color(0xFF1D2333).copy(alpha = if (clear) 0.52f else 0.72f)
+            Color(0xFF1C1E23).copy(alpha = alpha)
         }
     }
-    return if (light) Color.White else MiuixTheme.colorScheme.surfaceContainerHigh
+    val classicAlpha = if (opacityMul >= 0.99f) 1f else opacityMul.coerceIn(0.24f, 1f)
+    return if (light) Color.White.copy(alpha = classicAlpha) else MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = classicAlpha)
 }
 
 private val CollapsedFolderIdsSaver = Saver<Set<String>, ArrayList<String>>(
@@ -219,23 +229,25 @@ private val CollapsedFolderIdsSaver = Saver<Set<String>, ArrayList<String>>(
 
 /**
  * 侧栏与外层推移容器共用的背景色。
- * 玻璃皮肤下呈现通透微雾抽屉层（全透晶玻透光率更高，柔雾毛玻璃温润厚实），经典皮肤保持原生光学分层。
+ * 玻璃皮肤下采用与主舞台一致的暖珍珠白 / 曜石中性微雾抽屉层，联动全局透度参数。
  */
 @Composable
 internal fun conversationPaneContainerColor(): Color {
     val colors = MiuixTheme.colorScheme
     val tokens = LocalNexoDesignTokens.current
+    val opacityMul = io.github.mangi.nexo.ui.app.LocalAppearanceSettings.current.normalized().glassOpacityMultiplier
     val light = colors.background.luminance() > 0.5f
     if (tokens.skin.isGlass) {
         val clear = tokens.glassStyle == AppearanceGlassStyle.CLEAR
+        val alpha = ((if (clear) 0.64f else 0.84f) * opacityMul.coerceIn(0.50f, 1.25f)).coerceIn(0.32f, 0.96f)
         return if (light) {
-            Color(0xFFF3F6FC).copy(alpha = if (clear) 0.68f else 0.84f)
+            Color(0xFFFAF9F7).copy(alpha = alpha)
         } else {
-            Color(0xFF111520).copy(alpha = if (clear) 0.68f else 0.84f)
+            Color(0xFF131417).copy(alpha = alpha)
         }
     }
     return if (light) {
-        Color(0xFFF2F3F5)
+        Color(0xFFF3F4F7)
     } else {
         colors.surfaceContainerHigh
     }
@@ -363,6 +375,16 @@ internal fun ConversationPanePanel(
         }
     }
     val archiveOpen = if (paneMode == ConversationPaneMode.Chats) state.archiveViewOpen else meetingArchiveViewOpen
+    val paneQuickJump = LocalPaneQuickJump.current
+    val activeQuickSearchQuery = if (paneMode == ConversationPaneMode.Chats) query else meetingQuery.trim()
+    val quickSearchResult = rememberPaneGlobalQuickSearch(
+        context = context,
+        rawQuery = activeQuickSearchQuery,
+        searchingChatsMode = paneMode == ConversationPaneMode.Chats,
+        allMeetingRooms = meetingRooms,
+        allConversations = state.unfilteredConversations,
+        quickJumpAvailable = paneQuickJump != null,
+    )
     SideEffect {
         dragSession.enabled = organization.ready && !archiveOpen
         dragSession.accepts = { subject, destination ->
@@ -467,14 +489,14 @@ internal fun ConversationPanePanel(
                     verticalArrangement = Arrangement.spacedBy(ConversationPanelMetrics.RowGap),
                     overscrollEffect = null,
                 ) {
-                    if (groups.isEmpty()) {
+                    if (groups.isEmpty() && !quickSearchResult.hasAny) {
                         item {
                             EmptyConversations(
                                 isSearching = query.isNotBlank(),
                                 isArchive = state.archiveViewOpen,
                             )
                         }
-                    } else {
+                    } else if (groups.isNotEmpty()) {
                         groups.forEachIndexed { groupIndex, group ->
                             val folder = (group.section as? ConversationDrawerSection.Folder)?.folder
                             if (folder != null) {
@@ -585,6 +607,13 @@ internal fun ConversationPanePanel(
                             }
                         }
                     }
+                    paneGlobalQuickSearchItems(
+                        context = context,
+                        result = quickSearchResult,
+                        quickJump = paneQuickJump,
+                        onSelectConversation = onConversationSelected,
+                        onSelectMeeting = onOpenMeetingRoom,
+                    )
                 }
             } else {
                 LazyColumn(
@@ -594,7 +623,7 @@ internal fun ConversationPanePanel(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     overscrollEffect = null,
                 ) {
-                    if (meetingGroups.isEmpty()) {
+                    if (meetingGroups.isEmpty() && !quickSearchResult.hasAny) {
                         item(key = "meeting_empty") {
                             ListEmptyState(
                                 title = when {
@@ -617,7 +646,7 @@ internal fun ConversationPanePanel(
                                 },
                             )
                         }
-                    } else {
+                    } else if (meetingGroups.isNotEmpty()) {
                         meetingGroups.forEach { group ->
                             val folder = group.folder
                             // A collapsed parent hides its complete subtree in either list.
@@ -664,6 +693,13 @@ internal fun ConversationPanePanel(
                             }
                         }
                     }
+                    paneGlobalQuickSearchItems(
+                        context = context,
+                        result = quickSearchResult,
+                        quickJump = paneQuickJump,
+                        onSelectConversation = onConversationSelected,
+                        onSelectMeeting = onOpenMeetingRoom,
+                    )
                 }
             }
             PaneFixedRegion {
@@ -1125,10 +1161,20 @@ private fun MeetingRoomPaneRow(
 
 @Composable
 private fun PaneCreateMeetingAction(onClick: () -> Unit) {
+    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
     Row(
         modifier = Modifier
-            .squircleSurface(MiuixTheme.colorScheme.tertiaryContainer, 12.dp)
-            .clickable(onClick = onClick)
+            .nexoPressScale(interaction, enabled = true, pressedScale = 0.94f, label = "pane-create-meeting")
+            .nexoControlSurface(
+                cornerRadius = 14.dp,
+                accent = MiuixTheme.colorScheme.primary,
+                elevated = true,
+                selected = true,
+                pressed = pressed,
+                shadowElevation = 1.dp,
+            )
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1136,14 +1182,14 @@ private fun PaneCreateMeetingAction(onClick: () -> Unit) {
             imageVector = Icons.Outlined.Add,
             contentDescription = null,
             modifier = Modifier.size(18.dp),
-            tint = MiuixTheme.colorScheme.onTertiaryContainer,
+            tint = MiuixTheme.colorScheme.primary,
         )
         Spacer(Modifier.width(6.dp))
         Text(
             text = "新建会议室",
             style = MiuixTheme.textStyles.footnote1,
-            fontWeight = FontWeight.Medium,
-            color = MiuixTheme.colorScheme.onTertiaryContainer,
+            fontWeight = FontWeight.SemiBold,
+            color = MiuixTheme.colorScheme.primary,
         )
     }
 }

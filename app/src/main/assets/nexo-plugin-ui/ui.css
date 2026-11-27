@@ -1,0 +1,132 @@
+.nexo-page {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.nexo-card {
+  background: var(--nexo-surface);
+  border: 1px solid var(--nexo-border);
+  border-radius: var(--nexo-radius);
+  padding: 14px 16px;
+}
+
+.nexo-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--nexo-text);
+  margin-bottom: 4px;
+}
+
+.nexo-muted {
+  font-size: 13px;
+  color: var(--nexo-muted);
+}
+
+.nexo-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nexo-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nexo-input, .nexo-textarea, .nexo-select {
+  flex: 1;
+  width: 100%;
+  background: var(--nexo-surface-2);
+  color: var(--nexo-text);
+  border: 1px solid var(--nexo-border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-size: 14px;
+  outline: none;
+}
+
+.nexo-input:focus, .nexo-textarea:focus, .nexo-select:focus {
+  border-color: var(--nexo-primary);
+}
+
+.nexo-btn {
+  appearance: none;
+  border: none;
+  border-radius: 12px;
+  background: var(--nexo-primary);
+  color: var(--nexo-primary-fg);
+  padding: 10px 16px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.nexo-btn.secondary {
+  background: var(--nexo-surface-2);
+  color: var(--nexo-text);
+  border: 1px solid var(--nexo-border);
+}
+
+.nexo-btn.danger {
+  background: rgba(220, 38, 38, 0.14);
+  color: var(--nexo-error);
+}
+
+.nexo-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.nexo-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--nexo-surface-2);
+  color: var(--nexo-muted);
+}
+
+.nexo-list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--nexo-border);
+}
+
+.nexo-list-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.nexo-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+}
+
+.nexo-stat {
+  background: var(--nexo-surface-2);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+
+.nexo-stat-label {
+  font-size: 11px;
+  color: var(--nexo-muted);
+}
+
+.nexo-stat-value {
+  font-size: 16px;
+  font-weight: 700;
+  margin-top: 2px;
+}

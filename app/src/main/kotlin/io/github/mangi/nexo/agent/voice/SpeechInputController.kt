@@ -1,5 +1,8 @@
 package io.github.mangi.nexo.agent.voice
 
+import io.github.mangi.nexo.agent.runtime.RuntimePhase
+import io.github.mangi.nexo.agent.runtime.RuntimePhaseMetrics
+import io.github.mangi.nexo.agent.runtime.RuntimePhaseOutcome
 import io.github.zhh_lgtm.nexo.voice.SpeechAudioCapture
 import io.github.zhh_lgtm.nexo.voice.speechFrameChannel
 import android.content.Context
@@ -105,7 +108,7 @@ internal class SpeechInputController(
                 // lossless while local inference is slower than real time so the capture loop
                 // never turns transient ASR latency into a BACKPRESSURE failure.
                 val recognitionFrames = speechFrameChannel()
-                val text = coroutineScope {
+                val text = RuntimePhaseMetrics.measure(context, RuntimePhase.VOICE_CAPTURE_AND_ASR) { coroutineScope {
                     val frameTap = launch(Dispatchers.IO) {
                         try {
                             for (frame in audio.frames) {
@@ -178,15 +181,18 @@ internal class SpeechInputController(
                         recognitionFrames.cancel()
                         recording?.cancel()
                     }
-                }
-                if (text.isBlank()) throw SpeechFailure(SpeechErrorCode.NO_SPEECH, "没有识别到语音，请重试")
+                }.also { captured ->
+                    if (captured.isBlank()) throw SpeechFailure(SpeechErrorCode.NO_SPEECH, "没有识别到语音，请重试")
+                } }
                 if (captureSpeakerFeatures && WakeWordStore(context).read().voiceprintEnabled) {
                     LocalSpeakerModel.extract(context, capturedPcm.toByteArray())?.let { features ->
                         onSpeakerIdentity(features.modelIdentity); onSpeakerFeatures(features.bytes)
                     }
                 }
                 if (generation == session) onPreview(text)
-                val final = refined(session, config.refineTranscript, text)
+                val final = if (config.refineTranscript) RuntimePhaseMetrics.measure(context, RuntimePhase.VOICE_REFINEMENT) {
+                    refined(session, true, text)
+                } else text
                 if (generation == session) {
                     cancel()
                     onResult(final)

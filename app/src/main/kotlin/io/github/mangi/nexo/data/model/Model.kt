@@ -11,7 +11,9 @@ data class Model(
     val isEnabled: Boolean = true,
     val isBuiltIn: Boolean = false,
     val sortOrder: Int = 0,
+    /** Catalog-advertised context window or input-token ceiling, not a runtime estimate. */
     val contextWindow: Int? = null,
+    /** Explicitly configured window. Null tracks the automatic catalog value. */
     val contextWindowOverride: Int? = null,
     val inputModalities: List<String> = listOf(TEXT_MODALITY),
     val outputModalities: List<String> = listOf(TEXT_MODALITY),
@@ -30,9 +32,19 @@ data class Model(
     val createdAt: Long = System.currentTimeMillis(),
     val supportsImageEditing: Boolean? = null
 ) {
+    val upstreamContextWindow: Int?
+        get() = contextWindow?.takeIf { it > 0 }
+
+    /** The known runtime window. Unknown stays null; compaction owns its own fallback budget. */
     val effectiveContextWindow: Int?
-        get() = contextWindowOverride?.takeIf { it > 0 }?.let { configured ->
-            contextWindow?.takeIf { it > 0 }?.let { minOf(configured, it) } ?: configured
+        get() {
+            val upstream = upstreamContextWindow
+            val configured = contextWindowOverride?.takeIf { it > 0 }
+            return when {
+                configured == null -> upstream
+                upstream == null -> configured
+                else -> minOf(configured, upstream)
+            }
         }
 
     val effectiveReasoning: Boolean?
@@ -48,8 +60,15 @@ data class Model(
     val supportsVision: Boolean
         get() = attachment ?: (inputModalities.any { it.equals(IMAGE_MODALITY, ignoreCase = true) } || tryUnknownCapabilities && isChatModel())
 
+    internal val toolMode: ModelToolMode
+        get() = when (toolCall) {
+            true -> ModelToolMode.SUPPORTED
+            false -> ModelToolMode.DISABLED
+            null -> if (tryUnknownCapabilities && catalogAcceptsChat()) ModelToolMode.AUTO_TRY else ModelToolMode.UNKNOWN
+        }
+
     val supportsTools: Boolean
-        get() = toolCall ?: (tryUnknownCapabilities && isChatModel())
+        get() = toolMode == ModelToolMode.SUPPORTED || toolMode == ModelToolMode.AUTO_TRY
 
     val supportsReasoning: Boolean
         get() = effectiveReasoning == true
@@ -59,6 +78,8 @@ data class Model(
         const val IMAGE_MODALITY = "image"
     }
 }
+
+internal enum class ModelToolMode { SUPPORTED, AUTO_TRY, DISABLED, UNKNOWN }
 
 @Serializable
 enum class ModelSource {

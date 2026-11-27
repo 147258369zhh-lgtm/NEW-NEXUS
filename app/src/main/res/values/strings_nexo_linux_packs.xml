@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="linux_toolbox_profile_archive_utilities">ZIP / Zstandard archives</string>
+    <string name="linux_toolbox_profile_webp_tools">WebP image conversion</string>
+    <string name="linux_toolbox_profile_pandoc">Pandoc document conversion (Debian)</string>
+    <string name="linux_toolbox_profile_structured_data">CSV / JSON / SQLite</string>
+    <string name="linux_toolbox_profile_excel_workbooks">Excel workbooks (XLSX)</string>
+    <string name="linux_toolbox_profile_ocr_chi_tra">OCR add-on: Traditional Chinese</string>
+</resources>

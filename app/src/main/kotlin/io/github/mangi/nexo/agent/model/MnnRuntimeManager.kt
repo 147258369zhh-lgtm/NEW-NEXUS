@@ -126,18 +126,23 @@ internal object MnnRuntimeManager {
                 ),
             )
             val record = requireNotNull(LocalModelRepository.mnnDescriptor(recordId)).record
-            val attempt = LocalModelNativeCrashGuard.beginAttempt(
+            val attempt = LocalModelNativeCrashGuard.beginTurnAttempt(
                 record = record,
                 engine = NativeModelEngine.MNN,
                 backend = runtime.backendId,
                 phase = "generation",
-                launchKind = NativeLaunchKind.USER,
             )
             val cancellation = runController.register { nativeCancel(runtime) }
             val rendered = StringBuilder()
             val generationStartedAt = SystemClock.elapsedRealtime()
             var firstTokenAt: Long? = null
             var nativeStats: JSONObject? = null
+            val livePublisher = LocalRuntimeMetricsEstimator.createLivePublisher(
+                recordId = recordId,
+                backendName = runtime.backendName,
+                loadedAt = runtime.loadedAt,
+                generationStartedAt = generationStartedAt,
+            )
             try {
                 MnnNative.nativeClearCancel(runtime.handle)
                 LocalRuntimePromptBudget.started(
@@ -163,12 +168,17 @@ internal object MnnRuntimeManager {
                             }
                             attempt.firstTokenReceived()
                             rendered.append(text)
+                            livePublisher(rendered.toString(), firstTokenAt)
                             onDelta(text)
                         }
                         true
                     }
                 }
-                val generationArguments = settings.mnnGenerationArguments(outputTokenCeiling)
+                val perfCores = if (runtime.backendId == "gpu") IntArray(0) else AndroidCpuTopology.performanceCoreIds()
+                val generationArguments = settings.mnnGenerationArguments(
+                    outputTokenCeiling = outputTokenCeiling,
+                    applyCorePolicy = perfCores.isNotEmpty(),
+                )
                 val result = JSONObject(
                     MnnNative.nativeGenerate(
                         runtime.handle,
@@ -176,7 +186,7 @@ internal object MnnRuntimeManager {
                         contents,
                         generationArguments.floats,
                         generationArguments.ints,
-                        IntArray(0),
+                        perfCores,
                         sink,
                     ),
                 ).also { nativeStats = it }
@@ -197,17 +207,47 @@ internal object MnnRuntimeManager {
                     )
                 }
                 attempt.completed()
-                val tokenCount = result.optInt("generatedTokens", 0).takeIf { it > 0 }
+                val nativeTokenCount = result.optInt("generatedTokens", 0).takeIf { it > 0 }
                 val generateUs = result.optLong("generateUs", 0L)
-                val rate = tokenCount?.takeIf { generateUs > 0 }?.let {
+                val nativeRate = nativeTokenCount?.takeIf { generateUs > 0 }?.let {
                     it.toDouble() * 1_000_000.0 / generateUs
                 }
+                val finishReason = if (
+                    nativeTokenCount != null && nativeTokenCount >= outputBudget
+                ) "length" else "stop"
+                val nativePromptTokens = result.optInt("promptTokens", -1).takeIf { it >= 0 }
+                val reusedTokens = result.optInt("reusedTokens", -1).takeIf { it >= 0 }
+                val prefillUs = result.optLong("prefillUs", -1L).takeIf { it >= 0L }
+                val metrics = LocalRuntimeMetricsEstimator.buildMetrics(
+                    backend = if (runtime.backendId == "gpu") LocalRuntimeBackend.GPU else LocalRuntimeBackend.CPU,
+                    modelFormat = "MNN",
+                    modelId = recordId,
+                    backendDetail = runtime.backendName,
+                    loadMs = runtime.loadDurationMs,
+                    generationStartedAt = generationStartedAt,
+                    firstTokenAt = firstTokenAt,
+                    nativeFirstTokenMs = firstTokenAt?.let { it - generationStartedAt },
+                    nativePromptTokens = nativePromptTokens,
+                    nativeGeneratedTokens = nativeTokenCount,
+                    nativeDecodeRate = nativeRate,
+                    nativePrefillMs = prefillUs?.div(1_000L),
+                    nativeDecodeMs = generateUs.takeIf { it > 0 }?.div(1_000L),
+                    promptChars = turns.sumOf { it.text.length },
+                    visibleOutput = visible,
+                    promptCacheHitTokens = reusedTokens,
+                    promptCacheReusedTokens = reusedTokens,
+                    kvCacheUsedTokens = nativePromptTokens,
+                    contextWindow = runtime.settings.contextWindow,
+                    finishReason = finishReason,
+                )
+                val tokenCount = metrics.generatedTokens
+                val rate = metrics.tokensPerSecond
                 LocalRuntimePromptBudget.finished(
                     engine = "MNN",
                     recordId = recordId,
                     outputChars = visible.length,
                     tokens = tokenCount,
-                    elapsedMs = SystemClock.elapsedRealtime() - generationStartedAt,
+                    elapsedMs = metrics.totalMs ?: (SystemClock.elapsedRealtime() - generationStartedAt),
                     stop = stop.toString(),
                 )
                 scheduleIdleUnload(recordId, runtime)
@@ -219,43 +259,17 @@ internal object MnnRuntimeManager {
                         message = rate?.let { "已就绪 · ${it.formatRate()} tok/s" } ?: "已就绪",
                         loadedAt = runtime.loadedAt,
                         lastTokenCount = tokenCount,
+                        liveTokensPerSecond = rate,
+                        liveFirstTokenMs = metrics.firstTokenMs,
+                        liveGeneratedTokens = tokenCount,
                     ),
                 )
-                val finishReason = if (
-                    tokenCount != null && tokenCount >= outputBudget
-                ) "length" else "stop"
-                val promptTokens = result.optInt("promptTokens", -1).takeIf { it >= 0 }
-                val reusedTokens = result.optInt("reusedTokens", -1).takeIf { it >= 0 }
-                val prefillUs = result.optLong("prefillUs", -1L).takeIf { it >= 0L }
-                val completedAt = System.currentTimeMillis()
-                val totalMs = SystemClock.elapsedRealtime() - generationStartedAt
                 LocalRuntimeCompletion(
                     visible,
                     tokenCount,
-                    contextTokenCount = promptTokens,
+                    contextTokenCount = metrics.kvCacheUsedTokens,
                     finishReason = finishReason,
-                    metrics = LocalRuntimeMetrics(
-                        backend = if (runtime.backendId == "gpu") LocalRuntimeBackend.GPU else LocalRuntimeBackend.CPU,
-                        modelFormat = "MNN",
-                        modelId = recordId,
-                        backendDetail = runtime.backendName,
-                        loadMs = runtime.loadDurationMs,
-                        firstTokenMs = firstTokenAt?.let { it - generationStartedAt },
-                        promptTokens = promptTokens,
-                        generatedTokens = tokenCount,
-                        tokensPerSecond = rate,
-                        promptCacheHitTokens = reusedTokens,
-                        promptCacheReusedTokens = reusedTokens,
-                        kvCacheUsedTokens = promptTokens,
-                        kvCacheCapacityTokens = runtime.settings.contextWindow,
-                        contextWindow = runtime.settings.contextWindow,
-                        prefillMs = prefillUs?.div(1_000L),
-                        decodeMs = generateUs.takeIf { it > 0 }?.div(1_000L),
-                        totalMs = totalMs,
-                        finishReason = finishReason,
-                        startedAt = completedAt - totalMs,
-                        completedAt = completedAt,
-                    ),
+                    metrics = metrics,
                 )
             } catch (failure: Throwable) {
                 LocalModelNativeCrashGuard.failed(attempt)
@@ -329,7 +343,7 @@ internal object MnnRuntimeManager {
                 LocalRuntimeBackendPolicy.GPU -> listOf(LocalRuntimeBackendPolicy.GPU, LocalRuntimeBackendPolicy.CPU)
                 LocalRuntimeBackendPolicy.AUTO -> {
                     val preferCpu = requestedSettings.thermalPolicy == LocalRuntimeThermalPolicy.STABILITY_FIRST ||
-                        performance.thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE ||
+                        performance.thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE ||
                         performance.powerSaveMode
                     if (preferCpu) {
                         listOf(LocalRuntimeBackendPolicy.CPU, LocalRuntimeBackendPolicy.GPU)
@@ -379,9 +393,15 @@ internal object MnnRuntimeManager {
                         "local_models/mnn-cache/${descriptor.record.sha256.take(24)}/$backendId",
                     ).apply { mkdirs() }
                     LocalModelNativeCrashGuard.phase(attempt, "native-load")
-                    val backend = if (gpu) "opencl|normal|high" else "cpu|normal|kleidi=0"
+                    val perfCores = if (gpu) IntArray(0) else AndroidCpuTopology.performanceCoreIds()
+                    val useKleidi = !gpu && AndroidCpuTopology.supportsKleidiAi()
+                    val backend = when {
+                        gpu -> "opencl|normal|high"
+                        useKleidi -> "cpu|normal|kleidi=1"
+                        else -> "cpu|normal|kleidi=0"
+                    }
                     val nativeThreads = if (gpu) 4 else effectiveSettings.threads
-                    val loadError = MnnNative.nativeLoad(
+                    var loadError = MnnNative.nativeLoad(
                         handle,
                         descriptor.directory.resolve("config.json").absolutePath.toByteArray(Charsets.UTF_8),
                         backend,
@@ -389,10 +409,25 @@ internal object MnnRuntimeManager {
                         effectiveSettings.contextWindow,
                         cache.absolutePath.toByteArray(Charsets.UTF_8),
                         true,
-                        IntArray(0),
-                        0,
-                        false,
+                        perfCores,
+                        if (perfCores.isNotEmpty()) -4 else 0,
+                        perfCores.isNotEmpty(),
                     )
+                    if (!loadError.isNullOrBlank() && useKleidi) {
+                        runCatching { MnnNative.nativeUnload(handle) }
+                        loadError = MnnNative.nativeLoad(
+                            handle,
+                            descriptor.directory.resolve("config.json").absolutePath.toByteArray(Charsets.UTF_8),
+                            "cpu|normal|kleidi=0",
+                            nativeThreads,
+                            effectiveSettings.contextWindow,
+                            cache.absolutePath.toByteArray(Charsets.UTF_8),
+                            true,
+                            perfCores,
+                            if (perfCores.isNotEmpty()) -4 else 0,
+                            perfCores.isNotEmpty(),
+                        )
+                    }
                     currentCoroutineContext().ensureActive()
                     if (!loadError.isNullOrBlank()) throw IllegalStateException(loadError)
                     val loaded = ActiveRuntime(

@@ -710,9 +710,15 @@ class SkillIndexService(
         val metadata = frontmatter["metadata"]?.let { SkillParser.parseIndentedBlock(it) } ?: emptyMap()
         val registryState = registry[id]
         val builtinAsset = builtinAssets[id]
+        val resolvedDisplayName = resolveHumanSkillDisplayName(
+            id = id,
+            frontmatter = frontmatter,
+            body = parsed.body,
+            builtinName = builtinAsset?.name,
+        )
         return SkillIndexEntry(
             id = id,
-            name = frontmatter["nexo-display-name"]?.ifBlank { null } ?: frontmatter[LEGACY_DISPLAY_NAME_KEY]?.ifBlank { null } ?: frontmatter["name"]?.ifBlank { id } ?: id,
+            name = resolvedDisplayName,
             description = frontmatter["description"]?.trim().orEmpty(),
             dependencies = SkillDependencyParser.parse(frontmatter, metadata),
             skillDependencies = SkillDependencyParser.parseDeclarations(frontmatter, metadata),
@@ -738,9 +744,16 @@ class SkillIndexService(
     ): SkillIndexEntry {
         val targetDir = File(skillsRoot, builtin.id)
         val skillFile = File(targetDir, "SKILL.md")
+        val resolvedName = resolveHumanSkillDisplayName(
+            id = builtin.id,
+            frontmatter = emptyMap(),
+            body = "",
+            builtinName = builtin.name,
+            fallbackDescription = builtin.description,
+        )
         return SkillIndexEntry(
             id = builtin.id,
-            name = builtin.name.ifBlank { builtin.id },
+            name = resolvedName,
             description = builtin.description,
             rootPath = targetDir.absolutePath,
             skillFilePath = skillFile.absolutePath,
@@ -757,6 +770,119 @@ class SkillIndexService(
     private fun sourceRank(source: String): Int = when (source) {
         BUILTIN_SOURCE -> 0
         else -> 2
+    }
+
+    private fun resolveHumanSkillDisplayName(
+        id: String,
+        frontmatter: Map<String, String>,
+        body: String,
+        builtinName: String?,
+        fallbackDescription: String? = null,
+    ): String {
+        val explicitDisplay = frontmatter["nexo-display-name"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: frontmatter[LEGACY_DISPLAY_NAME_KEY]?.trim()?.takeIf { it.isNotEmpty() }
+        if (explicitDisplay != null) {
+            return explicitDisplay
+        }
+        val titleField = frontmatter["title"]?.trim()?.takeIf { it.isNotEmpty() }
+        if (titleField != null && !isRawSlugOrAutoHash(titleField, id)) {
+            return titleField
+        }
+
+        BUILTIN_CHINESE_TITLES[id]?.let { return it }
+
+        // 从 Markdown 正文首行一级标题 `# 标题` 提取 AI 生成的可读名称（如 SkillEvolution 写入的 `# 标题`）
+        val markdownHeading = body.lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("# ") && it.length in 4..64 }
+            ?.removePrefix("# ")
+            ?.trim()
+        if (!markdownHeading.isNullOrBlank() && !isRawSlugOrAutoHash(markdownHeading, id)) {
+            return markdownHeading
+        }
+
+        val rawFrontmatterName = frontmatter["name"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: builtinName?.trim()?.takeIf { it.isNotEmpty() }
+        if (rawFrontmatterName != null && !isRawSlugOrAutoHash(rawFrontmatterName, id)) {
+            return rawFrontmatterName
+        }
+
+        // 若仅有描述而无可读标题，从描述首句提炼简明语义标题或美化英文词组
+        val desc = (frontmatter["description"] ?: fallbackDescription).orEmpty().trim()
+        synthesizeTitleFromDescription(id, desc)?.let { return it }
+
+        return humanizeSlugIdentifier(rawFrontmatterName ?: id)
+    }
+
+    private fun isRawSlugOrAutoHash(candidate: String, id: String): Boolean {
+        val c = candidate.trim()
+        if (c.startsWith("auto-", ignoreCase = true) && c.length >= 12) return true
+        if (c.equals(id, ignoreCase = true) && ('-' in c || '_' in c)) return true
+        // 纯小写加连字符的代号串（如 "my-skill-slug"）
+        if (c.matches(Regex("[a-z0-9]+(?:[-_][a-z0-9]+)+"))) return true
+        return false
+    }
+
+    private fun synthesizeTitleFromDescription(id: String, description: String): String? {
+        if (description.isBlank()) return null
+        val firstClause = description.lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.isNotBlank() }
+            ?.split(Regex("[。；！!.\n]"))
+            ?.firstOrNull()
+            ?.trim()
+            .orEmpty()
+        val hasChinese = firstClause.any { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.HAN }
+        if (hasChinese) {
+            val cleaned = firstClause
+                .removePrefix("用于")
+                .removePrefix("支持")
+                .removePrefix("在用户")
+                .removePrefix("当用户")
+                .trim()
+            if (cleaned.length in 3..18) return cleaned
+            val shortClause = cleaned.split(Regex("[，,、：:]")).firstOrNull()?.trim().orEmpty()
+            if (shortClause.length in 3..18) return shortClause
+        }
+        return null
+    }
+
+    private fun humanizeSlugIdentifier(slug: String): String {
+        val clean = slug.removePrefix("auto-").trim('-', '_')
+        if (clean.isBlank()) return "智能技能"
+        // 若是纯十六进制哈希（如 24 位 sha256 截断），返回自然中文名
+        if (clean.matches(Regex("[0-9a-f]{12,64}"))) {
+            return "自学习流程技能"
+        }
+        val words = clean.split('-', '_').filter { it.isNotBlank() }
+        if (words.isEmpty()) return slug
+        return words.joinToString(" ") { word ->
+            when (word.lowercase()) {
+                "api" -> "API"
+                "mcp" -> "MCP"
+                "ui" -> "UI"
+                "ai" -> "AI"
+                "pdf" -> "PDF"
+                "sql" -> "SQL"
+                "ssh" -> "SSH"
+                "cli" -> "CLI"
+                "ocr" -> "OCR"
+                "tts" -> "TTS"
+                "asr" -> "ASR"
+                "github" -> "GitHub"
+                "gitlab" -> "GitLab"
+                else -> word.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+            }
+        }
+    }
+
+    companion object {
+        private val BUILTIN_CHINESE_TITLES = mapOf(
+            "self-improving-agent" to "经验自学习与纠错",
+            "skill-creator" to "Skill 智能创作向导",
+            "skill-installer" to "Skill 发现与安装器",
+            "software-butler" to "Nexo 软件控制管家",
+        )
     }
 
     private fun managedSkillDirectory(entry: SkillIndexEntry): File? {

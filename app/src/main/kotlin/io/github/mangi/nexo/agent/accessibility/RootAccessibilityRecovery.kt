@@ -132,8 +132,8 @@ internal object RootAccessibilityRecovery {
         if (Thread.currentThread().isInterrupted) return failure("ACCESSIBILITY_RECOVERY_CANCELLED")
         if (!executionLock.tryLock()) return failure("ACCESSIBILITY_RECOVERY_BUSY")
         try {
-            val connected = AgentAccessibilityService.isAvailable()
-            val history = AgentAccessibilityHealth.history.value
+            val connected = AgentAccessibilityBridge.isAvailable(context)
+            val history = AgentAccessibilityBridge.healthHistory(context) ?: AgentAccessibilityHealth.history.value
             val bootCount = bootCount(context)
             val sameBoot = history.connectionBootCount != null && history.connectionBootCount == bootCount
             budget(context).recordConnection(
@@ -200,7 +200,7 @@ internal object RootAccessibilityRecovery {
                 }, true)
             }
             repeat(60) {
-                if (AgentAccessibilityService.isAvailable()) {
+                if (AgentAccessibilityBridge.isAvailable(context)) {
                     update(context, if (isEnabled(context)) RootAccessibilityRecoveryStatus.READY else RootAccessibilityRecoveryStatus.OFF)
                     return AccessibilityEnableResult.available(true)
                 }
@@ -255,7 +255,7 @@ internal object RootAccessibilityRecovery {
                 VendorRiskCloseExemptionOutcome.UNSUPPORTED,
                 null -> update(
                     context,
-                    if (AgentAccessibilityService.isAvailable()) RootAccessibilityRecoveryStatus.READY
+                    if (AgentAccessibilityBridge.isAvailable(context)) RootAccessibilityRecoveryStatus.READY
                     else RootAccessibilityRecoveryStatus.MANUAL_REQUIRED,
                 )
                 VendorRiskCloseExemptionOutcome.FAILED -> update(context, RootAccessibilityRecoveryStatus.MANUAL_REQUIRED)
@@ -286,7 +286,7 @@ internal object RootAccessibilityRecovery {
     }
 
     fun clearPendingAfterUserConnection(context: Context) {
-        if (AgentAccessibilityService.isAvailable()) preferences(context).edit { putBoolean(PENDING, false) }
+        if (AgentAccessibilityBridge.isAvailable(context)) preferences(context).edit { putBoolean(PENDING, false) }
     }
 
     private fun savePending(context: Context, value: Boolean): Boolean {

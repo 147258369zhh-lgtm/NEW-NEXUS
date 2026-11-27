@@ -75,13 +75,13 @@ class LocalModelNativeRequestPolicyTest {
             0f,
         )
         assertArrayEquals(
-            intArrayOf(27, 64, 777, -1, 0, 1, 1, 256),
+            intArrayOf(27, 64, 777, -1, 0, 1, 1, 512),
             arguments.ints,
         )
 
         val thinkingDisabled = argumentsFor(thinking = false)
         assertArrayEquals(
-            intArrayOf(27, 64, 777, -1, 1, 1, 1, 256),
+            intArrayOf(27, 64, 777, -1, 1, 1, 1, 512),
             thinkingDisabled.ints,
         )
     }

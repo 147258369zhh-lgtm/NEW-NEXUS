@@ -93,7 +93,7 @@ internal fun ToolPlatformScreen(onBack: () -> Unit) {
     }
 }
 
-private fun platformReplay(value: String): String = when (value) {
+internal fun platformReplay(value: String): String = when (value) {
     "AUTOMATIC" -> "可重新读取"
     "VERIFY_THEN_RESUME" -> "核对结果后续接"
     "REQUIRE_USER" -> "需要用户确认"
@@ -114,7 +114,7 @@ private fun platformCondition(code: String?): String = when (code) {
     else -> "运行时检查配置与权限"
 }
 
-private fun platformEffect(effect: EffectClass): String = when (effect) {
+internal fun platformEffect(effect: EffectClass): String = when (effect) {
     EffectClass.READ -> "读取"
     EffectClass.REVERSIBLE_WRITE -> "可撤销写入"
     EffectClass.IDEMPOTENT_WRITE -> "幂等写入"

@@ -46,6 +46,9 @@ internal object Prefs {
         const val AGENT_AUTO_COMPACTION_ENABLED = "agent_auto_compaction_enabled"
         const val AGENT_SUBAGENT_ENABLED = "agent_subagent_enabled"
         const val AGENT_VIRTUAL_DISPLAY_ENABLED = "agent_virtual_display_enabled"
+        const val AGENT_MAIN_RESOURCE_LIMIT = "agent_main_resource_limit"
+        const val AGENT_CHILD_RESOURCE_LIMIT = "agent_child_resource_limit"
+        const val AGENT_BACKGROUND_RESOURCE_LIMIT = "agent_background_resource_limit"
         const val AGENT_RUNTIME_CONFIG_JSON = "agent_runtime_config_json"
 
         /** 全部布尔开关及其默认值。 */
@@ -68,6 +71,9 @@ internal object Prefs {
             AGENT_AUTO_COMPACTION_ENABLED to true,
             AGENT_SUBAGENT_ENABLED to true,
             AGENT_VIRTUAL_DISPLAY_ENABLED to true,
+            AGENT_MAIN_RESOURCE_LIMIT to false,
+            AGENT_CHILD_RESOURCE_LIMIT to false,
+            AGENT_BACKGROUND_RESOURCE_LIMIT to false,
         )
 
         /** 由 Nexo Runtime 最终裁决、不要求 Xposed 框架在线的开关。 */
@@ -81,6 +87,9 @@ internal object Prefs {
             AGENT_AUTO_COMPACTION_ENABLED,
             AGENT_SUBAGENT_ENABLED,
             AGENT_VIRTUAL_DISPLAY_ENABLED,
+            AGENT_MAIN_RESOURCE_LIMIT,
+            AGENT_CHILD_RESOURCE_LIMIT,
+            AGENT_BACKGROUND_RESOURCE_LIMIT,
         )
     }
 
@@ -126,6 +135,12 @@ internal object Prefs {
      * 默认值与设置页展示保持一致。
      */
     fun isEnabled(key: String): Boolean {
+        if (key == Keys.AGENT_MAIN_RESOURCE_LIMIT ||
+            key == Keys.AGENT_CHILD_RESOURCE_LIMIT ||
+            key == Keys.AGENT_BACKGROUND_RESOURCE_LIMIT
+        ) {
+            return false
+        }
         val default = Keys.BOOLEAN_DEFAULTS[key] ?: true
         val preferences = if (key in Keys.LOCAL_AGENT_KEYS) localAgent ?: remote else remote
         return preferences?.getBoolean(key, default) ?: default

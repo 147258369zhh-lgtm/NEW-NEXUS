@@ -3,6 +3,7 @@ package io.github.mangi.nexo.ui.voice
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -16,8 +17,13 @@ import io.github.mangi.nexo.ui.components.NexoSettingsSmallTitle as SmallTitle
 import io.github.mangi.nexo.ui.components.NexoSettingsDropdownPreference as OverlayDropdownPreference
 
 @Composable
-internal fun GeminiConnectionSection(store: SpeechSettingsStore, sharedAccount: Boolean) {
-    val config = store.settings.geminiTts
+internal fun GeminiConnectionSection(
+    store: SpeechSettingsStore,
+    sharedAccount: Boolean,
+    catalogModels: List<GeminiTtsModel>?,
+) {
+    val settings = store.settings
+    val config = settings.geminiTts
     SpeechApiKeyConnectionSection(
         baseUrl = config.baseUrl,
         apiKey = store.credentials.geminiTts,
@@ -26,19 +32,36 @@ internal fun GeminiConnectionSection(store: SpeechSettingsStore, sharedAccount: 
         onApiKey = { store.credential(SpeechCredentialField.GEMINI_TTS, it) },
         note = stringResource(R.string.speech_gemini_connection_note),
     ) {
-        OverlayDropdownPreference(
-            title = stringResource(R.string.speech_tts_model),
-            items = listOf(
-                stringResource(R.string.speech_gemini_flash),
-                stringResource(R.string.speech_gemini_flash_lite),
-            ),
-            selectedIndex = config.model.ordinal,
-            onSelectedIndexChange = { index ->
-                GeminiTtsModel.entries.getOrNull(index)?.let {
-                    store.edit(store.settings.copy(geminiTts = config.copy(model = it)))
-                }
-            },
-        )
+        val picker = GeminiTtsModelPicker(config.model, catalogModels)
+        // Close an open popup rather than reusing its indices after an account/catalog change.
+        key(settings.ttsAccountId, settings.ttsConnectionSource, config.baseUrl, picker.models, catalogModels) {
+            OverlayDropdownPreference(
+                title = stringResource(R.string.speech_tts_model),
+                items = picker.models.map { model ->
+                    stringResource(when (model) {
+                        GeminiTtsModel.FLASH -> R.string.speech_gemini_flash
+                        GeminiTtsModel.FLASH_LITE -> R.string.speech_gemini_flash_lite
+                    })
+                },
+                selectedIndex = picker.selectedIndex,
+                summary = when {
+                    catalogModels == null -> null
+                    catalogModels.isEmpty() -> "所选账户暂无可用的兼容导入模型，保留当前模型"
+                    config.model !in catalogModels -> "当前模型不在所选账户的兼容导入目录中；手动选择后才会替换"
+                    else -> "仅列出所选账户中与现有语音接口兼容的导入模型"
+                },
+                enabled = !store.saving && picker.hasAlternative,
+                onSelectedIndexChange = { index ->
+                    val model = picker.alternativeAt(index) ?: return@OverlayDropdownPreference
+                    val current = store.settings
+                    if (current.tts == TtsProvider.GEMINI && current.ttsAccountId == settings.ttsAccountId &&
+                        current.ttsConnectionSource == settings.ttsConnectionSource && current.geminiTts == config
+                    ) {
+                        store.edit(current.copy(geminiTts = current.geminiTts.copy(model = model)))
+                    }
+                },
+            )
+        }
     }
 }
 

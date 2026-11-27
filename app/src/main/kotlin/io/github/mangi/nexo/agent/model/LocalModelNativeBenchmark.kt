@@ -65,11 +65,18 @@ internal object LocalModelNativeBenchmark {
                         }
                         val elapsed = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
                         val tokens = usage?.outputTokens?.takeIf { it > 0 }
+                        val metrics = usage?.localRuntime
                         LocalModelPerformanceResult(
                             latencyMs = elapsed,
                             completionTokens = tokens,
                             tokensPerSecond = usage?.localRuntime?.tokensPerSecond?.takeIf { it.isFinite() && it > 0 }
                                 ?: tokens?.let { it.toDouble() * 1000.0 / elapsed },
+                            requestedBackend = record.runtimeSettings.backend.name,
+                            actualBackend = metrics?.backend?.name?.takeUnless { it == "UNKNOWN" },
+                            firstTokenMs = metrics?.firstTokenMs,
+                            prefillMs = metrics?.prefillMs,
+                            decodeMs = metrics?.decodeMs,
+                            engineLoadMs = metrics?.loadMs,
                         )
                     }
                 } catch (failure: Exception) {

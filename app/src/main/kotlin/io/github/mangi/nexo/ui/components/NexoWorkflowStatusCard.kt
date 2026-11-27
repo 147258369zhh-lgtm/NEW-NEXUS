@@ -32,7 +32,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal val LocalWorkflowGoalEditor = staticCompositionLocalOf<(suspend (OwnerGoalEdit) -> Unit)?> { null }
@@ -71,12 +70,16 @@ internal fun NexoWorkflowStatusCard(
     var expanded by rememberSaveable(snapshot.scopeId, selectedMode) { mutableStateOf(false) }
     var editing by rememberSaveable(snapshot.scopeId, goal?.goalId?.value) { mutableStateOf(false) }
     val save = LocalWorkflowGoalEditor.current
-    // This panel sits over the timeline; never sample text behind it.
-    Column(modifier.fillMaxWidth().squircleSurface(colors.surface.copy(alpha = 1f), 22.dp)) {
+    // 采用与全局弹窗/输入栏完全一致的 NexoGlassPopupSurface 实时磨砂玻璃/卡片材质，彻底消除透明漏字。
+    NexoGlassPopupSurface(
+        modifier = modifier.fillMaxWidth(),
+        cornerRadius = 22.dp,
+        contentPadding = PaddingValues(0.dp),
+    ) {
         Row(Modifier.fillMaxWidth().clickable(onClickLabel = if (expanded) "收起详情" else "展开详情") { expanded = !expanded }
             .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-            Box(Modifier.size(35.dp).squircleSurface(colors.primary.copy(alpha = 0.12f), 11.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(35.dp).clip(smoothShape(11.dp)).background(colors.primary.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
                 Icon(if (checklist) Icons.Rounded.Checklist else Icons.Rounded.Flag, null, Modifier.size(19.dp), tint = colors.primary)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -86,7 +89,7 @@ internal fun NexoWorkflowStatusCard(
             }
             if (checklist || goalStatus != null) Text(
                 if (checklist) "$done / ${steps.size}" else goalStatus.orEmpty(),
-                modifier = Modifier.squircleSurface(colors.primary.copy(alpha = 0.10f), 12.dp)
+                modifier = Modifier.clip(smoothShape(12.dp)).background(colors.primary.copy(alpha = 0.10f))
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 style = type.footnote2, color = colors.primary, maxLines = 1,
             )
@@ -129,7 +132,7 @@ internal fun NexoWorkflowStatusCard(
                             PlanStepState.BLOCKED -> "受阻"
                             PlanStepState.PENDING -> "待处理"
                         }
-                        Row(Modifier.fillMaxWidth().squircleSurface(colors.surfaceContainerHigh.copy(alpha = 0.55f), 14.dp)
+                        Row(Modifier.fillMaxWidth().clip(smoothShape(14.dp)).background(colors.surfaceContainerHigh.copy(alpha = 0.55f))
                             .padding(horizontal = 10.dp, vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                             when (status) {
                                 PlanStepState.DONE -> Icon(Icons.Rounded.CheckCircle, label, Modifier.size(17.dp), tint = tint)
@@ -181,7 +184,7 @@ private fun WorkflowGoalEditor(goal: GoalSpec, running: Boolean, onDismiss: () -
     val limits = GoalBudgetLimits.parse(rounds, tools, minutes)
     val valid = objective.isNotBlank() && criteria.isNotBlank() && limits != null
     NexoWindowBottomSheet(show = true, title = "修改目标与预算", onDismissRequest = onDismiss,
-        outsideMargin = DpSize(16.dp, 10.dp), sheetMaxWidth = 500.dp, allowDismiss = !busy, opaqueSurface = true) {
+        outsideMargin = DpSize(16.dp, 10.dp), sheetMaxWidth = 500.dp, allowDismiss = !busy, opaqueSurface = false) {
         Column(Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(9.dp)) {
             NexoTextField(objective, { objective = it.take(1200) }, Modifier.fillMaxWidth(), label = "目标",

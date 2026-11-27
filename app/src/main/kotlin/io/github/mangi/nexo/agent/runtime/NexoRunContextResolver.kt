@@ -14,6 +14,7 @@ internal data class NexoRunContext(
     val goalId: GoalId? = null,
     val goalBudget: RunBudget? = null,
     val ownerApprovedBudget: Boolean = false,
+    val interactiveBudget: RunBudget? = null,
 ) {
     init {
         require(goalId != null || goalBudget == null)
@@ -40,6 +41,7 @@ internal class NexoRunContextResolver(context: Context) {
             check(it.sessionId.value == conversationId) { "GOAL_SCOPE_MISMATCH" }
         }?.takeUnless { it.state in setOf(GoalState.COMPLETED, GoalState.FAILED, GoalState.CANCELLED) }
         NexoRunContext(goalId = goal?.goalId, goalBudget = goal?.budget,
-            ownerApprovedBudget = goal != null && snapshot?.ownerBudgetGoalId == goal.goalId)
+            ownerApprovedBudget = goal != null && snapshot?.ownerBudgetGoalId == goal.goalId,
+            interactiveBudget = AgentRunResourceSettings.budgetFor(request))
     }
 }

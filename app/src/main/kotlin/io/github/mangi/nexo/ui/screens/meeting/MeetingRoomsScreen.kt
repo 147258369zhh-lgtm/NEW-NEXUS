@@ -225,6 +225,7 @@ internal fun MeetingRoomCreateDialog(
     val createFailedMessage by rememberUpdatedState(stringResource(R.string.meeting_room_create_failed))
     val invalidDraftMessage = stringResource(R.string.meeting_room_invalid_draft)
     var title by rememberSaveable { mutableStateOf("") }
+    var systemTitle by rememberSaveable { mutableStateOf<String?>(null) }
     var options by remember { mutableStateOf<MeetingRoomCreationOptions?>(null) }
     var hostProfile by rememberSaveable { mutableStateOf("") }
     var hostOverrideName by rememberSaveable { mutableStateOf("") }
@@ -297,6 +298,7 @@ internal fun MeetingRoomCreateDialog(
         val profiles = loadedOptions?.profiles.orEmpty()
         val draft = MeetingRoomSelectionDraft(
             title = title,
+            systemSuppliedTitle = title == systemTitle,
             hostProfile = hostProfile,
             participantProfiles = selectedProfiles + hostProfile,
             modelOverrides = modelOverrides,
@@ -369,7 +371,10 @@ internal fun MeetingRoomCreateDialog(
                             )
                             TextField(
                                 value = title,
-                                onValueChange = { title = it.take(120) },
+                                onValueChange = {
+                                    systemTitle = null
+                                    title = it.take(120)
+                                },
                                 label = stringResource(R.string.meeting_room_name),
                                 singleLine = true,
                                 enabled = !creating,
@@ -596,7 +601,10 @@ internal fun MeetingRoomCreateDialog(
                                 if (hostProfile !in available) hostProfile = loadedOptions?.defaultHostProfile.orEmpty()
                                 val selected = selectedProfiles.filter { it in available && it != hostProfile }.toMutableSet()
                                 selectedProfiles = selected
-                                if (title.isBlank()) title = workflow.title.substringBefore(" /")
+                                if (title.isBlank()) {
+                                    title = workflow.title.substringBefore(" /")
+                                    systemTitle = title
+                                }
                                 presetNote = workflow.description
                                 error = null
                                 showPresets = false

@@ -4,6 +4,7 @@ import io.github.mangi.nexo.ui.navigation.EntryBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -241,9 +242,9 @@ private val toolGroups = listOf(
 )
 
 @Composable
-private fun PackageDetails(record: CapabilityPackage, busy: Boolean, service: PackageApplicationService, externalError: String?, onDismiss: () -> Unit, onInspect: () -> Unit,
+internal fun PackageDetails(record: CapabilityPackage, busy: Boolean, service: PackageApplicationService, externalError: String?, onDismiss: () -> Unit, onInspect: () -> Unit,
     onSave: (Boolean, Set<String>, Int, Int, Set<String>) -> Unit, onDelete: () -> Unit, onRollback: () -> Unit,
-    onOpenUi: (PackageUiModule) -> Unit, onExport: () -> Unit) {
+    onOpenUi: (PackageUiModule) -> Unit, onExport: () -> Unit, fullPage: Boolean = false) {
     val context = LocalContext.current
     var modules by remember(record.id, record.registrations, record.enabled) { mutableStateOf<List<PackageUiModule>>(emptyList()) }
     var widgets by remember(record.id, record.registrations, record.enabled) { mutableStateOf<List<PackageDesktopWidget>>(emptyList()) }
@@ -271,12 +272,12 @@ private fun PackageDetails(record: CapabilityPackage, busy: Boolean, service: Pa
         4 -> extensionsScrollState
         else -> overviewScrollState
     }
-    var action by remember(record.id) { mutableStateOf<String?>(null) }
-    var enabled by remember(record.id, record.digest) { mutableStateOf(record.enabled) }
-    var tools by remember(record.id, record.digest) { mutableStateOf(record.allowedTools) }
-    var extensions by remember(record.id, record.digest, record.registrations) { mutableStateOf(record.enabledExtensions) }
-    var memory by remember(record.id, record.digest) { mutableStateOf(record.memoryMb.toString()) }
-    var timeout by remember(record.id, record.digest) { mutableStateOf(record.timeoutSeconds.toString()) }
+    var action by remember(record.id, record.digest) { mutableStateOf<String?>(null) }
+    var enabled by remember(record.id, record.digest, record.enabled) { mutableStateOf(record.enabled) }
+    var tools by remember(record.id, record.digest, record.allowedTools) { mutableStateOf(record.allowedTools) }
+    var extensions by remember(record.id, record.digest, record.registrations, record.enabledExtensions) { mutableStateOf(record.enabledExtensions) }
+    var memory by remember(record.id, record.digest, record.memoryMb) { mutableStateOf(record.memoryMb.toString()) }
+    var timeout by remember(record.id, record.digest, record.timeoutSeconds) { mutableStateOf(record.timeoutSeconds.toString()) }
     val scope = rememberCoroutineScope()
     var environmentNames by remember(record.id) { mutableStateOf<List<String>>(emptyList()) }
     var variableName by remember(record.id) { mutableStateOf("") }
@@ -313,13 +314,229 @@ private fun PackageDetails(record: CapabilityPackage, busy: Boolean, service: Pa
         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { notificationError = "事件记录暂不可用" }
     }
-    LaunchedEffect(record.id, tab) { if (tab == 0 || tab == 2) readNotifications() }
+    LaunchedEffect(record.id, record.digest, tab) { if (tab == 0 || tab == 2) readNotifications() }
+    val dirty = enabled != record.enabled || tools != record.allowedTools || extensions != record.enabledExtensions ||
+        memory != record.memoryMb.toString() || timeout != record.timeoutSeconds.toString()
+    val blocked = busy || environmentBusy || approval != null
+    val availableTools = remember(record.tools) {
+        record.tools.filter { it.callbackKey?.substringBefore('/') !in PackageExtensionKinds.automatic + PackageExtensionKinds.ui }
+    }
+    val permissions: LazyListScope.() -> Unit = {
+        item(key = "tools_heading") { NexoSettingsSectionTitle("扩展工具") }
+        items(availableTools.size, key = { index -> "tool:$index" }) { index ->
+            val tool = availableTools[index]
+            val toolRow: @Composable () -> Unit = {
+                DetailListRow(title = if (fullPage) tool.name else tool.description.ifBlank { tool.name },
+                    preview = tool.description.takeIf { fullPage && it != tool.name },
+                    icon = Icons.Rounded.PlayArrow, tone = NexoIconTone.TOOL, enabled = record.enabled && !blocked,
+                    onClick = { runTool = tool; inputs = emptyMap(); resultText = null; action = "run" })
+            }
+            if (fullPage) WorkshopCard { toolRow() } else toolRow()
+        }
+        item(key = "permissions_heading") { NexoSettingsSectionTitle("宿主工具权限") }
+        if (fullPage && record.kind == "workshop" && record.workshopHostTools.isEmpty()) {
+            item(key = "no_host_permissions") {
+                Text("不需要宿主工具权限", modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp), style = MiuixTheme.textStyles.body2)
+            }
+        }
+        val knownTools = toolGroups.flatMap { it.second }.toSet()
+        val otherTools = (if (record.kind == "workshop") record.workshopHostTools else tools) - knownTools
+        val groups = if (fullPage) toolGroups + otherTools.sorted().map { it to setOf(it) } else toolGroups
+        groups.forEach { (title, group) ->
+            val names = if (record.kind == "workshop") group.intersect(record.workshopHostTools) else group
+            if (names.isEmpty()) return@forEach
+            item(key = "permission:$title") {
+                val pref: @Composable () -> Unit = {
+                    SwitchPreference(title = title, checked = tools.containsAll(names), enabled = !blocked,
+                        onCheckedChange = { checked -> tools = if (checked) tools + names else tools - names })
+                }
+                if (fullPage) WorkshopCard { pref() } else pref()
+            }
+        }
+    }
+    val tabs: @Composable () -> Unit = {
+        NexoSettingsTabs(
+            tabs = listOf(
+                stringResource(R.string.settings_tab_overview),
+                stringResource(R.string.settings_tab_tools_permissions),
+                stringResource(R.string.settings_tab_runtime_events),
+                stringResource(R.string.settings_tab_configuration),
+                stringResource(R.string.settings_tab_extensions),
+            ),
+            selectedTab = tab,
+            onTabSelected = { tab = it },
+        )
+    }
+    val tabBody: @Composable () -> Unit = {
+        when (tab) {
+            0 -> {
+                if (fullPage) {
+                    SwitchPreference(title = "启用插件", checked = enabled, enabled = !blocked, onCheckedChange = { enabled = it })
+                    if (record.mainEntry != null) DetailListRow("同步扩展接口", icon = Icons.Rounded.Sync, tone = NexoIconTone.TOOL,
+                        enabled = !blocked, onClick = onInspect)
+                    if (record.kind == "workshop") DetailListRow("导出插件", icon = Icons.Rounded.Share, tone = NexoIconTone.MODEL,
+                        enabled = !blocked, onClick = onExport)
+                    if (record.previous != null) DetailListRow("回退到上一版本", icon = Icons.Rounded.History, tone = NexoIconTone.DATA,
+                        enabled = !blocked, onClick = { action = "rollback" })
+                    DetailListRow("卸载插件", icon = Icons.Rounded.DeleteOutline, tone = NexoIconTone.RISK,
+                        enabled = !blocked, onClick = { action = "delete" })
+                } else {
+                    SwitchPreference(title = "启用", checked = enabled, enabled = !busy, onCheckedChange = { enabled = it })
+                    if (record.description.isNotBlank()) Text(record.description, style = MiuixTheme.textStyles.body2)
+                    PackageCompatibility(record)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        if (record.mainEntry != null) IconButton(enabled = !busy, onClick = onInspect) { Icon(Icons.Rounded.Sync, contentDescription = "同步扩展接口") }
+                        if (record.kind == "workshop") IconButton(enabled = !busy, onClick = onExport) {
+                            Icon(Icons.Rounded.Share, contentDescription = "导出可分享的插件包")
+                        }
+                        if (record.previous != null) IconButton(enabled = !busy, onClick = { action = "rollback" }) { Icon(Icons.Rounded.History, contentDescription = "回退版本") }
+                        IconButton(enabled = !busy, onClick = { action = "delete" }) { Icon(Icons.Rounded.DeleteOutline, contentDescription = "卸载扩展包") }
+                    }
+                }
+            }
+            2 -> {
+                TextField(value = memory, onValueChange = { memory = it.filter(Char::isDigit).take(3) }, label = "内存上限（MiB）",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
+                TextField(value = timeout, onValueChange = { timeout = it.filter(Char::isDigit).take(3) }, label = "执行时限（秒）",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("事件记录", modifier = Modifier.weight(1f), style = MiuixTheme.textStyles.body1)
+                    IconButton(onClick = { scope.launch { PackageApplicationEvents.refresh(); readNotifications() } }) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "刷新事件记录")
+                    }
+                }
+                notifications.forEach { event -> DetailListRow(packageEventTitle(event.name), value = event.status.label,
+                    icon = Icons.Rounded.History, tone = NexoIconTone.DATA, onClick = { notification = event; resultText = null; action = "notification" }) }
+            }
+            3 -> {
+                record.environmentNames.filterNot(environmentNames::contains).forEach { name ->
+                    DetailListRow(title = name, icon = Icons.Rounded.Key, tone = NexoIconTone.DATA,
+                        value = "未配置", onClick = { variableName = name; variableValue = "" })
+                }
+                environmentNames.forEach { name ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(name, style = MiuixTheme.textStyles.body2)
+                            Text("已配置", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.primary)
+                        }
+                        IconButton(enabled = !busy && !environmentBusy, onClick = { saveVariable(name, null) }) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除 $name")
+                        }
+                    }
+                }
+                TextField(value = variableName, onValueChange = { variableName = it.take(128) }, label = "名称", singleLine = true, modifier = Modifier.fillMaxWidth())
+                TextField(value = variableValue, onValueChange = { variableValue = it.take(4096) }, label = "值",
+                    visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    IconButton(enabled = !busy && !environmentBusy && variableName.matches(Regex("[A-Za-z_][A-Za-z0-9_]{0,127}")) && variableValue.isNotEmpty(),
+                        onClick = { saveVariable(variableName, variableValue) }) { Icon(Icons.Rounded.Check, contentDescription = "保存配置") }
+                }
+            }
+            else -> {
+                if (modules.isNotEmpty() || widgets.isNotEmpty()) NexoSettingsSectionTitle("界面与桌面组件")
+                modules.forEach { module -> DetailListRow(module.title, icon = Icons.Rounded.Dashboard, tone = NexoIconTone.TOOL,
+                    enabled = record.enabled && !busy, onClick = { onOpenUi(module) }) }
+                widgets.forEach { widget -> DetailListRow(widget.title, icon = Icons.Rounded.Widgets, tone = NexoIconTone.TOOL,
+                    value = "添加到桌面", enabled = !busy, onClick = {
+                        scope.launch {
+                            try {
+                                if (!withContext(Dispatchers.IO) { PackageDesktopWidgetService(context).pin(widget) })
+                                    providerNotice = "请在系统桌面的组件列表中添加 Nexo"
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                            catch (_: Exception) { providerNotice = "组件暂不可用，请重新打开" }
+                        }
+                    }) }
+                if (aiProviders.isNotEmpty()) NexoSettingsSectionTitle("模型服务")
+                aiProviders.forEach { provider -> DetailListRow(provider.title, icon = Icons.Rounded.Hub, tone = NexoIconTone.MODEL,
+                    value = if (provider.providerId in connectedProviders) "已接入" else "接入模型", enabled = !busy && !environmentBusy, onClick = {
+                        environmentBusy = true
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) { PackageAiRegistry(context).connect(provider) }
+                                connectedProviders = connectedProviders + provider.providerId
+                                providerNotice = null
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                            catch (failure: Exception) { providerNotice = failure.message?.take(160) ?: "插件模型接入失败" }
+                            finally { environmentBusy = false }
+                        }
+                    }) }
+                NexoSettingsSectionTitle("扩展接口")
+                val declared = PackageExtensionKinds.declared(record)
+                if (declared.isEmpty()) Text("暂无可用扩展", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                PackageExtensionKinds.labels.filterKeys(declared::contains).forEach { (kind, title) ->
+                    SwitchPreference(title = title, checked = kind in extensions, enabled = !busy,
+                        onCheckedChange = { checked -> extensions = if (checked) extensions + kind else extensions - kind })
+                }
+            }
+        }
+    }
     fun dismiss() {
         if (runController != null) { runController?.cancel(); return }
-        if (!busy && !environmentBusy) { if (action != null) action = null else onDismiss() }
+        if (!busy && !environmentBusy) {
+            if (action != null) action = null
+            else if (fullPage && dirty) action = "discard"
+            else onDismiss()
+        }
     }
-    EntryBackHandler { dismiss() }
-    WindowDialog(show = approval == null, title = when (action) { "delete" -> "卸载扩展包"; "rollback" -> "回退版本"; "notification" -> "通知记录"; else -> record.title }, onDismissRequest = ::dismiss) {
+    fun save() {
+        if (!blocked && valid) onSave(enabled, tools, memory.toInt(), timeout.toInt(), extensions)
+    }
+    EntryBackHandler(enabled = approval == null, onBack = ::dismiss)
+    if (fullPage) {
+        MiuixScaffoldPage(
+            title = "插件详情",
+            onBack = ::dismiss,
+            listState = permissionsListState,
+            compactTitle = true,
+            staticTopBarBackdrop = true,
+            aboveContent = tabs,
+            actions = {
+                IconButton(enabled = !blocked && action == null && dirty && valid, onClick = ::save) {
+                    Icon(Icons.Rounded.Check, contentDescription = "保存插件设置")
+                }
+            },
+        ) {
+            if (busy || environmentBusy || (action == null && externalError != null) || environmentError != null || notificationError != null || providerNotice != null) item(key = "package_feedback") {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (busy || environmentBusy) InfiniteProgressIndicator(size = 18.dp)
+                    listOfNotNull(externalError.takeIf { action == null }, environmentError, notificationError).distinct().forEach {
+                        Text(it, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.error)
+                    }
+                    providerNotice?.let { Text(it, style = MiuixTheme.textStyles.body2) }
+                }
+            }
+            if (dirty && !valid) item(key = "package_validation") {
+                Text("内存须为 $minimumMemory–256 MiB，执行时限须为 1–120 秒。",
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp), color = MiuixTheme.colorScheme.error)
+            }
+            if (tab == 0) item(key = "package_identity") {
+                WorkshopCard {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        WorkshopDetailIdentity(record)
+                        if (record.description.isNotBlank()) Text(record.description, style = MiuixTheme.textStyles.body1)
+                        PackageCompatibility(record)
+                    }
+                }
+            }
+            if (tab == 1) permissions() else item(key = "package_section_$tab") {
+                WorkshopCard {
+                    if (tab == 0) tabBody() else Column(
+                        Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) { tabBody() }
+                }
+            }
+        }
+        LaunchedEffect(tab) { permissionsListState.scrollToItem(0) }
+        if (action == null) return
+    }
+    WindowDialog(show = approval == null, title = when (action) {
+        "delete" -> "卸载扩展包"
+        "rollback" -> "回退版本"
+        "notification" -> "通知记录"
+        "discard" -> "放弃未保存的修改？"
+        "run" -> if (fullPage) runTool?.name ?: record.title else record.title
+        else -> record.title
+    }, onDismissRequest = ::dismiss) {
         Column(Modifier.fillMaxWidth().heightIn(max = 560.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             externalError?.let { Text(it, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.error) }
             if (busy || environmentBusy) {
@@ -400,139 +617,24 @@ private fun PackageDetails(record: CapabilityPackage, busy: Boolean, service: Pa
                     } else TextButton("返回", onClick = { action = null })
                     resultText?.let { Text(it, color = MiuixTheme.colorScheme.error, style = MiuixTheme.textStyles.body2) }
                 }
+            } else if (action == "discard") {
+                MiuixDialogActions(confirmText = "放弃修改", cancelText = "继续编辑", onCancel = { action = null }, onConfirm = onDismiss)
             } else if (action != null) {
-                Text(if (action == "delete") "卸载 ${record.title}？" else "回退 ${record.title} 到上一版本？", style = MiuixTheme.textStyles.body1)
+                Text(if (action == "delete") "卸载 ${record.title}？" else if (fullPage) "回退后插件将停用，需要重新启用。" else "回退 ${record.title} 到上一版本？", style = MiuixTheme.textStyles.body1)
                 MiuixDialogActions(confirmText = if (action == "delete") "卸载" else "回退", destructive = action == "delete", confirmEnabled = !busy,
                     onCancel = { action = null }, onConfirm = { if (action == "delete") onDelete() else onRollback() })
             } else {
                 PackageIdentity(record)
-                NexoSettingsTabs(
-                    tabs = listOf(
-                        stringResource(R.string.settings_tab_overview),
-                        stringResource(R.string.settings_tab_tools_permissions),
-                        stringResource(R.string.settings_tab_runtime_events),
-                        stringResource(R.string.settings_tab_configuration),
-                        stringResource(R.string.settings_tab_extensions),
-                    ),
-                    selectedTab = tab,
-                    onTabSelected = { tab = it },
-                )
+                tabs()
                 val eventIssues = notifications.count { it.status in setOf(PackageEventStatus.FAILED, PackageEventStatus.UNKNOWN) }
                 val activeEvents = notifications.count { it.status in setOf(PackageEventStatus.PENDING, PackageEventStatus.RUNNING) }
                 if (eventIssues > 0 || activeEvents > 0) {
                     TextButton("事件记录 · $activeEvents 项进行中 · $eventIssues 项需处理", onClick = { tab = 2 })
                 }
                 if (tab == 1) {
-                    val availableTools = remember(record.tools) {
-                        record.tools.filter { it.callbackKey?.substringBefore('/') !in PackageExtensionKinds.automatic + PackageExtensionKinds.ui }
-                    }
-                    LazyColumn(Modifier.weight(1f, false), state = permissionsListState, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        item(key = "tools_heading") { NexoSettingsSectionTitle("扩展工具") }
-                        items(availableTools.size, key = { index -> "tool:$index" }) { index ->
-                            val tool = availableTools[index]
-                            DetailListRow(title = tool.description.ifBlank { tool.name }, icon = Icons.Rounded.PlayArrow, tone = NexoIconTone.TOOL,
-                                enabled = record.enabled && !busy, onClick = { runTool = tool; inputs = emptyMap(); resultText = null; action = "run" })
-                        }
-                        item(key = "permissions_heading") { NexoSettingsSectionTitle("宿主工具权限") }
-                        toolGroups.forEach { (title, group) ->
-                            val names = if (record.kind == "workshop") group.intersect(record.workshopHostTools) else group
-                            if (names.isEmpty()) return@forEach
-                            item(key = "permission:$title") {
-                                SwitchPreference(title = title, checked = tools.containsAll(names), enabled = !busy,
-                                    onCheckedChange = { checked -> tools = if (checked) tools + names else tools - names })
-                            }
-                        }
-                    }
+                    LazyColumn(Modifier.weight(1f, false), state = permissionsListState, verticalArrangement = Arrangement.spacedBy(8.dp), content = permissions)
                 } else Column(Modifier.weight(1f, false).verticalScroll(detailScrollState), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    when (tab) {
-                        0 -> {
-                            SwitchPreference(title = "启用", checked = enabled, enabled = !busy, onCheckedChange = { enabled = it })
-                            if (record.description.isNotBlank()) Text(record.description, style = MiuixTheme.textStyles.body2)
-                            PackageCompatibility(record)
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                if (record.mainEntry != null) IconButton(enabled = !busy, onClick = onInspect) { Icon(Icons.Rounded.Sync, contentDescription = "同步扩展接口") }
-                                if (record.kind == "workshop") IconButton(enabled = !busy, onClick = onExport) {
-                                    Icon(Icons.Rounded.Share, contentDescription = "导出可分享的插件包")
-                                }
-                                if (record.previous != null) IconButton(enabled = !busy, onClick = { action = "rollback" }) { Icon(Icons.Rounded.History, contentDescription = "回退版本") }
-                                IconButton(enabled = !busy, onClick = { action = "delete" }) { Icon(Icons.Rounded.DeleteOutline, contentDescription = "卸载扩展包") }
-                            }
-                        }
-                        2 -> {
-                            TextField(value = memory, onValueChange = { memory = it.filter(Char::isDigit).take(3) }, label = "内存上限（MiB）",
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
-                            TextField(value = timeout, onValueChange = { timeout = it.filter(Char::isDigit).take(3) }, label = "执行时限（秒）",
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text("事件记录", modifier = Modifier.weight(1f), style = MiuixTheme.textStyles.body1)
-                                IconButton(onClick = { scope.launch { PackageApplicationEvents.refresh(); readNotifications() } }) {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = "刷新事件记录")
-                                }
-                            }
-                            notifications.forEach { event -> DetailListRow(packageEventTitle(event.name), value = event.status.label,
-                                icon = Icons.Rounded.History, tone = NexoIconTone.DATA, onClick = { notification = event; resultText = null; action = "notification" }) }
-                        }
-                        3 -> {
-                            record.environmentNames.filterNot(environmentNames::contains).forEach { name ->
-                                DetailListRow(title = name, icon = Icons.Rounded.Key, tone = NexoIconTone.DATA,
-                                    value = "未配置", onClick = { variableName = name; variableValue = "" })
-                            }
-                            environmentNames.forEach { name ->
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(name, style = MiuixTheme.textStyles.body2)
-                                        Text("已配置", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.primary)
-                                    }
-                                    IconButton(enabled = !busy && !environmentBusy, onClick = { saveVariable(name, null) }) {
-                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除 $name")
-                                    }
-                                }
-                            }
-                            TextField(value = variableName, onValueChange = { variableName = it.take(128) }, label = "名称", singleLine = true, modifier = Modifier.fillMaxWidth())
-                            TextField(value = variableValue, onValueChange = { variableValue = it.take(4096) }, label = "值",
-                                visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                IconButton(enabled = !busy && !environmentBusy && variableName.matches(Regex("[A-Za-z_][A-Za-z0-9_]{0,127}")) && variableValue.isNotEmpty(),
-                                    onClick = { saveVariable(variableName, variableValue) }) { Icon(Icons.Rounded.Check, contentDescription = "保存配置") }
-                            }
-                        }
-                        else -> {
-                            if (modules.isNotEmpty() || widgets.isNotEmpty()) NexoSettingsSectionTitle("界面与桌面组件")
-                            modules.forEach { module -> DetailListRow(module.title, icon = Icons.Rounded.Dashboard, tone = NexoIconTone.TOOL,
-                                enabled = record.enabled && !busy, onClick = { onOpenUi(module) }) }
-                            widgets.forEach { widget -> DetailListRow(widget.title, icon = Icons.Rounded.Widgets, tone = NexoIconTone.TOOL,
-                                value = "添加到桌面", enabled = !busy, onClick = {
-                                    scope.launch {
-                                        try {
-                                            if (!withContext(Dispatchers.IO) { PackageDesktopWidgetService(context).pin(widget) })
-                                                providerNotice = "请在系统桌面的组件列表中添加 Nexo"
-                                        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                                        catch (_: Exception) { providerNotice = "组件暂不可用，请重新打开" }
-                                    }
-                                }) }
-                            if (aiProviders.isNotEmpty()) NexoSettingsSectionTitle("模型服务")
-                            aiProviders.forEach { provider -> DetailListRow(provider.title, icon = Icons.Rounded.Hub, tone = NexoIconTone.MODEL,
-                                value = if (provider.providerId in connectedProviders) "已接入" else "接入模型", enabled = !busy && !environmentBusy, onClick = {
-                                    environmentBusy = true
-                                    scope.launch {
-                                        try {
-                                            withContext(Dispatchers.IO) { PackageAiRegistry(context).connect(provider) }
-                                            connectedProviders = connectedProviders + provider.providerId
-                                            providerNotice = null
-                                        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                                        catch (failure: Exception) { providerNotice = failure.message?.take(160) ?: "插件模型接入失败" }
-                                        finally { environmentBusy = false }
-                                    }
-                                }) }
-                            NexoSettingsSectionTitle("扩展接口")
-                            val declared = PackageExtensionKinds.declared(record)
-                            if (declared.isEmpty()) Text("暂无可用扩展", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                            PackageExtensionKinds.labels.filterKeys(declared::contains).forEach { (kind, title) ->
-                                SwitchPreference(title = title, checked = kind in extensions, enabled = !busy,
-                                    onCheckedChange = { checked -> extensions = if (checked) extensions + kind else extensions - kind })
-                            }
-                        }
-                    }
+                    tabBody()
                 }
                 MiuixDialogActions(confirmText = "保存", confirmEnabled = !busy && !environmentBusy && valid, onCancel = ::dismiss,
                     onConfirm = { onSave(enabled, tools, memory.toInt(), timeout.toInt(), extensions) })

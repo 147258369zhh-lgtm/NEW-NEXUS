@@ -28,9 +28,12 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Notes
@@ -62,6 +65,7 @@ import io.github.mangi.nexo.ui.markdown.MarkdownTone
 import io.github.mangi.nexo.ui.markdown.StaticMarkdown
 import io.github.mangi.nexo.ui.model.AgentMemoryAction
 import io.github.mangi.nexo.ui.model.AgentMemoryUiState
+import io.github.zhh_lgtm.nexo.memory.AgentMemoryScope
 import java.text.NumberFormat
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -136,18 +140,22 @@ internal fun MemoryDocumentScreen(
             onBack = requestExit,
             compactTitle = useCompactTitle,
             actions = {
-                IconButton(
+                val clearEnabled = !state.isLoading && !state.isSaving && state.draft.isNotEmpty()
+                io.github.mangi.nexo.ui.components.NexoGlassIconButton(
                     onClick = { showClearDialog = true },
-                    enabled = !state.isLoading && !state.isSaving && state.draft.isNotEmpty(),
+                    enabled = clearEnabled,
+                    size = 38.dp,
+                    modifier = Modifier.padding(end = 6.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
+                    io.github.mangi.nexo.ui.components.NexoSculptedIcon(
+                        icon = Icons.Rounded.DeleteOutline,
                         contentDescription = "清空当前文档",
-                        tint = if (!state.isLoading && state.draft.isNotEmpty()) {
+                        tint = if (clearEnabled) {
                             MiuixTheme.colorScheme.onSurface
                         } else {
                             MiuixTheme.colorScheme.disabledOnSurface
                         },
+                        size = 19.dp,
                     )
                 }
             },
@@ -362,6 +370,35 @@ private fun MemoryDocumentScopeGroup(
     }
 }
 
+internal fun LazyListScope.memoryWorkspaceArchive(
+    state: AgentMemoryUiState,
+    selectScope: (AgentMemoryScope) -> Unit,
+    openImport: () -> Unit,
+) {
+    item("archive_controls") {
+        MemoryWorkspaceChromeCard {
+            OverlayDropdownPreference(
+                title = "旧档案范围",
+                items = state.scopes.map { scopeLabel(it, state.scopeNames) },
+                selectedIndex = state.scopes.indexOfFirst { it.key == state.selectedScope.key }.coerceAtLeast(0),
+                enabled = !state.isLoading && state.scopes.isNotEmpty(),
+                onSelectedIndexChange = { index -> state.scopes.getOrNull(index)?.let(selectScope) },
+            )
+            MemoryWorkspaceButton("选择条目导入", openImport)
+        }
+    }
+    when {
+        state.isLoading -> item("archive_loading") { MemoryWorkspaceCaption("正在读取…") }
+        state.savedContent.isBlank() -> item("archive_empty") { MemoryWorkspaceCaption("这个范围没有旧档案") }
+        else -> itemsIndexed(state.savedContent.chunked(4_096), key = { index, _ -> "archive:$index" }) { _, block ->
+            SelectionContainer {
+                Text(block, modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp),
+                    style = MiuixTheme.textStyles.body2)
+            }
+        }
+    }
+}
+
 @Composable
 internal fun MemorySettingsGroup(
     state: AgentMemoryUiState,
@@ -379,16 +416,9 @@ internal fun MemorySettingsGroup(
             enabled = !state.isLoading,
             onCheckedChange = { onAction(AgentMemoryAction.ToggleEnabled(it)) },
         )
-        OverlayDropdownPreference(
-            title = stringResource(R.string.memory_scope_label),
-            items = state.scopes.map { scope -> scopeLabel(scope, state.scopeNames) },
-            selectedIndex = state.scopes.indexOfFirst { it.key == state.selectedScope.key }.coerceAtLeast(0),
-            onSelectedIndexChange = { index -> state.scopes.getOrNull(index)?.let { onAction(AgentMemoryAction.ScopeSelected(it)) } },
-            enabled = !state.isLoading && !state.isSaving,
-        )
         BasicComponent(
             title = "本轮记忆预算",
-            summary = "少量核心最多 ${formatNumber(state.coreBudgetChars)} 字符；核心与事实合计最多 ${formatNumber(state.totalBudgetChars)} 字符。按当前任务检索并整条选取，没有相关内容时少提供；实际随模型窗口缩减。",
+            summary = "核心 ${formatNumber(state.coreBudgetChars)} 字符 · 总计 ${formatNumber(state.totalBudgetChars)} 字符",
         )
     }
 }
@@ -495,13 +525,27 @@ private fun MemoryPreview(content: String, onStartEditing: () -> Unit, scrollSta
         }
         return
     }
-    Box(
+    val sections = remember(content) { io.github.zhh_lgtm.nexo.memory.MemoryDocumentProjection.project(content) }
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(scrollState)
             .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        StaticMarkdown(content = content, tone = MarkdownTone.Answer, modifier = Modifier.fillMaxWidth())
+        Text(
+            text = "按章节预览 · 只读",
+            style = MiuixTheme.textStyles.footnote1,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        )
+        sections.forEach { section ->
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(section.title, style = MiuixTheme.textStyles.body1, fontWeight = FontWeight.Medium)
+                if (section.markdown.isNotBlank()) {
+                    StaticMarkdown(content = section.markdown, tone = MarkdownTone.Answer, modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
     }
 }
 

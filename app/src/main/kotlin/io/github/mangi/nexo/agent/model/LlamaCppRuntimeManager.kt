@@ -141,6 +141,12 @@ internal object LlamaCppRuntimeManager {
             val rendered = StringBuilder()
             val generationStartedAt = SystemClock.elapsedRealtime()
             var firstTokenAt: Long? = null
+            val livePublisher = LocalRuntimeMetricsEstimator.createLivePublisher(
+                recordId = recordId,
+                backendName = runtime.backendName,
+                loadedAt = runtime.loadedAt,
+                generationStartedAt = generationStartedAt,
+            )
             try {
                 LocalRuntimePromptBudget.started(
                     engine = "llama.cpp",
@@ -161,6 +167,7 @@ internal object LlamaCppRuntimeManager {
                             )
                         }
                         rendered.append(delta)
+                        livePublisher(rendered.toString(), firstTokenAt)
                         onDelta(delta)
                     }
                 } catch (failure: Throwable) {
@@ -190,6 +197,7 @@ internal object LlamaCppRuntimeManager {
                             )
                         }
                         rendered.append(delta)
+                        livePublisher(rendered.toString(), firstTokenAt)
                         onDelta(delta)
                     }
                 } else {
@@ -204,71 +212,75 @@ internal object LlamaCppRuntimeManager {
                         message = "GGUF 模型只返回了空代码块或空白内容，请重试或更换模型。",
                     )
                 }
-                val outputTokens = finalResult.optInt("generatedTokens", 0).takeIf { it > 0 }
+                val nativeOutputTokens = finalResult.optInt("generatedTokens", 0).takeIf { it > 0 }
                 val generateUs = finalResult.optLong("generateUs", 0L)
-                val rate = outputTokens?.takeIf { generateUs > 0 }?.let {
+                val nativeRate = nativeOutputTokens?.takeIf { generateUs > 0 }?.let {
                     it.toDouble() * 1_000_000.0 / generateUs
                 }
+                val activeRuntime = active ?: runtime
+                val nativePromptTokens = finalResult.optInt("promptTokens", -1).takeIf { it >= 0 }
+                val reusedTokens = finalResult.optInt("reusedTokens", -1).takeIf { it >= 0 }
+                val kvUsed = finalResult.optInt("kvUsed", -1).takeIf { it >= 0 }
+                val prefillUs = finalResult.optLong("prefillUs", -1L).takeIf { it >= 0L }
+                val finishReason = if (
+                    nativeOutputTokens != null && nativeOutputTokens >= outputBudget
+                ) "length" else "stop"
+                val metrics = LocalRuntimeMetricsEstimator.buildMetrics(
+                    backend = if (activeRuntime.backendPolicy == LocalRuntimeBackendPolicy.GPU) {
+                        LocalRuntimeBackend.GPU
+                    } else {
+                        LocalRuntimeBackend.CPU
+                    },
+                    modelFormat = "GGUF",
+                    modelId = recordId,
+                    backendDetail = activeRuntime.backendName,
+                    loadMs = activeRuntime.loadDurationMs,
+                    generationStartedAt = generationStartedAt,
+                    firstTokenAt = firstTokenAt,
+                    nativeFirstTokenMs = firstTokenAt?.let { it - generationStartedAt },
+                    nativePromptTokens = nativePromptTokens,
+                    nativeGeneratedTokens = nativeOutputTokens,
+                    nativeDecodeRate = nativeRate,
+                    nativePrefillMs = prefillUs?.div(1_000L),
+                    nativeDecodeMs = generateUs.takeIf { it > 0 }?.div(1_000L),
+                    promptChars = turns.sumOf { it.text.length },
+                    visibleOutput = visible,
+                    promptCacheHitTokens = reusedTokens,
+                    promptCacheReusedTokens = reusedTokens,
+                    kvCacheUsedTokens = kvUsed,
+                    contextWindow = activeRuntime.settings.contextWindow,
+                    finishReason = finishReason,
+                )
+                val outputTokens = metrics.generatedTokens
+                val rate = metrics.tokensPerSecond
                 LocalRuntimePromptBudget.finished(
                     engine = "llama.cpp",
                     recordId = recordId,
                     outputChars = visible.length,
                     tokens = outputTokens,
-                    elapsedMs = SystemClock.elapsedRealtime() - generationStartedAt,
+                    elapsedMs = metrics.totalMs ?: (SystemClock.elapsedRealtime() - generationStartedAt),
                     stop = finalResult.optInt("stop", 1).toString(),
                 )
-                scheduleIdleUnload(recordId, active ?: runtime)
+                scheduleIdleUnload(recordId, activeRuntime)
                 LocalModelRepository.publishRuntimeSnapshot(
                     LocalModelRuntimeSnapshot(
                         recordId = recordId,
                         state = LocalModelRuntimeState.READY,
-                        backend = (active ?: runtime).backendName,
+                        backend = activeRuntime.backendName,
                         message = rate?.let { "已就绪 · ${it.formatRate()} tok/s" } ?: "已就绪",
-                        loadedAt = (active ?: runtime).loadedAt,
+                        loadedAt = activeRuntime.loadedAt,
                         lastTokenCount = outputTokens,
+                        liveTokensPerSecond = rate,
+                        liveFirstTokenMs = metrics.firstTokenMs,
+                        liveGeneratedTokens = outputTokens,
                     ),
                 )
-                val finishReason = if (
-                    outputTokens != null && outputTokens >= outputBudget
-                ) "length" else "stop"
-                val activeRuntime = active ?: runtime
-                val promptTokens = finalResult.optInt("promptTokens", -1).takeIf { it >= 0 }
-                val reusedTokens = finalResult.optInt("reusedTokens", -1).takeIf { it >= 0 }
-                val kvUsed = finalResult.optInt("kvUsed", -1).takeIf { it >= 0 }
-                val prefillUs = finalResult.optLong("prefillUs", -1L).takeIf { it >= 0L }
-                val completedAt = System.currentTimeMillis()
-                val totalMs = SystemClock.elapsedRealtime() - generationStartedAt
                 LocalRuntimeCompletion(
                     visible,
                     outputTokens,
-                    contextTokenCount = kvUsed,
+                    contextTokenCount = metrics.kvCacheUsedTokens,
                     finishReason = finishReason,
-                    metrics = LocalRuntimeMetrics(
-                        backend = if (activeRuntime.backendPolicy == LocalRuntimeBackendPolicy.GPU) {
-                            LocalRuntimeBackend.GPU
-                        } else {
-                            LocalRuntimeBackend.CPU
-                        },
-                        modelFormat = "GGUF",
-                        modelId = recordId,
-                        backendDetail = activeRuntime.backendName,
-                        loadMs = activeRuntime.loadDurationMs,
-                        firstTokenMs = firstTokenAt?.let { it - generationStartedAt },
-                        promptTokens = promptTokens,
-                        generatedTokens = outputTokens,
-                        tokensPerSecond = rate,
-                        promptCacheHitTokens = reusedTokens,
-                        promptCacheReusedTokens = reusedTokens,
-                        kvCacheUsedTokens = kvUsed,
-                        kvCacheCapacityTokens = activeRuntime.settings.contextWindow,
-                        contextWindow = activeRuntime.settings.contextWindow,
-                        prefillMs = prefillUs?.div(1_000L),
-                        decodeMs = generateUs.takeIf { it > 0 }?.div(1_000L),
-                        totalMs = totalMs,
-                        finishReason = finishReason,
-                        startedAt = completedAt - totalMs,
-                        completedAt = completedAt,
-                    ),
+                    metrics = metrics,
                 )
             } catch (failure: Throwable) {
                 val nativeFailure = failure as? LlamaNativeGenerationFailure
@@ -362,7 +374,7 @@ internal object LlamaCppRuntimeManager {
                 LocalRuntimeBackendPolicy.GPU -> listOf(LocalRuntimeBackendPolicy.GPU, LocalRuntimeBackendPolicy.CPU)
                 LocalRuntimeBackendPolicy.AUTO -> {
                     val preferCpu = requestedSettings.thermalPolicy == LocalRuntimeThermalPolicy.STABILITY_FIRST ||
-                        performance.thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE ||
+                        performance.thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE ||
                         performance.powerSaveMode
                     if (preferCpu) {
                         listOf(LocalRuntimeBackendPolicy.CPU, LocalRuntimeBackendPolicy.GPU)
@@ -414,10 +426,10 @@ internal object LlamaCppRuntimeManager {
                         pathUtf8 = descriptor.file.absolutePath.toByteArray(Charsets.UTF_8),
                         nCtx = effectiveSettings.contextWindow,
                         nThreads = effectiveSettings.threads,
-                        nBatch = 256,
+                        nBatch = 512,
                         flashAttn = true,
                         nGpuLayers = if (gpu) GPU_ALL_LAYERS else 0,
-                        kvType = if (effectiveSettings.contextWindow >= 8_192) 1 else 0,
+                        kvType = 1,
                         useMmap = true,
                         listener = LoadProgressListener { rawProgress ->
                             if (!loadContext.isActive) return@LoadProgressListener false
@@ -505,12 +517,11 @@ internal object LlamaCppRuntimeManager {
         LlamaNative.nativeClearCancel(runtime.handle)
         if (runController.isCancelled) throw AgentRunCancelledException()
         val record = requireNotNull(LocalModelRepository.ggufDescriptor(runtime.recordId)).record
-        val attempt = LocalModelNativeCrashGuard.beginAttempt(
+        val attempt = LocalModelNativeCrashGuard.beginTurnAttempt(
             record = record,
             engine = NativeModelEngine.LLAMA_CPP,
             backend = runtime.backendId,
             phase = "generation",
-            launchKind = NativeLaunchKind.USER,
         )
         val sink = PieceSink { bytes ->
             if (runController.isCancelled) return@PieceSink false

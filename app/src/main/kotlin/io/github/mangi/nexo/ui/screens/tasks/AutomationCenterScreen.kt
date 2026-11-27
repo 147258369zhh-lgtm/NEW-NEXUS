@@ -190,8 +190,19 @@ internal fun AgentTaskCenterScreen(initialTaskId: String? = null, initialDraft: 
         aboveContent = { NexoSettingsTabs(listOf(stringResource(R.string.settings_tab_tasks),
             stringResource(R.string.settings_tab_history)), category, { category = it }) },
         actions = {
-        IconButton(onClick = { showCreateChoice = true }) { Icon(Icons.Rounded.Add, "创建自动任务") }
-    }) {
+            io.github.mangi.nexo.ui.components.NexoGlassIconButton(
+                onClick = { showCreateChoice = true },
+                size = 38.dp,
+                modifier = Modifier.padding(end = 6.dp),
+            ) {
+                io.github.mangi.nexo.ui.components.NexoSculptedIcon(
+                    icon = Icons.Rounded.Add,
+                    contentDescription = "创建自动任务",
+                    tint = MiuixTheme.colorScheme.onSurface,
+                    size = 20.dp,
+                )
+            }
+        }) {
         item(key = "automation_overview") {
             AutomationOverviewCard(
                 enabledCount = definitions.count { it.enabled },
@@ -273,12 +284,30 @@ internal fun AgentTaskCenterScreen(initialTaskId: String? = null, initialDraft: 
                 onDuplicate = { duplicate = true; editing = definition },
             )
         } }
-        if (category == 1) item { SmallTitle("最近运行", modifier = Modifier.padding(start = 4.dp, bottom = 2.dp)) }
-        if (category == 1) runs.take(40).forEach { run -> item(key = run.id) {
-            DetailListRow(definitions.firstOrNull { it.id == run.definitionId }?.title ?: "任务记录",
-                "${taskStateLabel(run.state)} · ${automationRunTimeSummary(run)}", Icons.Rounded.History,
-                preview = run.errorMessage, onClick = { history = run })
-        } }
+        if (category == 1) item { SmallTitle("最近运行 · ${runs.size}", modifier = Modifier.padding(start = 4.dp, bottom = 2.dp)) }
+        if (category == 1 && runs.isEmpty()) item {
+            ListEmptyState(title = "暂无运行记录", summary = "自动任务触发或手动执行后会在此显示状态与耗时", icon = Icons.Rounded.History)
+        }
+        if (category == 1 && runs.isNotEmpty()) {
+            val recentList = runs.take(40)
+            recentList.forEachIndexed { index, run ->
+                item(key = run.id) {
+                    NexoPreferenceGroupItem(
+                        isFirst = index == 0,
+                        isLast = index == recentList.lastIndex,
+                    ) {
+                        DetailListRow(
+                            title = definitions.firstOrNull { it.id == run.definitionId }?.title ?: "任务记录",
+                            subtitle = "${taskStateLabel(run.state)} · ${automationRunTimeSummary(run)}",
+                            icon = Icons.Rounded.History,
+                            tone = NexoIconTone.AUTOMATION,
+                            preview = run.errorMessage,
+                            onClick = { history = run },
+                        )
+                    }
+                }
+            }
+        }
     }
     if (showCreateChoice) {
         WindowDialog(show = true, title = "创建自动任务", onDismissRequest = { showCreateChoice = false }) {
@@ -359,13 +388,22 @@ private fun AutomationOverviewCard(
     onMaxConcurrentRunsChange: (Int) -> Unit,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
-    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                NexoIconTile(Icons.Rounded.Bolt, tone = NexoIconTone.AUTOMATION, size = 40.dp, glyphSize = 21.dp)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("运行设置", style = MiuixTheme.textStyles.body1, fontWeight = FontWeight.SemiBold)
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        insideMargin = PaddingValues(0.dp),
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                NexoIconTile(Icons.Rounded.Bolt, tone = NexoIconTone.AUTOMATION, size = 36.dp, glyphSize = 20.dp)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("运行设置", style = MiuixTheme.textStyles.main, fontWeight = FontWeight.SemiBold)
                     Text(
                         "$enabledCount/$totalCount 个任务启用 · $recentRuns 条最近运行",
                         style = MiuixTheme.textStyles.footnote1,
@@ -376,39 +414,56 @@ private fun AutomationOverviewCard(
                     text = if (monitorRunning) "监听中" else if (monitor) "待启动" else "按周期检查",
                     tone = if (monitorRunning) NexoStatusTone.Positive else NexoStatusTone.Neutral,
                 )
-            }
-            if (expanded) {
-            Row(
-                modifier = Modifier.fillMaxWidth().squircleSurface(MiuixTheme.colorScheme.surfaceContainerHigh, 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f).padding(horizontal = 13.dp, vertical = 10.dp)) {
-                    Text("实时监听", style = MiuixTheme.textStyles.body2, fontWeight = FontWeight.Medium)
-                    Text(
-                        if (monitorRunning) "设备事件与应用目录正常监听" else "连接、文件与系统事件",
-                        style = MiuixTheme.textStyles.footnote2,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        maxLines = 1,
-                    )
-                }
-                Switch(
-                    checked = monitor,
-                    onCheckedChange = onMonitorChange,
-                    modifier = Modifier.padding(end = 12.dp),
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (expanded) "收起运行设置" else "展开运行设置",
+                    modifier = Modifier.size(18.dp),
+                    tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
                 )
             }
-            AutomationNumber(
-                title = "同时运行上限",
-                value = maxConcurrentRuns,
-                range = 1..AgentTaskSchedulerSettings.MAX_CONCURRENT_RUNS,
-                onChange = onMaxConcurrentRunsChange,
-            )
-            Text(
-                "超出的任务继续排队，不会并行执行同一个运行实例。",
-                style = MiuixTheme.textStyles.footnote2,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.padding(horizontal = 14.dp),
-            )
+            if (expanded) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(start = 64.dp, end = 16.dp),
+                    thickness = 0.5.dp,
+                    color = MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.55f),
+                )
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().squircleSurface(MiuixTheme.colorScheme.surfaceContainerHigh, 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f).padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("实时监听", style = MiuixTheme.textStyles.body2, fontWeight = FontWeight.Medium)
+                            Text(
+                                if (monitorRunning) "设备事件与应用目录正常监听" else "连接、文件与系统事件",
+                                style = MiuixTheme.textStyles.footnote1,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                maxLines = 1,
+                            )
+                        }
+                        Switch(
+                            checked = monitor,
+                            onCheckedChange = onMonitorChange,
+                            colors = nexoGlassSwitchColors(),
+                            modifier = Modifier.padding(end = 12.dp),
+                        )
+                    }
+                    AutomationNumber(
+                        title = "同时运行上限",
+                        value = maxConcurrentRuns,
+                        range = 1..AgentTaskSchedulerSettings.MAX_CONCURRENT_RUNS,
+                        onChange = onMaxConcurrentRunsChange,
+                    )
+                    Text(
+                        "超出的任务继续排队，不会并行执行同一个运行实例。",
+                        style = MiuixTheme.textStyles.footnote1,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
             }
         }
     }
@@ -432,23 +487,31 @@ private fun AutomationTaskCard(
     onRun: () -> Unit,
     onDuplicate: () -> Unit,
 ) {
-    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp),
+        insideMargin = PaddingValues(0.dp),
+    ) {
         Column(Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(onClick = onOpen)
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                NexoIconTile(icon, tone = NexoIconTone.AUTOMATION, size = 32.dp, glyphSize = 18.dp)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                NexoIconTile(
+                    icon = icon,
+                    tone = if (enabled) NexoIconTone.AUTOMATION else NexoIconTone.MODEL,
+                    size = 34.dp,
+                    glyphSize = 19.dp,
+                )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             title,
                             modifier = Modifier.weight(1f),
-                            style = MiuixTheme.textStyles.body1,
+                            style = MiuixTheme.textStyles.main,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -458,38 +521,88 @@ private fun AutomationTaskCard(
                             tone = if (enabled) NexoStatusTone.Positive else NexoStatusTone.Neutral,
                         )
                     }
+                    if (prompt.isNotBlank()) {
+                        Text(
+                            prompt,
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    val metaSummary = buildList {
+                        add(triggerLabel)
+                        add("$stepCount 步")
+                        detail?.takeIf(String::isNotBlank)?.let(::add)
+                        nextRunAt?.let { add("下次 ${automationTime(it)}") }
+                    }.joinToString(" · ")
                     Text(
-                        prompt,
-                        style = MiuixTheme.textStyles.body2,
+                        text = metaSummary,
+                        style = MiuixTheme.textStyles.footnote1,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(listOfNotNull(triggerLabel, "$stepCount 步", detail).joinToString(" · "),
-                        style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    nextRunAt?.let {
-                        Text("下次执行 · ${automationTime(it)}", style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    if (needsAttention) {
+                        Text(
+                            text = "有事项需要处理",
+                            style = MiuixTheme.textStyles.footnote1.copy(fontWeight = FontWeight.Medium),
+                            color = StatusWarning,
+                        )
                     }
-                    latestRun?.let {
-                        Text("最近运行 · ${taskStateLabel(it.state)} · ${automationTime(it.createdAt)}",
-                            modifier = Modifier.clickable(onClick = onOpenRun),
-                            style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
-                    }
-                    if (needsAttention) Text("有事项需要处理", style = MiuixTheme.textStyles.footnote1, color = StatusWarning)
                 }
             }
-            HorizontalDivider(color = MiuixTheme.colorScheme.dividerLine.copy(alpha = .65f))
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 62.dp, end = 16.dp),
+                thickness = 0.5.dp,
+                color = MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.55f),
+            )
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp),
-                horizontalArrangement = Arrangement.End,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 12.dp, top = 7.dp, bottom = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                IconButton(onClick = onToggle) {
-                    Icon(if (enabled) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (enabled) "暂停" else "恢复")
+                Box(modifier = Modifier.weight(1f)) {
+                    if (latestRun != null) {
+                        Text(
+                            text = "最近运行 · ${taskStateLabel(latestRun.state)} · ${automationTime(latestRun.createdAt)}",
+                            modifier = Modifier.clickable(onClick = onOpenRun),
+                            style = MiuixTheme.textStyles.footnote1.copy(fontWeight = FontWeight.Medium),
+                            color = MiuixTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        Text(
+                            text = "尚未产生运行记录",
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                            maxLines = 1,
+                        )
+                    }
                 }
-                IconButton(onClick = onRun) { Icon(Icons.Rounded.PlayCircle, "立即运行") }
-                IconButton(onClick = onDuplicate) { Icon(Icons.Rounded.ContentCopy, "复制") }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    NexoCompactAction(
+                        text = if (enabled) "暂停" else "恢复",
+                        icon = if (enabled) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        onClick = onToggle,
+                    )
+                    NexoCompactAction(
+                        text = "立即运行",
+                        icon = Icons.Rounded.PlayCircle,
+                        onClick = onRun,
+                    )
+                    NexoCompactAction(
+                        text = "复制",
+                        icon = Icons.Rounded.ContentCopy,
+                        onClick = onDuplicate,
+                    )
+                }
             }
         }
     }
@@ -819,8 +932,11 @@ private fun AutomationEditorScreen(initial: AgentTaskDefinitionEntity?, duplicat
                 SwitchPreference(title = "按时间执行", summary = if (timed) "每天执行" else "仅手动执行",
                     checked = timed, onCheckedChange = { timed = it })
                 if (timed) {
-                    AutomationNumber("小时", hour, 0..23) { hour = it }
-                    AutomationNumber("分钟", minute, 0..59) { minute = it }
+                    AutomationTimeWheelPicker(
+                        hour = hour,
+                        minute = minute,
+                        onTimeChange = { h, m -> hour = h; minute = m },
+                    )
                 }
                 ArrowPreference(title = "更多设置", summary = "其他时间、事件、多步骤与工具", onClick = { quickMode = false })
             }
@@ -922,41 +1038,24 @@ private fun AutomationEditorScreen(initial: AgentTaskDefinitionEntity?, duplicat
             AutomationSectionCard("触发条件", if (timed) Icons.Rounded.Schedule else Icons.Rounded.Bolt) {
                 SwitchPreference(title = "时间计划", checked = timed, onCheckedChange = { timed = it })
                 if (timed) {
-                    OverlayDropdownPreference(
-                        title = "周期",
-                        items = AgentScheduleKind.entries.map(::scheduleLabel),
-                        selectedIndex = scheduleKind.ordinal,
-                        onSelectedIndexChange = { scheduleKind = AgentScheduleKind.entries[it] },
+                    AutomationCycleSelector(
+                        selected = scheduleKind,
+                        onSelect = { scheduleKind = it },
                     )
                     if (scheduleKind == AgentScheduleKind.INTERVAL) {
                         AutomationNumber("间隔分钟", interval, 15..10080) { interval = it }
                     } else {
                         if (scheduleKind == AgentScheduleKind.ONCE) AutomationField(date, { date = it }, "执行日期（YYYY-MM-DD）")
-                        AutomationNumber("小时", hour, 0..23) { hour = it }
-                        AutomationNumber("分钟", minute, 0..59) { minute = it }
+                        AutomationTimeWheelPicker(
+                            hour = hour,
+                            minute = minute,
+                            onTimeChange = { h, m -> hour = h; minute = m },
+                        )
                         if (scheduleKind == AgentScheduleKind.WEEKLY) {
-                            Text(
-                                "执行日",
-                                modifier = Modifier.padding(start = 20.dp, top = 8.dp, bottom = 6.dp),
-                                style = MiuixTheme.textStyles.footnote1,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            AutomationWeekdaySelector(
+                                weekdays = weekdays,
+                                onChange = { weekdays = it },
                             )
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日").forEachIndexed { index, day ->
-                                    NexoChoiceChip(
-                                        text = day,
-                                        selected = weekdays and (1 shl index) != 0,
-                                        onClick = {
-                                            weekdays = if (weekdays and (1 shl index) != 0) weekdays and (1 shl index).inv() else weekdays or (1 shl index)
-                                        },
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(6.dp))
                         }
                         if (scheduleKind == AgentScheduleKind.MONTHLY) {
                             AutomationNumber("每月日期", monthDay, 1..31) { monthDay = it }
@@ -1036,16 +1135,33 @@ private fun AutomationEditorScreen(initial: AgentTaskDefinitionEntity?, duplicat
                     AutomationNumber("电量阈值 %", batteryThreshold, 1..100, 5) { batteryThreshold = it }
                 }
                 if (trigger in setOf(AutomationTrigger.LOCATION_ENTER, AutomationTrigger.LOCATION_EXIT)) {
-                    AutomationField(locationLatitude, { locationLatitude = it }, "纬度", 1)
-                    AutomationField(locationLongitude, { locationLongitude = it }, "经度", 1)
-                    AutomationNumber("区域半径（米）", locationRadius, 50..50000, 50) { locationRadius = it }
-                    if (locationGranted && !backgroundLocationGranted) {
-                    DetailListRow(
-                        "后台定位",
-                        "允许始终使用位置",
-                        Icons.Rounded.LocationOn,
-                        onClick = { backgroundLocationPermission.launch(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION) },
+                    AutomationLocationSelectorCard(
+                        latitude = locationLatitude,
+                        longitude = locationLongitude,
+                        radiusMeters = locationRadius,
+                        locationGranted = locationGranted,
+                        onRequestPermission = {
+                            locationPermission.launch(
+                                arrayOf(
+                                    android.Manifest.permission.ACCESS_COARSE_LOCATION,
+                                    android.Manifest.permission.ACCESS_FINE_LOCATION,
+                                ),
+                            )
+                        },
+                        onLocationChange = { newLat, newLon, newRadius ->
+                            locationLatitude = newLat
+                            locationLongitude = newLon
+                            locationRadius = newRadius
+                        },
+                        onMessage = { message = it },
                     )
+                    if (locationGranted && !backgroundLocationGranted) {
+                        DetailListRow(
+                            "后台定位",
+                            "允许始终使用位置",
+                            Icons.Rounded.LocationOn,
+                            onClick = { backgroundLocationPermission.launch(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION) },
+                        )
                     }
                 }
                 if (trigger in setOf(AutomationTrigger.TASK_SUCCEEDED, AutomationTrigger.TASK_FAILED)) {
@@ -1102,18 +1218,26 @@ private fun AutomationEditorScreen(initial: AgentTaskDefinitionEntity?, duplicat
                 OverlayDropdownPreference(title = "所在区域", items = listOf("不限", "区域内", "区域外"),
                     selectedIndex = locationRule, onSelectedIndexChange = { locationRule = it })
                 if (locationRule != 0) {
-                    AutomationField(areaLat, { areaLat = it }, "区域纬度", 1)
-                    AutomationField(areaLon, { areaLon = it }, "区域经度", 1)
-                    AutomationNumber("范围半径（米）", areaRadius, 50..50000, 50) { areaRadius = it }
-                    DetailListRow("使用当前位置", "将当前坐标填入区域", Icons.Rounded.LocationOn, onClick = {
-                        if (!locationGranted) locationPermission.launch(arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION, android.Manifest.permission.ACCESS_FINE_LOCATION))
-                        else scope.launch {
-                            val location = withContext(Dispatchers.IO) { runCatching { AutomationTriggers.currentLocation(context) }
-                                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull() }
-                            if (location == null) message = "暂时无法取得位置，请检查定位权限与位置服务"
-                            else { areaLat = location.latitude.toString(); areaLon = location.longitude.toString(); message = "" }
-                        }
-                    })
+                    AutomationLocationSelectorCard(
+                        latitude = areaLat,
+                        longitude = areaLon,
+                        radiusMeters = areaRadius,
+                        locationGranted = locationGranted,
+                        onRequestPermission = {
+                            locationPermission.launch(
+                                arrayOf(
+                                    android.Manifest.permission.ACCESS_COARSE_LOCATION,
+                                    android.Manifest.permission.ACCESS_FINE_LOCATION,
+                                ),
+                            )
+                        },
+                        onLocationChange = { newLat, newLon, newRadius ->
+                            areaLat = newLat
+                            areaLon = newLon
+                            areaRadius = newRadius
+                        },
+                        onMessage = { message = it },
+                    )
                 }
                 if (!locationGranted && spec.condition.usesWifiName())
                     DetailListRow("授权 Wi-Fi 名称读取", "系统可能要求位置权限", Icons.Rounded.LocationOn,
@@ -1586,14 +1710,7 @@ private fun TaskDependencyPicker(
 
 @Composable
 internal fun AutomationNumber(title: String, value: Int, range: IntRange, step: Int = 1, onChange: (Int) -> Unit) {
-    var text by remember(value) { mutableStateOf(value.toString()) }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, modifier = Modifier.weight(1f), style = MiuixTheme.textStyles.body2)
-        AutomationCompactIconButton(Icons.Rounded.Remove, "减少$title", value > range.first, onClick = { onChange((value - step).coerceIn(range)) })
-        TextField(text, { input -> if (input.length <= 5 && input.all(Char::isDigit)) { text = input; input.toIntOrNull()?.takeIf { it in range }?.let(onChange) } },
-            singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.width(76.dp).padding(horizontal = 5.dp))
-        AutomationCompactIconButton(Icons.Rounded.Add, "增加$title", value < range.last, onClick = { onChange((value + step).coerceIn(range)) })
-    }
+    AutomationAdvancedNumber(title = title, value = value, range = range, step = step, onChange = onChange)
 }
 @Composable internal fun AutomationField(value: String, onChange: (String) -> Unit, label: String, lines: Int = 1) {
     TextField(value, onChange, label = label, minLines = lines, maxLines = if (lines == 1) 2 else 8, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp))

@@ -1,9 +1,14 @@
 package io.github.mangi.nexo.data.repository
 
+import io.github.mangi.nexo.data.model.DedicatedMediaKind
+import io.github.mangi.nexo.data.model.EmbeddedMagpieConnection
+import io.github.mangi.nexo.data.model.usesEmbeddedMagpie
+import io.github.mangi.nexo.data.model.usesMagpieGateway
 import io.github.mangi.nexo.data.model.ProviderAuthException
 import io.github.mangi.nexo.data.model.ProviderAuthModes
 import io.github.mangi.nexo.data.model.ProviderCredentialBinding
 import io.github.mangi.nexo.agent.cloud.OnlineImageGeneration
+import io.github.mangi.nexo.agent.cloud.OnlineMusicGeneration
 import io.github.mangi.nexo.agent.model.AgentHttpClient
 import io.github.mangi.nexo.agent.model.AgentModelFailure
 import io.github.mangi.nexo.agent.model.AuthorizedProviderHttp
@@ -70,9 +75,17 @@ internal object RemoteModelFetcher {
                     continuation.resume(Result.success(RemoteModelCatalog(models, provider, null)))
                     return@suspendCancellableCoroutine
                 }
+                if (provider.usesEmbeddedMagpie && (provider.authMode != ProviderAuthModes.API_KEY ||
+                        !EmbeddedMagpieConnection.validEndpoint(provider.baseUrl) ||
+                        !EmbeddedMagpieConnection.validKey(provider.apiKey.trim()) || provider.customHeaders.isNotEmpty())) {
+                    error("内置喜鹊目录需要公网 HTTPS API 地址和授权 API Key，不接受自定义请求头。")
+                }
                 val profile = ProviderConnectionProfile.forAuthMode(provider.authMode)
                 val binding = profile?.let { credentials.binding(provider.id, provider.authMode) }
+                val musicPresets = OnlineMusicGeneration.catalog(provider)
                 val fetched = when {
+                    provider.usesMagpieGateway -> fetchMagpieGatewayModels(controller)
+                    musicPresets != null -> musicPresets
                     provider is GeminiProviderSetting && provider.geminiEndpointMode != "" ->
                         error("Vertex AI 请使用预设或手动添加模型 ID；验证请用「测试连接」。")
                     provider is GeminiProviderSetting -> GeminiModelCatalog.fetch(
@@ -88,7 +101,7 @@ internal object RemoteModelFetcher {
                 if (binding != null && !credentials.isCurrent(binding)) {
                     throw ProviderAuthException("oauth_session_changed", "登录账号已变更，请重新拉取模型")
                 }
-                continuation.resume(Result.success(RemoteModelCatalog(models, provider, binding)))
+                continuation.resume(Result.success(RemoteModelCatalog(models, provider, binding, publishedPresets = musicPresets != null)))
             } catch (cancelled: CancellationException) {
                 continuation.cancel(cancelled)
             } catch (cancelled: AgentRunCancelledException) {
@@ -162,6 +175,31 @@ internal object RemoteModelFetcher {
             "服务商返回了模型目录错误"
         }
         return root
+    }
+
+    private fun fetchMagpieGatewayModels(controller: AgentRunController): List<Model> {
+        val session = io.github.mangi.nexo.agent.model.EmbeddedMagpieDaemon.ensureRunning()
+        val httpClient = io.github.mangi.nexo.agent.model.EmbeddedMagpieDaemon.modelHttpClient(
+            io.github.mangi.nexo.agent.model.ProviderRequestPurpose.CHAT,
+        )
+        val request = Request.Builder()
+            .url(session.modelsUrl)
+            .header("Authorization", "Bearer ${session.capability}")
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        val call = httpClient.newCall(request)
+        val binding = controller.register(call::cancel)
+        val body = try {
+            call.execute().use { response ->
+                val text = response.body?.string().orEmpty()
+                if (!response.isSuccessful) error("喜鹊网关模型目录请求失败（HTTP ${response.code}）：${text.take(180)}")
+                text
+            }
+        } finally {
+            binding.close()
+        }
+        return parseOpenAiModels(body)
     }
 
     private fun fetchOpenAiCompatible(
@@ -253,7 +291,7 @@ internal object RemoteModelFetcher {
      *
      * OpenAI 兼容平台的 /models 会混入语音识别、语音合成、图像/视频生成、
      * embedding、rerank 等非对话模型（例如阿里百炼一次返回数百个）。这些模型
-     * 无法参与 Agent 的文本工具调用循环，拉取时按 id 命名特征与输出模态过滤掉。
+     * 无法参与 Agent 的文本工具调用循环。目录可保留已识别的媒体服务，但对话选择不使用它们。
      */
     internal fun isChatCapableModel(model: Model): Boolean {
         if (model.outputModalities.isNotEmpty() &&
@@ -262,13 +300,24 @@ internal object RemoteModelFetcher {
             return false
         }
         val id = model.modelId.lowercase()
-        return NON_CHAT_MODEL_ID_MARKERS.none { it in id }
+        return DedicatedMediaKind.fromId(id) == null && NON_CHAT_MODEL_ID_MARKERS.none { it in id }
     }
 
-    private fun catalogModels(provider: ProviderSetting, models: List<Model>): List<Model> {
+    internal fun catalogModels(provider: ProviderSetting, models: List<Model>): List<Model> {
         val source = ProviderSourceRegistry.resolve(provider)
         val openAiImages = OnlineImageGeneration.supportsOpenAiImageCatalog(provider)
         return models.mapNotNull { model ->
+            val kind = DedicatedMediaKind.fromId(model.modelId)
+            if (kind != null) return@mapNotNull model.copy(
+                inputModalities = if (kind == DedicatedMediaKind.VIDEO &&
+                    (model.modelId.contains("-i2v", ignoreCase = true) || model.modelId.contains("-ti2v", ignoreCase = true)))
+                    (model.inputModalities + kind.input + Model.IMAGE_MODALITY).distinct() else kind.input,
+                outputModalities = kind.output, toolCall = false, tryUnknownCapabilities = false,
+            )
+            // Keep explicit non-text media metadata even when the API offers no dedicated adapter.
+            if (model.outputModalities.any { it.lowercase() in setOf("audio", "video", "music") } &&
+                model.outputModalities.none { it.equals(Model.TEXT_MODALITY, true) }
+            ) return@mapNotNull model.copy(toolCall = false, tryUnknownCapabilities = false)
             if (openAiImages) {
                 when {
                     // These are dedicated Images API models, including manually mislabelled relay rows.
@@ -331,23 +380,17 @@ internal object RemoteModelFetcher {
                 ?: modelId,
             source = ModelSource.REMOTE,
             ownedBy = string("owned_by", "ownedBy")?.trim().takeUnless { it.isNullOrBlank() } ?: defaultOwnedBy,
-            contextWindow = positiveInt(
-                "context_window",
-                "contextWindow",
-                "context_length",
-                "contextLength",
-                "context_limit",
-                "contextLimit",
-                "max_context_tokens",
-                "max_input_tokens",
-                "maxInputTokens",
-            ),
+            contextWindow = listOfNotNull(
+                positiveInt("context_window", "contextWindow", "context_length", "contextLength",
+                    "context_limit", "contextLimit", "max_context_tokens"),
+                positiveInt("max_input_tokens", "maxInputTokens", "input_token_limit", "inputTokenLimit"),
+            ).minOrNull(),
             inputModalities = inputModalities(architecture),
             outputModalities = stringList("output_modalities", "outputModalities")
                 ?: architecture?.stringList("output_modalities", "outputModalities")
                 ?: emptyList(),
             attachment = boolean("attachment", "vision", "supports_image_in"),
-            toolCall = boolean("tool_call", "toolCall", "tools")
+            toolCall = boolean("tool_call", "toolCall", "tools", "supports_tools", "supportsTools")
                 ?: supportedParameters.supportsAny("tools"),
             reasoning = boolean("reasoning", "thinking", "supports_reasoning")
                 ?: supportedParameters.supportsAny(
@@ -391,7 +434,6 @@ internal object RemoteModelFetcher {
             else -> null
         }
         return base.copy(
-            contextWindow = positiveInt("max_input_tokens") ?: base.contextWindow,
             attachment = capabilities?.capabilitySupported("image_input") ?: base.attachment,
             reasoning = reasoningSupported ?: base.reasoning,
             reasoningCapabilities = if (reasoningSupported == true) {
@@ -464,11 +506,8 @@ internal object RemoteModelFetcher {
     private fun JsonObject.string(vararg names: String): String? =
         names.firstNotNullOfOrNull { name -> (this[name] as? JsonPrimitive)?.contentOrNull }
 
-    private fun JsonObject.int(vararg names: String): Int? =
-        names.firstNotNullOfOrNull { name -> (this[name] as? JsonPrimitive)?.intOrNull }
-
     private fun JsonObject.positiveInt(vararg names: String): Int? =
-        int(*names)?.takeIf { it > 0 }
+        names.firstNotNullOfOrNull { name -> (this[name] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 } }
 
     private fun JsonObject.boolean(vararg names: String): Boolean? =
         names.firstNotNullOfOrNull { name -> (this[name] as? JsonPrimitive)?.booleanOrNull }

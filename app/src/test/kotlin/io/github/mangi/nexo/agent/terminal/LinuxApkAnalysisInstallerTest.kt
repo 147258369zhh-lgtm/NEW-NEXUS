@@ -38,7 +38,7 @@ class LinuxApkAnalysisInstallerTest {
         )
         assertTrue(artifacts.all { artifact -> artifact.sha256.matches(Regex("[0-9a-f]{64}")) })
         assertTrue(artifacts.all { artifact -> artifact.sizeBytes > 1_000_000L })
-        assertEquals(97_957_320L, artifacts.sumOf { artifact -> artifact.sizeBytes })
+        assertEquals(100_077_475L, artifacts.sumOf { artifact -> artifact.sizeBytes })
         assertTrue(LinuxApkAnalysisInstaller.MIN_AVAILABLE_BYTES > artifacts.sumOf { it.sizeBytes } * 2)
     }
 
@@ -70,26 +70,23 @@ class LinuxApkAnalysisInstallerTest {
         assertTrue(wrapper.contains("b|build"))
         assertTrue(wrapper.contains("APKTOOL_BUILD_UNAVAILABLE"))
         assertTrue(wrapper.contains("exit 64"))
-        assertTrue(wrapper.contains("exec java -jar"))
+        assertTrue(wrapper.contains("exec /opt/nexo/apk-analysis/current/bin/java -jar"))
     }
 
     @Test
-    fun javaWrapperUsesDistributionJavaAlternative() {
-        val wrapper = LinuxApkAnalysisInstaller.JAVA_WRAPPER
-
-        assertTrue(wrapper.contains("exec /usr/bin/java"))
+    fun installerChecksBothJavaLocationsAndUsesTheSelectedAbsolutePath() {
+        val selector = linuxApkJavaSelection()
+        assertTrue(selector.contains("'/usr/bin/java' -version"))
+        assertTrue(selector.contains("'/usr/local/bin/java' -version"))
+        assertTrue(selector.indexOf("'/usr/bin/java'") < selector.indexOf("'/usr/local/bin/java'"))
+        assertTrue(linuxApkJavaWrapper("/usr/local/bin/java").contains("exec '/usr/local/bin/java'"))
+        assertTrue(LinuxApkAnalysisInstaller.JADX_WRAPPER.contains("jadx.cli.JadxCLI"))
     }
 
     @Test
-    fun javaRuntimeUsesSelectedDistributionStablePackage() {
-        assertEquals(
-            "/usr/local/bin/nexo-apk install openjdk25-jdk",
-            linuxApkJavaInstallCommand(LinuxDistribution.ALPINE),
-        )
-        assertEquals(
-            "/usr/local/bin/nexo-apt install openjdk-25-jdk-headless",
-            linuxApkJavaInstallCommand(LinuxDistribution.DEBIAN),
-        )
+    fun fallbackInstallsOnlyTheDistributionHeadlessRuntime() {
+        assertEquals("openjdk25-jre-headless", linuxApkAnalysisRuntimePackage(LinuxDistribution.ALPINE))
+        assertEquals("openjdk-21-jre-headless", linuxApkAnalysisRuntimePackage(LinuxDistribution.DEBIAN))
     }
 
     @Test

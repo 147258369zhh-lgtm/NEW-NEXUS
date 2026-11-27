@@ -29,6 +29,14 @@ data class MessageTypographySettings(
     val quotePaddingScale: Float = 1f,
     val codePaddingScale: Float = 1f,
     val tableColumnPaddingScale: Float = 1f,
+    val codeCornerRadiusDp: Float = 12f,
+    val inlineCodeScale: Float = 0.88f,
+    val inlineCodeBgAlpha: Float = 0.08f,
+    val quoteBarWidthDp: Float = 3.5f,
+    val quoteBgAlpha: Float = 0.04f,
+    val listItemGapScale: Float = 1f,
+    val dividerAlphaScale: Float = 1f,
+    val tableCornerRadiusDp: Float = 12f,
 ) {
     fun normalized(): MessageTypographySettings {
         fun Float.limit(default: Float, min: Float, max: Float) =
@@ -55,6 +63,14 @@ data class MessageTypographySettings(
             quotePaddingScale = quotePaddingScale.limit(1f, .5f, 1.8f),
             codePaddingScale = codePaddingScale.limit(1f, .5f, 1.8f),
             tableColumnPaddingScale = tableColumnPaddingScale.limit(1f, .5f, 1.8f),
+            codeCornerRadiusDp = codeCornerRadiusDp.limit(12f, 4f, 24f),
+            inlineCodeScale = inlineCodeScale.limit(0.88f, 0.75f, 1.05f),
+            inlineCodeBgAlpha = inlineCodeBgAlpha.limit(0.08f, 0.02f, 0.24f),
+            quoteBarWidthDp = quoteBarWidthDp.limit(3.5f, 1.5f, 8f),
+            quoteBgAlpha = quoteBgAlpha.limit(0.04f, 0f, 0.20f),
+            listItemGapScale = listItemGapScale.limit(1f, .5f, 1.8f),
+            dividerAlphaScale = dividerAlphaScale.limit(1f, .2f, 1.8f),
+            tableCornerRadiusDp = tableCornerRadiusDp.limit(12f, 4f, 22f),
         )
     }
     companion object {
@@ -78,4 +94,17 @@ data class MessageTypographySettings(
 enum class MessageTypographyPreset { STANDARD, COMPACT, RELAXED, CUSTOM }
 
 @Serializable
-enum class MessageFont { FOLLOW_INTERFACE, SYSTEM, HUMANIST, EDITORIAL, MONOSPACE, SYSTEM_SERIF }
+enum class MessageFont {
+    FOLLOW_INTERFACE,
+    SYSTEM,
+    NOTO_SANS_SC,
+    NOTO_SERIF_SC,
+    FANGSONG_GB2312,
+    KAITI_GB2312,
+    DENGXIAN,
+    YOUYUAN,
+    HUMANIST,
+    EDITORIAL,
+    MONOSPACE,
+    SYSTEM_SERIF,
+}

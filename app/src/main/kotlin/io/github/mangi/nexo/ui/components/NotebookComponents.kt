@@ -3,17 +3,68 @@
 package io.github.mangi.nexo.ui.components
 
 import android.graphics.ImageDecoder
-import androidx.compose.foundation.*
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckBox
+import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.TextFormat
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,13 +79,20 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.mangi.nexo.agent.workflow.*
-import io.github.mangi.nexo.ui.voice.ComposerVoiceOrb
+import io.github.mangi.nexo.agent.workflow.NotebookAiSource
+import io.github.mangi.nexo.agent.workflow.NotebookRepository
+import io.github.mangi.nexo.agent.workflow.NotebookSummary
+import io.github.mangi.nexo.agent.workflow.NotepadEntry
+import io.github.mangi.nexo.agent.workflow.displayTitle
+import io.github.mangi.nexo.ui.app.LocalNexoDesignTokens
 import io.github.mangi.nexo.ui.markdown.MarkdownTone
 import io.github.mangi.nexo.ui.markdown.StaticMarkdown
+import io.github.mangi.nexo.ui.voice.ComposerVoiceOrb
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.Dispatchers
@@ -45,64 +103,75 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal val NotebookHeaderHeight = 60.dp
 internal val NotebookHeaderIconSize = 38.dp
-internal val NotebookFilterChipHeight = 34.dp
+internal val NotebookFilterChipHeight = 35.dp
 internal val NotebookActionPillHeight = 38.dp
-internal val NotebookPrimaryButtonHeight = 44.dp
-internal val NotebookFloatingFabSize = 52.dp
+internal val NotebookPrimaryButtonHeight = 46.dp
+internal val NotebookFloatingFabSize = 48.dp
+internal val NotebookCenterVoiceOrbSize = 68.dp
 
-/** 笔记本纸张与筛选胶囊：玻璃皮肤下启用柔和光学半透卡面，经典皮肤保留原有纯净底色。 */
-@Composable internal fun Modifier.notebookPaper(selected: Boolean = false, radius: Int = 20): Modifier {
-    val tokens = io.github.mangi.nexo.ui.app.LocalNexoDesignTokens.current
-    if (tokens.skin.isGlass) {
-        return nexoGlassSurface(
-            cornerRadius = radius.dp,
-            selected = selected,
-            elevated = false,
-            shadowElevation = if (selected) 3.dp else 1.5.dp,
-        )
-    }
-    val colors = MiuixTheme.colorScheme
-    val shape = smoothShape(radius.dp)
-    return clip(shape).background(if (selected) colors.primary.copy(alpha = .10f) else colors.surfaceContainerHigh)
-        .border(if (selected) 1.5.dp else .5.dp, if (selected) colors.primary else colors.outline.copy(alpha = .45f), shape)
-}
+/**
+ * 独立记事本统一微雕纸张表面：
+ * 经典与清透液晶双皮肤均走 `nexoGlassSurface` 微斜切光学渲染，兼具温润纸感与透度自定义响应。
+ */
+@Composable
+internal fun Modifier.notebookPaper(selected: Boolean = false, radius: Int = 20): Modifier =
+    nexoGlassSurface(
+        cornerRadius = radius.dp,
+        selected = selected,
+        elevated = selected,
+        shadowElevation = if (selected) 3.dp else 1.5.dp,
+    )
 
-/** 统一顶部工具栏图标按钮（38dp 正圆玻璃按钮），替代原先大小不一的裸图标。 */
-@Composable internal fun NotebookIcon(icon: ImageVector, label: String, onClick: () -> Unit, enabled: Boolean = true) {
+/** 顶栏圆润光学图标按钮（38dp，带 Q 弹果冻按压）。 */
+@Composable
+internal fun NotebookIcon(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    accent: Color = MiuixTheme.colorScheme.primary,
+    highlighted: Boolean = false,
+) {
     NexoGlassIconButton(
         onClick = onClick,
         enabled = enabled,
         size = NotebookHeaderIconSize,
-        elevated = false,
+        accent = accent,
+        selected = highlighted,
+        elevated = true,
+        shadowElevation = 1.dp,
         modifier = Modifier.semantics { contentDescription = label },
     ) {
         NexoSculptedIcon(
             icon = icon,
             contentDescription = label,
             size = 19.dp,
-            tint = MiuixTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.38f),
+            tint = (if (highlighted) accent else MiuixTheme.colorScheme.onSurface)
+                .copy(alpha = if (enabled) 1f else 0.38f),
         )
     }
 }
 
-/** 统一轻量胶囊次级按钮（34dp 高度），用于多选批操作、附件操作、来源跳转等场景。 */
-@Composable internal fun NotebookTextAction(
+/** 轻量胶囊次级按钮（批处理、附件动作、提取动作）。 */
+@Composable
+internal fun NotebookTextAction(
     label: String,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     destructive: Boolean = false,
+    accentOverride: Color? = null,
     onClick: () -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
-    val accent = if (destructive) StatusError else colors.primary
+    val accent = accentOverride ?: if (destructive) StatusError else colors.primary
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     Row(
         modifier = modifier
             .heightIn(min = NotebookFilterChipHeight)
-            .nexoPressScale(interaction, enabled = true, pressedScale = 0.96f, label = "nb-act-$label")
+            .nexoPressScale(interaction, enabled = true, pressedScale = 0.92f, label = "nb-act-$label")
             .nexoControlSurface(
-                cornerRadius = 17.dp,
+                cornerRadius = 17.5.dp,
                 accent = accent,
                 elevated = false,
                 selected = false,
@@ -120,54 +189,56 @@ internal val NotebookFloatingFabSize = 52.dp
         Text(
             text = label,
             color = accent,
-            style = MiuixTheme.textStyles.footnote1.copy(fontWeight = FontWeight.Medium),
+            style = MiuixTheme.textStyles.footnote1.copy(fontWeight = FontWeight.SemiBold),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
-/** 统一弹窗选项列表行：与设置页列表视觉对齐，支持可选前导图标与危险项着色。 */
-@Composable internal fun NotebookOption(
+/** 弹窗选项行：带图标彩砖与 Q 弹微沉反馈。 */
+@Composable
+internal fun NotebookOption(
     label: String,
     icon: ImageVector? = null,
     destructive: Boolean = false,
     onClick: () -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
+    val accent = if (destructive) StatusError else colors.primary
     val tint = if (destructive) StatusError else colors.onSurface
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 46.dp)
-            .nexoPressScale(interaction, enabled = true, pressedScale = 0.98f, label = "nb-opt-$label")
+            .heightIn(min = 48.dp)
+            .nexoPressScale(interaction, enabled = true, pressedScale = 0.96f, label = "nb-opt-$label")
             .nexoControlSurface(
-                cornerRadius = 14.dp,
-                accent = if (destructive) StatusError else colors.primary,
+                cornerRadius = 15.dp,
+                accent = accent,
                 elevated = false,
                 selected = false,
                 pressed = pressed,
                 shadowElevation = 0.dp,
             )
             .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 11.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(11.dp),
     ) {
         icon?.let {
-            NexoSculptedIcon(
+            NexoIconTile(
                 icon = it,
-                contentDescription = null,
-                size = 18.dp,
-                tint = if (destructive) StatusError else colors.primary,
+                accentColor = accent,
+                size = 30.dp,
+                glyphSize = 16.dp,
             )
         }
         Text(
             text = label,
             modifier = Modifier.weight(1f),
-            style = MiuixTheme.textStyles.body1.copy(fontWeight = FontWeight.Medium),
+            style = MiuixTheme.textStyles.body1.copy(fontWeight = FontWeight.Medium, fontSize = 15.sp),
             color = tint,
         )
         Icon(
@@ -179,8 +250,9 @@ internal val NotebookFloatingFabSize = 52.dp
     }
 }
 
-/** 统一标准玻璃胶囊按钮，默认 38dp（与顶栏 38dp 圆形按钮完全齐平），可传入 44dp 与主按钮配对。 */
-@Composable internal fun NotebookPill(
+/** 标准玻璃/微雕胶囊按钮（与主行动按钮严格等高）。 */
+@Composable
+internal fun NotebookPill(
     label: String,
     icon: ImageVector,
     onClick: () -> Unit,
@@ -190,7 +262,6 @@ internal val NotebookFloatingFabSize = 52.dp
     height: androidx.compose.ui.unit.Dp = NotebookActionPillHeight,
 ) {
     val colors = MiuixTheme.colorScheme
-    val glass = io.github.mangi.nexo.ui.app.LocalNexoDesignTokens.current.skin.isGlass
     val accent = if (primary) colors.primary else colors.onSurfaceVariantSummary
     val contentTint = (if (primary) colors.primary else colors.onSurface).copy(alpha = if (enabled) 1f else 0.42f)
     val interaction = remember { MutableInteractionSource() }
@@ -199,22 +270,14 @@ internal val NotebookFloatingFabSize = 52.dp
     Row(
         modifier = modifier
             .heightIn(min = height)
-            .nexoPressScale(interaction, enabled = enabled, pressedScale = 0.96f, label = "nb-pill-$label")
-            .then(
-                if (glass) {
-                    Modifier.nexoControlSurface(
-                        cornerRadius = corner,
-                        accent = accent,
-                        elevated = primary,
-                        selected = primary,
-                        pressed = pressed && enabled,
-                        shadowElevation = 0.dp,
-                    )
-                } else {
-                    Modifier
-                        .clip(smoothShape(corner))
-                        .background(if (primary) colors.primary.copy(alpha = 0.14f) else colors.surfaceContainerHigh)
-                },
+            .nexoPressScale(interaction, enabled = enabled, pressedScale = 0.92f, label = "nb-pill-$label")
+            .nexoControlSurface(
+                cornerRadius = corner,
+                accent = accent,
+                elevated = true,
+                selected = primary,
+                pressed = pressed && enabled,
+                shadowElevation = if (primary) 1.5.dp else 0.5.dp,
             )
             .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 15.dp, vertical = 8.dp),
@@ -232,8 +295,9 @@ internal val NotebookFloatingFabSize = 52.dp
     }
 }
 
-/** 统一实心强调主行动胶囊按钮（44dp 高度），与配对次级按钮共用同一胶囊比例与按压反馈。 */
-@Composable internal fun NotebookPrimaryAction(
+/** 实心流光主行动胶囊按钮（严格与传入 height 对齐）。 */
+@Composable
+internal fun NotebookPrimaryAction(
     label: String,
     icon: ImageVector,
     onClick: () -> Unit,
@@ -242,23 +306,25 @@ internal val NotebookFloatingFabSize = 52.dp
     height: androidx.compose.ui.unit.Dp = NotebookPrimaryButtonHeight,
 ) {
     val colors = MiuixTheme.colorScheme
+    val tokens = LocalNexoDesignTokens.current
     val interaction = remember { MutableInteractionSource() }
-    val shape = smoothShape(height / 2)
+    val scaledCorner = (height / 2).scaledNexoCorner(tokens.cornerRadiusScale)
+    val shape = remember(scaledCorner) { smoothShape(scaledCorner) }
     val fillBrush = if (enabled) {
-        Brush.verticalGradient(listOf(colors.primary, colors.primary.copy(alpha = 0.88f)))
+        Brush.verticalGradient(listOf(colors.primary.copy(alpha = 0.96f), colors.primary))
     } else {
         Brush.verticalGradient(listOf(colors.primary.copy(alpha = 0.38f), colors.primary.copy(alpha = 0.34f)))
     }
     Row(
         modifier = modifier
             .heightIn(min = height)
-            .nexoPressScale(interaction, enabled = enabled, pressedScale = 0.96f, label = "nb-primary-$label")
+            .nexoPressScale(interaction, enabled = enabled, pressedScale = 0.91f, label = "nb-primary-$label")
             .then(
-                if (enabled) {
+                if (enabled && tokens.surfaceShadowEnabled) {
                     Modifier.shadow(
-                        elevation = 5.dp,
+                        elevation = 4.dp,
                         shape = shape,
-                        ambientColor = colors.primary.copy(alpha = 0.24f),
+                        ambientColor = colors.primary.copy(alpha = 0.22f),
                         spotColor = colors.primary.copy(alpha = 0.28f),
                     )
                 } else {
@@ -269,7 +335,7 @@ internal val NotebookFloatingFabSize = 52.dp
             .background(fillBrush)
             .border(
                 width = 0.75.dp,
-                color = Color.White.copy(alpha = if (enabled) 0.34f else 0.14f),
+                color = Color.White.copy(alpha = if (enabled) 0.38f else 0.14f),
                 shape = shape,
             )
             .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
@@ -288,207 +354,469 @@ internal val NotebookFloatingFabSize = 52.dp
     }
 }
 
-/** 底部新建笔记悬浮按钮：与左侧录音按钮严格统一为 52dp 正圆玻璃球形态。 */
-@Composable internal fun NotebookComposeButton(onClick: () -> Unit) {
+/** 底部右侧手动新建笔记副按钮（48dp x 48dp）。 */
+@Composable
+internal fun NotebookComposeButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
     val colors = MiuixTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
     Box(
-        modifier = Modifier
+        modifier = modifier
             .size(NotebookFloatingFabSize)
-            .nexoPressScale(interaction, enabled = true, pressedScale = 0.91f, label = "nb-compose-fab")
-            .shadow(
-                elevation = 8.dp,
-                shape = CircleShape,
-                ambientColor = colors.primary.copy(alpha = 0.26f),
-                spotColor = colors.primary.copy(alpha = 0.32f),
+            .nexoPressScale(interaction, enabled = true, pressedScale = 0.86f, label = "nb-compose-fab")
+            .nexoControlSurface(
+                cornerRadius = NotebookFloatingFabSize / 2,
+                accent = colors.primary,
+                elevated = true,
+                selected = false,
+                pressed = pressed,
+                shadowElevation = 4.dp,
             )
-            .clip(CircleShape)
-            .background(Brush.verticalGradient(listOf(colors.primary, colors.primary.copy(alpha = 0.88f))))
-            .border(0.85.dp, Color.White.copy(alpha = 0.38f), CircleShape)
             .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = "手动新建笔记" },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(Icons.Rounded.EditNote, "手动新建笔记", Modifier.size(24.dp), tint = colors.onPrimary)
+        Icon(Icons.Rounded.EditNote, "手动新建笔记", Modifier.size(23.dp), tint = colors.primary)
     }
 }
 
-/** 统一筛选胶囊（34dp 高度）：告别原先笨重的 48dp 高条形。 */
-@Composable internal fun NotebookFilter(label: String, selected: Boolean, onClick: () -> Unit) {
+/** 底部正中放大版旗舰语音速记主光球（68dp x 68dp，内置流体声波环）。 */
+@Composable
+internal fun NotebookRecordButton(active: Boolean, level: () -> Float, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val label = if (active) "返回录音" else "录音记笔记"
     val colors = MiuixTheme.colorScheme
-    val glass = io.github.mangi.nexo.ui.app.LocalNexoDesignTokens.current.skin.isGlass
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val accent = if (active) Color(0xFF10B981) else colors.primary
     Box(
+        modifier = modifier
+            .size(NotebookCenterVoiceOrbSize + 10.dp)
+            .nexoGlassSurface(
+                cornerRadius = (NotebookCenterVoiceOrbSize + 10.dp) / 2,
+                accent = accent,
+                selected = active,
+                elevated = true,
+                shadowElevation = 6.dp,
+            )
+            .padding(5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(NotebookCenterVoiceOrbSize)
+                .nexoPressScale(interaction, enabled = true, pressedScale = 0.88f, label = "nb-record-fab")
+                .shadow(
+                    elevation = 6.dp,
+                    shape = CircleShape,
+                    ambientColor = accent.copy(alpha = 0.28f),
+                    spotColor = accent.copy(alpha = 0.38f),
+                )
+                .clip(CircleShape)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            accent.copy(alpha = if (pressed) 0.88f else 0.96f),
+                            accent,
+                        ),
+                    ),
+                )
+                .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape)
+                .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClickLabel = label, onClick = onClick)
+                .semantics { contentDescription = label },
+            contentAlignment = Alignment.Center,
+        ) {
+            ComposerVoiceOrb(active = active, level = level, modifier = Modifier.size(60.dp))
+            Icon(
+                imageVector = ConversationActionIcons.StudioMic,
+                contentDescription = null,
+                modifier = Modifier.size(28.dp),
+                tint = Color.White,
+            )
+        }
+    }
+}
+
+/**
+ * 底部居中悬浮语音主控底座：
+ * 顶栏右上角已提供 AI 提取按钮，底部将 68dp 放大版语音速记光球严格居中置于屏幕中轴线，右侧辅以 48dp 手动新建按钮。
+ */
+@Composable
+internal fun NotebookFloatingActionDock(
+    recordingActive: Boolean,
+    level: () -> Float,
+    onRecord: () -> Unit,
+    onCompose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .width(232.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        NotebookRecordButton(
+            active = recordingActive,
+            level = level,
+            onClick = onRecord,
+            modifier = Modifier.align(Alignment.Center),
+        )
+
+        NotebookComposeButton(
+            onClick = onCompose,
+            modifier = Modifier.align(Alignment.CenterEnd),
+        )
+    }
+}
+
+/** 文件夹筛选胶囊（带彩色指示圆点与 Q 弹按压）。 */
+@Composable
+internal fun NotebookFilter(label: String, selected: Boolean, onClick: () -> Unit) {
+    val colors = MiuixTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val textColor by animateColorAsState(
+        targetValue = if (selected) colors.primary else colors.onSurfaceVariantSummary,
+        animationSpec = tween(160),
+        label = "nb-filter-color",
+    )
+    Row(
         modifier = Modifier
             .heightIn(min = NotebookFilterChipHeight)
-            .nexoPressScale(interaction, enabled = true, pressedScale = 0.95f, label = "nb-filter-$label")
-            .then(
-                when {
-                    glass -> Modifier.nexoControlSurface(
-                        cornerRadius = 17.dp,
-                        accent = colors.primary,
-                        elevated = selected,
-                        selected = selected,
-                        pressed = pressed,
-                        shadowElevation = 0.dp,
-                    )
-                    selected -> Modifier.clip(CircleShape).background(colors.primary)
-                    else -> Modifier.clip(CircleShape).background(colors.surfaceContainerHigh)
-                },
+            .nexoPressScale(interaction, enabled = true, pressedScale = 0.91f, label = "nb-filter-$label")
+            .nexoControlSurface(
+                cornerRadius = 17.5.dp,
+                accent = colors.primary,
+                elevated = selected,
+                selected = selected,
+                pressed = pressed,
+                shadowElevation = if (selected) 1.dp else 0.dp,
             )
             .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 7.dp),
-        contentAlignment = Alignment.Center,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        if (selected) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(colors.primary),
+            )
+        }
         Text(
             text = label,
-            style = MiuixTheme.textStyles.footnote1.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
-            color = when {
-                glass && selected -> colors.primary
-                glass -> colors.onSurfaceVariantSummary
-                selected -> colors.onPrimary
-                else -> colors.onSurfaceVariantSummary
-            },
+            style = MiuixTheme.textStyles.footnote1.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            ),
+            color = textColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
-@Composable internal fun NotebookSearch(query: String, onChange: (String) -> Unit) {
-    val glass = io.github.mangi.nexo.ui.app.LocalNexoDesignTokens.current.skin.isGlass
+/** 内凹聚焦高光搜索舱。 */
+@Composable
+internal fun NotebookSearch(query: String, onChange: (String) -> Unit) {
     val colors = MiuixTheme.colorScheme
+    val focusInteraction = remember { MutableInteractionSource() }
+    val focused by focusInteraction.collectIsFocusedAsState()
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp)
-            .then(
-                if (glass) Modifier.nexoFieldSurface(cornerRadius = 22.dp)
-                else Modifier.clip(smoothShape(22.dp)).background(colors.surfaceContainerHigh),
-            )
+            .padding(horizontal = 18.dp)
+            .nexoFieldSurface(cornerRadius = 22.dp, focused = focused)
             .heightIn(min = 44.dp)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(Icons.Rounded.Search, null, Modifier.size(18.dp), tint = colors.onSurfaceVariantSummary)
-        BasicTextField(query, onValueChange = onChange, singleLine = true, modifier = Modifier.weight(1f).semantics { contentDescription = "搜索笔记" },
-            textStyle = MiuixTheme.textStyles.body2.copy(color = colors.onSurface), cursorBrush = SolidColor(colors.primary),
-            decorationBox = { inner -> Box {
-                if (query.isBlank()) Text("搜索笔记、录音文字", style = MiuixTheme.textStyles.body2, color = colors.onSurfaceVariantSummary)
-                inner()
-            } })
-        if (query.isNotEmpty()) {
+        Icon(
+            imageVector = Icons.Rounded.Search,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+            tint = if (focused) colors.primary else colors.onSurfaceVariantSummary,
+        )
+        BasicTextField(
+            value = query,
+            onValueChange = onChange,
+            singleLine = true,
+            interactionSource = focusInteraction,
+            modifier = Modifier
+                .weight(1f)
+                .semantics { contentDescription = "搜索笔记" },
+            textStyle = MiuixTheme.textStyles.body2.copy(color = colors.onSurface),
+            cursorBrush = SolidColor(colors.primary),
+            decorationBox = { inner ->
+                Box {
+                    if (query.isBlank()) {
+                        Text(
+                            text = "搜索笔记、语音转写、待办或灵感…",
+                            style = MiuixTheme.textStyles.body2,
+                            color = colors.onSurfaceVariantSummary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    inner()
+                }
+            },
+        )
+        AnimatedVisibility(
+            visible = query.isNotEmpty(),
+            enter = fadeIn(tween(120)) + scaleIn(NexoMotion.jellyBounceSpring(), initialScale = 0.6f),
+            exit = fadeOut(tween(90)) + scaleOut(tween(90), targetScale = 0.6f),
+        ) {
+            val clearInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .size(24.dp)
+                    .nexoPressScale(clearInteraction, enabled = true, pressedScale = 0.85f, label = "nb-search-clear")
                     .clip(CircleShape)
-                    .clickable(role = Role.Button, onClickLabel = "清空搜索") { onChange("") },
+                    .background(colors.onSurface.copy(alpha = 0.09f))
+                    .clickable(
+                        interactionSource = clearInteraction,
+                        indication = null,
+                        role = Role.Button,
+                        onClickLabel = "清空搜索",
+                    ) { onChange("") },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.Close, "清空搜索", Modifier.size(15.dp), tint = colors.onSurfaceVariantSummary)
+                Icon(Icons.Rounded.Close, "清空搜索", Modifier.size(14.dp), tint = colors.onSurfaceVariantSummary)
             }
         }
     }
 }
 
-@Composable internal fun NotebookEmptyState(query: String, folder: String, modifier: Modifier = Modifier) {
+@Composable
+internal fun NotebookEmptyState(query: String, folder: String, modifier: Modifier = Modifier) {
     val colors = MiuixTheme.colorScheme
-    Column(modifier.padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(
+        modifier
+            .padding(horizontal = 28.dp, vertical = 24.dp)
+            .notebookPaper(radius = 24)
+            .padding(horizontal = 26.dp, vertical = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
         NexoIconTile(
             icon = if (folder == "trash") Icons.Rounded.DeleteOutline else Icons.Rounded.EditNote,
-            tone = NexoIconTone.MODEL,
-            accentColor = colors.primary,
-            size = 52.dp,
-            glyphSize = 26.dp,
+            tone = if (folder == "trash") NexoIconTone.RISK else NexoIconTone.MODEL,
+            accentColor = if (folder == "trash") StatusError else colors.primary,
+            size = 56.dp,
+            glyphSize = 28.dp,
         )
-        Text(if (query.isNotBlank()) "没有找到相关笔记" else if (folder == "trash") "最近删除为空" else "把想法留在这里", style = MiuixTheme.textStyles.title4)
-        if (query.isBlank() && folder != "trash") Text("轻点左下角录音或右下角新建，随时记录灵感。", style = MiuixTheme.textStyles.body2, color = colors.onSurfaceVariantSummary)
-    }
-}
-
-/** 底部语音速记悬浮按钮：与右侧新建按钮严格统一为 52dp 正圆高光玻璃球形态。 */
-@Composable internal fun NotebookRecordButton(active: Boolean, level: () -> Float, onClick: () -> Unit) {
-    val label = if (active) "返回录音" else "录音记笔记"
-    val colors = MiuixTheme.colorScheme
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val glass = io.github.mangi.nexo.ui.app.LocalNexoDesignTokens.current.skin.isGlass
-    Box(
-        modifier = Modifier
-            .size(NotebookFloatingFabSize)
-            .nexoPressScale(interaction, enabled = true, pressedScale = 0.91f, label = "nb-record-fab")
-            .then(
-                if (glass) {
-                    Modifier.nexoControlSurface(
-                        cornerRadius = NotebookFloatingFabSize / 2,
-                        accent = colors.primary,
-                        elevated = true,
-                        selected = active,
-                        pressed = pressed,
-                        shadowElevation = 6.dp,
-                    )
-                } else {
-                    Modifier
-                        .shadow(6.dp, CircleShape)
-                        .clip(CircleShape)
-                        .background(colors.surfaceContainerHigh)
-                },
+        Text(
+            text = when {
+                query.isNotBlank() -> "没有找到匹配的记录"
+                folder == "trash" -> "最近删除为空"
+                else -> "独立灵感与信息中枢"
+            },
+            style = MiuixTheme.textStyles.title4.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.onSurface,
+        )
+        if (query.isBlank() && folder != "trash") {
+            Text(
+                text = "随时存入文字、语音、图片与待办；\n点按下方「AI 提取」即可沉淀为长期记忆、定时任务或提醒。",
+                style = MiuixTheme.textStyles.footnote1,
+                color = colors.onSurfaceVariantSummary,
+                textAlign = TextAlign.Center,
+                lineHeight = 19.sp,
             )
-            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClickLabel = label, onClick = onClick)
-            .semantics { contentDescription = label },
-        contentAlignment = Alignment.Center,
-    ) {
-        ComposerVoiceOrb(active = active, level = level, modifier = Modifier.size(44.dp))
-        Icon(Icons.Rounded.Mic, null, Modifier.size(21.dp), tint = if (active) colors.primary else colors.onSurface)
+        }
     }
 }
 
 private val LegacyRecordingTitle = Regex("^\\d{1,2} 月 \\d{1,2} 日 .*的语音记录$")
 
-@Composable internal fun NotebookCard(note: NotebookSummary, selected: Boolean, repository: NotebookRepository,
-    onClick: () -> Unit, onLongClick: () -> Unit, allowPlayback: Boolean, playing: String?, onPlay: (String) -> Unit) {
-    val preview = note.preview.lineSequence().map { it.trim() }.filter { it.isNotEmpty() && it != "〔附件〕" }.joinToString("\n")
+/** 全新重绘的灵感纸张卡片：置顶微章 + 语音播放胶囊 + 画框缩略图 + Q 弹触感。 */
+@Composable
+internal fun NotebookCard(
+    note: NotebookSummary,
+    selected: Boolean,
+    repository: NotebookRepository,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    allowPlayback: Boolean,
+    playing: String?,
+    onPlay: (String) -> Unit,
+) {
+    val colors = MiuixTheme.colorScheme
+    val preview = note.preview
+        .lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && it != "〔附件〕" }
+        .joinToString("\n")
     val first = preview.lineSequence().firstOrNull().orEmpty()
-    val explicitTitle = note.title.takeUnless { note.recording != null && (it == "语音笔记" || LegacyRecordingTitle.matches(it)) }.orEmpty()
-    val title = explicitTitle.ifBlank { first.take(72) }.ifBlank { if (note.recording != null) "语音笔记" else "附件笔记" }
-    val excerpt = if (explicitTitle.isBlank() && first.isNotBlank()) preview.removePrefix(title).trimStart() else preview
-    val muted = MiuixTheme.colorScheme.onSurfaceVariantSummary
-    Column(Modifier.fillMaxWidth().notebookPaper(selected, radius = 20)
-        .combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(title, Modifier.weight(1f), style = MiuixTheme.textStyles.body1.copy(fontWeight = FontWeight.SemiBold, fontSize = 15.sp),
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (note.pinned) Icon(Icons.Rounded.PushPin, "已置顶", Modifier.size(14.dp), tint = MiuixTheme.colorScheme.primary)
-            if (selected) Icon(Icons.Rounded.CheckCircle, "已选择", Modifier.size(17.dp), tint = MiuixTheme.colorScheme.primary)
+    val explicitTitle = note.title
+        .takeUnless { note.recording != null && (it == "语音笔记" || LegacyRecordingTitle.matches(it)) }
+        .orEmpty()
+    val title = explicitTitle.ifBlank { first.take(72) }
+        .ifBlank { if (note.recording != null) "语音速记" else "图文记录" }
+    val excerpt = if (explicitTitle.isBlank() && first.isNotBlank()) {
+        preview.removePrefix(title).trimStart()
+    } else {
+        preview
+    }
+    val muted = colors.onSurfaceVariantSummary
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .nexoTactileBounce(pressedScale = 0.968f, label = "nb-card-${note.id}")
+            .notebookPaper(selected = selected, radius = 20)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        if (note.pinned || selected) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                if (note.pinned) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color(0xFFF59E0B).copy(alpha = 0.14f))
+                            .padding(horizontal = 7.dp, vertical = 2.5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PushPin,
+                            contentDescription = "已置顶",
+                            modifier = Modifier.size(11.dp),
+                            tint = Color(0xFFF59E0B),
+                        )
+                        Text(
+                            text = "置顶",
+                            style = MiuixTheme.textStyles.footnote2.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                            color = Color(0xFFD97706),
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.width(1.dp))
+                }
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = "已选择",
+                        modifier = Modifier.size(18.dp),
+                        tint = colors.primary,
+                    )
+                }
+            }
         }
-        if (excerpt.isNotBlank()) Text(excerpt, style = MiuixTheme.textStyles.body2, maxLines = 3,
-            overflow = TextOverflow.Ellipsis, color = muted)
-        note.thumbnail?.let { NotebookThumbnail(repository, it, Modifier.fillMaxWidth().height(88.dp).clip(smoothShape(12.dp))) }
+
+        Text(
+            text = title,
+            style = MiuixTheme.textStyles.body1.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 15.5.sp,
+                lineHeight = 21.sp,
+            ),
+            color = colors.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+
+        if (excerpt.isNotBlank()) {
+            Text(
+                text = excerpt,
+                style = MiuixTheme.textStyles.body2.copy(fontSize = 13.sp, lineHeight = 18.5.sp),
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+                color = muted,
+            )
+        }
+
+        note.thumbnail?.let { thumb ->
+            NotebookThumbnail(
+                repository = repository,
+                name = thumb,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(96.dp)
+                    .clip(smoothShape(13.dp))
+                    .border(0.5.dp, Color.White.copy(alpha = 0.28f), smoothShape(13.dp)),
+            )
+        }
+
+        note.recording?.let { audio ->
+            val isPlaying = playing == audio
+            val playLabel = if (isPlaying) "停止语音笔记" else "播放语音笔记"
+            if (allowPlayback) {
+                val playInteraction = remember { MutableInteractionSource() }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .nexoPressScale(playInteraction, enabled = true, pressedScale = 0.94f, label = "nb-card-play")
+                        .nexoControlSurface(
+                            cornerRadius = 12.dp,
+                            accent = if (isPlaying) Color(0xFF10B981) else colors.primary,
+                            selected = isPlaying,
+                            elevated = false,
+                            shadowElevation = 0.dp,
+                        )
+                        .clickable(
+                            interactionSource = playInteraction,
+                            indication = null,
+                            role = Role.Button,
+                            onClickLabel = playLabel,
+                        ) { onPlay(audio) }
+                        .semantics { contentDescription = playLabel }
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = if (isPlaying) Color(0xFF10B981) else colors.primary,
+                    )
+                    Text(
+                        text = if (isPlaying) "正在播放语音…" else "播放语音速记",
+                        style = MiuixTheme.textStyles.footnote2.copy(fontWeight = FontWeight.Medium),
+                        color = if (isPlaying) Color(0xFF10B981) else colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
         Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 28.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            note.recording?.let { audio ->
-                val label = if (playing == audio) "停止语音笔记" else "播放语音笔记"
-                if (allowPlayback) Box(
-                    Modifier
-                        .size(28.dp)
-                        .nexoControlSurface(cornerRadius = 14.dp, accent = MiuixTheme.colorScheme.primary, selected = playing == audio, elevated = false, shadowElevation = 0.dp)
-                        .clickable(role = Role.Button, onClickLabel = label) { onPlay(audio) }
-                        .semantics { contentDescription = label },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(if (playing == audio) Icons.Rounded.Stop else Icons.Rounded.PlayArrow, null,
-                        Modifier.size(16.dp), tint = MiuixTheme.colorScheme.primary)
-                } else Icon(Icons.Rounded.Mic, null, Modifier.size(14.dp), tint = muted)
+            Text(
+                text = notebookCardDate(note.updatedAt),
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MiuixTheme.textStyles.footnote2.copy(fontSize = 11.sp),
+                color = muted.copy(alpha = 0.85f),
+            )
+            if (note.recording != null && !allowPlayback) {
+                Icon(Icons.Rounded.Mic, null, Modifier.size(13.dp), tint = muted)
             }
-            Text(notebookCardDate(note.updatedAt), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = MiuixTheme.textStyles.footnote2.copy(fontSize = 11.5.sp), color = muted)
-            if (note.attachmentCount > (if (note.recording != null) 1 else 0)) {
-                Icon(Icons.Rounded.AttachFile, "有附件", Modifier.size(14.dp), tint = muted)
+            val extraCount = note.attachmentCount - (if (note.recording != null) 1 else 0)
+            if (extraCount > 0) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Icon(Icons.Rounded.AttachFile, "有附件", Modifier.size(13.dp), tint = muted)
+                    Text(
+                        text = extraCount.toString(),
+                        style = MiuixTheme.textStyles.footnote2.copy(fontSize = 11.sp),
+                        color = muted,
+                    )
+                }
             }
         }
     }
@@ -504,85 +832,287 @@ private fun notebookCardDate(time: Long): String {
     }
 }
 
-@Composable internal fun NotebookEditor(entry: NotepadEntry, model: NotebookEditorState, preview: Boolean, folder: String,
-    onOpenAttachment: (String) -> Unit, onRemoveAttachment: (String) -> Unit, playing: String?, audioBusy: Boolean,
-    onTranscribe: (String) -> Unit, modifier: Modifier, onOpenNote: (String) -> Unit = {}) {
+/** 沉浸式杂志感笔记编辑器 + 一键「AI 提取记忆 / 任务 / 提醒」入口。 */
+@Composable
+internal fun NotebookEditor(
+    entry: NotepadEntry,
+    model: NotebookEditorState,
+    preview: Boolean,
+    folder: String,
+    onOpenAttachment: (String) -> Unit,
+    onRemoveAttachment: (String) -> Unit,
+    playing: String?,
+    audioBusy: Boolean,
+    onTranscribe: (String) -> Unit,
+    modifier: Modifier,
+    onOpenNote: (String) -> Unit = {},
+    onExtractCurrentNote: (() -> Unit)? = null,
+) {
+    val colors = MiuixTheme.colorScheme
     val scroll = key(entry.id) { rememberScrollState() }
-    Column(modifier.fillMaxWidth().verticalScroll(scroll).padding(horizontal = 24.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        Text("$folder · ${notebookDate(entry.updatedAt)}", style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-        BasicTextField(entry.title, onValueChange = model::changeTitle, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "笔记标题" }, enabled = !model.closing,
-            textStyle = MiuixTheme.textStyles.title2.copy(color = MiuixTheme.colorScheme.onSurface, fontSize = 25.sp, fontWeight = FontWeight.Medium),
-            cursorBrush = SolidColor(MiuixTheme.colorScheme.primary), decorationBox = { inner -> Box {
-                if (entry.title.isBlank()) Text("标题", style = MiuixTheme.textStyles.title2.copy(fontSize = 25.sp), color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                inner()
-            } })
+    Column(
+        modifier
+            .fillMaxWidth()
+            .verticalScroll(scroll)
+            .padding(horizontal = 22.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .nexoControlSurface(cornerRadius = 11.dp, elevated = false, shadowElevation = 0.dp)
+                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(Icons.Rounded.FolderOpen, null, Modifier.size(13.dp), tint = colors.primary)
+                Text(
+                    text = folder,
+                    style = MiuixTheme.textStyles.footnote2.copy(fontWeight = FontWeight.Medium),
+                    color = colors.onSurface,
+                )
+            }
+            Text(
+                text = notebookDate(entry.updatedAt),
+                modifier = Modifier.weight(1f),
+                style = MiuixTheme.textStyles.footnote2,
+                color = colors.onSurfaceVariantSummary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (onExtractCurrentNote != null && (entry.text.isNotBlank() || entry.transcripts.isNotEmpty())) {
+                NotebookTextAction(
+                    label = "AI 提取",
+                    icon = Icons.Rounded.AutoAwesome,
+                    onClick = onExtractCurrentNote,
+                )
+            }
+        }
+
+        BasicTextField(
+            value = entry.title,
+            onValueChange = model::changeTitle,
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentDescription = "笔记标题" },
+            enabled = !model.closing,
+            textStyle = MiuixTheme.textStyles.title2.copy(
+                color = colors.onSurface,
+                fontSize = 24.sp,
+                lineHeight = 31.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            cursorBrush = SolidColor(colors.primary),
+            decorationBox = { inner ->
+                Box {
+                    if (entry.title.isBlank()) {
+                        Text(
+                            text = "无标题记录",
+                            style = MiuixTheme.textStyles.title2.copy(fontSize = 24.sp, fontWeight = FontWeight.Medium),
+                            color = colors.onSurfaceVariantSummary.copy(alpha = 0.52f),
+                        )
+                    }
+                    inner()
+                }
+            },
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.6.dp)
+                .background(colors.dividerLine.copy(alpha = 0.45f)),
+        )
+
         if (preview) {
-            val content = entry.text.replace(Regex("!?\\[[^]]*]\\(notepad:[^)]+\\)"), "")
+            val content = entry.text
+                .replace(Regex("!?\\[[^]]*]\\(notepad:[^)]+\\)"), "")
                 .replace(Regex("(?m)^- \\[[^]\\n]+]\\(notepad-note:[^)]+\\)\\n?"), "")
-            if (entry.source == "notebook-ai") Text(content, style = MiuixTheme.textStyles.body1)
-            else StaticMarkdown(content, MarkdownTone.Answer)
+            if (entry.source == "notebook-ai") {
+                Text(content, style = MiuixTheme.textStyles.body1.copy(lineHeight = 26.sp))
+            } else {
+                StaticMarkdown(content, MarkdownTone.Answer)
+            }
             val tasks = Regex("(?m)^- \\[([ xX])] (.*)$").findAll(entry.text).toList()
-            tasks.forEach { task -> Row(Modifier.fillMaxWidth().clickable {
-                val at = task.range.first + 3
-                model.change(entry.copy(text = entry.text.replaceRange(at, at + 1, if (task.groupValues[1] == " ") "x" else " ")))
-            }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(if (task.groupValues[1] == " ") Icons.Rounded.CheckBoxOutlineBlank else Icons.Rounded.CheckBox, null, tint = MiuixTheme.colorScheme.primary)
-                Text(task.groupValues[2], Modifier.padding(start = 10.dp))
-            } }
-        } else BasicTextField(model.body, onValueChange = model::changeBody, enabled = !model.closing,
-            modifier = Modifier.fillMaxWidth().heightIn(min = if (entry.attachments.isEmpty()) 240.dp else 48.dp).semantics { contentDescription = "笔记正文" },
-            visualTransformation = NotebookTextStyle, textStyle = MiuixTheme.textStyles.body1.copy(color = MiuixTheme.colorScheme.onSurface, fontSize = 16.sp, lineHeight = 28.sp),
-            cursorBrush = SolidColor(MiuixTheme.colorScheme.primary), decorationBox = { inner -> Box {
-                if (entry.text.isEmpty()) Text("开始记录…", color = MiuixTheme.colorScheme.onSurfaceVariantSummary); inner()
-            } })
-        val organized by remember(entry.id, entry.revision) { model.repository.autoResult(entry.id, entry.revision) }.collectAsState(initial = null)
+            if (tasks.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .notebookPaper(radius = 16)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    tasks.forEach { task ->
+                        val checked = task.groupValues[1] != " "
+                        val taskInteraction = remember { MutableInteractionSource() }
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .nexoPressScale(taskInteraction, enabled = true, pressedScale = 0.97f, label = "nb-todo")
+                                .clip(smoothShape(10.dp))
+                                .clickable(interactionSource = taskInteraction, indication = null) {
+                                    val at = task.range.first + 3
+                                    model.change(
+                                        entry.copy(
+                                            text = entry.text.replaceRange(at, at + 1, if (checked) " " else "x"),
+                                        ),
+                                    )
+                                }
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = if (checked) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+                                contentDescription = null,
+                                tint = if (checked) Color(0xFF10B981) else colors.primary,
+                            )
+                            Text(
+                                text = task.groupValues[2],
+                                modifier = Modifier.padding(start = 10.dp),
+                                style = MiuixTheme.textStyles.body2.copy(
+                                    textDecoration = if (checked) TextDecoration.LineThrough else TextDecoration.None,
+                                ),
+                                color = if (checked) colors.onSurfaceVariantSummary else colors.onSurface,
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            BasicTextField(
+                value = model.body,
+                onValueChange = model::changeBody,
+                enabled = !model.closing,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = if (entry.attachments.isEmpty()) 260.dp else 80.dp)
+                    .semantics { contentDescription = "笔记正文" },
+                visualTransformation = NotebookTextStyle,
+                textStyle = MiuixTheme.textStyles.body1.copy(
+                    color = colors.onSurface,
+                    fontSize = 16.sp,
+                    lineHeight = 27.sp,
+                ),
+                cursorBrush = SolidColor(colors.primary),
+                decorationBox = { inner ->
+                    Box {
+                        if (entry.text.isEmpty()) {
+                            Text(
+                                text = "记录想法、个人偏好、项目要点或日程安排…\n写完可随时点击右上「AI 提取」存入记忆、创建定时任务或提醒",
+                                style = MiuixTheme.textStyles.body2.copy(lineHeight = 22.sp),
+                                color = colors.onSurfaceVariantSummary.copy(alpha = 0.65f),
+                            )
+                        }
+                        inner()
+                    }
+                },
+            )
+        }
+
+        val organized by remember(entry.id, entry.revision) {
+            model.repository.autoResult(entry.id, entry.revision)
+        }.collectAsState(initial = null)
         organized?.let { NotebookAutoResultCard(it) }
-        notebookSourceLinks(entry.text).forEach { source -> NotebookTextAction("来源 · ${source.title}") { onOpenNote(source.id) } }
+
+        notebookSourceLinks(entry.text).forEach { source ->
+            NotebookTextAction("来源记录 · ${source.title}", icon = Icons.AutoMirrored.Rounded.OpenInNew) {
+                onOpenNote(source.id)
+            }
+        }
+
         entry.attachments.forEachIndexed { index, name ->
             val isAudio = name.endsWith(".wav")
             val isImage = name.substringAfterLast('.').lowercase() in setOf("jpg", "jpeg", "png", "webp", "gif")
-            Column(Modifier.fillMaxWidth().notebookPaper(radius = 16).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (isImage) NotebookThumbnail(model.repository, name, Modifier.fillMaxWidth().height(210.dp).clickable { onOpenAttachment(name) }, maxEdge = 768)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(if (isAudio) Icons.Rounded.GraphicEq else if (isImage) Icons.Rounded.Image else Icons.Rounded.AttachFile,
-                        null, Modifier.size(19.dp), tint = MiuixTheme.colorScheme.primary)
-                    Text(if (isAudio) "原始录音" else if (isImage) "图片 ${index + 1}" else "${name.substringAfterLast('.').uppercase()} 附件", style = MiuixTheme.textStyles.body2)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .notebookPaper(radius = 18)
+                    .padding(13.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (isImage) {
+                    NotebookThumbnail(
+                        repository = model.repository,
+                        name = name,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(210.dp)
+                            .clip(smoothShape(13.dp))
+                            .clickable { onOpenAttachment(name) },
+                        maxEdge = 768,
+                    )
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                ) {
+                    NexoIconTile(
+                        icon = if (isAudio) Icons.Rounded.GraphicEq else if (isImage) Icons.Rounded.Image else Icons.Rounded.AttachFile,
+                        tone = if (isAudio) NexoIconTone.SYSTEM else NexoIconTone.MODEL,
+                        size = 32.dp,
+                        glyphSize = 17.dp,
+                    )
+                    Text(
+                        text = if (isAudio) "高保真原始录音" else if (isImage) "图片附件 ${index + 1}" else "${name.substringAfterLast('.').uppercase()} 附件",
+                        style = MiuixTheme.textStyles.body2.copy(fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     NotebookTextAction(
-                        label = if (playing == name) "停止播放" else if (isAudio) "播放" else "打开",
+                        label = if (playing == name) "停止播放" else if (isAudio) "播放录音" else "打开附件",
                         icon = if (playing == name) Icons.Rounded.Stop else if (isAudio) Icons.Rounded.PlayArrow else Icons.AutoMirrored.Rounded.OpenInNew,
                     ) { onOpenAttachment(name) }
-                    if (isAudio) NotebookTextAction(
-                        label = if (audioBusy) "正在转写…" else "转文字",
-                        icon = Icons.Rounded.AutoAwesome,
-                    ) { if (!audioBusy) onTranscribe(name) }
+                    if (isAudio) {
+                        NotebookTextAction(
+                            label = if (audioBusy) "正在转写…" else "AI 转文字",
+                            icon = Icons.Rounded.AutoAwesome,
+                        ) { if (!audioBusy) onTranscribe(name) }
+                    }
                     NotebookTextAction(
                         label = "移除",
                         icon = Icons.Rounded.DeleteOutline,
                         destructive = true,
                     ) { onRemoveAttachment(name) }
                 }
-                entry.transcripts[name]?.let { Text(it, style = MiuixTheme.textStyles.body2) }
+                entry.transcripts[name]?.let { transcript ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .nexoFieldSurface(cornerRadius = 12.dp)
+                            .padding(10.dp),
+                    ) {
+                        Text(transcript, style = MiuixTheme.textStyles.body2, color = colors.onSurface)
+                    }
+                }
             }
         }
         Spacer(Modifier.height(36.dp))
     }
 }
 
-/** 底部编辑悬浮玻璃胶囊工具栏，统一图标尺寸、均分列宽与按压回弹手感。 */
-@Composable internal fun NotebookEditorToolbar(onFormat: () -> Unit, onTodo: () -> Unit, onImage: () -> Unit,
-    onCamera: () -> Unit, onAttachment: () -> Unit) {
-    val glass = io.github.mangi.nexo.ui.app.LocalNexoDesignTokens.current.skin.isGlass
+/** 底部编辑悬浮五合一光学工具坞。 */
+@Composable
+internal fun NotebookEditorToolbar(
+    onFormat: () -> Unit,
+    onTodo: () -> Unit,
+    onImage: () -> Unit,
+    onCamera: () -> Unit,
+    onAttachment: () -> Unit,
+) {
     val colors = MiuixTheme.colorScheme
     Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(
-                    if (glass) Modifier.nexoGlassSurface(cornerRadius = 24.dp, elevated = true, shadowElevation = 4.dp)
-                    else Modifier.clip(smoothShape(24.dp)).background(colors.surfaceContainerHigh),
-                )
+                .nexoGlassSurface(cornerRadius = 24.dp, elevated = true, shadowElevation = 4.dp)
                 .padding(horizontal = 8.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -595,43 +1125,70 @@ private fun notebookCardDate(time: Long): String {
                 Triple("附件", Icons.Rounded.AttachFile, onAttachment),
             ).forEach { (label, icon, callback) ->
                 val interaction = remember { MutableInteractionSource() }
+                val pressed by interaction.collectIsPressedAsState()
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
-                        .nexoPressScale(interaction, enabled = true, pressedScale = 0.94f, label = "nb-tb-$label")
-                        .clip(smoothShape(16.dp))
+                        .nexoPressScale(interaction, enabled = true, pressedScale = 0.89f, label = "nb-tb-$label")
+                        .nexoEmbeddedIconSurface(cornerRadius = 16.dp, pressed = pressed)
                         .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = callback)
                         .padding(vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     Icon(icon, null, Modifier.size(20.dp), tint = colors.onSurface)
-                    Text(label, style = MiuixTheme.textStyles.footnote2.copy(fontWeight = FontWeight.Medium), color = colors.onSurfaceVariantSummary)
+                    Text(
+                        text = label,
+                        style = MiuixTheme.textStyles.footnote2.copy(fontWeight = FontWeight.Medium),
+                        color = colors.onSurfaceVariantSummary,
+                    )
                 }
             }
         }
     }
 }
 
-@Composable internal fun NotebookThumbnail(repository: NotebookRepository, name: String, modifier: Modifier, maxEdge: Int = 400) {
+@Composable
+internal fun NotebookThumbnail(
+    repository: NotebookRepository,
+    name: String,
+    modifier: Modifier,
+    maxEdge: Int = 400,
+) {
     val bitmap by produceState<android.graphics.Bitmap?>(null, name, maxEdge) {
-        value = withContext(Dispatchers.IO) { runCatching {
-            ImageDecoder.decodeBitmap(ImageDecoder.createSource(repository.attachment(name))) { decoder, info, _ ->
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                val width = info.size.width
-                val height = info.size.height
-                require(width in 1..100_000 && height in 1..100_000)
-                val scale = (maxEdge.toFloat() / maxOf(width, height)).coerceAtMost(1f)
-                decoder.setTargetSize((width * scale).toInt().coerceAtLeast(1), (height * scale).toInt().coerceAtLeast(1))
-            }
-        }.getOrNull() }
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                ImageDecoder.decodeBitmap(ImageDecoder.createSource(repository.attachment(name))) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val width = info.size.width
+                    val height = info.size.height
+                    require(width in 1..100_000 && height in 1..100_000)
+                    val scale = (maxEdge.toFloat() / maxOf(width, height)).coerceAtMost(1f)
+                    decoder.setTargetSize(
+                        (width * scale).toInt().coerceAtLeast(1),
+                        (height * scale).toInt().coerceAtLeast(1),
+                    )
+                }
+            }.getOrNull()
+        }
     }
-    bitmap?.let { Image(it.asImageBitmap(), "笔记图片", modifier.clip(RoundedCornerShape(12.dp)), contentScale = ContentScale.Crop) }
+    bitmap?.let {
+        Image(
+            bitmap = it.asImageBitmap(),
+            contentDescription = "笔记图片",
+            modifier = modifier.clip(RoundedCornerShape(12.dp)),
+            contentScale = ContentScale.Crop,
+        )
+    }
 }
 
-internal fun notebookDate(time: Long): String = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(time))
+internal fun notebookDate(time: Long): String =
+    DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(time))
 
 internal fun notebookSourceLinks(text: String): List<NotebookAiSource> =
     Regex("\\[([^]\\n]{1,300})]\\(notepad-note:([^()\\s]{1,512})\\)")
-        .findAll(text).map { NotebookAiSource(android.net.Uri.decode(it.groupValues[2]), it.groupValues[1]) }.distinctBy { it.id }.toList()
+        .findAll(text)
+        .map { NotebookAiSource(android.net.Uri.decode(it.groupValues[2]), it.groupValues[1]) }
+        .distinctBy { it.id }
+        .toList()

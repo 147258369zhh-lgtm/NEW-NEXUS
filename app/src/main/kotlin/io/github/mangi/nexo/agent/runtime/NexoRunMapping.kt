@@ -40,12 +40,21 @@ internal object NexoRunMapper {
             ?.takeIf { source == RunSource.AUTOMATION && it.isNotBlank() }
             ?.let { TaskId(stableId("task", it)) }
         val goalBudget = context.goalBudget
-        val sourceBudget = budget ?: when (source) {
+        val sourceBudget = budget ?: context.interactiveBudget ?: when (source) {
             RunSource.GOAL -> AgentRunBudgets.forInteractiveGoal()
             else -> AgentRunBudgets.forSource(legacy.handoff?.source)
         }
-        val taskBudget = if (legacy.operation == AgentRuntimeWire.OP_MODEL_TASK)
-            sourceBudget.intersect(RunBudget(hardDurationMs = RuntimeModelTasks.kind(legacy).timeoutMs)) else sourceBudget
+        val taskBudget = when (legacy.operation) {
+            AgentRuntimeWire.OP_MODEL_TASK -> {
+                val kind = RuntimeModelTasks.kind(legacy)
+                sourceBudget.intersect(RunBudget(
+                    hardRounds = if (kind == RuntimeModelTaskKind.SKILL_TRANSLATION) 1 else null,
+                    hardDurationMs = kind.timeoutMs,
+                ))
+            }
+            AgentRuntimeWire.OP_DIRECT_MEDIA -> sourceBudget.intersect(RunBudget(hardRounds = 1, hardToolCalls = 1, hardDurationMs = 15 * 60_000L))
+            else -> sourceBudget
+        }
         val effectiveBudget = when {
             goalBudget == null -> taskBudget
             budget == null && source == RunSource.GOAL && context.ownerApprovedBudget -> goalBudget.copy(
@@ -70,13 +79,16 @@ internal object NexoRunMapper {
     }
 
     fun source(legacy: AgentRuntimeWire.RunRequest): RunSource {
+        val directMedia = legacy.operation == AgentRuntimeWire.OP_DIRECT_MEDIA
+        require(directMedia == (legacy.handoff?.source == RuntimeDirectMediaActions.SOURCE)) { "DIRECT_MEDIA_SOURCE_MISMATCH" }
+        if (directMedia) return RunSource.CHAT
         if (legacy.operation == AgentRuntimeWire.OP_PACKAGE_ACTION) {
             require(legacy.handoff?.source == RuntimePackageActions.SOURCE) { "PACKAGE_SOURCE_REQUIRED" }
             return RunSource.PLUGIN
         }
         if (legacy.operation == AgentRuntimeWire.OP_MODEL_TASK) return when (RuntimeModelTasks.kind(legacy)) {
             RuntimeModelTaskKind.MEMORY, RuntimeModelTaskKind.SKILL, RuntimeModelTaskKind.NOTEPAD -> RunSource.NOTE_CONSOLIDATION
-            RuntimeModelTaskKind.TRANSCRIPT -> RunSource.CHAT
+            RuntimeModelTaskKind.TRANSCRIPT, RuntimeModelTaskKind.SKILL_TRANSLATION -> RunSource.CHAT
         }
         return when (legacy.handoff?.source) {
         AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE ->
@@ -105,7 +117,7 @@ internal object NexoRunMapper {
         RunSource.NOTE_CONSOLIDATION -> RunMode.TASK
         RunSource.PLUGIN -> RunMode.TASK
         RunSource.CHAT -> when {
-            legacy.operation in setOf(AgentRuntimeWire.OP_COMPACT, AgentRuntimeWire.OP_MODEL_TASK) -> RunMode.TASK
+            legacy.operation in setOf(AgentRuntimeWire.OP_COMPACT, AgentRuntimeWire.OP_MODEL_TASK, AgentRuntimeWire.OP_DIRECT_MEDIA) -> RunMode.TASK
             legacy.handoff?.source == AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE &&
                 AgentUiHandoffPayload.from(legacy.handoff.payload).workflowMode.equals("PLAN", ignoreCase = true) -> RunMode.PLAN
             else -> RunMode.CHAT

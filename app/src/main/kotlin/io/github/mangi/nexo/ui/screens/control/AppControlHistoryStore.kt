@@ -21,6 +21,8 @@ internal data class AppControlMessage(
     val toolStatus: String = "",
     val isError: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
+    val auditIds: List<String> = emptyList(),
+    val rolledBackAuditIds: List<String> = emptyList(),
 )
 
 internal class AppControlHistoryStore(context: Context) {

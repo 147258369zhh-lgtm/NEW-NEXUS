@@ -3,6 +3,9 @@ package io.github.mangi.nexo.agent.memory
 import io.github.zhh_lgtm.nexo.memory.LayeredMemoryDocument
 import io.github.mangi.nexo.data.repository.AgentMemorySnapshot
 
+/** Content-free provenance aligned by index with selectedEntries, before prompt budget pruning. */
+internal data class SelectedMemoryTrace(val id: String, val scope: String, val layer: String?, val sourceKind: String, val version: String = "")
+
 internal data class AgentMemoryContext(
     val enabled: Boolean,
     val revision: String,
@@ -17,6 +20,8 @@ internal data class AgentMemoryContext(
     val learnedContent: String = "",
     val selectedEntries: List<String> = emptyList(),
     val sourceRevisions: Map<String, String> = emptyMap(),
+    val selectedTrace: List<SelectedMemoryTrace> = emptyList(),
+    val recordConfirmedUsage: ((String, io.github.mangi.nexo.agent.model.ProviderRequest) -> Unit)? = null,
 ) {
     companion object {
         val DISABLED = AgentMemoryContext(

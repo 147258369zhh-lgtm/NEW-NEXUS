@@ -91,7 +91,9 @@ class RuntimeModelTasksTest {
             val saved = store.find(id)!!
             assertEquals(RunState.SUCCEEDED, saved.state)
             assertEquals(kind.timeoutMs, saved.request.budget.hardDurationMs)
-            assertEquals(if (kind == RuntimeModelTaskKind.TRANSCRIPT) RunSource.CHAT else RunSource.NOTE_CONSOLIDATION, saved.request.source)
+            val interactive = kind in setOf(RuntimeModelTaskKind.TRANSCRIPT, RuntimeModelTaskKind.SKILL_TRANSLATION)
+            assertEquals(if (interactive) RunSource.CHAT else RunSource.NOTE_CONSOLIDATION, saved.request.source)
+            if (kind == RuntimeModelTaskKind.SKILL_TRANSLATION) assertEquals(1, saved.request.budget.hardRounds)
             assertEquals(1L, store.modelBudgetTotals(id).requests)
             assertEquals(0L, store.modelBudgetTotals(id).openRequests)
             assertEquals("succeeded", runtime.snapshots.last().status)

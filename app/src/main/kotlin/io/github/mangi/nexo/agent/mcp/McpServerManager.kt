@@ -1,6 +1,9 @@
 package io.github.mangi.nexo.agent.mcp
 
 import io.github.mangi.nexo.data.model.McpServerSetting
+import io.github.mangi.nexo.data.model.McpCredential
+import io.github.mangi.nexo.data.model.McpAuthorizationType
+import io.github.mangi.nexo.data.repository.McpConnectionSnapshot
 import io.github.mangi.nexo.data.repository.McpServerRepository
 import org.json.JSONObject
 
@@ -8,7 +11,16 @@ internal object McpServerManager {
     suspend fun discover(
         server: McpServerSetting,
         bearerToken: String?,
-    ): McpServerSetting = withClient(server, bearerToken) { client ->
+    ): McpServerSetting = discoverWithAuthentication(server, bearerToken, null)
+
+    suspend fun discoverWithCredential(server: McpServerSetting, credential: McpCredential): McpServerSetting =
+        discoverWithAuthentication(server, null, credential)
+
+    suspend fun discover(connection: McpConnectionSnapshot): McpServerSetting =
+        discoverWithAuthentication(connection.server, connection.token, connection.credential)
+
+    private suspend fun discoverWithAuthentication(server: McpServerSetting, bearerToken: String?, credential: McpCredential?): McpServerSetting =
+        withClient(server, bearerToken, credential = credential) { client ->
         val discovery = client.discoverTools()
         val availableNames = discovery.tools.groupingBy { it.name }.eachCount().filterValues { it == 1 }.keys
         val refreshedAt = System.currentTimeMillis()
@@ -46,19 +58,18 @@ internal object McpServerManager {
             "MCP 服务器不存在"
         }
         val server = connection.server
-        val token = connection.token
         val refreshed = try {
-            discover(server, token)
+            discover(connection)
         } catch (failure: Throwable) {
             if (failure is kotlinx.coroutines.CancellationException ||
                 failure is io.github.mangi.nexo.agent.runtime.AgentRunCancelledException ||
                 failure is io.github.mangi.nexo.agent.runtime.AgentRunPauseException) throw failure
             runCatching {
-                McpServerRepository.recordDiscoveryFailure(server, token, McpFailureDiagnostics.describe(server, failure))
+                McpServerRepository.recordDiscoveryFailure(connection, McpFailureDiagnostics.describe(server, failure))
             }
             throw failure
         }
-        return McpServerRepository.saveDiscovery(server, refreshed, token)
+        return McpServerRepository.saveDiscovery(connection, refreshed)
             ?: error("MCP 配置已更改，请按当前配置重新刷新")
     }
 
@@ -69,7 +80,7 @@ internal object McpServerManager {
         val tool = server.tools.singleOrNull { it.name == toolName }
             ?: error("工具不存在或名称重复，请修正服务后刷新")
         require(tool.name in server.enabledToolNames) { "请先启用此工具" }
-        return withClient(server, connection.token, retryReadOnly = false) { client ->
+        return withClient(server, connection.token, retryReadOnly = false, credential = connection.credential) { client ->
             client.callTool(tool, arguments)
         }
     }
@@ -80,14 +91,16 @@ internal object McpServerManager {
         server: McpServerSetting,
         bearerToken: String?,
         retryReadOnly: Boolean = true,
+        credential: McpCredential? = null,
         operation: (McpClient) -> T,
     ): T {
+        if (McpAuthorizationType.requiresProtectedEndpoint(server.authorizationType)) validateMcpProtectedEndpoint(server)
         if (server.launchCommand.isNotBlank()) {
             McpProcessManager.ensureReady(McpServerRepository.appContext(), server)
         }
         var lastFailure: Throwable? = null
         repeat(2) { attempt ->
-            val client = runCatching { McpClientFactory.create(server, bearerToken) }.getOrElse { failure ->
+            val client = runCatching { McpClientFactory.create(server, bearerToken, credential = credential) }.getOrElse { failure ->
                 throw McpDiagnosticException(McpFailureDiagnostics.describe(server, failure), failure)
             }
             val controller = io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope.controller

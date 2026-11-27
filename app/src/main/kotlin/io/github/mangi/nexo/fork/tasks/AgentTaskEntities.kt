@@ -194,8 +194,10 @@ internal data class AgentTaskAttentionEntity(
     @ColumnInfo(name = "resolved_at") val resolvedAt: Long? = null,
 )
 
-internal data class AgentTaskExpiredLeaseRow(
+internal data class AgentTaskStaleExecutionRow(
     @ColumnInfo(name = "run_id") val runId: String,
+    @ColumnInfo(name = "definition_id") val definitionId: String,
+    @ColumnInfo(name = "lease_missing") val leaseMissing: Boolean,
     val state: AgentTaskState,
     @ColumnInfo(name = "local_run_id") val localRunId: String? = null,
     @ColumnInfo(name = "a2a_task_id") val a2aTaskId: String? = null,

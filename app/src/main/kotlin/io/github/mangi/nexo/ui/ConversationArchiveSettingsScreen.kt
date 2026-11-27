@@ -7,7 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.runtime.Composable
@@ -31,7 +31,7 @@ import io.github.mangi.nexo.ui.components.NexoSegmentedTabs
 import io.github.mangi.nexo.fork.conversations.ConversationArchiveScheduler
 import io.github.mangi.nexo.fork.conversations.ConversationArchiveSettings
 import io.github.mangi.nexo.fork.conversations.ConversationExtensionRepository
-import io.github.mangi.nexo.ui.components.MiuixScaffoldPage
+import io.github.mangi.nexo.ui.screens.terminal.FilesAndArchiveScreen
 import io.github.mangi.nexo.ui.components.NexoIconTile
 import io.github.mangi.nexo.ui.components.NexoIconTone
 import io.github.mangi.nexo.ui.components.NexoStatusPill
@@ -58,22 +58,25 @@ private val archiveIdleDayPresets = listOf(7, 14, 30, 60, 90)
 @Composable
 internal fun ConversationArchiveSettingsScreen(
     onBack: () -> Unit,
-    onOpenConversation: (String) -> Unit = {},
-    onOpenMeeting: (String) -> Unit = {},
-) {
+    onOpenConversation: (String) -> Unit,
+    onOpenMeeting: (String) -> Unit,
+) = FilesAndArchiveScreen(
+    onBack = onBack,
+    onOpenConversation = onOpenConversation,
+    onOpenMeeting = onOpenMeeting,
+    startInArchive = true,
+)
+
+@Composable
+internal fun archiveRecordsContent(
+    onOpenConversation: (String) -> Unit,
+    onOpenMeeting: (String) -> Unit,
+): LazyListScope.() -> Unit {
     val context = LocalContext.current
     val applicationContext = context.applicationContext
     val scope = rememberCoroutineScope()
-    val checkStartedMessage = stringResource(R.string.conversation_archive_check_started)
-    val settingsFlow = remember(applicationContext) {
-        ConversationExtensionRepository.observeArchiveSettings(applicationContext)
-    }
-    val settings by settingsFlow.collectAsState(initial = ConversationArchiveSettings())
     var query by remember { mutableStateOf("") }
     var selectedType by remember { mutableStateOf(0) }
-    var selectedPage by remember { mutableStateOf(0) }
-    val recordsListState = rememberLazyListState()
-    val settingsListState = rememberLazyListState()
     var entries by remember { mutableStateOf(emptyList<ArchiveEntry>()) }
     var cursor by remember { mutableStateOf<ArchiveEntry?>(null) }
     var refresh by remember { mutableStateOf(0) }
@@ -110,32 +113,7 @@ internal fun ConversationArchiveSettingsScreen(
         loading = true
     }
 
-    fun updateSettings(transform: (ConversationArchiveSettings) -> ConversationArchiveSettings) {
-        scope.launch {
-            try {
-                val updated = withContext(Dispatchers.IO) {
-                    ConversationExtensionRepository.updateArchiveSettings(applicationContext, transform)
-                }
-                ConversationArchiveScheduler.sync(applicationContext, updated)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                Toast.makeText(context, "归档设置更新失败，请重试", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    MiuixScaffoldPage(
-        title = stringResource(R.string.conversation_archive_settings_title),
-        onBack = onBack,
-        listState = if (selectedPage == 0) recordsListState else settingsListState,
-        aboveContent = {
-            NexoSegmentedTabs(listOf("归档记录", "归档设置"), selectedPage,
-                onTabSelected = { selectedPage = it },
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-        },
-    ) {
-        if (selectedPage == 0) {
+    return {
         item(key = "archive_center_search") {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -217,7 +195,36 @@ internal fun ConversationArchiveSettingsScreen(
                     onClick = { if (loadError != null) refresh++ else cursor = entries.lastOrNull() })
             }
         }
-        } else {
+    }
+}
+
+@Composable
+internal fun archiveSettingsContent(): LazyListScope.() -> Unit {
+    val context = LocalContext.current
+    val applicationContext = context.applicationContext
+    val scope = rememberCoroutineScope()
+    val checkStartedMessage = stringResource(R.string.conversation_archive_check_started)
+    val settingsFlow = remember(applicationContext) {
+        ConversationExtensionRepository.observeArchiveSettings(applicationContext)
+    }
+    val settings by settingsFlow.collectAsState(initial = ConversationArchiveSettings())
+
+    fun updateSettings(transform: (ConversationArchiveSettings) -> ConversationArchiveSettings) {
+        scope.launch {
+            try {
+                val updated = withContext(Dispatchers.IO) {
+                    ConversationExtensionRepository.updateArchiveSettings(applicationContext, transform)
+                }
+                ConversationArchiveScheduler.sync(applicationContext, updated)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                Toast.makeText(context, "归档设置更新失败，请重试", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    return {
         item(key = "archive_overview") {
             Card(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
@@ -347,7 +354,6 @@ internal fun ConversationArchiveSettingsScreen(
                     },
                 )
             }
-        }
         }
     }
 }

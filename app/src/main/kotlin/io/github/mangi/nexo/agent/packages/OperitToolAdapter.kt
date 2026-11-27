@@ -36,6 +36,13 @@ internal object OperitToolAdapter {
                     .put("text", result.getString("summary")).put("finishReason", "stop")
                     .put("modelName", result.optString("model_id")).put("subagentId", result.optString("subagent_id")))
             }
+            "ffmpeg_info" -> {
+                // Fixed executable/argument, selected Linux guest, no caller-provided paths or flags.
+                val result = call("terminal", JSONObject().put("action", "ffmpeg_info"))
+                if (!result.optBoolean("ok")) result else JSONObject().put("ok", true).put("data", JSONObject()
+                    .put("returnCode", result.getInt("exit_code")).put("output", result.optString("stdout")))
+            }
+            "ffmpeg_execute", "ffmpeg_convert" -> denied("PACKAGE_FFMPEG_METHOD_UNSUPPORTED").put("api", name)
             "http_request" -> {
                 if (boolean(args, "ignore_ssl", false)) return denied("PACKAGE_TLS_REQUIRED")
                 if (boolean(args, "stream", false)) return denied("PACKAGE_STREAM_USE_SSE")

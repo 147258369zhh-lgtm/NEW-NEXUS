@@ -66,6 +66,13 @@ internal interface LocalModelMetricsDao {
     fun samplesFlow(modelId: String?, limit: Int): Flow<List<LocalModelMetricEntity>>
 
     @Query("""
+        SELECT * FROM local_model_metric_samples
+        WHERE runId IN (:runIds)
+        ORDER BY completedAt DESC
+    """)
+    fun samplesForRunsFlow(runIds: List<String>): Flow<List<LocalModelMetricEntity>>
+
+    @Query("""
         SELECT COUNT(*) AS sampleCount,
                AVG(loadMs) AS averageLoadMs,
                AVG(firstTokenMs) AS averageFirstTokenMs,

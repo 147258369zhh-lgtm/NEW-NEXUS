@@ -27,6 +27,7 @@ internal class MemorySearchTool(
         AgentMemoryRepository.read(scope, query = query, maxChars = maxChars)
     },
     private val isEnabled: suspend () -> Boolean = { AgentMemoryRepository.isEnabled() },
+    private val includeArchivedDocuments: Boolean = false,
 ) {
     fun execute(call: AgentModelClient.ToolCall): AgentModelClient.ToolResult = try {
         val args = JSONObject(call.argumentsJson)
@@ -78,7 +79,7 @@ internal class MemorySearchTool(
                     .put("expires_at", entry.expiresAt ?: JSONObject.NULL)
                     .put("score", rounded(ranked.explanation.score)).put("match", match))
             } })
-            .put("documents", JSONArray().also { array -> allowed.forEach {
+            .put("documents", JSONArray().also { array -> allowed.takeIf { includeArchivedDocuments }.orEmpty().forEach {
                 if (remaining <= 0) { budgetLimited = true; return@forEach }
                 val read = source("document:${it.key}") { runBlocking { readDocument(it, query, minOf(2000, remaining)) } } ?: return@forEach
                 successfulSources++
@@ -99,7 +100,7 @@ internal class MemorySearchTool(
         private fun rounded(value: Double): Double = kotlin.math.round(value * 1000.0) / 1000.0
 
         fun schema(): JSONObject = JSONObject().put("type", "function").put("function", JSONObject()
-            .put("name", "memory_search").put("description", "检索当前允许作用域内的用户已确认记忆和 MEMORY.md，按关键词、来源、时间和作用域混合排序并返回命中原因；有真实语义索引时叠加语义分数，缺失时明确降级，不伪造相似度。不会返回待确认或过期条目。")
+            .put("name", "memory_search").put("description", "检索当前允许作用域内的用户已确认的分层记忆，按关键词、来源、时间和作用域混合排序并返回命中原因；有真实语义索引时叠加语义分数，缺失时明确降级，不伪造相似度。不会返回待确认或过期条目。")
             .put("parameters", JSONObject().put("type", "object").put("properties", JSONObject()
                 .put("query", JSONObject().put("type", "string").put("maxLength", 500))
                 .put("limit", JSONObject().put("type", "integer").put("minimum", 1).put("maximum", 30)))

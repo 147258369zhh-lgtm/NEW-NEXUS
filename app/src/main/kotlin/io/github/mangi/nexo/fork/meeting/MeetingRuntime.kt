@@ -6,6 +6,7 @@ import io.github.mangi.nexo.agent.model.AgentFileReferencePromptCodec
 import io.github.mangi.nexo.agent.model.AgentContextSnapshot
 import io.github.mangi.nexo.agent.model.ContextBudgetPolicy
 import io.github.mangi.nexo.agent.model.AgentModelClient
+import io.github.mangi.nexo.agent.model.AutomaticTitleGenerator
 import io.github.mangi.nexo.agent.prompt.PromptRunScope
 import io.github.mangi.nexo.agent.prompt.PromptStage
 import io.github.mangi.nexo.agent.runtime.AgentRuntimeWire
@@ -24,9 +25,13 @@ import io.github.mangi.nexo.fork.a2a.A2ATaskState
 import io.github.mangi.nexo.fork.a2a.a2aPeerPolicyForManualEndpoint
 import io.github.mangi.nexo.fork.diagnostics.RuntimeDebugTrace
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
@@ -48,10 +53,14 @@ internal enum class MeetingTurnOutcome { REJECTED, HANDLED, PARTIAL, SUCCEEDED }
 
 internal object MeetingRuntime {
     private val activeRooms = ConcurrentHashMap.newKeySet<String>()
+    private val titleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val titleGenerator = AutomaticTitleGenerator()
     private const val MAX_WORK_RESULT_CHARS = 12_000
     private const val MAX_SUMMARY_INPUT_CHARS = 48_000
 
     private class ToolBoundary(val policy: AgentToolPolicy, val runtime: MeetingParticipantRuntime, val quietProgress: Boolean) : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+        // Only configurations already used to produce a successful textual response in this turn.
+        val titleReplyConfigs = ConcurrentHashMap<String, AgentModelClient.ModelConfig>()
         companion object Key : kotlin.coroutines.CoroutineContext.Key<ToolBoundary>
     }
 
@@ -75,7 +84,27 @@ internal object MeetingRuntime {
         userMessageId: String = UUID.randomUUID().toString(),
         quietProgress: Boolean = false,
     ): MeetingTurnOutcome = withContext(ToolBoundary(toolPolicy, runtime, quietProgress)) {
-        runTurnInternal(context, roomId, rawText, attachments, userMessageId)
+        val outcome = runTurnInternal(context, roomId, rawText, attachments, userMessageId)
+        if (outcome == MeetingTurnOutcome.SUCCEEDED && rawText.isNotBlank() && runtime === DefaultMeetingParticipantRuntime) {
+            val configs = coroutineContext[ToolBoundary]?.titleReplyConfigs.orEmpty()
+            if (configs.isNotEmpty()) {
+                val app = context.applicationContext
+                titleScope.launch {
+                    try {
+                        val candidate = MeetingRepository.claimAutomaticTitle(app, roomId, userMessageId, configs.keys)
+                            ?: return@launch
+                        val config = configs[candidate.reply.id] ?: return@launch
+                        val title = titleGenerator.generate(config, rawText, candidate.reply.content) ?: return@launch
+                        MeetingRepository.applyAutomaticTitle(app, roomId, candidate, title)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Optional enrichment cannot alter a completed turn or its existing title.
+                    }
+                }
+            }
+        }
+        outcome
     }
 
     private suspend fun runTurnInternal(
@@ -317,6 +346,7 @@ internal object MeetingRuntime {
                     snapshot = summary.snapshot,
                     lastMessageSortIndex = message.sortIndex,
                 )
+                rememberTitleReply(message, summary)
                 acknowledgeSavedCompletion(context, summary)
             }
             MeetingRepository.setRoomStatus(context, roomId, MeetingRoomStatus.WAITING_FOR_USER)
@@ -392,6 +422,7 @@ internal object MeetingRuntime {
             MeetingRepository.updateTask(context, task, MeetingTaskStatus.COMPLETED, resultMessageId = message.id)
             val answerEvidence = if (stage.userClarification) completion.runtimeRunId?.let { committedUserAnswers(context, it) } else null
             acknowledgeSavedCompletion(context, completion)
+            rememberTitleReply(message, completion)
             return MeetingWorkflowArtifact(stage.id, participant, content, message.id, userAnswerEvidence = answerEvidence)
         } catch (cancelled: CancellationException) {
             withContext(NonCancellable) {
@@ -759,6 +790,7 @@ internal object MeetingRuntime {
                 lastMessageSortIndex = message.sortIndex,
             )
             acknowledgeSavedCompletion(context, completion)
+            rememberTitleReply(message, completion)
             WorkResult(target.participant, normalized)
         } catch (timeout: TimeoutCancellationException) {
             if (!kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]!!.isActive) {
@@ -999,12 +1031,19 @@ internal object MeetingRuntime {
                         ).sorted(),
                     ).intersect(kotlinx.coroutines.currentCoroutineContext()[ToolBoundary]?.policy ?: AgentToolPolicy.UNRESTRICTED),
                 )
+                val providerFallback = AtomicBoolean(false)
                 val result = MeetingExecutionTranscript.run(context, participant, runId, taskId, recordStreams = exposeStreams) { onEvent ->
-                    runtime.execute(context.applicationContext, request, onEvent)
+                    runtime.execute(context.applicationContext, request) { event ->
+                        if (AutomaticTitleGenerator.isModelFallback(event)) providerFallback.set(true)
+                        onEvent(event)
+                    }
                 }
                 if (!result.ok || result.runId != runId || result.contextSnapshotRef.isNotBlank()) error(result.error ?: "会议室 Agent 执行失败")
                 ParticipantCompletion(result.content, result.contextSnapshot, runId.takeIf { exposeStreams },
-                    runtimeRunId = runId, runtime = runtime)
+                    runtimeRunId = runId, runtime = runtime,
+                    titleConfig = participantConfig.takeIf {
+                        exposeStreams && !providerFallback.get() && result.pause == null && result.content.isNotBlank()
+                    })
             }
         }
     } catch (timeout: TimeoutCancellationException) {
@@ -1025,6 +1064,13 @@ internal object MeetingRuntime {
         }
 
     /** The meeting database is the consumer commit. Failed writes must leave the Runtime outbox intact. */
+    private suspend fun rememberTitleReply(message: MeetingMessageEntity, completion: ParticipantCompletion) {
+        val config = completion.titleConfig ?: return
+        if (message.content.trim() == completion.content.trim()) {
+            kotlin.coroutines.coroutineContext[ToolBoundary]?.titleReplyConfigs?.put(message.id, config)
+        }
+    }
+
     private suspend fun acknowledgeSavedCompletion(context: Context, completion: ParticipantCompletion) {
         val runId = completion.runtimeRunId ?: return
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
@@ -1245,5 +1291,6 @@ internal object MeetingRuntime {
         val runtimeRunId: String? = null,
         val runtime: MeetingParticipantRuntime? = null,
         val succeeded: Boolean = true,
+        val titleConfig: AgentModelClient.ModelConfig? = null,
     )
 }

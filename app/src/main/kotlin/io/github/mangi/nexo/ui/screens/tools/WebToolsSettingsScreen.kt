@@ -1,7 +1,5 @@
 package io.github.mangi.nexo.ui.screens.tools
 
-import io.github.mangi.nexo.data.provider.SharedProviderCredentials
-import io.github.mangi.nexo.ui.pages.providers.SharedModelAccountPreference
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -15,11 +13,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.mutableIntStateOf
 import io.github.mangi.nexo.ui.components.NexoSettingsTabs
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.key
+import io.github.mangi.nexo.application.capability.ConfiguredCapabilities
+import io.github.mangi.nexo.data.repository.ProviderRepository
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,8 +32,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.R
@@ -48,7 +46,6 @@ import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import io.github.mangi.nexo.ui.components.NexoSettingsCard as Card
 import top.yukonga.miuix.kmp.basic.Icon
-import io.github.mangi.nexo.ui.components.NexoIconButton as IconButton
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import io.github.mangi.nexo.ui.components.NexoSettingsSmallTitle as SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
@@ -69,8 +66,6 @@ internal fun WebToolsSettingsScreen(onBack: () -> Unit, onOpenConnections: () ->
     val scope = rememberCoroutineScope()
     val store = remember { WebToolsSettingsStore(context, scope) }
     val settings = store.settings
-    val usesDeepSeek = settings.searchBackend == WebToolBackend.DEEPSEEK ||
-        settings.fetchBackend == WebToolBackend.DEEPSEEK
     val usesRemote = settings.searchBackend != WebToolBackend.BUILTIN ||
         settings.fetchBackend != WebToolBackend.BUILTIN
 
@@ -112,25 +107,12 @@ internal fun WebToolsSettingsScreen(onBack: () -> Unit, onOpenConnections: () ->
                 )
             }
         }
-        if (category == 0 && usesDeepSeek) {
-            item(key = "deepseek") {
-                DeepSeekWebSection(store)
-            }
+        if (category == 0 && (settings.searchBackend == WebToolBackend.DEEPSEEK || settings.fetchBackend == WebToolBackend.DEEPSEEK ||
+            store.credentials.deepSeekApiKey.isNotBlank())) item(key = "deepseek_endpoint") {
+            WebToolsDeepSeekEndpoint(store)
         }
-        if (category == 1 && settings.searchBackend == WebToolBackend.CUSTOM) {
-            item(key = "custom_search") {
-                CustomSearchSection(store)
-            }
-        }
-        if (category == 2 && settings.fetchBackend == WebToolBackend.CUSTOM) {
-            item(key = "custom_fetch") {
-                CustomFetchSection(store)
-            }
-        }
-        if ((category == 1 && settings.searchBackend != WebToolBackend.CUSTOM) ||
-            (category == 2 && settings.fetchBackend != WebToolBackend.CUSTOM)) item(key = "managed-interface") {
-            WebToolsNote(stringResource(R.string.settings_web_managed_interface))
-        }
+        if (category == 1) item(key = "custom_search") { CustomSearchSection(store) }
+        if (category == 2) item(key = "custom_fetch") { CustomFetchSection(store) }
         item(key = "credential_center") { WebConnectionsLink(onOpenConnections) }
         item(key = "save") {
             WebToolsSaveBlock(store)
@@ -138,35 +120,13 @@ internal fun WebToolsSettingsScreen(onBack: () -> Unit, onOpenConnections: () ->
     }
 }
 
-/** Reuses the web settings owner and fields without embedding another settings scaffold. */
 @Composable
-internal fun WebToolsCapabilitySection(store: WebToolsSettingsStore, capability: WebToolsCapability, onOpenConnections: () -> Unit) {
-    if (!store.loaded) {
-        WebToolsLoadingState(store.message)
-        return
-    }
-    val backend = when (capability) {
-        WebToolsCapability.SEARCH -> store.settings.searchBackend
-        WebToolsCapability.FETCH -> store.settings.fetchBackend
-    }
-    Column {
-        SmallTitle(stringResource(capability.title))
-        Card(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
-            WebToolsServicePreference(store, capability)
+internal fun WebToolsDeepSeekEndpoint(store: WebToolsSettingsStore) {
+    Card(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
+        WebToolsFieldColumn {
+            WebToolsField("DeepSeek Base URL", store.settings.deepSeek.baseUrl,
+                onChange = { store.edit(store.settings.copy(deepSeek = store.settings.deepSeek.copy(baseUrl = it.trim()))) })
         }
-        WebToolsNote(stringResource(
-            if (backend == WebToolBackend.BUILTIN) R.string.web_tools_overview_builtin_note
-            else R.string.web_tools_overview_remote_note,
-        ))
-        when (backend) {
-            WebToolBackend.BUILTIN -> Unit
-            WebToolBackend.DEEPSEEK -> DeepSeekWebSection(store)
-            WebToolBackend.CUSTOM -> when (capability) {
-                WebToolsCapability.SEARCH -> CustomSearchSection(store)
-                WebToolsCapability.FETCH -> CustomFetchSection(store)
-            }
-        }
-        if (backend != WebToolBackend.BUILTIN) WebConnectionsLink(onOpenConnections)
     }
 }
 
@@ -174,86 +134,55 @@ internal fun WebToolsCapabilitySection(store: WebToolsSettingsStore, capability:
 private fun WebConnectionsLink(onClick: () -> Unit) {
     Card(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
         io.github.mangi.nexo.ui.components.NexoSettingsArrowPreference(title = "服务账户与凭据",
-            summary = "独立网页凭据在提供商设置中统一录入", onClick = onClick)
+            summary = null, onClick = onClick)
     }
 }
 
 @Composable
-private fun WebToolsServicePreference(store: WebToolsSettingsStore, capability: WebToolsCapability) {
+internal fun WebToolsServicePreference(store: WebToolsSettingsStore, capability: WebToolsCapability) {
     val settings = store.settings
-    val backend = when (capability) {
-        WebToolsCapability.SEARCH -> settings.searchBackend
-        WebToolsCapability.FETCH -> settings.fetchBackend
+    val search = capability == WebToolsCapability.SEARCH
+    val current = if (search) settings.searchBackend else settings.fetchBackend
+    val providers by remember { ProviderRepository.providersFlow() }.collectAsState(initial = emptyList())
+    val accounts = remember(settings.deepSeek, providers) { ConfiguredCapabilities.webAccounts(settings, providers) }
+    val builtin = if (search) WebToolBackend.BUILTIN.searchLabel() else WebToolBackend.BUILTIN.fetchLabel()
+    val deepSeek = if (search) WebToolBackend.DEEPSEEK.searchLabel() else WebToolBackend.DEEPSEEK.fetchLabel()
+    val custom = if (search) WebToolBackend.CUSTOM.searchLabel() else WebToolBackend.CUSTOM.fetchLabel()
+    val customConfigured = remember(settings, store.credentials, search) {
+        ConfiguredCapabilities.customWebReady(settings, store.credentials, search)
     }
-    OverlayDropdownPreference(
-        title = stringResource(capability.title),
-        items = WebToolBackend.entries.map {
-            if (capability == WebToolsCapability.SEARCH) it.searchLabel() else it.fetchLabel()
-        },
-        selectedIndex = backend.ordinal,
-        onSelectedIndexChange = { index ->
-            WebToolBackend.entries.getOrNull(index)?.let { selected ->
-                store.edit(when (capability) {
-                    WebToolsCapability.SEARCH -> settings.copy(searchBackend = selected)
-                    WebToolsCapability.FETCH -> settings.copy(fetchBackend = selected)
-                })
-            }
-        },
-    )
-}
-
-@Composable
-private fun DeepSeekWebSection(store: WebToolsSettingsStore) {
-    val settings = store.settings
-    val credentials = store.credentials
-    var advanced by rememberSaveable { mutableStateOf(false) }
-    val chevronRotation by animateFloatAsState(if (advanced) 180f else 0f)
-
-    Column {
-        SmallTitle(stringResource(R.string.web_tools_backend_deepseek))
-        Card(
-            modifier = Modifier
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 12.dp),
-        ) {
-            SharedModelAccountPreference(settings.deepSeek.baseUrl.ifBlank { io.github.mangi.nexo.data.model.DeepSeekWebConfig.DEFAULT_BASE_URL },
-                settings.deepSeekAccountId, credentials.deepSeekApiKey.isNotBlank(), store.editable,
-                SharedProviderCredentials::deepSeek) { id -> store.edit(settings.copy(deepSeekAccountId = id)) }
-            BasicComponent(
-                title = stringResource(R.string.speech_advanced),
-                endActions = {
-                    Icon(
-                        imageVector = Icons.Rounded.ExpandMore,
-                        contentDescription = stringResource(
-                            if (advanced) R.string.speech_collapse else R.string.speech_expand,
-                        ),
-                        tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                        modifier = Modifier.rotate(chevronRotation),
-                    )
-                },
-                onClick = { advanced = !advanced },
-            )
-            AnimatedVisibility(visible = advanced) {
-                WebToolsFieldColumn {
-                    WebToolsField(
-                        label = "Base URL",
-                        value = settings.deepSeek.baseUrl,
-                        onChange = {
-                            store.edit(settings.copy(deepSeek = settings.deepSeek.copy(baseUrl = it.trim())))
-                        },
-                    )
-                }
-            }
+    data class Option(val backend: WebToolBackend, val id: String?, val label: String, val selectable: Boolean = true)
+    val options = buildList {
+        add(Option(WebToolBackend.BUILTIN, null, builtin))
+        accounts.forEach { add(Option(WebToolBackend.DEEPSEEK, it.id, it.name)) }
+        if (store.credentials.deepSeekApiKey.isNotBlank()) add(Option(WebToolBackend.DEEPSEEK, null, "$deepSeek · 独立连接"))
+        if (customConfigured || current == WebToolBackend.CUSTOM) add(Option(WebToolBackend.CUSTOM, null, if (customConfigured) custom else "$custom · 待配置", customConfigured))
+        if (current == WebToolBackend.DEEPSEEK && none { it.backend == current && it.id == settings.deepSeekAccountId }) {
+            // An existing implicit connection may still resolve a unique account. Show it without rewriting it.
+            add(Option(current, settings.deepSeekAccountId, if (settings.deepSeekAccountId == null && accounts.size == 1)
+                accounts.single().name else "$deepSeek · 待配置", selectable = false))
         }
-
+    }
+    val selected = options.indexOfFirst { it.backend == current && (current != WebToolBackend.DEEPSEEK || it.id == settings.deepSeekAccountId) }
+    key(options) {
+        OverlayDropdownPreference(title = stringResource(capability.title), items = options.map { it.label },
+            selectedIndex = selected.coerceAtLeast(0), enabled = store.editable && options.size > 1,
+            maxHeight = 320.dp,
+            summary = if (current == WebToolBackend.DEEPSEEK && (if (search) settings.fetchBackend else settings.searchBackend) == WebToolBackend.DEEPSEEK)
+                "搜索和读取共用此 DeepSeek 账户" else null,
+            onSelectedIndexChange = { index -> options.getOrNull(index)?.takeIf { it.selectable }?.let { option ->
+                val latest = store.settings
+                val next = if (search) latest.copy(searchBackend = option.backend) else latest.copy(fetchBackend = option.backend)
+                store.edit(if (option.backend == WebToolBackend.DEEPSEEK) next.copy(deepSeekAccountId = option.id) else next)
+            } },
+        )
     }
 }
 
 @Composable
-private fun CustomSearchSection(store: WebToolsSettingsStore) {
+internal fun CustomSearchSection(store: WebToolsSettingsStore) {
     val settings = store.settings
     val config = settings.customSearch
-    val credentials = store.credentials
     var advanced by rememberSaveable { mutableStateOf(false) }
     val chevronRotation by animateFloatAsState(if (advanced) 180f else 0f)
 
@@ -279,12 +208,6 @@ private fun CustomSearchSection(store: WebToolsSettingsStore) {
                     label = stringResource(R.string.web_tools_endpoint_url),
                     value = config.url,
                     onChange = { store.edit(settings.copy(customSearch = config.copy(url = it.trim()))) },
-                )
-                WebToolsField(
-                    label = stringResource(R.string.web_tools_api_key_optional),
-                    value = credentials.customSearchApiKey,
-                    secret = true,
-                    onChange = { store.editCredentials(credentials.copy(customSearchApiKey = it.trim())) },
                 )
             }
             BasicComponent(
@@ -357,10 +280,9 @@ private fun CustomSearchSection(store: WebToolsSettingsStore) {
 }
 
 @Composable
-private fun CustomFetchSection(store: WebToolsSettingsStore) {
+internal fun CustomFetchSection(store: WebToolsSettingsStore) {
     val settings = store.settings
     val config = settings.customFetch
-    val credentials = store.credentials
     var advanced by rememberSaveable { mutableStateOf(false) }
     val chevronRotation by animateFloatAsState(if (advanced) 180f else 0f)
 
@@ -393,12 +315,6 @@ private fun CustomFetchSection(store: WebToolsSettingsStore) {
                     label = stringResource(R.string.web_tools_endpoint_url),
                     value = config.url,
                     onChange = { store.edit(settings.copy(customFetch = config.copy(url = it.trim()))) },
-                )
-                WebToolsField(
-                    label = stringResource(R.string.web_tools_api_key_optional),
-                    value = credentials.customFetchApiKey,
-                    secret = true,
-                    onChange = { store.editCredentials(credentials.copy(customFetchApiKey = it.trim())) },
                 )
             }
             BasicComponent(
@@ -483,7 +399,7 @@ private fun WebToolsNote(text: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun WebToolsLoadingState(failure: String?) {
+internal fun WebToolsLoadingState(failure: String?) {
     if (failure != null) {
         ListEmptyState(title = failure, icon = Icons.Rounded.ErrorOutline)
     } else {
@@ -511,12 +427,9 @@ private fun WebToolsFieldColumn(content: @Composable ColumnScope.() -> Unit) {
 private fun WebToolsField(
     label: String,
     value: String,
-    secret: Boolean = false,
     singleLine: Boolean = true,
     onChange: (String) -> Unit,
 ) {
-    if (secret) return // Dedicated credentials are edited only in ServiceConnectionsScreen.
-    var visible by rememberSaveable(label) { mutableStateOf(false) }
     TextField(
         value = value,
         onValueChange = onChange,
@@ -524,21 +437,6 @@ private fun WebToolsField(
         singleLine = singleLine,
         maxLines = if (singleLine) 1 else Int.MAX_VALUE,
         modifier = Modifier.fillMaxWidth(),
-        visualTransformation = if (secret && !visible) PasswordVisualTransformation() else VisualTransformation.None,
-        trailingIcon = if (secret) {
-            {
-                IconButton(onClick = { visible = !visible }) {
-                    Icon(
-                        imageVector = if (visible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                        contentDescription = stringResource(
-                            if (visible) R.string.page_hide_bb0e7e else R.string.page_show_71b677,
-                        ),
-                    )
-                }
-            }
-        } else {
-            null
-        },
     )
 }
 

@@ -50,7 +50,8 @@ internal fun SpeechConnectionSection(
     synthesis: Boolean,
     onOpenLocalModels: () -> Unit = {},
 ) {
-    val sharedAccount = SpeechProviderAccountFields(store, synthesis)
+    val accountSelection = SpeechProviderAccountFields(store, synthesis)
+    val sharedAccount = accountSelection.hidesDedicatedKey
     if (!synthesis) {
         when (store.settings.asr) {
             AsrProvider.DEEPSEEK -> DeepSeekSpeechConnectionSection(store, synthesis = false, sharedAccount = sharedAccount)
@@ -72,7 +73,7 @@ internal fun SpeechConnectionSection(
         TtsProvider.DEEPSEEK -> DeepSeekSpeechConnectionSection(store, synthesis = true, sharedAccount = sharedAccount)
         TtsProvider.NONE -> Unit
         TtsProvider.QWEN, TtsProvider.DOUBAO -> QwenDoubaoConnectionSection(store, synthesis = true, sharedAccount = sharedAccount)
-        TtsProvider.GEMINI -> GeminiConnectionSection(store, sharedAccount)
+        TtsProvider.GEMINI -> GeminiConnectionSection(store, sharedAccount, accountSelection.geminiCatalogModels)
         TtsProvider.MINIMAX -> MiniMaxConnectionSection(store)
         TtsProvider.AZURE -> AzureConnectionSection(store, synthesis = true)
         TtsProvider.BAIDU -> BaiduConnectionSection(store, synthesis = true)

@@ -74,6 +74,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.R
+import io.github.mangi.nexo.agent.runtime.RuntimeDirectMediaActions
+import io.github.mangi.nexo.fork.meeting.MeetingDirectMedia
+import io.github.mangi.nexo.ui.components.DirectMediaOptions
 import io.github.mangi.nexo.fork.meeting.MeetingAuthorType
 import io.github.mangi.nexo.fork.meeting.MeetingComposerState
 import io.github.mangi.nexo.fork.meeting.MeetingMessageEntity
@@ -177,6 +180,7 @@ internal fun MeetingRoomScreen(
     onDeleted: () -> Unit = onBack,
     onArchived: () -> Unit = onBack,
     onOpenSettings: () -> Unit = {},
+    onCreateTaskFromSummary: ((roomId: String, summaryText: String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -212,6 +216,7 @@ internal fun MeetingRoomScreen(
                     onDeleted = onDeleted,
                     onArchived = onArchived,
                     onOpenSettings = onOpenSettings,
+                    onCreateTaskFromSummary = onCreateTaskFromSummary,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(top = padding.calculateTopPadding())
@@ -230,6 +235,7 @@ internal fun MeetingRoomConversationStage(
     onDeleted: () -> Unit = {},
     onArchived: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    onCreateTaskFromSummary: ((roomId: String, summaryText: String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -249,6 +255,7 @@ internal fun MeetingRoomConversationStage(
                 onDeleted = onDeleted,
                 onArchived = onArchived,
                 onOpenSettings = onOpenSettings,
+                onCreateTaskFromSummary = onCreateTaskFromSummary,
                 modifier = modifier
                     .fillMaxSize()
                     .imePadding(),
@@ -263,6 +270,7 @@ private fun MeetingRoomContent(
     onDeleted: () -> Unit,
     onArchived: () -> Unit,
     onOpenSettings: () -> Unit,
+    onCreateTaskFromSummary: ((roomId: String, summaryText: String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -273,8 +281,14 @@ private fun MeetingRoomContent(
         MeetingSettingsStore.get(context.applicationContext)
     }
     val meetingSettings by settingsStore.settings.collectAsState()
-    val editor = rememberConversationEditor(ConversationSubject.meeting(state.room.id))
-    val attachments = rememberConversationAttachments(ConversationSubject.meeting(state.room.id))
+    val subject = remember(state.room.id) { ConversationSubject.meeting(state.room.id) }
+    val editor = rememberConversationEditor(subject)
+    val attachments = rememberConversationAttachments(subject)
+    val directMediaRuns by MeetingDirectMedia.runningRooms.collectAsState()
+    val directMediaRunning = state.room.id in directMediaRuns
+    LaunchedEffect(context.applicationContext, subject, directMediaRunning) {
+        if (!directMediaRunning) MeetingDirectMedia.recover(context.applicationContext, subject)
+    }
     val input = editor.field.text.toString()
     var selectedParticipantName by rememberSaveable(state.room.id) { mutableStateOf<String?>(null) }
     var showParticipantDetails by rememberSaveable(state.room.id) { mutableStateOf(false) }
@@ -418,21 +432,54 @@ private fun MeetingRoomContent(
                     modifier = Modifier.align(Alignment.Center).padding(bottom = composerBottomInset),
                 )
             } else {
-                AgentConversationMessages(
-                    visibleMessages = currentTimeline.messages,
-                    messageIdentities = currentTimeline.identities,
-                    completedReplyMessageIds = currentTimeline.completedReplyIds,
-                    allowMessageChanges = false,
-                    scrollState = listState,
-                    isStreaming = isRunning,
-                    bottomInset = composerBottomInset,
-                    keepBottomAnchored = keepBottomAnchored,
-                    onBottomAnchorChanged = { keepBottomAnchored = it },
-                    followIncomingMessages = meetingSettings.autoFollowMessages,
-                    initiallyScrollToBottom = true,
-                    onStopWaiting = { MeetingRunCoordinator.stop(state.room.id) },
-                    modifier = Modifier.fillMaxSize(),
-                )
+                val summaryActions = remember(context, state.room.id, state.room.title, onCreateTaskFromSummary) {
+                    io.github.mangi.nexo.ui.components.MeetingSummaryActions(
+                        onSaveToNotebook = { _, summaryContent ->
+                            scope.launch {
+                                runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        val repo = io.github.mangi.nexo.agent.workflow.NotebookRepository(context.applicationContext)
+                                        repo.initialize()
+                                        val now = System.currentTimeMillis()
+                                        val entry = io.github.mangi.nexo.agent.workflow.NotepadEntry(
+                                            id = java.util.UUID.randomUUID().toString(),
+                                            createdAt = now,
+                                            updatedAt = now,
+                                            title = "${state.room.title.take(64)} · 会议结论",
+                                            text = summaryContent.take(250_000),
+                                            source = "meeting:${state.room.id}",
+                                        )
+                                        repo.save(entry)
+                                    }
+                                }.onSuccess {
+                                    Toast.makeText(context, "已存入独立记事本", Toast.LENGTH_SHORT).show()
+                                }.onFailure {
+                                    Toast.makeText(context, "存入记事本未完成，请稍后重试", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        onExtractTask = onCreateTaskFromSummary?.let { createTask ->
+                            { _, summaryContent -> createTask(state.room.id, summaryContent) }
+                        },
+                    )
+                }
+                CompositionLocalProvider(io.github.mangi.nexo.ui.components.LocalMeetingSummaryActions provides summaryActions) {
+                    AgentConversationMessages(
+                        visibleMessages = currentTimeline.messages,
+                        messageIdentities = currentTimeline.identities,
+                        completedReplyMessageIds = currentTimeline.completedReplyIds,
+                        allowMessageChanges = false,
+                        scrollState = listState,
+                        isStreaming = isRunning,
+                        bottomInset = composerBottomInset,
+                        keepBottomAnchored = keepBottomAnchored,
+                        onBottomAnchorChanged = { keepBottomAnchored = it },
+                        followIncomingMessages = meetingSettings.autoFollowMessages,
+                        initiallyScrollToBottom = true,
+                        onStopWaiting = { MeetingRunCoordinator.stop(state.room.id) },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
         }
         Column(
@@ -467,11 +514,29 @@ private fun MeetingRoomContent(
                     editor = editor,
                     attachments = attachments,
                     running = isRunning,
-                    canSend = routing !is MeetingRoutingDecision.UnknownMentions,
-                    onStop = { MeetingRunCoordinator.stop(state.room.id) },
+                    canSend = routing !is MeetingRoutingDecision.UnknownMentions && !directMediaRunning,
+                    directMediaSubject = subject,
+                    directMediaRunning = directMediaRunning,
+                    directMediaEnabled = !isRunning && !submitting && !directMediaRunning,
+                    onDirectMedia = { action ->
+                        val submitted = editor.snapshot()
+                        val request = try {
+                            RuntimeDirectMediaActions.request(action, submitted.text.trim(), subject)
+                        } catch (_: IllegalArgumentException) {
+                            Toast.makeText(context, "媒体请求超出可提交范围。", Toast.LENGTH_SHORT).show()
+                            null
+                        }
+                        val accepted = request != null && MeetingDirectMedia.start(context, subject, request)
+                        if (accepted && action !is RuntimeDirectMediaActions.Action.Status) editor.clearSubmitted(submitted)
+                        accepted
+                    },
+                    onStop = {
+                        if (directMediaRunning) MeetingDirectMedia.stop(state.room.id)
+                        else MeetingRunCoordinator.stop(state.room.id)
+                    },
                     onSend = {
                         val message = editor.field.text.toString().trim()
-                        if (!submitting && (message.isNotEmpty() || !attachments.value.isEmpty) && attachments.ready && attachments.pending == 0) {
+                        if (!submitting && !directMediaRunning && (message.isNotEmpty() || !attachments.value.isEmpty) && attachments.ready && attachments.pending == 0) {
                             val submitted = attachments.value
                             submitting = true
                             scope.launch {
@@ -1179,6 +1244,10 @@ private fun MeetingComposer(
     attachments: ConversationAttachmentEditor,
     running: Boolean,
     canSend: Boolean,
+    directMediaSubject: ConversationSubject,
+    directMediaRunning: Boolean,
+    directMediaEnabled: Boolean,
+    onDirectMedia: (RuntimeDirectMediaActions.Action) -> Boolean,
     onStop: () -> Unit,
     onSend: () -> Unit,
 ) {
@@ -1186,6 +1255,21 @@ private fun MeetingComposer(
     var anchorTop by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
     val maxHeight = with(density) { anchorTop.toDp() }.coerceAtLeast(200.dp)
+    val speechInsertion = remember(editor.field) { io.github.mangi.nexo.ui.voice.SpeechDraftInsertion(editor.field) }
+    val dictation = io.github.mangi.nexo.ui.voice.rememberSpeechInput(
+        onPreview = { preview ->
+            if (speechInsertion.update(preview)) editor.onUserEdit()
+        },
+        onResult = { recognized ->
+            if (speechInsertion.commit(recognized)) editor.onUserEdit()
+        },
+    )
+    androidx.compose.runtime.DisposableEffect(dictation, speechInsertion) {
+        onDispose {
+            dictation.cancel()
+            speechInsertion.cancel()
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1194,6 +1278,7 @@ private fun MeetingComposer(
             .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
     ) {
         ConversationDraftFeedback(editor)
+        io.github.mangi.nexo.ui.voice.SpeechInputFeedback(dictation)
         if (running) Text(stringResource(R.string.meeting_queue_stop_hint),
             modifier = Modifier.padding(bottom = 4.dp), style = MiuixTheme.textStyles.footnote2,
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
@@ -1206,7 +1291,13 @@ private fun MeetingComposer(
         ConversationComposerSurface(Modifier.onGloballyPositioned { anchorTop = it.positionInWindow().y.toInt() }) {
             ConversationTextEditor(
                 state = editor.field,
-                onUserEdit = editor::onUserEdit,
+                onUserEdit = {
+                    if (dictation.state.value.active) {
+                        speechInsertion.detach()
+                        dictation.cancel()
+                    }
+                    editor.onUserEdit()
+                },
                 placeholder = stringResource(if (running) R.string.meeting_room_queue_hint else R.string.meeting_room_mention_hint),
                 maxLines = 5,
                 maxLength = 32_000,
@@ -1225,9 +1316,30 @@ private fun MeetingComposer(
                     onAttachFilePath = attachments::path,
                     showSkillPicker = false,
                     modifier = Modifier.size(40.dp),
+                    directMediaContent = { close ->
+                        val ready = draftStatus == ConversationDraftStatus.READY || draftStatus == ConversationDraftStatus.SAVE_FAILED
+                        DirectMediaOptions(directMediaSubject,
+                            canGenerate = directMediaEnabled && ready && editor.field.text.isNotBlank() &&
+                                attachments.value.isEmpty && attachments.pending == 0,
+                            canQuery = directMediaEnabled,
+                            onSubmit = { if (onDirectMedia(it)) close() },
+                        )
+                    },
                 )
                 Spacer(Modifier.weight(1f))
-                if (running) {
+                io.github.mangi.nexo.ui.voice.SpeechDictationButton(
+                    controller = dictation,
+                    enabled = !running,
+                    onStart = {
+                        speechInsertion.detach()
+                        speechInsertion.begin()
+                    },
+                    onFinish = {
+                        if (dictation.state.value.active) dictation.finish() else speechInsertion.detach()
+                    },
+                )
+                Spacer(Modifier.width(4.dp))
+                if (running || directMediaRunning) {
                     IconButton(onClick = onStop, minWidth = 40.dp, minHeight = 40.dp) {
                         Box(
                             modifier = Modifier
@@ -1264,7 +1376,11 @@ private fun MeetingComposer(
                             indication = null,
                             enabled = sendEnabled,
                             role = Role.Button,
-                            onClick = onSend,
+                            onClick = {
+                                speechInsertion.detach()
+                                dictation.cancel()
+                                onSend()
+                            },
                         ),
                     contentAlignment = Alignment.Center,
                 ) {

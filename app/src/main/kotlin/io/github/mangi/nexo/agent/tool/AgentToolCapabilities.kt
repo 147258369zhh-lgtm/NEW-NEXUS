@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import io.github.mangi.nexo.NexoApp
+import io.github.mangi.nexo.agent.accessibility.AgentAccessibilityBridge
 import io.github.mangi.nexo.agent.accessibility.AgentAccessibilityService
 import io.github.mangi.nexo.agent.accessibility.AccessibilityProtectionClient
 import io.github.mangi.nexo.agent.accessibility.RootAccessibilityRecovery
@@ -14,6 +15,8 @@ import io.github.mangi.nexo.agent.device.AgentNotificationHistoryService
 import io.github.mangi.nexo.agent.device.RootAccessState
 import io.github.mangi.nexo.agent.device.RootAccess
 import io.github.mangi.nexo.agent.permission.NexoAndroidPermissionRegistry
+import io.github.mangi.nexo.agent.model.AgentVoiceToolCatalog
+import io.github.mangi.nexo.agent.voice.AgentVoiceRoute
 import java.util.Locale
 import org.json.JSONArray
 
@@ -36,8 +39,14 @@ internal data class AgentToolCapabilities(
     val nfcAvailable: Boolean = true,
     val nightLightAvailable: Boolean = true,
     override val grantedAndroidPermissions: Set<String> = emptySet(),
+    private val voiceRouteAvailable: (() -> Boolean)? = null,
 ) : ToolCapabilityFacts {
-    fun unavailableCode(name: String): String? = ToolAvailability.unavailableCode(name, this, AgentToolRequirements::find)
+    // Static descriptor builds have no live route; runtime captures resolve it only when voice is queried.
+    private val voiceAvailable by lazy { voiceRouteAvailable?.invoke() ?: true }
+
+    fun unavailableCode(name: String): String? =
+        ToolAvailability.unavailableCode(name, this, AgentToolRequirements::find)
+            ?: AgentVoiceRoute.UNAVAILABLE.takeIf { name == AgentVoiceToolCatalog.SYNTHESIZE && !voiceAvailable }
 
     fun denial(name: String): ToolCapabilityDenial? = unavailableCode(name)?.let(ToolCapabilityDenial::from)
 
@@ -66,9 +75,10 @@ internal data class AgentToolCapabilities(
             val root = RootAccess.state.value
             return AgentToolCapabilities(
                 rootAvailable = root.isGranted,
+                voiceRouteAvailable = { AgentVoiceRoute.isAvailable(context) },
                 rootState = root,
                 lsposedAvailable = NexoApp.serviceInstance != null,
-                accessibilityAvailable = AgentAccessibilityService.isAvailable(),
+                accessibilityAvailable = AgentAccessibilityBridge.isAvailable(context),
                 accessibilityRecoveryAvailable = (NexoApp.serviceInstance != null &&
                     AccessibilityProtectionClient.isEnabled(context)) || RootAccessibilityRecovery.canRecover(context),
                 notificationsAllowed = AgentNotificationHistoryService.isEnabled(context),

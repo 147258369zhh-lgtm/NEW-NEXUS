@@ -156,6 +156,7 @@ internal fun PromptInjectionScreen(
     onOpenCharacters: (() -> Unit)? = null,
     storeOverride: PromptInjectionUiStore? = null,
     onLibraryState: ((LazyListState) -> Unit)? = null,
+    topHeader: (@Composable () -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -223,6 +224,7 @@ internal fun PromptInjectionScreen(
             onOpenAudit = { openFromLibrary(PromptPage.Audit) },
             onOpenPreview = { openFromLibrary(PromptPage.Preview) },
             onOpenCharacters = onOpenCharacters,
+            topHeader = topHeader,
         ) }
         PromptPage.Boundary -> BoundaryToolsScreen(onBack = { page = PromptPage.Library })
         PromptPage.Audit -> PromptAssemblyAuditScreen(store,
@@ -281,6 +283,7 @@ private fun PromptLibraryScaffold(
     onOpenAudit: () -> Unit,
     onOpenPreview: () -> Unit,
     onOpenCharacters: (() -> Unit)?,
+    topHeader: (@Composable () -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     var query by rememberSaveable { mutableStateOf("") }
@@ -292,25 +295,37 @@ private fun PromptLibraryScaffold(
     val deleteFailed = stringResource(R.string.prompt_injection_delete_failed)
 
     MiuixScaffoldPage(
-        title = "角色与指令",
+        title = "指令注入",
         onBack = onBack,
         listState = listState,
         aboveContent = {
-            NexoSettingsTabs(
-                tabs = listOf(
-                    stringResource(R.string.prompt_injection_tab_templates),
-                    stringResource(R.string.prompt_injection_tab_bindings),
-                    "导入与导出",
-                    stringResource(R.string.settings_tab_governance),
-                ),
-                selectedTab = tab,
-                onTabSelected = onTabChange,
-            )
+            Column(Modifier.fillMaxWidth()) {
+                topHeader?.invoke()
+                NexoSettingsTabs(
+                    tabs = listOf(
+                        stringResource(R.string.prompt_injection_tab_templates),
+                        stringResource(R.string.prompt_injection_tab_bindings),
+                        "导入与导出",
+                        stringResource(R.string.settings_tab_governance),
+                    ),
+                    selectedTab = tab,
+                    onTabSelected = onTabChange,
+                )
+            }
         },
         actions = {
             if (tab == TAB_TEMPLATES) {
-                IconButton(onClick = onCreate) {
-                    Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.prompt_injection_new))
+                io.github.mangi.nexo.ui.components.NexoGlassIconButton(
+                    onClick = onCreate,
+                    size = 38.dp,
+                    modifier = Modifier.padding(end = 6.dp),
+                ) {
+                    io.github.mangi.nexo.ui.components.NexoSculptedIcon(
+                        icon = Icons.Rounded.Add,
+                        contentDescription = stringResource(R.string.prompt_injection_new),
+                        tint = MiuixTheme.colorScheme.onSurface,
+                        size = 20.dp,
+                    )
                 }
             }
         },
@@ -323,14 +338,6 @@ private fun PromptLibraryScaffold(
                     icon = Icons.Rounded.Description, onClick = onOpenAudit)
                 DetailListRow(title = "组装预览", subtitle = "选择模型、范围对象与阶段，查看完整片段及省略原因，不调用模型",
                     icon = Icons.Rounded.Description, onClick = onOpenPreview)
-            }
-        }
-        if (tab == TAB_TEMPLATES) onOpenCharacters?.let { open ->
-            item(key = "character_module") {
-                Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-                    DetailListRow(title = "剧情人物与背景", subtitle = "角色卡 · 人设 · 世界书 · 剧情记忆",
-                        icon = Icons.Rounded.Description, onClick = open)
-                }
             }
         }
         if (store.status != null) {

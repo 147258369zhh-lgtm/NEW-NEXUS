@@ -2,6 +2,7 @@ package io.github.mangi.nexo.agent.cloud
 
 import io.github.mangi.nexo.data.model.CloudCapabilityRoute
 import io.github.mangi.nexo.data.model.CloudToolsRuntimeConfig
+import io.github.mangi.nexo.data.model.ProviderModel
 import io.github.mangi.nexo.data.repository.CloudToolsSettingsRepository
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -23,7 +24,7 @@ import org.json.JSONObject
 /** Real cloud media calls; input access and artifact publication remain owned by the local tool host. */
 internal object CloudMediaTools {
     val operations = setOf("image_generate", "image_edit", "image_status", "video_understand", "video_generate",
-        "video_status", "media_tasks", "speech_transcribe", "speech_synthesize")
+        "video_status", "media_tasks", "speech_transcribe", "speech_synthesize", OnlineMusicGeneration.OPERATION)
 
     suspend fun execute(context: CloudToolContext, args: JSONObject): JSONObject =
         executeConfigured(context, args, CloudToolsSettingsRepository.resolveRuntimeConfig(context.androidContext))
@@ -34,6 +35,7 @@ internal object CloudMediaTools {
         config: CloudToolsRuntimeConfig,
         transport: CloudApiTransport = CloudApiTransport(),
         downloader: CloudMediaDownload = CloudMediaDownload(),
+        submitVideoOnly: Boolean = false,
     ): JSONObject = context.cancellableCloudIo {
         val owner = currentCoroutineContext().job
         val binding = context.controller.register { owner.cancel() }
@@ -41,6 +43,9 @@ internal object CloudMediaTools {
         context.controller.throwIfStopped()
         val operation = args.getString("operation")
         require(operation in operations) { "不支持的媒体操作" }
+        if (operation == OnlineMusicGeneration.OPERATION) {
+            return@cancellableCloudIo OnlineMusicGeneration.execute(context, args, config, transport)
+        }
         if (operation in setOf("image_generate", "image_edit")) {
             require(config.settings.routes[operation]?.enabled != false) { "图片能力已停用" }
             val edit = operation == "image_edit"
@@ -90,15 +95,20 @@ internal object CloudMediaTools {
             }
             if (legacyMatch) return@cancellableCloudIo OnlineImageGeneration.execute(context, args, config, transport, downloader)
         }
-        val providerTaskQuery = operation in setOf("image_status", "media_tasks") &&
+        val providerImageTaskQuery = operation in setOf("image_status", "media_tasks") &&
             OnlineImageGeneration.hasAsyncBailian(config.imageProviders)
-        val route = if (providerTaskQuery) imageTaskRoute(config, operation) else config.route(operation)
+        val route = when {
+            providerImageTaskQuery -> imageTaskRoute(config, operation)
+            operation in setOf("video_generate", "video_status") -> OnlineVideoGeneration.route(config, operation)
+            else -> config.route(operation)
+        }
+        val connectedVideo = if (operation == "video_generate") OnlineVideoGeneration.resolve(config, args) else null
         require(route.primary == if (operation.startsWith("speech_")) "deepseek" else "bailian") { "媒体供应商路由无效" }
         val store = CloudMediaTaskStore(context)
         val ledger = CloudRequestLedger(context.androidContext, store.scope)
         when (operation) {
             "image_generate", "image_edit" -> image(context, args, config, route, ledger, store, transport, downloader)
-            "video_generate" -> video(context, args, config, route, ledger, store, transport, downloader)
+            "video_generate" -> video(context, args, config, route, ledger, store, transport, downloader, submitVideoOnly, connectedVideo)
             "image_status", "video_status" -> status(context, args, config, route, store, transport, downloader)
             "media_tasks" -> JSONObject().put("ok", true).put("operation", operation).put("tasks", store.list())
             "video_understand" -> understand(context, args, config, route, ledger, transport)
@@ -153,7 +163,7 @@ internal object CloudMediaTools {
             }
             if (files.length() == 0) throw CloudApiException("image_result_empty", outcomeUnknown = true)
             JSONObject().put("ok", true).put("operation", operation).put("provider", "gemini")
-                .put("model", selected.model.modelId).put("pending", false).put("files", files)
+                .put("provider_id", selected.provider.id).put("model", selected.model.modelId).put("pending", false).put("files", files)
         }
     }
 
@@ -210,7 +220,7 @@ internal object CloudMediaTools {
                 files.put(receipt)
             }
             JSONObject().put("ok", true).put("operation", operation).put("provider", "bailian")
-                .put("model", selected.model.modelId).put("pending", false).put("files", files)
+                .put("provider_id", selected.provider.id).put("model", selected.model.modelId).put("pending", false).put("files", files)
         }
     }
 
@@ -251,24 +261,50 @@ internal object CloudMediaTools {
 
     private suspend fun video(context: CloudToolContext, args: JSONObject, config: CloudToolsRuntimeConfig,
         route: CloudCapabilityRoute, ledger: CloudRequestLedger, store: CloudMediaTaskStore,
-        transport: CloudApiTransport, downloader: CloudMediaDownload): JSONObject {
-        val reference = args.optString("image_path").ifBlank { args.optString("path") }.trim().takeIf(String::isNotEmpty)
-        val model = args.optString("model").ifBlank {
+        transport: CloudApiTransport, downloader: CloudMediaDownload, submitOnly: Boolean, connected: ProviderModel?): JSONObject {
+        val reference = OnlineVideoGeneration.imageReference(args)
+        val model = connected?.model?.modelId ?: args.optString("model").ifBlank {
             if (reference == null) config.settings.bailian.videoGenerationModel else config.settings.bailian.imageToVideoModel
         }
         val image = reference?.let { encodedInput(context, it, minOf(20L * MIB, route.maxFileMiB * MIB), VIDEO_IMAGE_TYPES).dataUri }
         val request = CloudMediaProtocol.video(args, model, image)
         val waitSeconds = CloudMediaProtocol.integer(args, "wait_seconds", 0, 0..180)
-        val base = apiBase(config.bailianBaseUrl())
-        val headers = authorization(config.credentials.bailianApiKey) + mapOf("X-DashScope-Async" to "enable")
-        val submitted = ledger.execute(requestId(args), "video_generate", submissionFingerprint(request, base, config.credentials.bailianApiKey)) {
+        val base = connected?.let { OnlineVideoGeneration.endpoint(it.provider) } ?: apiBase(config.bailianBaseUrl())
+        val key = connected?.provider?.apiKey ?: config.credentials.bailianApiKey
+        val headers = authorization(key) + mapOf("X-DashScope-Async" to "enable")
+        val fingerprint = submissionFingerprint(request, base, key, connected)
+        val submitted = ledger.execute(requestId(args), "video_generate", fingerprint) {
             val response = transport.json(context.controller, "POST", base + request.path, request.body, headers, route.timeoutSeconds)
-            val record = store.create(providerTaskId(response), "video", base, account(config.credentials.bailianApiKey), model, response)
-            resultSummary(record, "video_generate")
+            val id = providerTaskId(response)
+            store.locked(id) {
+                // Task IDs are scoped by subject, not by provider. Never replace another account's record.
+                try {
+                    store.load(id)
+                    throw CloudApiException("media_task_id_conflict", outcomeUnknown = true)
+                } catch (failure: CloudApiException) {
+                    if (failure.code != "media_task_not_found_in_current_subject") {
+                        throw CloudApiException(failure.code, outcomeUnknown = true)
+                    }
+                }
+                val record = store.create(id, "video", base, account(key), model, response, providerId = connected?.provider?.id)
+                // Keep the upstream name in the existing `model` field, and persist the local row for receipts.
+                connected?.let {
+                    record.put("model_id", it.model.id)
+                    store.save(record)
+                }
+                resultSummary(record, "video_generate")
+            }
         }
         if (!submitted.optBoolean("ok")) return submitted
+        // Persist and return the original task ID before any polling or download IO.
+        if (submitOnly) return submitted.put("pending", true).put("query_retry_safe", true).put("retry_safe", false)
+        val pollRoute = if (connected == null) route else try {
+            OnlineVideoGeneration.route(config, "video_status")
+        } catch (failure: CloudApiException) {
+            return submitted.put("pending", true).put("retry_safe", false).put("poll_unavailable_code", failure.code)
+        }
         return status(context, JSONObject().put("operation", "video_status").put("task_id", submitted.getString("task_id"))
-            .put("wait_seconds", waitSeconds), config, route, store, transport, downloader)
+            .put("wait_seconds", waitSeconds), config, pollRoute, store, transport, downloader)
             .put("operation", "video_generate")
             .put("request_id", requestId(args)).put("reused_request", submitted.optBoolean("reused_request"))
     }
@@ -290,7 +326,12 @@ internal object CloudMediaTools {
             val providerId = record.optString("provider_id")
             val key: String
             val currentEndpoint: String
-            if (providerId.isNotBlank()) {
+            if (providerId.isNotBlank() && expectedKind == "video") {
+                val provider = OnlineVideoGeneration.taskProvider(config.imageProviders, providerId)
+                key = provider.apiKey
+                if (!OnlineVideoGeneration.validKey(key)) throw CloudApiException("media_task_account_changed")
+                currentEndpoint = OnlineVideoGeneration.endpoint(provider)
+            } else if (providerId.isNotBlank()) {
                 val provider = config.imageProviders.singleOrNull { it.id == providerId && it.isEnabled &&
                     it.authMode == io.github.mangi.nexo.data.model.ProviderAuthModes.API_KEY &&
                     OnlineImageGeneration.api(it) == OnlineImageGeneration.Api.BAILIAN }
@@ -309,7 +350,7 @@ internal object CloudMediaTools {
             while (true) {
                 context.controller.throwIfStopped()
                 record.optJSONArray("files")?.takeIf { it.length() > 0 && it.length() == record.optJSONArray("result_urls")?.length() }?.let { files ->
-                    return@locked filesResult(record, files, args.getString("operation"))
+                    return@locked filesResult(record, files, args.getString("operation")).put("reused_request", true)
                 }
                 if (record.optLong("expires_at") <= System.currentTimeMillis()) {
                     return@locked resultSummary(record, args.getString("operation")).put("ok", false)
@@ -533,8 +574,12 @@ internal object CloudMediaTools {
         return result
     }
 
-    private fun submissionFingerprint(request: CloudMediaProtocol.Request, endpoint: String, key: String): String =
-        CloudRequestLedger.fingerprint(JSONObject().put("endpoint", endpoint).put("account", account(key)).put("path", request.path).put("body", request.body))
+    private fun submissionFingerprint(request: CloudMediaProtocol.Request, endpoint: String, key: String,
+        connectedVideo: ProviderModel? = null): String = CloudRequestLedger.fingerprint(
+        JSONObject().put("endpoint", endpoint).put("account", account(key)).put("path", request.path).put("body", request.body).apply {
+            connectedVideo?.let { put("provider_id", it.provider.id).put("model_id", it.model.id) }
+        }
+    )
 
     private fun account(key: String): String = sha256(key.toByteArray(Charsets.UTF_8))
 
@@ -560,7 +605,10 @@ internal object CloudMediaTools {
     }
 
     private fun resultSummary(record: JSONObject, operation: String): JSONObject = CloudMediaTaskStore.summary(record)
-        .put("ok", true).put("operation", operation).put("provider", "bailian")
+        .put("ok", true).put("operation", operation).put("provider", "bailian").apply {
+            record.optString("provider_id").takeIf(String::isNotBlank)?.let { put("provider_id", it) }
+            record.optString("model_id").takeIf(String::isNotBlank)?.let { put("model_id", it) }
+        }
 
     private fun filesResult(record: JSONObject, files: JSONArray, operation: String): JSONObject {
         val result = resultSummary(record, operation).put("files", files).put("pending", false)

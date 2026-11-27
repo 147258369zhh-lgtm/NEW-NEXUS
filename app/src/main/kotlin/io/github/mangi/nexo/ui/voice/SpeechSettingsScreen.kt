@@ -1,6 +1,8 @@
 package io.github.mangi.nexo.ui.voice
 
+import io.github.mangi.nexo.application.capability.ConfiguredCapabilities
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -12,7 +14,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.R
-import io.github.mangi.nexo.data.model.AsrProvider
 import io.github.mangi.nexo.data.model.SpeechSettings
 import io.github.mangi.nexo.data.model.TtsProvider
 import io.github.mangi.nexo.data.model.supportsLiveRecognition
@@ -31,6 +32,15 @@ import kotlinx.coroutines.sync.withLock
 
 @Composable
 internal fun SpeechSettingsScreen(onBack: () -> Unit, onNavigate: (AppRoute) -> Unit) {
+    val content = rememberSpeechSettingsContent(onNavigate)
+    MiuixScaffoldPage(title = stringResource(R.string.speech_settings_title), onBack = onBack, content = content)
+}
+
+@Composable
+internal fun rememberSpeechSettingsContent(
+    onNavigate: (AppRoute) -> Unit,
+    showCredentials: Boolean = true,
+): LazyListScope.() -> Unit {
     val scope = rememberCoroutineScope()
     val settings by remember { SpeechSettingsRepository.settingsFlow() }.collectAsState(initial = null)
     val asrStatus by rememberSpeechReadiness(settings)
@@ -48,16 +58,16 @@ internal fun SpeechSettingsScreen(onBack: () -> Unit, onNavigate: (AppRoute) -> 
             }
         }
     }
-    MiuixScaffoldPage(title = stringResource(R.string.speech_settings_title), onBack = onBack) {
+    return content@{
         val current = settings
         if (current == null) {
             item(key = "loading") { SpeechLoadingState(failure = null) }
-            return@MiuixScaffoldPage
+            return@content
         }
-        item(key = "voice_credentials") {
+        if (showCredentials) item(key = "voice_credentials") {
             Card(Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
-                ArrowPreference(title = "服务账户与凭据", summary = "已有模型账户可直接复用；独立语音与 OSS 凭据在此填写",
-                    onClick = { onNavigate(AppRoute.ServiceConnections("语音")) })
+                ArrowPreference(title = "服务账户与凭据", summary = "在模型提供商中管理账号和独立凭据",
+                    onClick = { onNavigate(AppRoute.ModelProviders) })
             }
         }
         item(key = "recognition") {
@@ -65,11 +75,9 @@ internal fun SpeechSettingsScreen(onBack: () -> Unit, onNavigate: (AppRoute) -> 
             Card(Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
                 SwitchPreference(title = "启用语音识别", summary = "输入框听写与长按松手共用此设置；上滑存笔记不受影响",
                     checked = current.recognitionEnabled, onCheckedChange = { value -> update { it.copy(recognitionEnabled = value) } })
-                DropdownPreference(title = "识别服务", summary = asrStatus.label,
-                    items = AsrProvider.entries.map { it.label() }, selectedIndex = current.asr.ordinal,
-                    onSelectedIndexChange = { index -> AsrProvider.entries.getOrNull(index)?.let { provider ->
-                        update { it.copy(asr = provider, asrAccountId = null, asrConnectionSource = io.github.mangi.nexo.data.model.SpeechConnectionSource.DEFAULT) }
-                    } })
+                ConfiguredSpeechPreference(current, synthesis = false, title = "识别服务", summary = asrStatus.label) { choice ->
+                    update { ConfiguredCapabilities.selectSpeech(it, choice) }
+                }
                 SwitchPreference(title = "整理识别结果", summary = "听写和长按发送共用；整理失败时保留原文",
                     checked = current.refineTranscript, enabled = current.recognitionEnabled,
                     onCheckedChange = { value -> update { it.copy(refineTranscript = value) } })
@@ -80,11 +88,9 @@ internal fun SpeechSettingsScreen(onBack: () -> Unit, onNavigate: (AppRoute) -> 
         item(key = "synthesis") {
             SmallTitle("回答读出来")
             Card(Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
-                DropdownPreference(title = "朗读服务", summary = ttsStatus.label,
-                    items = TtsProvider.entries.map { it.label() }, selectedIndex = current.tts.ordinal,
-                    onSelectedIndexChange = { index -> TtsProvider.entries.getOrNull(index)?.let { provider ->
-                        update { it.copy(tts = provider, ttsAccountId = null, ttsConnectionSource = io.github.mangi.nexo.data.model.SpeechConnectionSource.DEFAULT) }
-                    } })
+                ConfiguredSpeechPreference(current, synthesis = true, title = "朗读服务", summary = ttsStatus.label) { choice ->
+                    update { ConfiguredCapabilities.selectSpeech(it, choice) }
+                }
                 SwitchPreference(title = "自动朗读聊天回答", checked = current.chatAutoSpeak,
                     enabled = current.tts != TtsProvider.NONE,
                     onCheckedChange = { value -> update { it.copy(chatAutoSpeak = value) } })
@@ -113,12 +119,6 @@ internal fun SpeechSettingsScreen(onBack: () -> Unit, onNavigate: (AppRoute) -> 
                     enabled = live, onCheckedChange = { value -> update { it.copy(duplexConversation = value) } })
                 ArrowPreference(title = "唤醒词和声纹", summary = "直接设置唤醒、声纹录制和识别阈值",
                     onClick = { onNavigate(AppRoute.SpeechWakeAndVoiceprint) })
-            }
-        }
-        item(key = "provider_accounts") {
-            Card(Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp)) {
-                ArrowPreference(title = "模型提供商账户", summary = "统一添加可复用的 API Key；语音页选择所用账户",
-                    onClick = { onNavigate(AppRoute.ModelProviders) })
             }
         }
         failure?.let { message -> item(key = "failure") { SpeechNote(message) } }

@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.R
+import io.github.mangi.nexo.ui.app.LocalAppearanceSettings
 import io.github.mangi.nexo.ui.app.LocalNexoDesignTokens
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -46,25 +47,29 @@ fun MiuixDialogActions(
     destructive: Boolean = false,
 ) {
     val tokens = LocalNexoDesignTokens.current
+    val appearance = LocalAppearanceSettings.current
+    val btnRadius = (16f * appearance.buttonCornerScale.coerceIn(0.4f, 1.6f)).dp
+    val btnMinH = (48f * appearance.buttonHeightScale.coerceIn(0.82f, 1.22f)).dp
     Column(modifier = modifier.fillMaxWidth()) {
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(1.dp)
+                .height(0.8.dp)
                 .background(
                     Brush.horizontalGradient(
-                        listOf(Color.Transparent, MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.34f), Color.Transparent),
+                        listOf(Color.Transparent, MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.28f), Color.Transparent),
                     ),
                 ),
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
         val cancelButton: @Composable (Modifier) -> Unit = { buttonModifier ->
             NexoTextButton(
                 text = cancelText ?: stringResource(R.string.action_cancel),
                 onClick = onCancel,
                 enabled = cancelEnabled,
-                cornerRadius = 16.dp,
-                modifier = buttonModifier.heightIn(min = 48.dp),
+                cornerRadius = btnRadius,
+                minHeight = btnMinH,
+                modifier = buttonModifier.heightIn(min = btnMinH),
             )
         }
         val confirmButton: @Composable (Modifier) -> Unit = { buttonModifier ->
@@ -72,8 +77,9 @@ fun MiuixDialogActions(
                 text = confirmText,
                 onClick = onConfirm,
                 enabled = confirmEnabled,
-                cornerRadius = 16.dp,
-                modifier = buttonModifier.heightIn(min = 48.dp),
+                cornerRadius = btnRadius,
+                minHeight = btnMinH,
+                modifier = buttonModifier.heightIn(min = btnMinH),
                 colors = if (destructive) {
                     ButtonDefaults.textButtonColorsPrimary(
                         color = MiuixTheme.colorScheme.error,

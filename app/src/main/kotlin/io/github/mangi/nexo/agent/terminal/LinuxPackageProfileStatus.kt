@@ -36,7 +36,12 @@ internal fun linuxProfileVersionEvidenceScript(): String =
         "END { if (!found && first != \"\") print first }'"
 
 /** Each required command and its version/import probe must succeed before writing a marker. */
-internal fun linuxProfileProbeScript(profile: LinuxPackageProfile, distribution: LinuxDistribution, writeMarker: Boolean = false): String = buildString {
+internal fun linuxProfileProbeScript(
+    profile: LinuxPackageProfile,
+    distribution: LinuxDistribution,
+    writeMarker: Boolean = false,
+    markerPath: String = "/${profile.markerName}",
+): String = buildString {
     append("set -e\nexport LC_ALL=C\n")
     val checks = linuxProfileChecks(profile, distribution)
     if (checks.isEmpty()) { append("exit 64\n"); return@buildString }
@@ -52,11 +57,10 @@ internal fun linuxProfileProbeScript(profile: LinuxPackageProfile, distribution:
         append("nexo_versions=\"${'$'}{nexo_versions}").append(check.command).append(": ${'$'}nexo_version\"\n")
     }
     if (writeMarker) {
-        val marker = "/${profile.markerName}"
         append("nexo_marker_tmp=$(mktemp /tmp/nexo-profile.XXXXXX)\n")
         append("trap 'rm -f \"${'$'}nexo_marker_tmp\"' EXIT\n")
         append("printf 'schema=2\\nprofile=${profile.revision}\\nready=true\\ncheckedAt=%s000\\nversion=%s\\n' \"$(date +%s)\" \"${'$'}nexo_versions\" > \"${'$'}nexo_marker_tmp\"\n")
-        append("chmod 0644 \"${'$'}nexo_marker_tmp\"\nmv \"${'$'}nexo_marker_tmp\" ").append(shellQuote(marker)).append('\n')
+        append("chmod 0644 \"${'$'}nexo_marker_tmp\"\nmv \"${'$'}nexo_marker_tmp\" ").append(shellQuote(markerPath)).append('\n')
     }
 }
 

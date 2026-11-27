@@ -8,6 +8,7 @@ interface RunMetricsQueries {
     fun overview(): Flow<List<MetricOverview>>
     fun detail(recordId: String): Flow<MetricDetail?>
     fun requestTimingSummaries(): Flow<List<AgentRequestTimingSummary>>
+    fun modelRequestSamples(): Flow<List<ModelRequestSample>>
     fun subjectOverview(type: String, id: String): Flow<List<MetricOverview>>
     fun subjectRequestTimingSummaries(type: String, id: String): Flow<List<AgentRequestTimingSummary>>
     fun candidateReliability(): Flow<Map<AgentCandidateReliabilityKey, AgentCandidateReliabilityStats>>

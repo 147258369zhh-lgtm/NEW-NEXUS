@@ -72,6 +72,41 @@ class AutomationRepositoryTest {
         assertEquals("TRIGGER", db.agentTaskDao().events(db.agentTaskDao().runsForDefinition(id).single().id).single().eventType)
     }
 
+    @Test fun chargeGatedBatteryEdgeDeduplicatesOneOccurrenceButAllowsAnotherCrossing() = runBlocking {
+        val id = create(trigger(AutomationTrigger.BATTERY_ABOVE, "80"),
+            AutomationSpec(condition = AutomationCondition(charging = true)))
+        val triggers = db.triggerDao()
+        val dao = db.agentTaskDao()
+        val pending = AutomationState(false, true, true, 90)
+        val ready = pending.copy(charging = true)
+        suspend fun battery(state: AutomationState) {
+            AutomationTriggers.pollBattery(triggers.forDefinition(id).single(), AutomationTrigger.BATTERY_ABOVE, state, context)
+        }
+        suspend fun reconcile() {
+            AutomationTriggers.reconcileCombinations(context, triggers.forDefinition(id), ready)
+        }
+        battery(pending.copy(battery = 70)) // arm from a legacy-compatible false cursor
+        val oldArmed = triggers.forDefinition(id).single()
+        repeat(2) { i ->
+            battery(pending)
+            battery(pending) // polling the same high level is not another edge
+            assertEquals(i, dao.runsForDefinition(id).size)
+            reconcile()
+            reconcile()
+            battery(ready)
+            val runs = dao.runsForDefinition(id)
+            assertEquals(i + 1, runs.size)
+            assertEquals(i + 1, runs.map { it.idempotencyKey }.distinct().size)
+            for (run in runs) assertEquals("TRIGGER", dao.events(run.id).single().eventType)
+            battery(pending.copy(battery = 70)) // rearm for a distinct crossing at the same level
+            // Make the next crossing eligible without a sleep or changing the validated cooldown.
+            val armed = triggers.forDefinition(id).single()
+            triggers.save(armed.copy(lastFiredAt = 0))
+            AutomationTriggers.pollBattery(oldArmed, AutomationTrigger.BATTERY_ABOVE, pending, context)
+            assertNull(triggers.forDefinition(id).single().matchedAt)
+        }
+    }
+
     @Test fun combinedScheduleAndTwoEventsOnlyEnqueueOnceInTheSameWindow() = runBlocking {
         val now = System.currentTimeMillis()
         val id = AutomationRepository(db).save(null, "组合任务", "报告结果", AutomationSpec(),

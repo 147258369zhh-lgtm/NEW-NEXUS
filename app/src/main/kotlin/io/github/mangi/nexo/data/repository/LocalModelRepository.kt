@@ -79,9 +79,9 @@ internal data class LocalModelRecord(
     val runtime: LocalModelRuntime = LocalModelRuntime.EXTERNAL_OPENAI_COMPATIBLE,
     val serviceEndpoint: String = DEFAULT_LOCAL_SERVICE_ENDPOINT,
     val serverModelId: String = displayName,
-    // Safe fallback for a new locally managed file. The binding screen replaces this with a
-    // device-aware value before the model is exposed to chat/meeting context budgeting.
-    val contextWindow: Int = 8_192,
+    // Safe fallback for a new locally managed file. Keeping default KV allocation at 4096 cuts
+    // cold graph/KV startup latency dramatically while preserving multi-turn headroom.
+    val contextWindow: Int = 4_096,
     val inputModalities: List<String> = listOf(Model.TEXT_MODALITY),
     val outputModalities: List<String> = listOf(Model.TEXT_MODALITY),
     val supportsTools: Boolean = false,
@@ -767,6 +767,55 @@ internal object LocalModelRepository {
 
     fun presetFor(url: String): LocalModelPreset? =
         LocalModelPreset.all.firstOrNull { preset -> url.trim() in preset.downloadUrls }
+
+    /**
+     * Parses Google AI Edge Gallery's `model_allowlist.json` schema (`models` array of
+     * `{name, modelId, modelFile, sizeInBytes, estimatedPeakMemoryInBytes, ...}`) into Nexo presets.
+     */
+    fun parseGalleryAllowlistJson(rawJson: String): List<LocalModelPreset> = runCatching {
+        val root = org.json.JSONObject(rawJson)
+        val array = root.optJSONArray("models") ?: return emptyList()
+        buildList {
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: continue
+                val name = item.optString("name").trim()
+                val modelId = item.optString("modelId").trim().trim('/')
+                val modelFile = item.optString("modelFile").trim().trimStart('/')
+                if (name.isBlank() || modelId.isBlank() || modelFile.isBlank()) continue
+                val explicitUrl = item.optString("downloadUrl").trim()
+                val primaryUrl = explicitUrl.ifBlank {
+                    "https://hf-mirror.com/$modelId/resolve/main/$modelFile"
+                }
+                val fallback = listOfNotNull(
+                    "https://huggingface.co/$modelId/resolve/main/$modelFile".takeIf { it != primaryUrl },
+                )
+                val sizeBytes = item.optLong("sizeInBytes", -1L).takeIf { it > 0L }
+                val sha = item.optString("sha256").trim().takeIf { it.length == 64 }
+                val modalities = buildList {
+                    add(Model.TEXT_MODALITY)
+                    val taskTypes = item.optJSONArray("taskTypes")
+                    val hasVision = item.optBoolean("llmSupportImage", false) ||
+                        (0 until (taskTypes?.length() ?: 0)).any {
+                            taskTypes?.optString(it)?.contains("image", ignoreCase = true) == true
+                        }
+                    if (hasVision) add(Model.IMAGE_MODALITY)
+                }
+                add(
+                    LocalModelPreset(
+                        id = "${modelId.replace('/', '-')}-$modelFile".lowercase(),
+                        url = primaryUrl,
+                        fallbackUrls = fallback,
+                        expectedSizeBytes = sizeBytes,
+                        expectedSha256 = sha,
+                        license = item.optString("license").ifBlank { "Community" },
+                        inputModalities = modalities,
+                        outputModalities = listOf(Model.TEXT_MODALITY),
+                        displayName = name,
+                    ),
+                )
+            }
+        }
+    }.getOrDefault(emptyList())
 
     suspend fun refresh() = withContext(Dispatchers.IO) {
         val context = requireContext()

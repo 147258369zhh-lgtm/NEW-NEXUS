@@ -13,13 +13,20 @@ internal object CloudToolAvailability {
     fun isAvailable(toolName: String, config: CloudToolsRuntimeConfig): Boolean =
         isCloudTool(toolName) && CloudCapabilities.definitions.any { definition ->
             val code = unavailableCode(toolName, definition.operation, config)
-            code == null || (code == "default_image_model_unavailable" &&
+            code == null || (toolName == AgentCloudToolCatalog.MEDIA && definition.operation == "video_generate" &&
+                runCatching { OnlineVideoGeneration.route(config, definition.operation) }.isSuccess &&
+                (OnlineVideoGeneration.candidates(config.imageProviders, fromImage = false).isNotEmpty() ||
+                    OnlineVideoGeneration.candidates(config.imageProviders, fromImage = true).isNotEmpty())) ||
+                (code == "default_image_model_unavailable" &&
                 OnlineImageGeneration.candidates(config.imageProviders, definition.operation == "image_edit")
                     .any(OnlineImageGeneration::candidateValid))
         }
 
-    /** Null permits this operation; never borrow model credentials or select an anonymous API. */
+    /** Null permits this operation with its configured route or an eligible, explicitly selected model. */
     fun unavailableCode(toolName: String, operation: String, config: CloudToolsRuntimeConfig, args: JSONObject? = null): String? {
+        if (operation == OnlineMusicGeneration.OPERATION) return if (toolName == AgentCloudToolCatalog.MEDIA) {
+            OnlineMusicGeneration.unavailableCode(config, args)
+        } else "unknown_cloud_operation"
         if (toolName == AgentCloudToolCatalog.MEDIA && operation in setOf("image_generate", "image_edit")) {
             val route = config.settings.routes[operation]
             if (route?.enabled == false) return "cloud_operation_disabled"
@@ -65,6 +72,15 @@ internal object CloudToolAvailability {
         val route = try { config.route(operation) }
         catch (_: IllegalArgumentException) { return "cloud_configuration_invalid" }
         catch (_: IllegalStateException) { return "cloud_configuration_invalid" }
+        if (toolName == AgentCloudToolCatalog.MEDIA && operation == "video_generate") {
+            try {
+                if (OnlineVideoGeneration.resolve(config, args) != null) return null
+            } catch (failure: CloudApiException) {
+                return failure.code
+            }
+        }
+        if (toolName == AgentCloudToolCatalog.MEDIA && operation in setOf("video_status", "media_tasks") &&
+            OnlineVideoGeneration.hasPollingAccount(config.imageProviders)) return null
         val provider = when {
             config.credentials.configured(route.primary) -> route.primary
             route.backup.isNotBlank() && config.credentials.configured(route.backup) -> route.backup

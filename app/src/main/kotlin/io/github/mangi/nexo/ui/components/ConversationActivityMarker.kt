@@ -119,7 +119,8 @@ internal fun ConversationActivityMarker(
         ageInDays == 1L || ageInDays == 2L -> Color(0xFFE75C65)
         else -> MiuixTheme.colorScheme.outline.copy(alpha = .62f)
     }
-    val pulse: State<Float>? = if (running && environment.animateRunning) {
+    val foregroundActive = if (running && environment.animateRunning) rememberIsForegroundAnimationActive() else false
+    val pulse: State<Float>? = if (foregroundActive) {
         rememberInfiniteTransition(label = "conversation activity").animateFloat(
             initialValue = 0f,
             targetValue = 1f,

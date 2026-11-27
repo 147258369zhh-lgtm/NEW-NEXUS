@@ -11,8 +11,11 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import io.github.mangi.nexo.data.model.MessageFont
 import io.github.mangi.nexo.ui.app.LocalAppearanceSettings
-import io.github.mangi.nexo.ui.components.NexoHumanist
-import io.github.mangi.nexo.ui.components.NexoEditorial
+import io.github.mangi.nexo.ui.components.NexoCleanSquareSans
+import io.github.mangi.nexo.ui.components.NexoDengXianSc
+import io.github.mangi.nexo.ui.components.NexoGeometricSans
+import io.github.mangi.nexo.ui.components.NexoMonospace
+import io.github.mangi.nexo.ui.components.NexoNotoSansSc
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** 正文与思考共用同一套渲染器，只在字号、颜色与留白上区分层级。 */
@@ -44,6 +47,11 @@ internal class MarkdownStyle(
     val quotePaddingScale: Float = 1f,
     val codePaddingScale: Float = 1f,
     val tableColumnPaddingScale: Float = 1f,
+    val codeCornerRadiusDp: Float = 12f,
+    val quoteBarWidthDp: Float = 3.5f,
+    val quoteBgAlpha: Float = 0.04f,
+    val listItemGapScale: Float = 1f,
+    val tableCornerRadiusDp: Float = 12f,
 ) {
     fun heading(level: Int): TextStyle = headings[(level - 1).coerceIn(0, headings.lastIndex)]
 
@@ -69,6 +77,11 @@ internal class MarkdownStyle(
         quotePaddingScale = quotePaddingScale,
         codePaddingScale = codePaddingScale,
         tableColumnPaddingScale = tableColumnPaddingScale,
+        codeCornerRadiusDp = codeCornerRadiusDp,
+        quoteBarWidthDp = quoteBarWidthDp,
+        quoteBgAlpha = quoteBgAlpha,
+        listItemGapScale = listItemGapScale,
+        tableCornerRadiusDp = tableCornerRadiusDp,
     )
 }
 
@@ -123,12 +136,13 @@ internal fun rememberMarkdownStyle(tone: MarkdownTone): MarkdownStyle {
             textColor = textColor,
             secondaryColor = colors.onSurfaceVariantSummary,
             markerColor = if (answer) colors.onSurface.copy(alpha = 0.55f) else colors.onSurfaceVariantSummary,
-            dividerColor = colors.outline.copy(alpha = 0.6f),
+            dividerColor = colors.outline.copy(alpha = (0.6f * typography.dividerAlphaScale).coerceIn(0.10f, 1f)),
             codeBackground = colors.surfaceContainer,
             tableHeaderBackground = colors.surfaceContainer,
             inline = MarkdownInlineStyle(
                 linkColor = colors.primary,
-                codeBackground = colors.onSurface.copy(alpha = 0.07f),
+                codeBackground = colors.onSurface.copy(alpha = typography.inlineCodeBgAlpha.coerceIn(0.02f, 0.24f)),
+                codeFontScale = typography.inlineCodeScale.coerceIn(0.75f, 1.05f),
             ),
             paragraphGapScale = typography.paragraphGapScale,
             codeWrap = typography.codeWrap,
@@ -138,6 +152,11 @@ internal fun rememberMarkdownStyle(tone: MarkdownTone): MarkdownStyle {
             quotePaddingScale = typography.quotePaddingScale,
             codePaddingScale = typography.codePaddingScale,
             tableColumnPaddingScale = typography.tableColumnPaddingScale,
+            codeCornerRadiusDp = typography.codeCornerRadiusDp,
+            quoteBarWidthDp = typography.quoteBarWidthDp,
+            quoteBgAlpha = typography.quoteBgAlpha,
+            listItemGapScale = typography.listItemGapScale,
+            tableCornerRadiusDp = typography.tableCornerRadiusDp,
         )
     }
 }
@@ -170,9 +189,15 @@ private const val THINKING_GAP_SCALE = 0.75f
 internal fun messageFontFamily(font: MessageFont): FontFamily? = when (font) {
     MessageFont.FOLLOW_INTERFACE -> null
     MessageFont.SYSTEM -> FontFamily.Default
-    MessageFont.HUMANIST -> NexoHumanist
-    MessageFont.EDITORIAL -> NexoEditorial
-    MessageFont.MONOSPACE -> FontFamily.Monospace
+    MessageFont.NOTO_SANS_SC -> NexoNotoSansSc
+    MessageFont.NOTO_SERIF_SC -> NexoNotoSansSc
+    MessageFont.FANGSONG_GB2312 -> NexoDengXianSc
+    MessageFont.KAITI_GB2312 -> NexoNotoSansSc
+    MessageFont.DENGXIAN -> NexoDengXianSc
+    MessageFont.YOUYUAN -> NexoCleanSquareSans
+    MessageFont.HUMANIST -> NexoGeometricSans
+    MessageFont.EDITORIAL -> NexoDengXianSc
+    MessageFont.MONOSPACE -> NexoMonospace
     MessageFont.SYSTEM_SERIF -> FontFamily.Serif
 }
 

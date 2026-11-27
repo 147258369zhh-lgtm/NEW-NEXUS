@@ -4,6 +4,7 @@ import android.util.Base64
 import io.github.mangi.nexo.agent.capability.CapabilityToolProvider
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.data.model.McpProtocolMode
+import io.github.mangi.nexo.data.model.McpCredential
 import io.github.mangi.nexo.data.model.McpServerSetting
 import io.github.mangi.nexo.data.model.McpToolDefinition
 import io.github.mangi.nexo.data.repository.McpServerRepository
@@ -30,6 +31,9 @@ internal class McpRunTool(
     val definition: McpToolDefinition,
     val bearerToken: String?,
     val resourceReader: Boolean = false,
+    val credential: McpCredential? = null,
+    val credentialRevision: String? = null,
+    val oauthGrantRevision: String? = null,
 )
 
 /** Schemas are frozen for the run; revocation and connection changes apply immediately. */
@@ -115,24 +119,23 @@ internal class McpRunSnapshot(
                     return@discoverMcpBatch null
                 } ?: return@discoverMcpBatch null
                 val configured = connection.server
-                val bearerToken = connection.token
                 if (!configured.enabled) return@discoverMcpBatch null
                 val needsRefresh = configured.lastProtocolVersion == null ||
                     configured.lastProtocolVersion == McpProtocolMode.LATEST &&
                     (configured.toolsExpireAt == null || configured.toolsExpireAt <= now)
                 val server = if (needsRefresh) {
                     try {
-                        val discovered = McpServerManager.discover(configured, bearerToken)
+                        val discovered = McpServerManager.discover(connection)
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
                         io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope.controller?.throwIfCancelled()
-                        McpServerRepository.saveDiscovery(configured, discovered, bearerToken)
+                        McpServerRepository.saveDiscovery(connection, discovered)
                     } catch (failure: Exception) {
                         if (failure is kotlinx.coroutines.CancellationException ||
                             failure is io.github.mangi.nexo.agent.runtime.AgentRunCancelledException ||
                             failure is io.github.mangi.nexo.agent.runtime.AgentRunPauseException) throw failure
                         io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope.controller?.throwIfStopped()
                         AndroidAgentLogger.warn("MCP discovery excluded: type=${failure.safeLogType()}")
-                        McpServerRepository.recordDiscoveryFailure(configured, bearerToken, McpFailureDiagnostics.describe(configured, failure))
+                        McpServerRepository.recordDiscoveryFailure(connection, McpFailureDiagnostics.describe(configured, failure))
                         null
                     }
                         ?: return@discoverMcpBatch null
@@ -140,18 +143,21 @@ internal class McpRunSnapshot(
                     configured
                 }
                 if (!server.enabled) return@discoverMcpBatch null
-                server to bearerToken
+                server to connection
             }
-            connections.filterNotNull().forEach { (server, bearerToken) ->
+            connections.filterNotNull().forEach { (server, connection) ->
                 // A resource_link need not appear in resources/list. Keep this explicit adapter lazy;
                 // actual resources/read support is checked by the server when the user invokes it.
-                resourceReaders += resourceReader(server, bearerToken)
+                resourceReaders += resourceReader(server, connection.token, connection.credential, connection.credentialRevision, connection.oauthGrantRevision)
                 server.activeTools.filter { McpToolGovernance.assess(it).accepted }.forEach { tool ->
                     projected += McpRunTool(
                         modelName = modelToolName(server.id, tool.name),
                         server = server,
                         definition = tool,
-                        bearerToken = bearerToken,
+                        bearerToken = connection.token,
+                        credential = connection.credential,
+                        credentialRevision = connection.credentialRevision,
+                        oauthGrantRevision = connection.oauthGrantRevision,
                     )
                 }
             }
@@ -162,13 +168,15 @@ internal class McpRunSnapshot(
         }
 
         /** A local protocol adapter, never a server-declared executable tool. */
-        fun resourceReader(server: McpServerSetting, bearerToken: String?): McpRunTool {
+        fun resourceReader(server: McpServerSetting, bearerToken: String?, credential: McpCredential? = null,
+            credentialRevision: String? = null, oauthGrantRevision: String? = null): McpRunTool {
             // This local resource reader is named by the host, not by the remote MCP server.
             val definitionName = "nexo_read_resource"
             return McpRunTool(
                 modelName = "mcp__nexo_" + modelToolName(server.id, definitionName).removePrefix("mcp_"),
                 server = server, bearerToken = bearerToken,
-                resourceReader = true,
+                resourceReader = true, credential = credential, credentialRevision = credentialRevision,
+                oauthGrantRevision = oauthGrantRevision,
                 definition = McpToolDefinition(definitionName,
                     description = "显式读取本服务器返回的resource_link URI并把实际内容保存为当前会话或会议成果。调用服务器的resources/read，使用该MCP连接认证，不读取浏览器Cookie。只传明确的资源URI，不会自动抓取正文链接。",
                     inputSchemaJson = JSONObject().put("type", "object").put("additionalProperties", false)
@@ -194,11 +202,19 @@ internal class McpRunSnapshot(
     }
 }
 
+private fun McpRunTool.matchesServer(current: McpServerSetting): Boolean =
+    current.createdAt == server.createdAt && current.enabled && current.sameConnectionAs(server) &&
+        (resourceReader || current.activeTools.any { it == definition })
+
 private fun isToolStillAvailable(frozen: McpRunTool): Boolean = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+    val grant = frozen.oauthGrantRevision
+    if (grant != null) {
+        val current = runCatching { McpServerRepository.oauthServerIfGrantCurrent(frozen.server.id, grant) }.getOrNull()
+        return@runBlocking current?.let(frozen::matchesServer) == true
+    }
     val connection = runCatching { McpServerRepository.connectionSnapshot(frozen.server.id) }.getOrNull()
-    val current = connection?.server
-    current != null && current.enabled && current.sameConnectionAs(frozen.server) &&
-        (frozen.resourceReader || current.activeTools.any { it == frozen.definition }) && connection.token == frozen.bearerToken
+    connection != null && frozen.matchesServer(connection.server) &&
+        connection.token == frozen.bearerToken && connection.credentialRevision == frozen.credentialRevision
 }
 
 internal class McpToolExecutor(
@@ -231,13 +247,22 @@ internal class McpToolExecutor(
             if (tool.server.launchCommand.isNotBlank() && !available(tool)) {
                 return failure("MCP_TOOL_UNAVAILABLE", "MCP 工具已停用或配置发生变化")
             }
+            val oauth = tool.oauthGrantRevision?.let { grant ->
+                kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO + io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope.coroutineContext()) {
+                    McpServerRepository.oauthConnectionSnapshot(tool.server.id, grant)
+                }?.takeIf { tool.matchesServer(it.server) }
+                    ?: return failure("MCP_TOOL_UNAVAILABLE", "MCP 授权已更改，请重新开始运行")
+            }
+            val activeTool = if (oauth == null) tool else McpRunTool(tool.modelName, oauth.server, tool.definition, oauth.token,
+                tool.resourceReader, oauth.credential, oauth.credentialRevision, oauth.oauthGrantRevision)
             val client = synchronized(lifecycleLock) {
                 if (closed) return failure("MCP_EXECUTOR_CLOSED", "MCP 工具执行器已关闭")
                 McpClientFactory.create(
-                    server = tool.server,
-                    bearerToken = tool.bearerToken,
-                    elicitation = McpElicitationBridge(McpServerRepository.appContext(), tool.server)::handle,
-                    recovery = McpRecoveryContext(McpServerRepository.appContext(), tool, toolCall),
+                    server = activeTool.server,
+                    bearerToken = activeTool.bearerToken,
+                    credential = activeTool.credential,
+                    elicitation = McpElicitationBridge(McpServerRepository.appContext(), activeTool.server)::handle,
+                    recovery = McpRecoveryContext(McpServerRepository.appContext(), activeTool, toolCall),
                 ).also { clients += it }
             }
             val cancellation = io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope.controller?.register(client::close)

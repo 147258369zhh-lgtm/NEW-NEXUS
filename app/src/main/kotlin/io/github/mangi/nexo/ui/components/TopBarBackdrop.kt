@@ -36,7 +36,8 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  * 避免软渲染快照崩溃并保持零冗余图层录制。
  */
 @Composable
-internal fun rememberTopBarBackdrop(): LayerBackdrop? {
+internal fun rememberTopBarBackdrop(skipCapture: Boolean = false): LayerBackdrop? {
+    if (skipCapture) return null
     val tokens = LocalNexoDesignTokens.current
     val glassPolicy = rememberGlassRenderPolicy()
     val shouldSample = if (tokens.skin.isGlass) {

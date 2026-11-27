@@ -25,9 +25,13 @@ import io.github.mangi.nexo.R
 import io.github.mangi.nexo.data.model.GeminiProviderSetting
 import io.github.mangi.nexo.data.model.GeminiEndpointMode
 import io.github.mangi.nexo.data.model.AnthropicProviderSetting
+import io.github.mangi.nexo.data.model.EmbeddedMagpieConnection
+import io.github.mangi.nexo.data.model.usesEmbeddedMagpie
+import io.github.mangi.nexo.data.model.usesMagpieGateway
 import io.github.mangi.nexo.data.model.OpenAiEndpointMode
 import io.github.mangi.nexo.data.model.ProviderAuthModes
 import io.github.mangi.nexo.data.model.ProviderSetting
+import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.Icon
 import io.github.mangi.nexo.ui.components.NexoIconButton as IconButton
@@ -160,19 +164,38 @@ internal fun ProviderConnectionFields(
             }
         }
         if (provider !is AnthropicProviderSetting && provider !is GeminiProviderSetting) {
-            WindowSpinnerPreference(
-                title = stringResource(R.string.ui_endpoint_mode_3c8546),
-                items = listOf(DropdownItem(text = "Chat Completions API"), DropdownItem(text = "Responses API")),
-                selectedIndex = if (draft.endpointMode == OpenAiEndpointMode.RESPONSES) 1 else 0,
-                enabled = enabled,
-                summary = context.getString(
-                    if (draft.endpointMode == OpenAiEndpointMode.RESPONSES) R.string.page_using_typed_items_with_semantic_streaming_events_f9c906
-                    else R.string.page_use_standard_chat_completions_ee4b1a,
-                ),
-                onSelectedIndexChange = { index ->
-                    onDraftChange(draft.copy(endpointMode = if (index == 1) OpenAiEndpointMode.RESPONSES else OpenAiEndpointMode.CHAT_COMPLETIONS))
-                },
-            )
+            if (provider.usesMagpieGateway || draft.endpointMode == EmbeddedMagpieConnection.GATEWAY_MODE) {
+                BasicComponent(
+                    title = "连接模式：内置喜鹊常驻网关",
+                    summary = "由喜鹊守护进程统一托管多平台 OAuth 账号池、Token 自动续签与协议互转；无需手动填写 API 地址或 Key。",
+                )
+            } else {
+                // Preserve existing relay accounts; do not offer it as a software sign-in or silently switch connection type.
+                val legacyRelay = draft.endpointMode == EmbeddedMagpieConnection.MODE
+                WindowSpinnerPreference(
+                    title = stringResource(R.string.ui_endpoint_mode_3c8546),
+                    items = buildList {
+                        add(DropdownItem(text = "Chat Completions API"))
+                        add(DropdownItem(text = "Responses API"))
+                        if (provider.usesEmbeddedMagpie) add(DropdownItem(text = stringResource(R.string.provider_magpie_mode)))
+                    },
+                    selectedIndex = if (legacyRelay) 2 else if (draft.endpointMode == OpenAiEndpointMode.RESPONSES) 1 else 0,
+                    enabled = enabled,
+                    summary = stringResource(when (draft.endpointMode) {
+                        OpenAiEndpointMode.RESPONSES -> R.string.page_using_typed_items_with_semantic_streaming_events_f9c906
+                        EmbeddedMagpieConnection.MODE -> R.string.provider_magpie_summary
+                        else -> R.string.page_use_standard_chat_completions_ee4b1a
+                    }),
+                    onSelectedIndexChange = { index ->
+                        val endpointMode = when (index) {
+                            1 -> OpenAiEndpointMode.RESPONSES
+                            2 -> if (provider.usesEmbeddedMagpie) EmbeddedMagpieConnection.MODE else return@WindowSpinnerPreference
+                            else -> OpenAiEndpointMode.CHAT_COMPLETIONS
+                        }
+                        onDraftChange(draft.copy(endpointMode = endpointMode))
+                    },
+                )
+            }
         }
     }
     if ((provider is GeminiProviderSetting && !vertex) || (draft.endpointMode == OpenAiEndpointMode.RESPONSES && provider !is AnthropicProviderSetting)) {

@@ -54,6 +54,7 @@ internal fun ConversationInsightsScreen(
     var fileLoading by remember(subjectId, type) { mutableStateOf(false) }
     var runs by remember(subjectId, type) { mutableStateOf(emptyList<MetricOverview>()) }
     var requestTimings by remember(subjectId, type) { mutableStateOf(emptyList<AgentRequestTimingSummary>()) }
+    var localSamples by remember(subjectId, type) { mutableStateOf(emptyList<io.github.mangi.nexo.agent.runtime.LocalModelMetricSample>()) }
     var files by remember(subjectId, type) { mutableStateOf(emptyList<SubjectInsightFile>()) }
     var error by remember(subjectId, type) { mutableStateOf<String?>(null) }
     var busy by remember(subjectId, type) { mutableStateOf(false) }
@@ -99,6 +100,16 @@ internal fun ConversationInsightsScreen(
         try { RunMetricsActions.queries(context).subjectRequestTimingSummaries(type, subjectId).collectLatest { requestTimings = it } }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { error = "请求耗时读取失败：${failure.localizedMessage ?: "请重试"}" }
+    }
+    val runIdsKey = remember(runs) { runs.map { it.run.recordId } }
+    LaunchedEffect(runIdsKey, refresh) {
+        if (runIdsKey.isEmpty()) {
+            localSamples = emptyList()
+            return@LaunchedEffect
+        }
+        try { RunMetricsActions.localModelSamplesForRuns(context, runIdsKey).collectLatest { localSamples = it } }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { /* Keep subject insights resilient if local metrics table empty. */ }
     }
     LaunchedEffect(subjectId, type, tab, refresh) {
         if (subjectId.isBlank() || tab != 2) return@LaunchedEffect
@@ -172,6 +183,14 @@ internal fun ConversationInsightsScreen(
                 SmallTitle(if (type == "meeting") "会议室运行统计" else "对话运行统计")
                 AgentMetricsOverview(records, models, usages, costAvailable = true)
             }
+            if (localSamples.isNotEmpty()) item("conversation_stat_local_metrics") {
+                LocalModelHardwareMetricsCard(
+                    samples = localSamples,
+                    liveRuntime = null,
+                    title = "本地大模型硬件与速度明细",
+                    showSampleList = false,
+                )
+            }
             item("conversation_request_timing") { val ids = records.map { it.recordId }.toSet(); AgentRequestTimingCard(requestTimings.filter { it.recordId in ids }) }
             item("conversation_token_trend") { AgentAdaptiveTrendCard(timeline, tokenMode = true, onSelectWindow = { start, end -> selectedWindow = start to end }) }
             item("conversation_activity_heatmap") { io.github.mangi.nexo.ui.screens.metrics.AgentMetricsHeatmap(timeline, tokenMode = true) { start, end -> selectedWindow = start to end } }
@@ -192,6 +211,14 @@ internal fun ConversationInsightsScreen(
         }
         if (!loading && tab == 1) {
             item("conversation_monitoring_overview") { AgentMetricsMonitoring(records, usages, approvalMetrics = records.map { it.metrics } + runs.flatMap { it.children.map { child -> child.metrics } }) }
+            if (localSamples.isNotEmpty()) item("conversation_local_model_metrics") {
+                LocalModelHardwareMetricsCard(
+                    samples = localSamples,
+                    liveRuntime = null,
+                    title = "本会话本地大模型性能指标",
+                    showSampleList = true,
+                )
+            }
             item("conversation_monitoring_heatmap") { io.github.mangi.nexo.ui.screens.metrics.AgentMetricsHeatmap(timeline) { start, end -> selectedWindow = start to end } }
             item("conversation_monitoring_trend") { AgentAdaptiveTrendCard(timeline, tokenMode = false, onSelectWindow = { start, end -> selectedWindow = start to end }) }
         }

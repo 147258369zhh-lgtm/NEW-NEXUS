@@ -30,21 +30,26 @@ internal class NexoArtifactLedger(private val context: Context) : ArtifactLedger
             mediaType = mediaType, sizeBytes = record.sizeBytes,
             verifiedAt = record.verifiedAt ?: record.createdAt.takeIf { record.status == ArtifactStatus.VERIFIED },
         )
-        if (record.status == ArtifactStatus.VERIFIED && stored.status != WorkspaceArtifact.STATUS_VERIFIED) {
-            store.updateStatus(stored.id, WorkspaceArtifact.STATUS_VERIFIED, record.verifiedAt ?: record.createdAt)
-        }
-        if (record.status == ArtifactStatus.VERIFIED && GeneratedFilesPublicationStore.read(context, record.id) == null) {
-            runCatching { GeneratedFilesArchive.publishArtifact(context, record.copy(mediaType = mediaType)) }.getOrNull()?.let { published ->
-                GeneratedFilesPublicationStore.write(context, record.id, published)
+        val registered = stored.toContract()
+        // Failure to copy or save the optional archive receipt must not undo registration.
+        runCatching {
+            if (registered.status == ArtifactStatus.VERIFIED && GeneratedFilesPublicationStore.read(context, registered.id) == null) {
+                GeneratedFilesArchive.publishArtifact(context, registered)?.let { published ->
+                    GeneratedFilesPublicationStore.write(context, registered.id, published)
+                }
             }
         }
-        return checkNotNull(store.find(stored.id)).toContract()
+        return registered
     }
 
     private fun resolvedMediaType(record: ArtifactRecord): String = runCatching {
         if (record.status != ArtifactStatus.VERIFIED) return@runCatching NexoArtifactMedia.mimeType(record.mediaType, record.label, record.path)
+        val uri = if (record.location == "content") artifactContentUri(record.path) else null
+        val supplied = record.mediaType ?: uri?.let { runCatching { context.contentResolver.getType(it) }.getOrNull() }
+        val explicit = NexoArtifactMedia.mimeType(supplied, "")
+        if (explicit !in setOf("application/octet-stream", "binary/octet-stream", "application/unknown")) return@runCatching explicit
         val source = when (record.location) {
-            "content" -> context.contentResolver.openInputStream(android.net.Uri.parse(record.path))
+            "content" -> uri?.let { context.contentResolver.openInputStream(it) }
             "workspace" -> {
                 val root = io.github.mangi.nexo.agent.terminal.TerminalPrivateStorage.workspace(context.filesDir).canonicalFile
                 val file = java.io.File(root, record.path).canonicalFile
@@ -58,8 +63,6 @@ internal class NexoArtifactLedger(private val context: Context) : ArtifactLedger
             val count = input.read(buffer)
             if (count <= 0) byteArrayOf() else buffer.copyOf(count)
         } } ?: byteArrayOf()
-        val supplied = record.mediaType ?: if (record.location == "content")
-            context.contentResolver.getType(android.net.Uri.parse(record.path)) else null
         NexoArtifactMedia.detectedMimeType(supplied, record.label, record.path, header)
     }.getOrElse { NexoArtifactMedia.mimeType(record.mediaType, record.label, record.path) }
 

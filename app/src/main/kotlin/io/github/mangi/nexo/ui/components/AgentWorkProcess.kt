@@ -370,7 +370,7 @@ private fun WorkNodeBadge(icon: ImageVector, tone: WorkNodeTone) {
 /** 呼吸动画只返回 State，由调用方在 graphicsLayer 中读取，帧间不触发重组。 */
 @Composable
 internal fun rememberDrawPhasePulse(active: Boolean): State<Float>? {
-    if (!active) return null
+    if (!active || !rememberIsForegroundAnimationActive()) return null
     val transition = rememberInfiniteTransition(label = "work_node_pulse")
     return transition.animateFloat(
         initialValue = 0.55f,
@@ -395,7 +395,8 @@ internal fun ShimmerText(
     color: Color,
     modifier: Modifier = Modifier,
 ) {
-    val shimmerModifier = if (active) {
+    val animateShimmer = active && rememberIsForegroundAnimationActive()
+    val shimmerModifier = if (animateShimmer) {
         val highlight = MiuixTheme.colorScheme.onSurface
         val transition = rememberInfiniteTransition(label = "work_shimmer")
         val progress = transition.animateFloat(

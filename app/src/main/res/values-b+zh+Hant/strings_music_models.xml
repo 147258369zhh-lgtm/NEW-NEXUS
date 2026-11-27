@@ -1,0 +1,12 @@
+<resources>
+    <string name="cloud_tools_description_music">使用所選 Eleven Music 帳號生成音樂，可能產生費用。</string>
+    <string name="provider_music_models">音樂模型</string>
+    <string name="provider_music_default">預設音樂模型</string>
+    <string name="provider_music_unset">未指定預設</string>
+    <string name="provider_music_missing">所選模型無法使用</string>
+    <string name="provider_music_add">在供應商中新增 ElevenLabs API Key，基礎網址填 https://api.elevenlabs.io/v1，再匯入音樂模型預設。</string>
+    <string name="provider_music_policy_disabled">雲端工具或音樂生成已關閉，選擇模型不會啟用它。</string>
+    <string name="provider_music_selected_summary">Agent 可用此帳號生成 MP3 音樂，仍受方案授權及工具權限限制。</string>
+    <string name="provider_music_save_failed">無法儲存音樂模型</string>
+    <string name="provider_music_presets_summary">匯入官方 Eleven Music 預設，不代表帳號已通過 API 權限驗證。</string>
+</resources>

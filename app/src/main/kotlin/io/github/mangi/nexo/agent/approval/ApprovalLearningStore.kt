@@ -69,8 +69,16 @@ internal class ApprovalLearningStore(context: Context) {
             ?: JSONObject().put("key", scope.key).put("tool", scope.tool).put("project", scope.project)
                 .put("scope", scope.json()).put("effect", scope.effect.name).put("target", scope.targetLabel)
                 .put("approvals", 0).put("refusals", 0)
-        current.put(if (approved) "approvals" else "refusals", current.optInt(if (approved) "approvals" else "refusals") + 1)
-            .put("revoked", false).put("restored_pending", false).put("last_evidence_at", now)
+        // Refusals block reuse until a new local decision for this exact scope. The audit
+        // still records every refusal. Never revive older positive evidence after a block.
+        val hadBlock = current.optInt("refusals") > 0 || current.optBoolean("restored_pending")
+        if (approved) {
+            current.put("approvals", if (hadBlock) 1 else current.optInt("approvals") + 1)
+                .put("refusals", 0)
+        } else {
+            current.put("approvals", 0).put("refusals", current.optInt("refusals") + 1)
+        }
+        current.put("revoked", false).put("restored_pending", false).put("last_evidence_at", now)
             .put("expires_at", now + validityDays() * 86_400_000L)
         entries.removeAll { it.optString("key") == scope.key }
         entries.add(current)

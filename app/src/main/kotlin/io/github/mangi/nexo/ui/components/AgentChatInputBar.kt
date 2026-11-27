@@ -129,6 +129,20 @@ import io.github.mangi.nexo.R
 import io.github.mangi.nexo.agent.permission.AgentPermissionPolicy
 import io.github.mangi.nexo.ui.app.LocalNexoDesignTokens
 import io.github.zhh_lgtm.nexo.approval.AgentPermissionMode
+import io.github.mangi.nexo.data.model.ImageModelBinding
+import io.github.mangi.nexo.agent.runtime.RuntimeDirectMediaActions
+import io.github.mangi.nexo.agent.runtime.RuntimeDirectMediaActions.Action
+import io.github.mangi.nexo.data.model.ConversationSubject
+import io.github.mangi.nexo.data.repository.SubjectFilesRepository
+import io.github.mangi.nexo.data.repository.SubjectMediaTasksRepository
+import io.github.mangi.nexo.agent.voice.AgentVoiceRoute
+import androidx.compose.runtime.produceState
+import io.github.mangi.nexo.agent.cloud.OnlineImageGeneration
+import io.github.mangi.nexo.agent.cloud.OnlineVideoGeneration
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import io.github.mangi.nexo.data.model.VideoModelBinding
+import io.github.mangi.nexo.data.repository.CloudToolsSettingsRepository
+import io.github.mangi.nexo.data.repository.ProviderRepository
 import io.github.mangi.nexo.data.model.ReasoningEffort
 import io.github.mangi.nexo.data.repository.SpeechSettingsRepository
 import io.github.mangi.nexo.ui.model.AgentContextUsageUi
@@ -171,15 +185,26 @@ private fun AgentSessionStatusStrip(
     onPermissionClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = MiuixTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
     Row(
         modifier = modifier
-            .height(30.dp)
-            .padding(horizontal = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+            .height(32.dp)
+            .nexoPressScale(interaction, enabled = enabled, pressedScale = 0.91f, label = "session-status-strip")
+            .nexoControlSurface(
+                cornerRadius = 16.dp,
+                accent = mode.accent,
+                elevated = true,
+                pressed = pressed && enabled,
+                shadowElevation = 1.5.dp,
+            )
+            .padding(horizontal = 9.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AgentSessionStatusBadge(
-            text = mode.initial,
+        AgentSessionStatusSegment(
+            label = mode.compactLabel,
             contentDescription = mode.title,
             accent = mode.accent,
             enabled = enabled,
@@ -187,11 +212,12 @@ private fun AgentSessionStatusStrip(
         )
         Box(
             modifier = Modifier
-                .size(3.dp)
-                .background(MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.28f), CircleShape),
+                .width(0.8.dp)
+                .height(12.dp)
+                .background(colors.dividerLine.copy(alpha = 0.55f)),
         )
-        AgentSessionStatusBadge(
-            text = permissionMode.initial,
+        AgentSessionStatusSegment(
+            label = permissionMode.compactLabel,
             contentDescription = permissionMode.settingsLabel,
             accent = permissionMode.accent,
             enabled = enabled,
@@ -201,41 +227,92 @@ private fun AgentSessionStatusStrip(
 }
 
 @Composable
-private fun AgentSessionStatusBadge(
-    text: String,
+private fun AgentSessionStatusSegment(
+    label: String,
     contentDescription: String,
     accent: Color,
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val glass = LocalNexoDesignTokens.current.skin.isGlass
-    Box(
+    val animatedAccent by animateColorAsState(
+        targetValue = accent,
+        animationSpec = tween(220),
+        label = "status-seg-accent",
+    )
+    Row(
         modifier = Modifier
-            .size(26.dp)
-            .nexoPressScale(interaction, enabled = enabled, pressedScale = 0.90f, label = "status-badge-$text")
-            .clip(CircleShape)
-            .background(
-                if (glass) accent.copy(alpha = 0.14f) else accent.copy(alpha = 0.08f),
-                CircleShape,
-            )
-            .border(0.75.dp, accent.copy(alpha = if (glass) 0.52f else 0.62f), CircleShape)
+            .nexoPressScale(interaction, enabled = enabled, pressedScale = 0.89f, label = "status-seg-$label")
             .clickable(
                 interactionSource = interaction,
                 indication = null,
                 enabled = enabled,
                 onClick = onClick,
             )
+            .padding(horizontal = 2.dp, vertical = 2.dp)
             .semantics { this.contentDescription = contentDescription },
-        contentAlignment = Alignment.Center,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Text(
-            text = text,
-            style = MiuixTheme.textStyles.footnote2,
-            color = accent,
-        )
+        Box(
+            modifier = Modifier
+                .size(10.dp)
+                .background(animatedAccent.copy(alpha = 0.20f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(5.5.dp)
+                    .background(animatedAccent, CircleShape),
+            )
+        }
+        AnimatedContent(
+            targetState = label,
+            transitionSpec = {
+                (fadeIn(tween(150)) + scaleIn(NexoMotion.jellyBounceSpring(), initialScale = 0.82f))
+                    .togetherWith(fadeOut(tween(90)) + scaleOut(tween(90), targetScale = 0.86f))
+            },
+            label = "status-seg-text",
+        ) { currentLabel ->
+            Text(
+                text = currentLabel,
+                style = MiuixTheme.textStyles.footnote2.copy(
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                ),
+                color = MiuixTheme.colorScheme.onSurface,
+                maxLines = 1,
+            )
+        }
     }
 }
+
+private val WorkflowMode.compactLabel: String
+    get() = when (this) {
+        WorkflowMode.CHAT -> "对话"
+        WorkflowMode.PLAN -> "计划"
+        WorkflowMode.GOAL -> "目标"
+    }
+
+private val WorkflowMode.badgeGlyph: String
+    get() = when (this) {
+        WorkflowMode.CHAT -> "聊"
+        WorkflowMode.PLAN -> "划"
+        WorkflowMode.GOAL -> "标"
+    }
+
+private val AgentPermissionMode.compactLabel: String
+    get() = when (this) {
+        AgentPermissionMode.FULL_ACCESS -> "全权"
+        AgentPermissionMode.SMART_APPROVAL -> "智能"
+        AgentPermissionMode.MANUAL_APPROVAL -> "审慎"
+    }
+
+private val AgentPermissionMode.badgeGlyph: String
+    get() = when (this) {
+        AgentPermissionMode.FULL_ACCESS -> "全"
+        AgentPermissionMode.SMART_APPROVAL -> "智"
+        AgentPermissionMode.MANUAL_APPROVAL -> "审"
+    }
 
 private val WorkflowMode.accent: Color
     get() = when (this) {
@@ -308,6 +385,7 @@ internal fun AgentChatInputBar(
     onConfigureContextBudget: () -> Unit = {},
     canCompactContext: Boolean,
     onModelSelected: (String) -> Unit,
+    onDirectMedia: ((String, Action) -> Boolean)? = null,
     onSubmit: (String) -> Boolean,
     onInterruptAndSubmit: (String) -> Boolean = onSubmit,
     onSteerQueuedMessage: (String) -> Unit = {},
@@ -524,7 +602,6 @@ internal fun AgentChatInputBar(
             }
         }
         if (recognitionEnabled) {
-            SpeechInputFeedback(dictation, showActiveOverlay = false)
             SpeechDictationOverlay(dictation, voicePanelOpen, startDictation, cancelDictation, finishDictation)
         }
         AnimatedVisibility(
@@ -615,6 +692,47 @@ internal fun AgentChatInputBar(
             )
         }
 
+        val plugin2Nav = io.github.mangi.nexo.ui.screens.plugin2.LocalPlugin2Navigator.current
+        if (plugin2Nav != null) {
+            io.github.mangi.nexo.ui.screens.plugin2.Plugin2SlashCommandBar(
+                inputText = textFieldState.text.toString(),
+                onSelectCommand = { entry ->
+                    val raw = textFieldState.text.toString().trimStart()
+                    val trailingArgs = raw.substringAfter(' ', "").trim()
+                    val cmd = entry.command
+                    if (cmd.prompt != null) {
+                        val combined = if (trailingArgs.isNotEmpty()) "${cmd.prompt}\n$trailingArgs" else cmd.prompt
+                        textFieldState.edit { replace(0, length, combined) }
+                        if (!isEditingMessage) draftEditor.onUserEdit()
+                    } else if (cmd.handler != null) {
+                        settingsScope.launch {
+                            runCatching {
+                                io.github.mangi.nexo.agent.plugin2.Plugin2RuntimeManager.get(context)
+                                    .invokeHandler(entry.plugin.id, cmd.handler, org.json.JSONObject().put("args", trailingArgs))
+                            }.onSuccess { out ->
+                                val msg = out.optString("prompt").ifBlank { out.optString("text", "") }
+                                if (msg.isNotBlank()) {
+                                    textFieldState.edit { replace(0, length, msg) }
+                                    if (!isEditingMessage) draftEditor.onUserEdit()
+                                }
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.message ?: "命令执行失败", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                },
+            )
+            io.github.mangi.nexo.ui.screens.plugin2.Plugin2ComposerQuickBar(
+                onOpenPluginPage = { pluginId, pagePath, title ->
+                    plugin2Nav(io.github.mangi.nexo.ui.navigation.AppRoute.Plugin2Page(pluginId, pagePath, title))
+                },
+                onFillPrompt = { prompt ->
+                    textFieldState.edit { replace(0, length, prompt) }
+                    if (!isEditingMessage) draftEditor.onUserEdit()
+                },
+            )
+        }
+
         Box(modifier = Modifier.fillMaxWidth()) {
             val glass = LocalNexoDesignTokens.current.skin.isGlass
             ConversationComposerSurface {
@@ -699,20 +817,24 @@ internal fun AgentChatInputBar(
                             )
 
                             if (onOpenSettings != null) {
+                                val sliderShift by animateFloatAsState(
+                                    targetValue = if (showSessionControls) 1f else 0f,
+                                    animationSpec = NexoMotion.jellyBounceSpring(),
+                                    label = "controls-slider-shift",
+                                )
                                 NexoGlassIconButton(
                                     onClick = {
                                         keyboard?.hide()
-                                        showSessionControls = true
+                                        showSessionControls = !showSessionControls
                                     },
                                     modifier = Modifier.padding(end = 4.dp),
                                     size = 36.dp,
                                     selected = showSessionControls,
-                                    elevated = false,
+                                    elevated = showSessionControls,
+                                    shadowElevation = if (showSessionControls) 1.dp else 0.dp,
                                 ) {
-                                    NexoSculptedIcon(
-                                        icon = ConversationActionIcons.Controls,
-                                        contentDescription = "会话控制",
-                                        size = ChatInputActionIconSize,
+                                    ComposerAnimatedControlsGlyph(
+                                        progress = sliderShift,
                                         tint = if (showSessionControls) {
                                             MiuixTheme.colorScheme.primary
                                         } else {
@@ -800,20 +922,30 @@ internal fun AgentChatInputBar(
                         val showPrimaryStop = isStreaming && !showStreamingSend
                         val sendColors = MiuixTheme.colorScheme
                         val sendDark = sendColors.surface.luminance() < 0.42f
+                        // 当草稿由空变为可发送时触发一次 Q 弹充能跳起
+                        val sendReadyPop = remember { androidx.compose.animation.core.Animatable(1f) }
+                        var prevCanSend by remember { mutableStateOf(canSend) }
+                        LaunchedEffect(canSend) {
+                            if (canSend && !prevCanSend) {
+                                sendReadyPop.snapTo(0.82f)
+                                sendReadyPop.animateTo(1f, NexoMotion.jellyBounceSpring())
+                            }
+                            prevCanSend = canSend
+                        }
                         val sendBrush = when {
                             showPrimaryStop -> Brush.verticalGradient(
-                                listOf(Color(0xFF2D333E), Color(0xFF171A21)),
+                                listOf(Color(0xFF333946), Color(0xFF191C24)),
                             )
                             canSend -> Brush.verticalGradient(
                                 listOf(
-                                    sendColors.primary.copy(alpha = 0.94f),
+                                    sendColors.primary.copy(alpha = 0.96f),
                                     sendColors.primary,
                                 ),
                             )
                             else -> Brush.verticalGradient(
                                 listOf(
-                                    if (sendDark) Color(0xFF282B34) else Color(0xFFECEEF1),
-                                    if (sendDark) Color(0xFF1E2027) else Color(0xFFE2E4E9),
+                                    if (sendDark) Color(0xFF282B34) else Color(0xFFEDF0F5),
+                                    if (sendDark) Color(0xFF1E2027) else Color(0xFFE2E5EC),
                                 ),
                             )
                         }
@@ -825,9 +957,14 @@ internal fun AgentChatInputBar(
                                     .nexoPressScale(
                                         interactionSource = sendInteraction,
                                         enabled = isStreaming || canSend,
-                                        pressedScale = 0.86f,
+                                        pressedScale = 0.84f,
                                         label = "composer-send",
                                     )
+                                    .graphicsLayer {
+                                        val pop = sendReadyPop.value
+                                        scaleX = pop
+                                        scaleY = pop
+                                    }
                                     .clip(CircleShape)
                                     .combinedClickable(
                                         interactionSource = sendInteraction,
@@ -849,7 +986,6 @@ internal fun AgentChatInputBar(
                                     ),
                                 contentAlignment = Alignment.Center,
                             ) {
-                            // 保留统一的点击区域，仅让可见圆形与相邻操作图标保持同一尺寸。
                             Box(
                                 modifier = Modifier
                                     .size(SendButtonVisualSize)
@@ -857,18 +993,18 @@ internal fun AgentChatInputBar(
                                     .dropShadow(
                                         shape = CircleShape,
                                         shadow = Shadow(
-                                            radius = if (canSend) 8.dp else 4.dp,
+                                            radius = if (canSend || showPrimaryStop) 8.dp else 3.dp,
                                             color = if (canSend && !showPrimaryStop) MiuixTheme.colorScheme.primary else Color.Black,
-                                            alpha = if (canSend) 0.24f else 0.06f,
+                                            alpha = if (canSend) 0.28f else if (showPrimaryStop) 0.20f else 0.05f,
                                         ),
                                     )
                                     .background(sendBrush)
                                     .border(
-                                        width = 0.75.dp,
+                                        width = 0.80.dp,
                                         brush = Brush.verticalGradient(
                                             listOf(
-                                                Color.White.copy(alpha = if (canSend) 0.56f else if (sendDark) 0.24f else 0.90f),
-                                                if (canSend) Color.White.copy(alpha = 0.14f) else if (sendDark) Color.Black.copy(alpha = 0.45f) else Color(0xFF0F172A).copy(alpha = 0.14f),
+                                                Color.White.copy(alpha = if (canSend) 0.62f else if (sendDark) 0.26f else 0.92f),
+                                                if (canSend) Color.White.copy(alpha = 0.16f) else if (sendDark) Color.Black.copy(alpha = 0.45f) else Color(0xFF0F172A).copy(alpha = 0.12f),
                                             ),
                                         ),
                                         shape = CircleShape,
@@ -881,9 +1017,9 @@ internal fun AgentChatInputBar(
                                         .background(
                                             Brush.verticalGradient(
                                                 listOf(
-                                                    Color.White.copy(alpha = if (canSend) 0.26f else 0.10f),
+                                                    Color.White.copy(alpha = if (canSend) 0.28f else 0.12f),
                                                     Color.Transparent,
-                                                    Color.Black.copy(alpha = if (canSend) 0.07f else 0.02f),
+                                                    Color.Black.copy(alpha = if (canSend) 0.08f else 0.02f),
                                                 ),
                                             ),
                                         ),
@@ -891,35 +1027,40 @@ internal fun AgentChatInputBar(
                                 AnimatedContent(
                                     targetState = showPrimaryStop,
                                     transitionSpec = {
-                                        (fadeIn(tween(130)) + scaleIn(tween(160), initialScale = 0.72f))
+                                        (fadeIn(tween(130)) + scaleIn(NexoMotion.jellyBounceSpring(), initialScale = 0.62f))
                                             .togetherWith(
                                                 fadeOut(tween(90)) +
-                                                    scaleOut(tween(110), targetScale = 0.72f)
+                                                    scaleOut(tween(110), targetScale = 0.68f)
                                             )
                                     },
                                     label = "send_stop_icon",
                                 ) { stopIcon ->
-                                    Icon(
-                                        imageVector = if (stopIcon) {
-                                            Icons.Rounded.Stop
-                                        } else {
-                                            Icons.Rounded.ArrowUpward
-                                        },
-                                        contentDescription = when {
-                                            stopIcon -> stringResource(R.string.chat_stop)
-                                            isEditingMessage && preserveFollowingMessages -> stringResource(R.string.chat_save_message)
-                                            showStreamingSend -> stringResource(R.string.chat_queue_send)
-                                            else -> stringResource(R.string.chat_send)
-                                        },
-                                        modifier = Modifier.size(
-                                            if (stopIcon) StopIconSize else SendIconSize
-                                        ),
-                                        tint = when {
-                                            stopIcon -> MiuixTheme.colorScheme.surface
-                                            canSend -> MiuixTheme.colorScheme.onPrimary
-                                            else -> MiuixTheme.colorScheme.onSurfaceVariantActions
-                                        },
-                                    )
+                                    if (stopIcon) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(12.dp)
+                                                .clip(smoothShape(3.5.dp))
+                                                .background(MiuixTheme.colorScheme.surface),
+                                                contentAlignment = Alignment.Center,
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.semantics {
+                                                    contentDescription = context.getString(R.string.chat_stop)
+                                                },
+                                            )
+                                        }
+                                    } else {
+                                        Icon(
+                                            imageVector = ConversationActionIcons.SendArrow,
+                                            contentDescription = when {
+                                                isEditingMessage && preserveFollowingMessages -> stringResource(R.string.chat_save_message)
+                                                showStreamingSend -> stringResource(R.string.chat_queue_send)
+                                                else -> stringResource(R.string.chat_send)
+                                            },
+                                            modifier = Modifier.size(SendIconSize),
+                                            tint = if (canSend) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurfaceVariantActions,
+                                        )
+                                    }
                                 }
                             }
                             }
@@ -948,6 +1089,7 @@ internal fun AgentChatInputBar(
 
     SessionControlsPopup(
         show = showSessionControls,
+        directMediaSubject = LocalConversationSubject.current,
         workflowMode = workflowMode,
         permissionMode = permissionMode,
         enabled = !isStreaming,
@@ -958,6 +1100,16 @@ internal fun AgentChatInputBar(
             settingsScope.launch { AgentPermissionPolicy.setMode(mode) }
         },
         onDismiss = { showSessionControls = false },
+        onDirectMedia = onDirectMedia?.let { submit -> { action ->
+            val submitted = draftEditor.snapshot()
+            if (submit(textFieldState.text.toString(), action)) {
+                if (action !is Action.Status) draftEditor.clearSubmitted(submitted)
+                showSessionControls = false
+            }
+        } },
+        canQueryDirectMedia = draftReady && !isEditingMessage && !isCompacting && !isStreaming,
+        canDirectGenerate = draftReady && !isEditingMessage && !isCompacting && !isStreaming &&
+            pendingImages.isEmpty() && pendingFileReferences.isEmpty() && textFieldState.text.isNotBlank(),
     )
 }
 
@@ -979,19 +1131,37 @@ private fun AgentNewConversationFloatingButton(
             radius = 53.dp.toPx(), flickSpeed = 720.dp.toPx())
     }
     var pressed by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (gestureState.throwFrom != null) .96f else if (pressed) .985f else 1f,
-        animationSpec = tween(130), label = "conversation-pill-press")
+    val scale by animateFloatAsState(
+        targetValue = when {
+            gestureState.capture != null -> 1.05f
+            gestureState.throwFrom != null -> 0.94f
+            pressed -> 0.90f
+            else -> 1f
+        },
+        animationSpec = if (pressed) NexoMotion.downPressSpring() else NexoMotion.jellyBounceSpring(),
+        label = "conversation-pill-press",
+    )
+    val translateY by animateFloatAsState(
+        targetValue = if (pressed) 1.5f else 0f,
+        animationSpec = if (pressed) NexoMotion.downPressSpring() else NexoMotion.releaseBounceSpring(),
+        label = "conversation-pill-y",
+    )
     val haptics = LocalHapticFeedback.current
     Box(modifier) {
         Row(
             modifier = Modifier
-                .widthIn(min = 108.dp, max = 150.dp)
-                .height(35.dp)
-                .graphicsLayer { scaleX = scale; scaleY = scale }
+                .widthIn(min = 108.dp, max = 152.dp)
+                .height(34.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    translationY = translateY * density.density
+                }
                 .nexoControlSurface(
-                    cornerRadius = 17.5.dp,
+                    cornerRadius = 17.dp,
                     accent = colors.primary,
                     elevated = true,
+                    selected = gestureState.capture != null,
                     pressed = pressed,
                     shadowElevation = 1.5.dp,
                 )
@@ -1036,13 +1206,17 @@ private fun SessionControlsPopup(
     onWorkflowModeChange: (WorkflowMode) -> Unit,
     onPermissionModeChange: (AgentPermissionMode) -> Unit,
     onDismiss: () -> Unit,
+    canDirectGenerate: Boolean,
+    canQueryDirectMedia: Boolean,
+    onDirectMedia: ((Action) -> Unit)?,
+    directMediaSubject: ConversationSubject?,
 ) {
     ComposerPopup(
         show = show,
         anchorTopPx = popupAnchorTopPx,
         onDismiss = onDismiss,
         maxHeight = popupMaxHeight,
-        opaqueSurface = true,
+        opaqueSurface = false,
     ) {
         Column(
             modifier = Modifier
@@ -1078,34 +1252,247 @@ private fun SessionControlsPopup(
                 }
             }
             SessionPopupSectionLabel("运行模式", workflowMode.accent)
-            listOf(WorkflowMode.CHAT, WorkflowMode.PLAN).forEach { option ->
+            listOf(WorkflowMode.CHAT, WorkflowMode.PLAN, WorkflowMode.GOAL).forEach { option ->
                 SessionPopupOption(
-                    initial = option.initial,
+                    initial = option.badgeGlyph,
                     title = option.title,
+                    summary = option.popupSummary,
                     selected = workflowMode == option,
                     accent = option.accent,
                     enabled = enabled,
-                    onClick = { onWorkflowModeChange(option) },
+                    onClick = {
+                        val next = if (option == WorkflowMode.GOAL && workflowMode == WorkflowMode.GOAL) {
+                            WorkflowMode.CHAT
+                        } else {
+                            option
+                        }
+                        onWorkflowModeChange(next)
+                    },
                 )
             }
-            SessionPopupSectionLabel("持久任务", GoalModeAccent)
-            SessionPopupOption(
-                initial = WorkflowMode.GOAL.initial,
-                title = "持久目标",
-                selected = workflowMode == WorkflowMode.GOAL,
-                accent = GoalModeAccent,
-                enabled = enabled,
-                onClick = { onWorkflowModeChange(if (workflowMode == WorkflowMode.GOAL) WorkflowMode.CHAT else WorkflowMode.GOAL) },
-            )
             SessionPopupSectionLabel("审批权限", permissionMode.accent)
             AgentPermissionMode.entries.forEach { option ->
                 SessionPopupOption(
-                    initial = option.initial,
+                    initial = option.badgeGlyph,
                     title = option.settingsLabel,
+                    summary = option.popupSummary,
                     selected = permissionMode == option,
                     accent = option.accent,
                     enabled = enabled,
                     onClick = { onPermissionModeChange(option) },
+                )
+            }
+        }
+    }
+}
+
+private enum class ComposerMediaAction { Generate, Edit, TextVideo, ImageVideo, Music, Speech, Status }
+
+/** Shared direct choices inside chat and meeting composer menus. No model role is modified. */
+@Composable
+internal fun DirectMediaOptions(subject: ConversationSubject?, canGenerate: Boolean, canQuery: Boolean,
+    onSubmit: (Action) -> Unit) {
+    var option by remember(subject) { mutableStateOf<ComposerMediaAction?>(null) }
+    val persistedSubject = subject?.takeUnless { it.kind == ConversationSubject.Kind.NEW_CHAT }
+    val settings by remember { CloudToolsSettingsRepository.settingsFlow() }.collectAsState(initial = null)
+    val accent = WorkflowMode.CHAT.accent
+    val videoEnabled = settings?.let { it.enabled && it.routes[RuntimeDirectMediaActions.VIDEO]?.enabled != false } == true
+    val videoProviders by remember { ProviderRepository.providersFlow() }.collectAsState(initial = emptyList())
+    val textVideo = remember(videoProviders) { OnlineVideoGeneration.candidates(videoProviders, false) }
+    val imageVideo = remember(videoProviders) { OnlineVideoGeneration.candidates(videoProviders, true) }
+    val context = LocalContext.current
+    val legacyVideo by produceState<Pair<String?, String?>?>(null, context, settings, videoProviders) {
+        value = null
+        if (!videoEnabled) return@produceState
+        value = withContext(Dispatchers.IO) {
+            try {
+                val config = CloudToolsSettingsRepository.resolveRuntimeConfig(context)
+                val endpoint = config.bailianBaseUrl().toHttpUrlOrNull()
+                if (!OnlineVideoGeneration.validKey(config.credentials.bailianApiKey) || endpoint == null ||
+                    !endpoint.isHttps || endpoint.username.isNotEmpty() || endpoint.password.isNotEmpty() ||
+                    endpoint.query != null || endpoint.fragment != null) return@withContext null
+                config.settings.bailian.let { legacy ->
+                    (legacy.videoGenerationModel.trim().takeIf { config.settings.defaultVideoGeneration == null && RuntimeDirectMediaActions.supportsVideoModel(it, false) }) to
+                        (legacy.imageToVideoModel.trim().takeIf { config.settings.defaultImageToVideo == null && RuntimeDirectMediaActions.supportsVideoModel(it, true) })
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
+        }
+    }
+    val textVideoSupported = videoEnabled && (textVideo.isNotEmpty() || legacyVideo?.first != null)
+    val imageVideoSupported = videoEnabled && (imageVideo.isNotEmpty() || legacyVideo?.second != null)
+    val musicSelection = settings?.takeIf { it.enabled && it.routes[RuntimeDirectMediaActions.MUSIC]?.enabled != false }
+        ?.defaultMusicGeneration
+    val speechSettings by remember { SpeechSettingsRepository.settingsFlow() }.collectAsState(initial = null)
+    val speechProvider by produceState<io.github.mangi.nexo.data.model.TtsProvider?>(null, context, speechSettings) {
+        value = null
+        val snapshot = speechSettings ?: return@produceState
+        value = AgentVoiceRoute.load(context, settingsProvider = { snapshot })?.settings?.tts
+    }
+    val generateHint = "请先输入描述，且不要附加文件"
+    val choose: (ComposerMediaAction) -> Unit = { value -> option = value.takeUnless { it == option } }
+    SessionPopupOption("图", "本次生图", if (canGenerate) "使用当前描述，不切换会话模型" else generateHint,
+        option == ComposerMediaAction.Generate, accent, canGenerate) { choose(ComposerMediaAction.Generate) }
+    if (persistedSubject != null) {
+        SessionPopupOption("改", "本次改图", "使用会话文件中已导入的图片或作品",
+            option == ComposerMediaAction.Edit, accent, canGenerate) { choose(ComposerMediaAction.Edit) }
+    }
+    SessionPopupOption("视", "本次文生视频", if (textVideoSupported) "选择本次使用的视频模型" else "请接入视频模型并开启云端视频生成",
+        option == ComposerMediaAction.TextVideo, accent, canGenerate && textVideoSupported) { choose(ComposerMediaAction.TextVideo) }
+    if (persistedSubject != null) {
+        SessionPopupOption("视", "本次图生视频", if (imageVideoSupported) "选择已导入图片和模型" else "请接入视频模型并开启云端视频生成",
+            option == ComposerMediaAction.ImageVideo, accent, canGenerate && imageVideoSupported) { choose(ComposerMediaAction.ImageVideo) }
+        SessionPopupOption("查", "查询媒体任务", "查询当前会话的原任务，不重新提交生成",
+            option == ComposerMediaAction.Status, accent, canQuery) { choose(ComposerMediaAction.Status) }
+    }
+    SessionPopupOption("音", "本次生成音乐", if (musicSelection == null) "请设置默认音乐模型并启用音乐生成" else "使用当前描述，生成约 30 秒的 MP3",
+        option == ComposerMediaAction.Music, accent, canGenerate && musicSelection != null) { choose(ComposerMediaAction.Music) }
+    SessionPopupOption("声", "本次配音", if (speechProvider == null) "请先配置语音合成服务" else "把当前文字直接生成 WAV",
+        option == ComposerMediaAction.Speech, accent, canGenerate && speechProvider != null) { choose(ComposerMediaAction.Speech) }
+    if (option == ComposerMediaAction.Status && canQuery && persistedSubject != null) {
+        SessionMediaTaskChoices(persistedSubject, onSubmit)
+        var taskId by remember(subject) { mutableStateOf("") }
+        NexoTextField(value = taskId, onValueChange = { taskId = it.take(128) }, label = "原任务 ID", singleLine = true,
+            modifier = Modifier.fillMaxWidth())
+        val valid = RuntimeDirectMediaActions.validTaskId(taskId.trim())
+        SessionPopupOption("图", "查询图片任务", null, false, accent, valid) { onSubmit(Action.Status(false, taskId.trim())) }
+        SessionPopupOption("视", "查询视频任务", null, false, accent, valid) { onSubmit(Action.Status(true, taskId.trim())) }
+    } else if (canGenerate) when (option) {
+        ComposerMediaAction.Generate -> DirectImageModelChoices(edit = false) { onSubmit(Action.Image(it)) }
+        ComposerMediaAction.Edit -> persistedSubject?.let { selected ->
+            DirectMediaImageChoices(selected) { id -> DirectImageModelChoices(edit = true) { onSubmit(Action.Image(it, id)) } }
+        }
+        ComposerMediaAction.TextVideo -> if (textVideoSupported) {
+            DirectVideoModelChoices(textVideo, settings?.defaultVideoGeneration, legacyVideo?.first, null, onSubmit)
+        }
+        ComposerMediaAction.ImageVideo -> if (imageVideoSupported && persistedSubject != null) {
+            DirectMediaImageChoices(persistedSubject) { id ->
+                DirectVideoModelChoices(imageVideo, settings?.defaultImageToVideo, legacyVideo?.second, id, onSubmit)
+            }
+        }
+        ComposerMediaAction.Music -> musicSelection?.let { selection ->
+            SessionPopupOption("音", "生成音乐", "可按描述包含人声", false, accent, true) { onSubmit(Action.Music(selection)) }
+            SessionPopupOption("音", "生成纯配乐", "不含人声", false, accent, true) { onSubmit(Action.Music(selection, instrumental = true)) }
+        }
+        ComposerMediaAction.Speech -> speechProvider?.let { provider ->
+            SessionPopupOption("声", "生成配音", provider.name, false, accent, true) { onSubmit(Action.Speech(provider)) }
+        }
+        ComposerMediaAction.Status, null -> Unit
+    }
+}
+
+@Composable
+private fun SessionMediaTaskChoices(subject: ConversationSubject, onSubmit: (Action) -> Unit) {
+    val context = LocalContext.current
+    val tasks by produceState<List<SubjectMediaTasksRepository.Entry>?>(null, context, subject) {
+        value = SubjectMediaTasksRepository.recent(context, subject)
+    }
+    val accent = WorkflowMode.CHAT.accent
+    val recent = tasks
+    if (recent == null) SessionPopupSectionLabel("正在读取本会话的媒体任务", accent)
+    else if (recent.isNotEmpty()) {
+        SessionPopupSectionLabel("本会话的最近媒体任务", accent)
+        recent.forEach { task ->
+            val label = when (task.status) {
+                SubjectMediaTasksRepository.Entry.Status.PENDING -> "待处理"
+                SubjectMediaTasksRepository.Entry.Status.RUNNING -> "生成中"
+                SubjectMediaTasksRepository.Entry.Status.READY -> "待保存"
+                SubjectMediaTasksRepository.Entry.Status.SAVED -> "已保存"
+                SubjectMediaTasksRepository.Entry.Status.FAILED -> "失败"
+                SubjectMediaTasksRepository.Entry.Status.CANCELED -> "已取消"
+                SubjectMediaTasksRepository.Entry.Status.EXPIRED -> "已过期"
+                SubjectMediaTasksRepository.Entry.Status.UNKNOWN -> "未确认"
+            }
+            SessionPopupOption(if (task.video) "视" else "图", "${if (task.video) "视频" else "图片"} · $label",
+                task.id, false, accent, task.canQuery) { onSubmit(Action.Status(task.video, task.id)) }
+        }
+    }
+}
+
+@Composable
+private fun DirectMediaImageChoices(subject: ConversationSubject, onSelected: @Composable (String) -> Unit) {
+    val context = LocalContext.current
+    val images by produceState<Result<List<Pair<String, String>>>?>(null, context, subject) {
+        value = try {
+            Result.success(SubjectFilesRepository.files(context, if (subject.kind == ConversationSubject.Kind.MEETING) "meeting" else "conversation", subject.id)
+                .asSequence().filter { it.readable && !it.directory && it.artifact.mediaType?.startsWith("image/") == true }
+                .sortedByDescending { it.artifact.createdAt }
+                .map { it.artifact.id to it.artifact.label }.distinctBy { it.first }.take(24).toList())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            Result.failure(failure)
+        }
+    }
+    var selected by remember(subject) { mutableStateOf<String?>(null) }
+    val accent = WorkflowMode.CHAT.accent
+    val choices = images?.getOrNull()
+    when {
+        images == null -> SessionPopupSectionLabel("正在读取会话图片", accent)
+        choices == null -> SessionPopupSectionLabel("未能读取会话图片，请关闭菜单后重试", accent)
+        choices.isEmpty() -> SessionPopupSectionLabel("请先将原图导入会话文件，或生成一张图片", accent)
+        else -> {
+            SessionPopupSectionLabel("选择要编辑的原图（最近 24 张）", accent)
+            choices.forEach { (id, label) ->
+                SessionPopupOption("图", label, "", selected == id, accent, true) {
+                    selected = id.takeUnless { it == selected }
+                }
+            }
+            selected?.takeIf { id -> choices.any { it.first == id } }?.let { id ->
+                onSelected(id)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DirectVideoModelChoices(
+    models: List<io.github.mangi.nexo.data.model.ProviderModel>,
+    default: VideoModelBinding?,
+    legacyModel: String?,
+    artifactId: String?,
+    onSubmit: (Action) -> Unit,
+) {
+    val accent = WorkflowMode.CHAT.accent
+    SessionPopupSectionLabel("选择模型并提交", accent)
+    models.sortedByDescending { VideoModelBinding(it.provider.id, it.model.id) == default }.forEach { (provider, model) ->
+        val binding = VideoModelBinding(provider.id, model.id)
+        val isDefault = binding == default
+        SessionPopupOption("视", model.displayName, if (isDefault) "${provider.name} · 默认" else provider.name,
+            isDefault, accent, true) { onSubmit(Action.Video(model.modelId, artifactId, binding)) }
+    }
+    legacyModel?.let { model ->
+        SessionPopupOption("视", model, "原有百炼云端连接", false, accent, true) { onSubmit(Action.Video(model, artifactId)) }
+    }
+}
+
+@Composable
+private fun DirectImageModelChoices(edit: Boolean, onSubmit: (ImageModelBinding) -> Unit) {
+    val providers by remember { ProviderRepository.providersFlow() }.collectAsState(initial = emptyList())
+    val settings by remember { CloudToolsSettingsRepository.settingsFlow() }.collectAsState(initial = null)
+    val models = remember(providers, edit) {
+        OnlineImageGeneration.candidates(providers, edit).filter(OnlineImageGeneration::candidateValid)
+    }
+    val policy = settings
+    val accent = WorkflowMode.CHAT.accent
+    when {
+        policy == null -> SessionPopupSectionLabel("正在读取图片配置", accent)
+        !policy.enabled || policy.routes[if (edit) "image_edit" else "image_generate"]?.enabled == false ->
+            SessionPopupSectionLabel("请先在系统与工具中开启对应的云端媒体能力", accent)
+        models.isEmpty() -> SessionPopupSectionLabel("请先在模型服务中配置可用的图片模型", accent)
+        else -> {
+            SessionPopupSectionLabel(if (edit) "选择模型并改图" else "选择模型并生成", accent)
+            models.forEach { (provider, model) ->
+                val binding = ImageModelBinding(provider.id, model.id)
+                val default = binding == if (edit) policy.defaultImageEditing else policy.defaultImageGeneration
+                SessionPopupOption(
+                    initial = "图",
+                    title = model.displayName.ifBlank { model.modelId },
+                    summary = if (default) "${provider.name} · 默认${if (edit) "改图" else "生图"}" else provider.name,
+                    selected = default,
+                    accent = accent,
+                    enabled = true,
+                    onClick = { onSubmit(binding) },
                 )
             }
         }
@@ -1135,6 +1522,7 @@ private fun SessionPopupSectionLabel(
 private fun SessionPopupOption(
     initial: String,
     title: String,
+    summary: String? = null,
     selected: Boolean,
     accent: Color,
     enabled: Boolean,
@@ -1145,7 +1533,7 @@ private fun SessionPopupOption(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 40.dp)
+            .heightIn(min = 42.dp)
             .nexoPressScale(interaction, enabled = enabled, pressedScale = 0.96f, label = "session-opt-$title")
             .nexoControlSurface(
                 cornerRadius = 13.dp,
@@ -1156,7 +1544,7 @@ private fun SessionPopupOption(
                 shadowElevation = 0.dp,
             )
             .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 5.dp),
+            .padding(horizontal = 9.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
@@ -1182,17 +1570,27 @@ private fun SessionPopupOption(
         ) {
             Text(
                 text = initial,
-                style = MiuixTheme.textStyles.footnote1,
+                style = MiuixTheme.textStyles.footnote2,
                 color = if (selected) Color.White else accent,
             )
         }
-        Text(
-            text = title,
-            style = MiuixTheme.textStyles.footnote1,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MiuixTheme.textStyles.footnote1,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!summary.isNullOrBlank()) {
+                Text(
+                    text = summary,
+                    style = MiuixTheme.textStyles.footnote2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         if (selected) {
             Icon(
                 imageVector = Icons.Rounded.Check,
@@ -1204,7 +1602,7 @@ private fun SessionPopupOption(
     }
 }
 
-/** 思考强度选择保持为单一图标，当前状态仅通过图标颜色表达。 */
+/** 思考强度选择：精绘双轨星核图标，激活态带档位专属色彩光晕与 Q 弹轨道微转。 */
 @Composable
 private fun ThinkingEffortChip(
     effort: ReasoningEffort,
@@ -1223,26 +1621,40 @@ private fun ThinkingEffortChip(
     }
     val contentColor by animateColorAsState(
         targetValue = if (active) {
-            MiuixTheme.colorScheme.primary
+            effort.thinkingAccent
         } else {
             MiuixTheme.colorScheme.onSurfaceVariantSummary
         },
-        animationSpec = tween(durationMillis = 160),
+        animationSpec = tween(durationMillis = 180),
         label = "thinking_content",
     )
+    val orbitRotation by animateFloatAsState(
+        targetValue = (if (showPopup) 30f else 0f) + effort.ordinal * 18f,
+        animationSpec = NexoMotion.jellyBounceSpring(),
+        label = "thinking_orbit_rot",
+    )
+    val coreScale by animateFloatAsState(
+        targetValue = if (active) 1f else 0.72f,
+        animationSpec = NexoMotion.jellyBounceSpring(),
+        label = "thinking_core_scale",
+    )
+    val desc = stringResource(R.string.chat_reasoning_effort, effort.displayName)
     Box(modifier = modifier.padding(end = 4.dp)) {
         NexoGlassIconButton(
-            onClick = { showPopup = true },
+            onClick = { showPopup = !showPopup },
             enabled = menuEnabled,
             size = 36.dp,
-            selected = showPopup && menuEnabled,
-            elevated = false,
+            accent = if (active) effort.thinkingAccent else MiuixTheme.colorScheme.primary,
+            selected = active || (showPopup && menuEnabled),
+            elevated = active,
+            shadowElevation = if (active) 1.dp else 0.dp,
         ) {
-            NexoSculptedIcon(
-                icon = ImageVector.vectorResource(R.drawable.ic_atom),
-                contentDescription = stringResource(R.string.chat_reasoning_effort, effort.displayName),
-                size = ThinkingIconSize,
+            ComposerThinkingGlyph(
                 tint = contentColor,
+                active = active,
+                orbitRotationDeg = orbitRotation,
+                coreScale = coreScale,
+                contentDescription = desc,
             )
         }
         ComposerPopup(
@@ -1277,6 +1689,7 @@ private fun ThinkingEffortChip(
                     SessionPopupOption(
                         initial = option.thinkingInitial,
                         title = option.thinkingLabel,
+                        summary = option.thinkingPopupSummary,
                         selected = option == effort,
                         accent = option.thinkingAccent,
                         enabled = true,
@@ -1293,14 +1706,14 @@ private fun ThinkingEffortChip(
 
 private val ReasoningEffort.thinkingInitial: String
     get() = when (this) {
-        ReasoningEffort.OFF -> "Z"
-        ReasoningEffort.DEFAULT -> "D"
-        ReasoningEffort.MINIMAL -> "L"
-        ReasoningEffort.LOW -> "L"
-        ReasoningEffort.MEDIUM -> "M"
-        ReasoningEffort.HIGH -> "H"
-        ReasoningEffort.XHIGH -> "X"
-        ReasoningEffort.MAX -> "M"
+        ReasoningEffort.OFF -> "关"
+        ReasoningEffort.DEFAULT -> "标"
+        ReasoningEffort.MINIMAL -> "极"
+        ReasoningEffort.LOW -> "轻"
+        ReasoningEffort.MEDIUM -> "衡"
+        ReasoningEffort.HIGH -> "深"
+        ReasoningEffort.XHIGH -> "超"
+        ReasoningEffort.MAX -> "巅"
     }
 
 private val ReasoningEffort.thinkingLabel: String
@@ -1415,5 +1828,115 @@ internal fun PendingImageStrip(
                 }
             }
         }
+    }
+}
+
+/**
+ * 双轨对称精密控制推子画布：展开会话设置时上下滑珠反向 Q 弹滑动。
+ */
+@Composable
+private fun ComposerAnimatedControlsGlyph(
+    progress: Float,
+    tint: Color,
+) {
+    androidx.compose.foundation.Canvas(
+        modifier = Modifier
+            .size(20.dp)
+            .semantics { contentDescription = "会话控制" },
+    ) {
+        val w = size.width
+        val h = size.height
+        val sw = 1.75.dp.toPx()
+        val knobR = 2.4.dp.toPx()
+        val gap = knobR + 1.6.dp.toPx()
+        val leftX = w * 0.16f
+        val rightX = w * 0.84f
+        val topY = h * 0.33f
+        val botY = h * 0.67f
+
+        val topKnobX = w * (0.37f + 0.28f * progress)
+        val botKnobX = w * (0.63f - 0.28f * progress)
+
+        // 上轨两段
+        if (topKnobX - gap > leftX) {
+            drawLine(tint, Offset(leftX, topY), Offset(topKnobX - gap, topY), sw, androidx.compose.ui.graphics.StrokeCap.Round)
+        }
+        if (rightX > topKnobX + gap) {
+            drawLine(tint, Offset(topKnobX + gap, topY), Offset(rightX, topY), sw, androidx.compose.ui.graphics.StrokeCap.Round)
+        }
+        drawCircle(tint, radius = knobR, center = Offset(topKnobX, topY), style = androidx.compose.ui.graphics.drawscope.Stroke(width = sw))
+
+        // 下轨两段
+        if (botKnobX - gap > leftX) {
+            drawLine(tint, Offset(leftX, botY), Offset(botKnobX - gap, botY), sw, androidx.compose.ui.graphics.StrokeCap.Round)
+        }
+        if (rightX > botKnobX + gap) {
+            drawLine(tint, Offset(botKnobX + gap, botY), Offset(rightX, botY), sw, androidx.compose.ui.graphics.StrokeCap.Round)
+        }
+        drawCircle(tint, radius = knobR, center = Offset(botKnobX, botY), style = androidx.compose.ui.graphics.drawscope.Stroke(width = sw))
+    }
+}
+
+/**
+ * 思考强度专属双椭圆轨道星核画布：切换档位或展开菜单时轨道旋转、中心星核 Q 弹点亮。
+ */
+@Composable
+private fun ComposerThinkingGlyph(
+    tint: Color,
+    active: Boolean,
+    orbitRotationDeg: Float,
+    coreScale: Float,
+    contentDescription: String,
+) {
+    androidx.compose.foundation.Canvas(
+        modifier = Modifier
+            .size(21.dp)
+            .semantics { this.contentDescription = contentDescription },
+    ) {
+        val sw = 1.6.dp.toPx()
+        val rx = size.width * 0.43f
+        val ry = size.height * 0.19f
+        val ovalTopLeft = Offset(center.x - rx, center.y - ry)
+        val ovalSize = androidx.compose.ui.geometry.Size(rx * 2f, ry * 2f)
+
+        with(drawContext.canvas) {
+            save()
+            translate(center.x, center.y)
+            rotate(32f + orbitRotationDeg)
+            translate(-center.x, -center.y)
+            drawOval(
+                color = tint.copy(alpha = if (active) 0.92f else 0.78f),
+                topLeft = ovalTopLeft,
+                size = ovalSize,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = sw),
+            )
+            restore()
+
+            save()
+            translate(center.x, center.y)
+            rotate(-32f + orbitRotationDeg)
+            translate(-center.x, -center.y)
+            drawOval(
+                color = tint.copy(alpha = if (active) 0.92f else 0.78f),
+                topLeft = ovalTopLeft,
+                size = ovalSize,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = sw),
+            )
+            restore()
+        }
+
+        val coreR = (2.4.dp.toPx() * coreScale).coerceAtLeast(1.2f)
+        if (active) {
+            drawCircle(
+                color = tint.copy(alpha = 0.25f),
+                radius = coreR * 1.85f,
+                center = center,
+            )
+        }
+        drawCircle(
+            color = tint,
+            radius = coreR,
+            center = center,
+        )
     }
 }

@@ -19,7 +19,8 @@ internal object AgentRuntimeRequestConfigResolver {
     }
 
     fun requiresRuntimeConfig(request: AgentRuntimeWire.RunRequest): Boolean =
-        usesDefaultRuntimeConfig(request) || ProviderAuthModes.isOAuth(request.config.authMode)
+        request.operation != AgentRuntimeWire.OP_DIRECT_MEDIA &&
+            (usesDefaultRuntimeConfig(request) || ProviderAuthModes.isOAuth(request.config.authMode))
 
     fun usesDefaultRuntimeConfig(request: AgentRuntimeWire.RunRequest): Boolean =
         request.handoff?.source == AgentRuntimeWire.NEXO_VOICE_HANDOFF_SOURCE
@@ -47,6 +48,9 @@ internal object AgentRuntimeRequestConfigResolver {
                 ?: runtimeConfig.effectiveReasoningEffort
         } else runtimeConfig.effectiveReasoningEffort
         val resolved = runtimeConfig.copy(
+            // Refresh the connection without replacing the saved meeting persona.
+            systemPrompt = if (request.handoff?.source == AgentRuntimeWire.MEETING_HANDOFF_SOURCE)
+                entry.systemPrompt else runtimeConfig.systemPrompt,
             terminalTools = entry.terminalTools,
             browserTools = entry.browserTools,
             deviceDirectTools = entry.deviceDirectTools,

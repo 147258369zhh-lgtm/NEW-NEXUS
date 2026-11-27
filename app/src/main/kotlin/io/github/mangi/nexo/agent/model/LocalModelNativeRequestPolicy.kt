@@ -38,19 +38,22 @@ internal fun LocalModelRuntimeSettings.llamaCppGenerationArguments(outputTokenCe
             if (thinkingEnabled) 0 else 1,
             1,
             1,
-            256,
+            512,
         ),
     )
 
-internal fun LocalModelRuntimeSettings.mnnGenerationArguments(outputTokenCeiling: Int? = null): NativeGenerationArguments =
+internal fun LocalModelRuntimeSettings.mnnGenerationArguments(
+    outputTokenCeiling: Int? = null,
+    applyCorePolicy: Boolean = false,
+): NativeGenerationArguments =
     NativeGenerationArguments(
         floats = floatArrayOf(temperature, topP, 0.05f, 1.1f),
         ints = intArrayOf(
             topK,
             generationOutputBudget(outputTokenCeiling),
             if (thinkingEnabled) 0 else 1,
-            0,
-            0,
+            if (applyCorePolicy) -4 else 0,
+            if (applyCorePolicy) 1 else 0,
         ),
     )
 

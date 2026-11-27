@@ -38,6 +38,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
+import androidx.compose.material.icons.automirrored.rounded.Notes
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AddTask
 import androidx.compose.material.icons.rounded.Check
@@ -59,6 +60,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -124,7 +126,8 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  */
 @Composable
 fun AITypingIndicator(modifier: Modifier = Modifier) {
-    val infiniteTransition = rememberInfiniteTransition(label = "dots")
+    val animate = rememberIsForegroundAnimationActive()
+    val infiniteTransition = if (animate) rememberInfiniteTransition(label = "dots") else null
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -132,19 +135,20 @@ fun AITypingIndicator(modifier: Modifier = Modifier) {
     ) {
         repeat(3) { index ->
             val delay = index * 150
-            val alpha by infiniteTransition.animateFloat(
+            val alphaState = infiniteTransition?.animateFloat(
                 initialValue = 0.3f,
                 targetValue = 1f,
                 animationSpec = infiniteRepeatable(
                     animation = tween(600, delayMillis = delay, easing = FastOutSlowInEasing),
                     repeatMode = RepeatMode.Reverse
                 ),
-                label = "alpha"
+                label = "alpha_$index"
             )
             Box(
                 modifier = Modifier
                     .size(6.dp)
-                    .graphicsLayer(alpha = alpha)
+                    // 在绘制图层阶段读取动画值，避免每帧触发 Row/Box 重组
+                    .graphicsLayer { alpha = alphaState?.value ?: (0.45f + index * 0.2f) }
                     .background(MiuixTheme.colorScheme.onSurfaceVariantSummary, CircleShape)
             )
         }
@@ -160,7 +164,7 @@ internal fun rememberActivePulse(
     active: Boolean,
     label: String,
 ): Float {
-    if (!active) return 1f
+    if (!active || !rememberIsForegroundAnimationActive()) return 1f
     val transition = rememberInfiniteTransition(label = label)
     val alpha by transition.animateFloat(
         initialValue = 0.58f,
@@ -414,6 +418,7 @@ private fun UserMessageBubble(
             enableUserInput = actionsEnabled,
         ) {
             val tokens = LocalNexoDesignTokens.current
+            val p2Style = io.github.mangi.nexo.ui.screens.plugin2.LocalPlugin2UiStyle.current
             val glass = tokens.skin.isGlass
             val clear = glass && tokens.glassStyle == AppearanceGlassStyle.CLEAR
             val dark = MiuixTheme.colorScheme.background.luminance() < 0.5f
@@ -425,56 +430,80 @@ private fun UserMessageBubble(
                     bottomStart = 20.dp,
                 )
             }
+            val opacityMul = io.github.mangi.nexo.ui.app.LocalAppearanceSettings.current.normalized().glassOpacityMultiplier
+            val borderMul = tokens.borderIntensity
+            val scaledBubbleShape = remember(bubbleShape, tokens.cornerRadiusScale, p2Style?.bubbleRadius) {
+                val p2Rad = p2Style?.bubbleRadius
+                if (p2Rad != null) {
+                    smoothShape(p2Rad.dp)
+                } else if (kotlin.math.abs(tokens.cornerRadiusScale - 1f) < 0.01f) {
+                    bubbleShape
+                } else {
+                    smoothShape(20.dp.scaledNexoCorner(tokens.cornerRadiusScale))
+                }
+            }
+            val customBubbleBg = io.github.mangi.nexo.ui.screens.plugin2.parsePlugin2Color(
+                p2Style?.bubbleUserColor,
+                MiuixTheme.colorScheme.primary,
+                MiuixTheme.colorScheme.surfaceContainerHigh,
+                MiuixTheme.colorScheme.onSurface,
+            )
             Column(
                 modifier = Modifier
                     .widthIn(max = 320.dp)
                     .then(
                         if (assistantOverlay) {
                             Modifier
-                                .clip(smoothShape(14.dp))
+                                .clip(smoothShape(14.dp.scaledNexoCorner(tokens.cornerRadiusScale)))
                                 .background(overlayBubbleColor)
+                        } else if (customBubbleBg != null) {
+                            Modifier
+                                .clip(scaledBubbleShape)
+                                .background(customBubbleBg, scaledBubbleShape)
                         } else if (glass) {
                             val bubbleBrush = if (dark) {
                                 androidx.compose.ui.graphics.Brush.linearGradient(
                                     listOf(
-                                        Color(0xFF21283B).copy(alpha = if (clear) 0.44f else 0.66f),
-                                        MiuixTheme.colorScheme.primary.copy(alpha = if (clear) 0.22f else 0.26f),
+                                        Color(0xFF202227).copy(alpha = ((if (clear) 0.40f else 0.64f) * opacityMul).coerceIn(0.08f, 0.94f)),
+                                        MiuixTheme.colorScheme.primary.copy(alpha = ((if (clear) 0.16f else 0.22f) * opacityMul).coerceIn(0.06f, 0.45f)),
                                     ),
                                 )
                             } else {
                                 androidx.compose.ui.graphics.Brush.linearGradient(
                                     listOf(
-                                        Color.White.copy(alpha = if (clear) 0.56f else 0.74f),
-                                        Color(0xFFF2F6FE).copy(alpha = if (clear) 0.44f else 0.66f),
+                                        Color.White.copy(alpha = ((if (clear) 0.54f else 0.76f) * opacityMul).coerceIn(0.10f, 0.96f)),
+                                        Color(0xFFF6F6F9).copy(alpha = ((if (clear) 0.40f else 0.66f) * opacityMul).coerceIn(0.08f, 0.94f)),
                                     ),
                                 )
                             }
                             val bubbleRim = if (dark) {
-                                Color.White.copy(alpha = if (clear) 0.24f else 0.16f)
+                                Color.White.copy(alpha = ((if (clear) 0.22f else 0.14f) * borderMul).coerceIn(0f, 0.7f))
                             } else {
-                                Color.White.copy(alpha = if (clear) 0.92f else 0.78f)
+                                Color.White.copy(alpha = ((if (clear) 0.78f else 0.68f) * borderMul).coerceIn(0f, 1f))
                             }
                             Modifier
-                                .clip(bubbleShape)
-                                .background(bubbleBrush, bubbleShape)
-                                .border(0.75.dp, bubbleRim, bubbleShape)
+                                .clip(scaledBubbleShape)
+                                .background(bubbleBrush, scaledBubbleShape)
+                                .then(if (borderMul > 0.02f) Modifier.border(0.6.dp, bubbleRim, scaledBubbleShape) else Modifier)
                         } else {
-                            Modifier.squircleSurface(
-                                color = MiuixTheme.colorScheme.surfaceContainerHigh,
-                                topStart = 20.dp,
-                                topEnd = 20.dp,
-                                // 描边只支持统一圆角，编辑态收起气泡尾角，让描边与填充贴合。
-                                bottomEnd = if (isEditing) 20.dp else 6.dp,
-                                bottomStart = 20.dp,
-                            )
+                            val classicAlpha = if (opacityMul >= 0.99f) 1f else opacityMul.coerceIn(0.24f, 1f)
+                            val classicRim = if (dark) {
+                                Color.White.copy(alpha = (0.08f * borderMul).coerceIn(0f, 0.4f))
+                            } else {
+                                Color(0xFF0F172A).copy(alpha = (0.06f * borderMul).coerceIn(0f, 0.3f))
+                            }
+                            Modifier
+                                .clip(scaledBubbleShape)
+                                .background(MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = classicAlpha), scaledBubbleShape)
+                                .then(if (borderMul > 0.02f) Modifier.border(0.5.dp, classicRim, scaledBubbleShape) else Modifier)
                         }
                     )
                     .then(
                         if (isEditing) {
-                            Modifier.squircleBorder(
+                            Modifier.border(
                                 width = 1.dp,
                                 color = MiuixTheme.colorScheme.primary,
-                                cornerRadius = 20.dp,
+                                shape = scaledBubbleShape,
                             )
                         } else {
                             Modifier
@@ -777,11 +806,34 @@ private fun AgentMessageBlock(
         }
 
         if (previewLines != null && !message.isStreaming) {
-            TextButton(
-                text = stringResource(if (expanded) R.string.conversation_message_collapse else R.string.conversation_message_expand),
-                onClick = { expanded = !expanded },
-                modifier = Modifier.heightIn(min = 48.dp),
-            )
+            val summaryActions = LocalMeetingSummaryActions.current
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                TextButton(
+                    text = stringResource(if (expanded) R.string.conversation_message_collapse else R.string.conversation_message_expand),
+                    onClick = { expanded = !expanded },
+                    modifier = Modifier.heightIn(min = 38.dp),
+                )
+                if (summaryActions != null && message.content.isNotBlank()) {
+                    NexoCompactAction(
+                        text = "存入记事本",
+                        icon = androidx.compose.material.icons.Icons.AutoMirrored.Rounded.Notes,
+                        onClick = { summaryActions.onSaveToNotebook(message.id, message.content) },
+                    )
+                    summaryActions.onExtractTask?.let { extract ->
+                        NexoCompactAction(
+                            text = "提取为自动任务",
+                            icon = Icons.Rounded.AddTask,
+                            onClick = { extract(message.id, message.content) },
+                        )
+                    }
+                }
+            }
         }
 
         message.searchSuggestionsHtml.forEach { html ->
@@ -873,6 +925,13 @@ private fun AgentMessageBlock(
 
 /** 开场白消息由开始对话时写入，标识前缀与写入方保持一致。 */
 private const val GreetingMessagePrefix = "greeting-"
+
+internal data class MeetingSummaryActions(
+    val onSaveToNotebook: (messageId: String, content: String) -> Unit,
+    val onExtractTask: ((messageId: String, content: String) -> Unit)? = null,
+)
+
+internal val LocalMeetingSummaryActions = staticCompositionLocalOf<MeetingSummaryActions?> { null }
 
 /**
  * 角色回复的署名行：小头像加角色名，开场白额外标注“故事开始”。

@@ -43,6 +43,10 @@ data class NexoDesignTokens(
     val glassStyle: AppearanceGlassStyle = AppearanceGlassStyle.CLEAR,
     val specularRimAlpha: Float = 0.45f,
     val glassNoiseCoefficient: Float = 0.018f,
+    val borderIntensity: Float = 1f,
+    val atmosphereIntensity: Float = 1f,
+    val cornerRadiusScale: Float = 1f,
+    val surfaceShadowEnabled: Boolean = true,
 )
 
 internal val LocalNexoDesignTokens = staticCompositionLocalOf {

@@ -10,6 +10,8 @@ import android.widget.Toast
 import io.github.mangi.nexo.ui.navigation.EntryBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
@@ -19,8 +21,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -79,6 +85,7 @@ import io.github.mangi.nexo.ui.IncomingShareRequest
 import io.github.mangi.nexo.ui.MeetingSettingsScreen
 import io.github.mangi.nexo.ui.components.NexoSettingsTheme
 import io.github.mangi.nexo.ui.components.MiuixDialogActions
+import io.github.mangi.nexo.ui.components.nexoControlSurface
 import io.github.mangi.nexo.ui.model.AgentHomeAction
 import io.github.mangi.nexo.ui.model.AgentMemoryAction
 import io.github.mangi.nexo.ui.model.AgentSkillsAction
@@ -288,6 +295,7 @@ internal fun AgentAppRoot(
     val requestLocalNetworkPermission = rememberLocalNetworkPermissionRequest(permissionHealth::refreshPermissionHealth)
     var calendarPermissionRequested by rememberSaveable { mutableStateOf(false) }
     var microphonePermissionRequested by rememberSaveable { mutableStateOf(false) }
+    var requestedIndividualPermissions by rememberSaveable { mutableStateOf(emptySet<String>()) }
     val permissionRequestLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
@@ -298,7 +306,6 @@ internal fun AgentAppRoot(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 RootAccess.refresh(context)
-                appViewModel.refreshKimiWeb()
                 permissionHealth.refreshPermissionHealth()
                 agentState.refreshRuntimeResults()
             }
@@ -523,6 +530,23 @@ internal fun AgentAppRoot(
         homeGesturesEnabled: Boolean = true,
         content: @Composable () -> Unit,
     ) {
+        val paneQuickJump = remember(focusManager) {
+            io.github.mangi.nexo.ui.components.PaneQuickJumpActions(
+                onNavigateRoute = { destination ->
+                    focusManager.clearFocus()
+                    conversationPaneOpen = false
+                    if (destination == AppRoute.Home) navigator.popToHome() else pushRoute(destination)
+                },
+                onOpenNote = {
+                    focusManager.clearFocus()
+                    conversationPaneOpen = false
+                    homeNotepadOpen = true
+                },
+            )
+        }
+        androidx.compose.runtime.CompositionLocalProvider(
+            io.github.mangi.nexo.ui.components.LocalPaneQuickJump provides paneQuickJump,
+        ) {
         AgentAppShell(
             currentRoute = route,
             isCurrentRoute = backStack.lastOrNull() == route && homeGesturesEnabled,
@@ -537,26 +561,6 @@ internal fun AgentAppRoot(
             },
             onOpenTerminal = { pushRoute(AppRoute.Terminal) },
             onOpenBranches = { pushRoute(AppRoute.ConversationBranches(agentState.conversationPaneState.selectedConversationId)) },
-            onLaunchKimiWeb = {
-                requestExecutionNotifications()
-                if (appViewModel.kimiWebState.phase != KimiWebPhase.NOT_INSTALLED) {
-                    appViewModel.launchKimiWeb { result ->
-                        if (result is KimiWebLaunchResult.Failed) {
-                            Toast.makeText(
-                                context,
-                                result.message(context),
-                                Toast.LENGTH_LONG,
-                            ).show()
-                        }
-                    }
-                } else {
-                    pushRoute(AppRoute.LinuxEnvironment)
-                }
-            },
-            kimiWebLabel = appViewModel.kimiWebState.actionLabel(context),
-            canStopKimiWeb = appViewModel.kimiWebState.canStop,
-            onStopKimiWeb = appViewModel::stopKimiWeb,
-            onRefreshKimiWeb = appViewModel::refreshKimiWeb,
             onOpenBrowser = { openConversationBrowser() },
             onSelectConversation = { conversationId -> selectConversation(conversationId) },
             onConversationTogglePin = { conversation ->
@@ -720,6 +724,7 @@ internal fun AgentAppRoot(
                 content()
             }
         }
+        }
     }
 
     val swipeBackDirection = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
@@ -732,7 +737,10 @@ internal fun AgentAppRoot(
     }
     NexoGlassWindowHost {
     val decisionDock = remember { io.github.mangi.nexo.ui.screens.control.RunInputDockState() }
-    androidx.compose.runtime.CompositionLocalProvider(io.github.mangi.nexo.ui.screens.control.LocalRunInputDock provides decisionDock) {
+    androidx.compose.runtime.CompositionLocalProvider(
+        io.github.mangi.nexo.ui.screens.control.LocalRunInputDock provides decisionDock,
+        io.github.mangi.nexo.ui.screens.plugin2.LocalPlugin2Navigator provides ::pushRoute,
+    ) {
     key(navigationResetKey) {
         NavDisplay(
             backStack = backStack,
@@ -845,6 +853,15 @@ internal fun AgentAppRoot(
                                         meetingArchiveViewOpen = true
                                     },
                                     onOpenSettings = { pushRoute(AppRoute.MeetingSettings) },
+                                    onCreateTaskFromSummary = { mRoomId, summaryText ->
+                                        automationConversationDraft = AutomationConversationDraft(
+                                            prompt = "根据以下会议室汇总结论创建并执行自动任务：\n\n${summaryText.take(6000)}",
+                                            memorySubject = "meeting:$mRoomId",
+                                            omittedAttachments = false,
+                                        )
+                                        taskToOpen = null
+                                        pushRoute(AppRoute.TaskCenter)
+                                    },
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             } else {
@@ -855,6 +872,10 @@ internal fun AgentAppRoot(
                                     onNewConversation = { createConversation() },
                                     onOpenMcp = { pushRoute(AppRoute.McpServers) },
                                     onOpenTools = { pushRoute(AppRoute.Tools) },
+                                    onDirectMedia = { text, action ->
+                                        requestExecutionNotifications()
+                                        agentState.sendDirectMedia(text, action)
+                                    },
                                     onSaveWorkflowGoal = agentState::saveWorkflowGoal,
                                     onAction = { action ->
                                         when (action) {
@@ -1013,7 +1034,7 @@ internal fun AgentAppRoot(
             }
             entry<AppRoute.WebToolsSettings>(swipeDismiss = swipeDismiss, transition = SettingsNavTransition) {
                 NexoSettingsTheme {
-                    WebToolsSettingsScreen(onBack = ::popRoute, onOpenConnections = { pushRoute(AppRoute.ServiceConnections("网页")) })
+                    WebToolsSettingsScreen(onBack = ::popRoute, onOpenConnections = { pushRoute(AppRoute.ModelProviders) })
                 }
             }
             entry<AppRoute.CloudToolsSettings>(swipeDismiss = swipeDismiss, transition = SettingsNavTransition) {
@@ -1072,13 +1093,9 @@ internal fun AgentAppRoot(
                     )
                 }
             }
-            entry<AppRoute.PromptInjection>(swipeDismiss = swipeDismiss) {
+            entry<AppRoute.PromptInjection>(swipeDismiss = swipeDismiss, transition = SettingsNavTransition) {
                 NexoSettingsTheme {
-                    LaunchedEffect(Unit) { characterStore.loadLibrary() }
-                    CharacterLibraryScreen(
-                        store = characterStore,
-                        onNavigate = { if (navigator.current() == AppRoute.PromptInjection) pushRoute(it) },
-                        onOpenInstructions = {},
+                    PromptInjectionScreen(
                         onBack = ::popRoute,
                     )
                 }
@@ -1090,14 +1107,13 @@ internal fun AgentAppRoot(
                         onBack = ::popRoute,
                         onOpenSkills = { pushRoute(AppRoute.Skills) },
                         onOpenMcp = { pushRoute(AppRoute.McpServers) },
+                        onOpenMcpCatalog = { serverId -> pushRoute(AppRoute.McpCatalog(serverId)) },
                         onOpenApiConnectors = { pushRoute(AppRoute.ApiConnectors) },
                         onOpenA2A = { pushRoute(AppRoute.A2AAgents) },
-                        onOpenConnectorCenter = { pushRoute(AppRoute.ConnectorCenter) },
+                        onOpenTools = { pushRoute(AppRoute.Tools) },
+                        onOpenLinux = { pushRoute(AppRoute.LinuxEnvironment) },
                         onOpenPermissions = { pushRoute(AppRoute.Permissions) },
-                        onOpenPromptInjection = { pushRoute(AppRoute.Characters) },
                         onOpenLocalModels = { pushRoute(AppRoute.LocalModels) },
-                        onOpenSpeechRecognition = { pushRoute(AppRoute.SpeechRecognition) },
-                        onOpenSpeechSynthesis = { pushRoute(AppRoute.SpeechSynthesis) },
                         onDshInsert = { text -> agentState.insertPluginDraft(dshConversation, text) },
                         dshDraft = { agentState.pluginDraft(dshConversation) },
                         onDshCommand = { name, args ->
@@ -1107,6 +1123,38 @@ internal fun AgentAppRoot(
                                 else -> false
                             }
                         },
+                    )
+                }
+            }
+            entry<AppRoute.Plugin2Center>(swipeDismiss = swipeDismiss, transition = SettingsNavTransition) {
+                NexoSettingsTheme {
+                    io.github.mangi.nexo.ui.screens.plugin2.Plugin2CenterScreen(
+                        onBack = ::popRoute,
+                        onNavigate = { pushRoute(it) },
+                    )
+                }
+            }
+            entry<AppRoute.Plugin2Page>(swipeDismiss = swipeDismiss, transition = SettingsNavTransition) { route ->
+                NexoSettingsTheme {
+                    val pluginScope = rememberCoroutineScope()
+                    io.github.mangi.nexo.ui.screens.plugin2.Plugin2PageHost(
+                        pluginId = route.pluginId,
+                        pagePath = route.pagePath,
+                        title = route.title,
+                        onBack = ::popRoute,
+                        onOpenPreferences = { pid -> pushRoute(AppRoute.Plugin2Preferences(pid)) },
+                        onAgentPrompt = { text ->
+                            val targetCid = agentState.conversationPaneState.selectedConversationId
+                            pluginScope.launch { agentState.insertPluginDraft(targetCid, text) }
+                        },
+                    )
+                }
+            }
+            entry<AppRoute.Plugin2Preferences>(swipeDismiss = swipeDismiss, transition = SettingsNavTransition) { route ->
+                NexoSettingsTheme {
+                    io.github.mangi.nexo.ui.screens.plugin2.Plugin2PreferencesScreen(
+                        pluginId = route.pluginId,
+                        onBack = ::popRoute,
                     )
                 }
             }
@@ -1338,6 +1386,27 @@ internal fun AgentAppRoot(
                                                 .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
                                         }
                                         "root" -> pushRoute(AppRoute.SystemEnhance)
+                                        else -> {
+                                            if (action.itemId.startsWith(NexoAndroidPermissionRegistry.INDIVIDUAL_PERMISSION_PREFIX)) {
+                                                val perm = action.itemId.removePrefix(NexoAndroidPermissionRegistry.INDIVIDUAL_PERMISSION_PREFIX)
+                                                val isGranted = NexoAndroidPermissionRegistry.isGranted(context, perm)
+                                                val canShowRationale = (context as? Activity)?.shouldShowRequestPermissionRationale(perm) == true
+                                                if (isGranted || (perm in requestedIndividualPermissions && !canShowRationale)) {
+                                                    openFirstAvailableSettings(
+                                                        context,
+                                                        listOf(
+                                                            Intent(
+                                                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                                "package:${context.packageName}".toUri(),
+                                                            ),
+                                                        ),
+                                                    )
+                                                } else {
+                                                    requestedIndividualPermissions = requestedIndividualPermissions + perm
+                                                    permissionRequestLauncher.launch(arrayOf(perm))
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1358,20 +1427,24 @@ internal fun AgentAppRoot(
                     )
                 }
             }
-            registerSettingsDestinations(context, swipeDismiss, SettingsNavTransition, { pushRoute(it) }, ::popRoute)
+            fun openArchivedMeeting(id: String) {
+                focusManager.clearFocus()
+                activeMeetingRoomId = id
+                conversationPaneShowsMeetings = true
+                meetingArchiveViewOpen = true
+                conversationPaneOpen = false
+                navigator.popToHome()
+            }
+            registerSettingsDestinations(
+                context, swipeDismiss, SettingsNavTransition, { pushRoute(it) }, ::popRoute,
+                ::selectConversation, ::openArchivedMeeting,
+            )
             entry<AppRoute.ConversationArchiveSettings>(swipeDismiss = swipeDismiss, transition = SettingsNavTransition) {
                 NexoSettingsTheme {
                     ConversationArchiveSettingsScreen(
                         onBack = ::popRoute,
-                        onOpenConversation = { id -> selectConversation(id) },
-                        onOpenMeeting = { id ->
-                            focusManager.clearFocus()
-                            activeMeetingRoomId = id
-                            conversationPaneShowsMeetings = true
-                            meetingArchiveViewOpen = true
-                            conversationPaneOpen = false
-                            navigator.popToHome()
-                        },
+                        onOpenConversation = ::selectConversation,
+                        onOpenMeeting = ::openArchivedMeeting,
                     )
                 }
             }
@@ -1397,6 +1470,15 @@ internal fun AgentAppRoot(
                     roomId = route.roomId,
                     onBack = ::popRoute,
                     onOpenSettings = { pushRoute(AppRoute.MeetingSettings) },
+                    onCreateTaskFromSummary = { mRoomId, summaryText ->
+                        automationConversationDraft = AutomationConversationDraft(
+                            prompt = "根据以下会议室汇总结论创建并执行自动任务：\n\n${summaryText.take(6000)}",
+                            memorySubject = "meeting:$mRoomId",
+                            omittedAttachments = false,
+                        )
+                        taskToOpen = null
+                        pushRoute(AppRoute.TaskCenter)
+                    },
                 )
             }
             entry<AppRoute.DataBackup>(swipeDismiss = swipeDismiss, transition = SettingsNavTransition) {
@@ -1463,6 +1545,14 @@ internal fun AgentAppRoot(
             entry<AppRoute.ExistingImageConnection>(swipeDismiss = swipeDismiss, transition = SettingsNavTransition) {
                 NexoSettingsTheme {
                     io.github.mangi.nexo.ui.pages.providers.OnlineImageSettingsPage(onBack = ::popRoute)
+                }
+            }
+            entry<AppRoute.MagpieAccounts>(swipeDismiss = swipeDismiss, transition = SettingsNavTransition) {
+                NexoSettingsTheme {
+                    io.github.mangi.nexo.ui.pages.providers.MagpieAccountsScreen(
+                        onBack = ::popRoute,
+                        onOpenProvider = { pushRoute(AppRoute.ModelProviderDetail(it)) },
+                    )
                 }
             }
             entry<AppRoute.ModelProviders>(swipeDismiss = swipeDismiss, transition = SettingsNavTransition) {
@@ -1642,9 +1732,12 @@ internal fun AgentAppRoot(
     }
 
     contextBudgetConversationId?.let { conversationId ->
+        val historySize by remember(agentState) {
+            derivedStateOf { agentState.homeState.history.size }
+        }
         ConversationContextBudgetDialog(
             conversationId = conversationId,
-            historySize = agentState.homeState.history.size,
+            historySize = historySize,
             onCompactSelection = { selection -> agentState.compactCurrentContext(selection) },
             onDismiss = { contextBudgetConversationId = null },
         )
@@ -1858,151 +1951,448 @@ private fun ConversationContextBudgetDialog(
         else -> "${selectedCompaction.second.displayName} · ${selectedCompaction.first.name}"
     }
     val presets = listOf<Int?>(null, 128_000, 256_000, 512_000, 1_000_000)
+    val colors = MiuixTheme.colorScheme
+    val accent = colors.primary
+    val appearance = LocalAppearanceSettings.current
     LaunchedEffect(conversationId) {
         selected = ConversationExtensionRepository.contextWindowOverride(context, conversationId)
         compactionBinding = ConversationExtensionRepository.compactionBinding(context, conversationId)
         customText = selected?.toString().orEmpty()
         loaded = true
     }
-    WindowDialog(
-        show = true,
-        cornerRadius = DialogDefaults.CornerRadius,
-        title = "本会话上下文长度",
-        summary = "长按上下文圆圈可单独设置；默认跟随模型配置。",
-        onDismissRequest = { if (!saving) onDismiss() },
+
+    val visibleState = remember { mutableStateOf(true) }
+    io.github.mangi.nexo.ui.components.TrackNexoActiveOverlay(true)
+    top.yukonga.miuix.kmp.utils.MiuixPopupUtils.Companion.DialogLayout(
+        visible = visibleState,
+        enableWindowDim = false,
+        renderInRootScaffold = !io.github.mangi.nexo.ui.components.LocalNexoInDialogWindow.current,
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (!loaded) {
-                Text("正在读取当前设置…", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-            } else {
-                presets.forEach { value ->
-                    TextButton(
-                        text = value?.let { "${it / 1_000}K tokens" } ?: "跟随模型默认",
-                        onClick = { selected = value; customText = value?.toString().orEmpty() },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                TextField(
-                    value = customText,
-                    onValueChange = { value ->
-                        customText = value.filter(Char::isDigit).take(8)
-                        selected = customText.toIntOrNull()
-                    },
-                    label = "自定义长度（tokens，最少 1K）",
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+        EntryBackHandler(enabled = !saving) {
+            onDismiss()
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = (appearance.dialogDimAmount * 0.55f).coerceIn(0.06f, 0.45f)))
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null,
+                    onClick = { if (!saving) onDismiss() },
                 )
-                TextField(
-                    value = rangeText,
-                    onValueChange = { rangeText = it.filter { c -> c.isDigit() || c == '-' }.take(32) },
-                    label = "手动压缩范围（历史索引，例如 0-8；留空为自动）",
-                    singleLine = true,
+                .padding(horizontal = 16.dp, vertical = 84.dp),
+            contentAlignment = androidx.compose.ui.BiasAlignment(horizontalBias = 0.82f, verticalBias = 0.82f),
+        ) {
+            io.github.mangi.nexo.ui.components.NexoGlassPopupSurface(
+                modifier = Modifier
+                    .width(236.dp)
+                    .heightIn(max = 468.dp)
+                    .clickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+                cornerRadius = 20.dp,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 11.dp, vertical = 12.dp),
+            ) {
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                )
-                TextButton(
-                    text = "本会话压缩模型：$compactionLabel",
-                    onClick = {
-                        choosingCompaction = !choosingCompaction
-                        if (!choosingCompaction) chooserProviderId = null
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (choosingCompaction) {
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 300.dp)
+                            .weight(1f, fill = false)
                             .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        TextButton(
-                            text = "跟随全局",
-                            onClick = {
-                                compactionBinding = null
-                                chooserProviderId = null
-                                choosingCompaction = false
-                            },
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "上下文预算设置",
+                        style = MiuixTheme.textStyles.body2.copy(
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                        ),
+                        color = colors.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = selected?.let { if (it >= 1_000_000) "${it / 1_000_000}M" else "${it / 1_000}K" } ?: "默认",
+                        style = MiuixTheme.textStyles.footnote2.copy(
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                        ),
+                        color = accent,
+                    )
+                }
+
+                if (!loaded) {
+                    Text(
+                        text = "正在读取…",
+                        style = MiuixTheme.textStyles.footnote2,
+                        color = colors.onSurfaceVariantSummary,
+                    )
+                } else {
+                    // 1. 紧凑条状预设档位
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        val defaultSelected = selected == null && customText.isBlank()
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .nexoControlSurface(
+                                    cornerRadius = 12.dp,
+                                    accent = accent,
+                                    elevated = false,
+                                    selected = defaultSelected,
+                                    shadowElevation = 0.dp,
+                                )
+                                .clickable {
+                                    selected = null
+                                    customText = ""
+                                }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "跟随模型默认上限",
+                                    style = MiuixTheme.textStyles.footnote1.copy(
+                                        fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                                    ),
+                                    color = if (defaultSelected) accent else colors.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (defaultSelected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "已选",
+                                        modifier = Modifier.size(14.dp),
+                                        tint = accent,
+                                    )
+                                }
+                            }
+                        }
+
+                        val numericPresets = presets.filterNotNull()
+                        for (rowPresets in numericPresets.chunked(2)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                for (value in rowPresets) {
+                                    val isPresetSelected = selected == value
+                                    val label = if (value >= 1_000_000) "${value / 1_000_000}M" else "${value / 1_000}K"
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .nexoControlSurface(
+                                                cornerRadius = 11.dp,
+                                                accent = accent,
+                                                elevated = false,
+                                                selected = isPresetSelected,
+                                                shadowElevation = 0.dp,
+                                            )
+                                            .clickable {
+                                                selected = value
+                                                customText = value.toString()
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = MiuixTheme.textStyles.footnote1.copy(
+                                                    fontWeight = if (isPresetSelected) {
+                                                        androidx.compose.ui.text.font.FontWeight.SemiBold
+                                                    } else {
+                                                        androidx.compose.ui.text.font.FontWeight.Medium
+                                                    },
+                                                ),
+                                                color = if (isPresetSelected) accent else colors.onSurface,
+                                            )
+                                            if (isPresetSelected) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(12.dp),
+                                                    tint = accent,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. 自定义长度
+                    TextField(
+                        value = customText,
+                        onValueChange = { value ->
+                            customText = value.filter(Char::isDigit).take(8)
+                            selected = customText.toIntOrNull()
+                        },
+                        label = "自定义 tokens (留空默认)",
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    // 3. 本会话压缩模型选择器（保留好评的二级内联选择交互）
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .nexoControlSurface(
+                                cornerRadius = 13.dp,
+                                accent = accent,
+                                elevated = false,
+                                selected = choosingCompaction || compactionBinding != null,
+                                shadowElevation = 0.dp,
+                            )
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    choosingCompaction = !choosingCompaction
+                                    if (!choosingCompaction) chooserProviderId = null
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Text(
+                                    text = "本会话压缩模型",
+                                    style = MiuixTheme.textStyles.footnote1.copy(
+                                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                    ),
+                                    color = colors.onSurface,
+                                )
+                                Text(
+                                    text = compactionLabel,
+                                    style = MiuixTheme.textStyles.footnote2,
+                                    color = if (compactionBinding != null) accent else colors.onSurfaceVariantSummary,
+                                    maxLines = 1,
+                                )
+                            }
+                            Text(
+                                text = if (choosingCompaction) "收起" else "切换",
+                                style = MiuixTheme.textStyles.footnote2.copy(
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                ),
+                                color = accent,
+                            )
+                        }
+
+                        if (choosingCompaction) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 3.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .nexoControlSurface(
+                                            cornerRadius = 10.dp,
+                                            accent = accent,
+                                            elevated = false,
+                                            selected = compactionBinding == null,
+                                            shadowElevation = 0.dp,
+                                        )
+                                        .clickable {
+                                            compactionBinding = null
+                                            chooserProviderId = null
+                                            choosingCompaction = false
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        text = "跟随全局默认模型",
+                                        style = MiuixTheme.textStyles.footnote1,
+                                        color = if (compactionBinding == null) accent else colors.onSurface,
+                                    )
+                                }
+                                val activeProvider = chooserProviderId?.let { id ->
+                                    compactionProviders.firstOrNull { it.id == id }
+                                }
+                                if (activeProvider == null) {
+                                    compactionProviders.forEach { provider ->
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .nexoControlSurface(
+                                                    cornerRadius = 10.dp,
+                                                    elevated = false,
+                                                    shadowElevation = 0.dp,
+                                                )
+                                                .clickable { chooserProviderId = provider.id }
+                                                .padding(horizontal = 9.dp, vertical = 6.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    text = provider.name,
+                                                    style = MiuixTheme.textStyles.footnote1,
+                                                    color = colors.onSurface,
+                                                    modifier = Modifier.weight(1f),
+                                                    maxLines = 1,
+                                                )
+                                                Text(
+                                                    text = "${provider.models.count { it.isEnabled }}",
+                                                    style = MiuixTheme.textStyles.footnote2,
+                                                    color = colors.onSurfaceVariantSummary,
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { chooserProviderId = null }
+                                            .padding(horizontal = 4.dp, vertical = 3.dp),
+                                    ) {
+                                        Text(
+                                            text = "← ${activeProvider.name}",
+                                            style = MiuixTheme.textStyles.footnote2.copy(
+                                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                            ),
+                                            color = accent,
+                                        )
+                                    }
+                                    activeProvider.models.filter { it.isEnabled }.forEach { model ->
+                                        val isCurrentModel = compactionBinding?.modelId == model.id &&
+                                            compactionBinding?.providerId == activeProvider.id
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .nexoControlSurface(
+                                                    cornerRadius = 10.dp,
+                                                    accent = accent,
+                                                    elevated = false,
+                                                    selected = isCurrentModel,
+                                                    shadowElevation = 0.dp,
+                                                )
+                                                .clickable {
+                                                    compactionBinding = ModelRoleBinding(model.id, activeProvider.id)
+                                                    chooserProviderId = null
+                                                    choosingCompaction = false
+                                                }
+                                                .padding(horizontal = 9.dp, vertical = 6.dp),
+                                        ) {
+                                            Text(
+                                                text = model.displayName,
+                                                style = MiuixTheme.textStyles.footnote1,
+                                                color = if (isCurrentModel) accent else colors.onSurface,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 4. 手动压缩历史区间
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        TextField(
+                            value = rangeText,
+                            onValueChange = { rangeText = it.filter { c -> c.isDigit() || c == '-' }.take(32) },
+                            label = "压缩范围 (如 0-8，留空自动)",
+                            singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        val activeProvider = chooserProviderId?.let { id ->
-                            compactionProviders.firstOrNull { it.id == id }
-                        }
-                        if (activeProvider == null) {
-                            compactionProviders.forEach { provider ->
-                                TextButton(
-                                    text = "${provider.name} · ${provider.models.count { it.isEnabled }} 个模型",
-                                    onClick = { chooserProviderId = provider.id },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                        } else {
-                            TextButton(
-                                text = "← ${activeProvider.name}",
-                                onClick = { chooserProviderId = null },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            activeProvider.models.filter { it.isEnabled }.forEach { model ->
-                                TextButton(
-                                    text = model.displayName,
-                                    onClick = {
-                                        compactionBinding = ModelRoleBinding(model.id, activeProvider.id)
-                                        chooserProviderId = null
-                                        choosingCompaction = false
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                        }
+                        Text(
+                            text = "可选索引 0–${(historySize - 1).coerceAtLeast(0)}",
+                            style = MiuixTheme.textStyles.footnote2,
+                            color = colors.onSurfaceVariantSummary,
+                            modifier = Modifier.padding(horizontal = 2.dp),
+                        )
                     }
                 }
-                Text("可选历史消息：0–${(historySize - 1).coerceAtLeast(0)}。系统提示和未完成工具链会自动保护。", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-            }
-            MiuixDialogActions(
-                confirmText = if (saving) "保存中…" else "保存",
-                confirmEnabled = loaded && !saving,
-                onCancel = { if (!saving) onDismiss() },
-                onConfirm = {
-                    val requested = customText.toIntOrNull()
-                    if (customText.isNotBlank() && (requested == null || requested !in 1_024..16_000_000)) {
-                        Toast.makeText(context, "上下文长度需在 1,024–16,000,000 tokens 之间", Toast.LENGTH_SHORT).show()
-                        return@MiuixDialogActions
-                    }
-                    saving = true
-                    scope.launch {
-                        runCatching {
-                            ConversationExtensionRepository.setContextWindowOverride(
-                                context,
-                                conversationId,
-                                selected,
-                            )
-                            ConversationExtensionRepository.setCompactionBinding(
-                                context,
-                                conversationId,
-                                compactionBinding,
-                            )
-                        }.onSuccess {
-                            val selection = rangeText.trim().takeIf { it.isNotBlank() }?.let { raw ->
-                                val parts = raw.split('-', limit = 2)
-                                val start = parts.getOrNull(0)?.toIntOrNull()
-                                val end = parts.getOrNull(1)?.toIntOrNull()
-                                if (start == null || end == null || start < 0 || end < start || end >= historySize) {
-                                    Toast.makeText(context, "范围格式或索引无效", Toast.LENGTH_SHORT).show()
-                                    null
-                                } else start..end
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp, bottom = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    TextButton(
+                        text = "取消",
+                        onClick = { if (!saving) onDismiss() },
+                        enabled = !saving,
+                        minHeight = 34.dp,
+                        cornerRadius = 12.dp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        text = if (saving) "保存…" else "保存",
+                        enabled = loaded && !saving,
+                        minHeight = 34.dp,
+                        cornerRadius = 12.dp,
+                        colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary(),
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            val requested = customText.toIntOrNull()
+                            if (customText.isNotBlank() && (requested == null || requested !in 1_024..16_000_000)) {
+                                Toast.makeText(context, "上下文长度需在 1,024–16,000,000 tokens 之间", Toast.LENGTH_SHORT).show()
+                                return@TextButton
                             }
-                            if (rangeText.isBlank() || selection != null) onCompactSelection(selection)
-                            onDismiss()
-                        }.onFailure { error ->
-                            Toast.makeText(
-                                context,
-                                "保存失败：${error.message ?: error.javaClass.simpleName}",
-                                Toast.LENGTH_LONG,
-                            ).show()
-                        }
-                        saving = false
-                    }
-                },
-            )
+                            saving = true
+                            scope.launch {
+                                runCatching {
+                                    ConversationExtensionRepository.setContextWindowOverride(
+                                        context,
+                                        conversationId,
+                                        selected,
+                                    )
+                                    ConversationExtensionRepository.setCompactionBinding(
+                                        context,
+                                        conversationId,
+                                        compactionBinding,
+                                    )
+                                }.onSuccess {
+                                    val selection = rangeText.trim().takeIf { it.isNotBlank() }?.let { raw ->
+                                        val parts = raw.split('-', limit = 2)
+                                        val start = parts.getOrNull(0)?.toIntOrNull()
+                                        val end = parts.getOrNull(1)?.toIntOrNull()
+                                        if (start == null || end == null || start < 0 || end < start || end >= historySize) {
+                                            Toast.makeText(context, "范围格式或索引无效", Toast.LENGTH_SHORT).show()
+                                            null
+                                        } else start..end
+                                    }
+                                    if (rangeText.isBlank() || selection != null) onCompactSelection(selection)
+                                    onDismiss()
+                                }.onFailure { error ->
+                                    Toast.makeText(
+                                        context,
+                                        "保存失败：${error.message ?: error.javaClass.simpleName}",
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                                saving = false
+                            }
+                        },
+                    )
+                }
+            }
         }
+    }
     }
 }
 

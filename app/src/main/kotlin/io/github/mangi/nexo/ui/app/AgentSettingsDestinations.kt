@@ -7,6 +7,7 @@ import io.github.mangi.nexo.ui.AppearanceSettingsScreen
 import io.github.mangi.nexo.ui.SettingsScreen
 import io.github.mangi.nexo.ui.components.NexoSettingsTheme
 import io.github.mangi.nexo.ui.navigation.AppRoute
+import io.github.mangi.nexo.ui.pages.providers.CapabilitySettingsScreen
 import io.github.mangi.nexo.ui.voice.SpeechOssScreen
 import io.github.mangi.nexo.ui.voice.SpeechRecognitionScreen
 import io.github.mangi.nexo.ui.voice.SpeechSettingsScreen
@@ -20,13 +21,19 @@ internal fun NavEntryBuilder.registerSettingsDestinations(
     transition: NavTransition,
     pushRoute: (AppRoute) -> Unit,
     popRoute: () -> Unit,
+    onOpenArchivedConversation: (String) -> Unit,
+    onOpenArchivedMeeting: (String) -> Unit,
 ) {
     entry<AppRoute.Workspace>(swipeDismiss = swipeDismiss, transition = transition) {
-        io.github.mangi.nexo.ui.screens.terminal.WorkspaceScreen(onBack = popRoute, pageTitle = "文件与文件夹")
+        NexoSettingsTheme {
+            io.github.mangi.nexo.ui.screens.terminal.FilesAndArchiveScreen(popRoute, onOpenArchivedConversation, onOpenArchivedMeeting)
+        }
     }
     entry<AppRoute.Projects>(swipeDismiss = swipeDismiss, transition = transition) {
         // Old saved navigation routes now open the same folder, never a separate workspace owner.
-        io.github.mangi.nexo.ui.screens.terminal.WorkspaceScreen(onBack = popRoute, pageTitle = "文件与文件夹")
+        NexoSettingsTheme {
+            io.github.mangi.nexo.ui.screens.terminal.FilesAndArchiveScreen(popRoute, onOpenArchivedConversation, onOpenArchivedMeeting)
+        }
     }
     entry<AppRoute.Settings>(swipeDismiss = swipeDismiss, transition = transition) {
         NexoSettingsTheme {
@@ -49,6 +56,11 @@ internal fun NavEntryBuilder.registerSettingsDestinations(
             io.github.mangi.nexo.ui.SearchGestureSettingsScreen(
                 onBack = popRoute, onNavigate = { pushRoute(it) },
             )
+        }
+    }
+    entry<AppRoute.CapabilitySettings>(swipeDismiss = swipeDismiss, transition = transition) {
+        NexoSettingsTheme {
+            CapabilitySettingsScreen(onBack = popRoute, onNavigate = pushRoute)
         }
     }
     entry<AppRoute.SpeechSettings>(swipeDismiss = swipeDismiss, transition = transition) {

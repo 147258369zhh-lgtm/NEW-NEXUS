@@ -191,6 +191,9 @@ sealed interface AppRoute : NavKey {
     data object ModelProviders : AppRoute
 
     @Serializable
+    data object MagpieAccounts : AppRoute
+
+    @Serializable
     data class ServiceConnections(val section: String = "网页") : AppRoute
 
     @Serializable
@@ -199,6 +202,10 @@ sealed interface AppRoute : NavKey {
     @Serializable
     @SerialName("io.github.mangi.nexo.ui.navigation.AppRoute.LocalModels")
     data object LocalModels : AppRoute
+
+    @Serializable
+    @SerialName("io.github.mangi.nexo.ui.navigation.AppRoute.CapabilitySettings")
+    data object CapabilitySettings : AppRoute
 
     @Serializable
     @SerialName("io.github.mangi.nexo.ui.navigation.AppRoute.CommunityCatalog")
@@ -253,6 +260,22 @@ sealed interface AppRoute : NavKey {
     @Serializable
     @SerialName("io.github.mangi.nexo.ui.navigation.AppRoute.ModelProviderNew")
     data class ModelProviderNew(val providerType: NewProviderType) : AppRoute
+
+    @Serializable
+    @SerialName("io.github.mangi.nexo.ui.navigation.AppRoute.Plugin2Center")
+    data object Plugin2Center : AppRoute
+
+    @Serializable
+    @SerialName("io.github.mangi.nexo.ui.navigation.AppRoute.Plugin2Page")
+    data class Plugin2Page(
+        val pluginId: String,
+        val pagePath: String,
+        val title: String = "",
+    ) : AppRoute
+
+    @Serializable
+    @SerialName("io.github.mangi.nexo.ui.navigation.AppRoute.Plugin2Preferences")
+    data class Plugin2Preferences(val pluginId: String) : AppRoute
 }
 
 @Serializable

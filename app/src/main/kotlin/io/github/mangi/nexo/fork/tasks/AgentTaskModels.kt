@@ -228,6 +228,8 @@ internal data class WorkflowCheckpoint(
     }
 }
 
+internal const val RUNTIME_RESULT_UNCONFIRMED = "RUNTIME_RESULT_UNCONFIRMED"
+
 internal sealed interface AgentTaskExecutionResult {
     data class Succeeded(val resultRef: String, val output: String = "", val runtimeResultId: String? = null) : AgentTaskExecutionResult
     /**
@@ -265,6 +267,10 @@ internal sealed interface AgentTaskExecutionResult {
 /** Thin seam around AgentRuntime; this phase does not duplicate the runtime executor. */
 internal fun interface AgentTaskRunner {
     suspend fun execute(request: AgentTaskExecutionRequest): AgentTaskExecutionResult
+
+    /** Reads only an already persisted terminal result; never executes or reattaches a model run. */
+    suspend fun readTerminalResult(runtimeRunId: String, definitionId: String):
+        io.github.mangi.nexo.agent.runtime.AgentRuntimeWire.RunResult? = null
 
     /** Called only after the task state or settled workflow checkpoint is durable. */
     suspend fun acknowledge(result: AgentTaskExecutionResult) { }
@@ -361,4 +367,5 @@ internal data class AgentTaskClaim(
     val definitionId: String,
     val owner: String,
     val leaseExpiresAt: Long,
+    val firstQueuedAt: Long?,
 )

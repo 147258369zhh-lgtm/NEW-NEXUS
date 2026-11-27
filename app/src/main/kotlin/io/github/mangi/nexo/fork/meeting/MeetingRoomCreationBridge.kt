@@ -70,6 +70,7 @@ internal data class MeetingRoomSelectionDraft(
     val templateId: String? = null,
     val templateVersion: Int = 1,
     val hostOverride: MeetingHostOverride? = null,
+    val systemSuppliedTitle: Boolean = false,
 ) {
     fun validate(): Boolean =
         title.isNotBlank() && hostProfile.isNotBlank() && hostOverride?.validate() != false
@@ -176,6 +177,7 @@ internal object MeetingRoomCreationBridge {
             templateId = draft.templateId,
             templateVersion = draft.templateVersion,
             hostOverride = draft.hostOverride,
+            systemSuppliedTitle = draft.systemSuppliedTitle,
         )
     }
 

@@ -5,7 +5,9 @@ import android.os.Build
 import io.github.mangi.nexo.core.AndroidAgentLogger
 import java.io.File
 import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
 internal enum class ManagedLinuxTool {
     UV,
@@ -45,10 +47,12 @@ internal class PinnedLinuxToolInstaller(
                     onVerifying = { onStage(PackageProfileInstallStage.CHECKSUM) }, onProgress = onProgress)) return false
             coroutineContext.ensureActive()
             onStage(PackageProfileInstallStage.INSTALLING)
-            activate(tool, artifact, archive, rootfs)
-        } catch (_: java.io.IOException) {
+            activate(tool, distribution, artifact, archive, rootfs, onStage)
+        } catch (error: java.io.IOException) {
+            if (tool == ManagedLinuxTool.RUST) throw error
             false
-        } catch (_: IllegalArgumentException) {
+        } catch (error: IllegalArgumentException) {
+            if (tool == ManagedLinuxTool.RUST) throw java.io.IOException(error.message, error)
             false
         } finally {
             archive.delete()
@@ -57,17 +61,23 @@ internal class PinnedLinuxToolInstaller(
 
     private suspend fun activate(
         tool: ManagedLinuxTool,
+        distribution: LinuxDistribution,
         artifact: VerifiedArtifact,
         archive: File,
         rootfs: File,
+        onStage: suspend (PackageProfileInstallStage) -> Unit,
     ): Boolean {
+        if (tool == ManagedLinuxTool.RUST) return activateRust(distribution, artifact, archive, rootfs, onStage)
+        if (tool != ManagedLinuxTool.UV && tool != ManagedLinuxTool.NODE) {
+            return activateSdk(tool, distribution, artifact, archive, rootfs)
+        }
         if (LinuxEnvironmentPaths.backendOf(rootfs.absolutePath) == LinuxExecutionBackend.PROOT) {
             return activateRootless(tool, artifact, archive, rootfs)
         }
         val command = when (tool) {
             ManagedLinuxTool.UV -> uvActivationCommand(artifact, archive, rootfs)
             ManagedLinuxTool.NODE -> nodeActivationCommand(artifact, archive, rootfs)
-            ManagedLinuxTool.GO, ManagedLinuxTool.RUST, ManagedLinuxTool.JDK, ManagedLinuxTool.MAVEN, ManagedLinuxTool.GRADLE -> return activateSdk(tool, artifact, archive, rootfs)
+            else -> return false
         }
         val result = InstallerShellRunner.run(
             command = command,
@@ -83,7 +93,6 @@ internal class PinnedLinuxToolInstaller(
     }
 
     private suspend fun activateRootless(tool: ManagedLinuxTool, artifact: VerifiedArtifact, archive: File, rootfs: File): Boolean {
-        if(tool in setOf(ManagedLinuxTool.GO, ManagedLinuxTool.RUST, ManagedLinuxTool.JDK, ManagedLinuxTool.MAVEN, ManagedLinuxTool.GRADLE)) return activateSdk(tool, artifact, archive, rootfs)
         val installVersion = artifact.version + "-" + java.util.UUID.randomUUID()
         val name = tool.name.lowercase()
         val versions = File(rootfs, "opt/nexo/$name")
@@ -115,7 +124,7 @@ internal class PinnedLinuxToolInstaller(
         }
     }
 
-    private suspend fun activateSdk(tool: ManagedLinuxTool, artifact: VerifiedArtifact, archive: File, rootfs: File): Boolean {
+    private suspend fun activateSdk(tool: ManagedLinuxTool, distribution: LinuxDistribution, artifact: VerifiedArtifact, archive: File, rootfs: File): Boolean {
         val name = tool.name.lowercase()
         val installVersion = artifact.version + "-" + java.util.UUID.randomUUID()
         val staging = File(rootfs, "opt/nexo/$name.installing-$installVersion")
@@ -124,43 +133,112 @@ internal class PinnedLinuxToolInstaller(
         if(LinuxEnvironmentPaths.backendOf(rootfs.absolutePath) == LinuxExecutionBackend.PROOT) {
             if(staging.exists() && !staging.deleteRecursively()) return false
             if(tool == ManagedLinuxTool.GRADLE) LinuxSdkZipExtractor.extract(archive, staging)
-            else RootlessLinuxInstaller.extract(archive, staging, xz = tool == ManagedLinuxTool.RUST, stripComponents = 1)
+            else RootlessLinuxInstaller.extract(archive, staging, xz = false, stripComponents = 1)
         } else {
             val extract = InstallerShellRunner.run("""
                 ${AndroidBusyBox.discoveryScript()}
                 [ -n "${'$'}nexo_busybox" ] || exit 127
                 "${'$'}nexo_busybox" rm -rf ${shellQuote(staging.absolutePath)}
                 "${'$'}nexo_busybox" mkdir -p ${shellQuote(staging.absolutePath)} || exit 66
-                ${if(tool == ManagedLinuxTool.GRADLE) "\"${'$'}nexo_busybox\" unzip -q ${shellQuote(archive.absolutePath)} -d ${shellQuote(staging.absolutePath + ".zip")} && \"${'$'}nexo_busybox\" mv ${shellQuote(staging.absolutePath + ".zip/gradle-" + artifact.version)}/* ${shellQuote(staging.absolutePath)} && \"${'$'}nexo_busybox\" rm -rf ${shellQuote(staging.absolutePath + ".zip")} || exit 67" else "\"${'$'}nexo_busybox\" tar ${if(tool == ManagedLinuxTool.RUST) "-xJf" else "-xzf"} ${shellQuote(archive.absolutePath)} -C ${shellQuote(staging.absolutePath)} --strip-components=1 || exit 67"}
+                ${if(tool == ManagedLinuxTool.GRADLE) "\"${'$'}nexo_busybox\" unzip -q ${shellQuote(archive.absolutePath)} -d ${shellQuote(staging.absolutePath + ".zip")} && \"${'$'}nexo_busybox\" mv ${shellQuote(staging.absolutePath + ".zip/gradle-" + artifact.version)}/* ${shellQuote(staging.absolutePath)} && \"${'$'}nexo_busybox\" rm -rf ${shellQuote(staging.absolutePath + ".zip")} || exit 67" else "\"${'$'}nexo_busybox\" tar -xzf ${shellQuote(archive.absolutePath)} -C ${shellQuote(staging.absolutePath)} --strip-components=1 || exit 67"}
             """.trimIndent(), 180, TerminalEnvironment.ANDROID)
             if(extract.exitCode != 0) return false
         }
         val binaries = when(tool) {
             ManagedLinuxTool.GO -> listOf("go", "gofmt")
-            ManagedLinuxTool.RUST -> listOf("rustc", "cargo", "rustdoc")
             ManagedLinuxTool.JDK -> listOf("java", "javac", "jar", "javadoc", "jshell", "jlink", "jpackage")
             ManagedLinuxTool.MAVEN -> listOf("mvn", "mvnDebug")
             ManagedLinuxTool.GRADLE -> listOf("gradle")
             else -> return false
         }
-        val installCommand = if(tool == ManagedLinuxTool.RUST) "sh $guestStaging/install.sh --prefix=$guestTarget --without=rust-docs --disable-ldconfig || exit 70" else "mkdir -p /opt/nexo/$name && mv $guestStaging $guestTarget || exit 70"
-        val testCommand = when(tool) { ManagedLinuxTool.GO -> "$guestTarget/bin/go version"; ManagedLinuxTool.RUST -> "$guestTarget/bin/rustc --version && $guestTarget/bin/cargo --version"; ManagedLinuxTool.MAVEN -> javaBuildEnvironment() + "\n$guestTarget/bin/mvn --version"; ManagedLinuxTool.GRADLE -> javaBuildEnvironment() + "\n$guestTarget/bin/gradle --version --no-daemon"; else -> "$guestTarget/bin/java --version && $guestTarget/bin/javac --version" }
+        val installCommand = "mkdir -p /opt/nexo/$name && mv $guestStaging $guestTarget || exit 70"
+        val testCommand = when(tool) { ManagedLinuxTool.GO -> "$guestTarget/bin/go version"; ManagedLinuxTool.MAVEN -> javaBuildEnvironment() + "\n$guestTarget/bin/mvn --version"; ManagedLinuxTool.GRADLE -> javaBuildEnvironment() + "\n$guestTarget/bin/gradle --version --no-daemon"; else -> managedJavaEnvironment() + "\n$guestTarget/bin/java --version && $guestTarget/bin/javac --version" }
         val wrappers = binaries.joinToString("\n") { command ->
             val env = when(tool) {
                 ManagedLinuxTool.GO -> "export GOROOT=$guestTarget\n"
-                ManagedLinuxTool.JDK -> "export JAVA_HOME=$guestTarget\n"
-                ManagedLinuxTool.RUST -> "export CARGO_HOME=/opt/nexo/cargo\nexport PATH=$guestTarget/bin:${'$'}PATH\n"
+                ManagedLinuxTool.JDK -> "export JAVA_HOME=$guestTarget\n" + managedJavaEnvironment() + "\n"
                 ManagedLinuxTool.MAVEN, ManagedLinuxTool.GRADLE -> javaBuildEnvironment() + "\n"
                 else -> ""
             }
             "printf %s ${shellQuote("#!/bin/sh\n" + env + "exec $guestTarget/bin/$command \"${'$'}@\"\n")} > /usr/local/bin/$command.$installVersion.tmp && chmod 0755 /usr/local/bin/$command.$installVersion.tmp && mv -f /usr/local/bin/$command.$installVersion.tmp /usr/local/bin/$command || exit 71"
         }
-        val environment = if(rootfs.absolutePath.contains("alpine")) TerminalEnvironment.ALPINE else TerminalEnvironment.DEBIAN
+        val environment = distribution.terminalEnvironment
         val verified = InstallerShellRunner.run("$installCommand\nchmod 0755 ${binaries.joinToString(" ") { "$guestTarget/bin/$it" }} || exit 71\n$testCommand || exit 72", 300, environment, rootfs.absolutePath)
         if(verified.exitCode != 0 || !verified.output.contains(artifact.version.substringBeforeLast(".0.3"))) return false
         val activated = InstallerShellRunner.run("mkdir -p /usr/local/bin\n$wrappers\nrm -rf $guestStaging", 60, environment, rootfs.absolutePath)
         return activated.exitCode == 0
     }
+
+    private suspend fun activateRust(
+        distribution: LinuxDistribution,
+        artifact: VerifiedArtifact,
+        archive: File,
+        rootfs: File,
+        onStage: suspend (PackageProfileInstallStage) -> Unit,
+    ): Boolean {
+        val id = artifact.version + "-" + java.util.UUID.randomUUID()
+        val staging = "/opt/nexo/rust.installing-$id"
+        val packed = "$staging/rust.tar.xz"
+        val source = "$staging/source"
+        val target = "/opt/nexo/rust/$id"
+        val hostArchive = File(rootfs, packed.removePrefix("/"))
+        suspend fun guest(command: String, seconds: Long) = InstallerShellRunner.run(
+            command, seconds, distribution.terminalEnvironment, rootfs.absolutePath,
+        )
+        fun requireSuccess(result: InstallerCommandResult, step: String) {
+            if (result.exitCode != 0) throw java.io.IOException(
+                "Rust $step (${result.exitCode}): " + linuxPackageFailureReason(result),
+            )
+        }
+        try {
+            requireSuccess(guest("mkdir -p $source /opt/nexo/rust /usr/local/bin", 30), "staging")
+            if (LinuxEnvironmentPaths.backendOf(rootfs.absolutePath) == LinuxExecutionBackend.PROOT) {
+                if (!archive.renameTo(hostArchive)) archive.copyTo(hostArchive)
+            } else {
+                requireSuccess(InstallerShellRunner.run("""
+                    ${AndroidBusyBox.discoveryScript()}
+                    [ -n "${'$'}nexo_busybox" ] || exit 127
+                    "${'$'}nexo_busybox" mv ${shellQuote(archive.absolutePath)} ${shellQuote(hostArchive.absolutePath)}
+                """.trimIndent(), 300, TerminalEnvironment.ANDROID, identity = "root"), "staging")
+            }
+            requireSuccess(guest(linuxRustInstallScript(packed, source, target), 1800), "extract/install")
+            onStage(PackageProfileInstallStage.VERIFYING)
+            val wrappers = RUST_COMMANDS.joinToString("\n") { command ->
+                "printf %s ${shellQuote(linuxRustWrapper(target, command))} > $staging/$command && chmod 0755 $staging/$command || exit 71"
+            }
+            val profile = LinuxCapabilityCatalog.RUST
+            val marker = "$staging/readiness"
+            val profileProbe = linuxProfileProbeScript(profile, distribution, writeMarker = true, markerPath = marker)
+            val activate = linuxVerifiedGuestActivation(
+                staging, RUST_COMMANDS.map { "$staging/$it" to "/usr/local/bin/$it" },
+                verify = linuxRustProbe("/usr/local/bin", artifact.version, staging) + "(\n$profileProbe\n)",
+                marker = marker to "/${profile.markerName}",
+            )
+            coroutineContext.ensureActive()
+            val activated = withContext(NonCancellable) { guest("$wrappers\n$activate", 300) }
+            requireSuccess(activated, "verification/activation")
+            return true
+        } finally {
+            withContext(NonCancellable) {
+                guest("""
+                    for nexo_backup in $staging/.activate.*; do [ ! -d "${'$'}nexo_backup" ] || exit 0; done
+                    for nexo_cmd in ${RUST_COMMANDS.joinToString(" ")}; do
+                      if grep -Fq ${shellQuote("$target/bin/")} "/usr/local/bin/${'$'}nexo_cmd" 2>/dev/null; then
+                        nexo_active=1
+                      fi
+                    done
+                    if [ "${'$'}{nexo_active:-0}" = 0 ]; then rm -rf $target; fi
+                    rm -rf $staging
+                """.trimIndent(), 120)
+            }
+        }
+    }
+
+    private fun managedJavaEnvironment(): String = """
+        if [ -z "${'$'}{JAVA_TOOL_OPTIONS:-}" ]; then
+          export JAVA_TOOL_OPTIONS='-Xmx256m -Xms16m -XX:CompressedClassSpaceSize=96m -XX:MaxMetaspaceSize=160m -XX:+UseSerialGC -XX:ActiveProcessorCount=2 -XX:ReservedCodeCacheSize=64m'
+        fi
+    """.trimIndent()
 
     private fun javaBuildEnvironment(): String = """
         nexo_java_home=${'$'}(sed -n 's/^export JAVA_HOME=//p' /usr/local/bin/java 2>/dev/null | head -n 1)
@@ -170,7 +248,7 @@ internal class PinnedLinuxToolInstaller(
         fi
         [ -x "${'$'}nexo_java_home/bin/java" ] || exit 73
         export JAVA_HOME="${'$'}nexo_java_home"
-    """.trimIndent()
+    """.trimIndent() + "\n" + managedJavaEnvironment()
 
     private fun uvActivationCommand(
         artifact: VerifiedArtifact,
@@ -248,8 +326,46 @@ internal class PinnedLinuxToolInstaller(
     }
 }
 
+private val RUST_COMMANDS = listOf("rustc", "cargo", "rustdoc")
+
+internal fun linuxRustInstallScript(archive: String, source: String, target: String): String = """
+    set -e
+    tar -xJf ${shellQuote(archive)} --strip-components=1 -C ${shellQuote(source)}
+    rm -f ${shellQuote(archive)}
+    cd ${shellQuote(source)}
+    bash ./install.sh --prefix=${shellQuote(target)} --without=rust-docs --disable-ldconfig
+""".trimIndent()
+
+internal fun linuxRustWrapper(target: String, command: String): String = """
+    #!/bin/sh
+    export CARGO_HOME="${'$'}{CARGO_HOME:-/opt/nexo/cargo}"
+    export PATH=$target/bin:${'$'}PATH
+    exec $target/bin/$command "${'$'}@"
+""".trimIndent() + "\n"
+
+/** Check the installed system compiler, headers and linker without updating package indexes. */
+internal fun linuxRustLinkerProbe(): String = """
+    set -e
+    nexo_c_tmp=$(mktemp -d /tmp/nexo-rust-linker.XXXXXX)
+    trap 'rm -rf "${'$'}nexo_c_tmp"' EXIT
+    printf '%s\n' '#include <stdio.h>' 'int main(void) { return puts("Nexo") < 0; }' > "${'$'}nexo_c_tmp/main.c"
+    cc "${'$'}nexo_c_tmp/main.c" -o "${'$'}nexo_c_tmp/main"
+    "${'$'}nexo_c_tmp/main" >/dev/null
+""".trimIndent()
+
+/** Exercise the compiler, stdlib, native linker and loader without Cargo or network I/O. */
+internal fun linuxRustProbe(bin: String, version: String, scratch: String): String = buildString {
+    RUST_COMMANDS.forEach { name ->
+        appendLine("nexo_version=$(${shellQuote("$bin/$name")} --version 2>&1) || { printf '%s\\n' \"${'$'}nexo_version\"; exit 72; }")
+        appendLine("case \"${'$'}nexo_version\" in ${shellQuote("$name $version")} | ${shellQuote("$name $version ")}*) ;; *) printf 'Unexpected %s version: %s\\n' ${shellQuote(name)} \"${'$'}nexo_version\"; exit 72;; esac")
+    }
+    appendLine("printf '%s\\n' 'fn main() {}' > ${shellQuote("$scratch/smoke.rs")}")
+    appendLine("${shellQuote("$bin/rustc")} ${shellQuote("$scratch/smoke.rs")} -o ${shellQuote("$scratch/smoke")} || exit 72")
+    appendLine("${shellQuote("$scratch/smoke")} || exit 72")
+}
+
 internal object PinnedLinuxToolArtifacts {
-    private const val UV_VERSION = "0.13.8"
+    private const val UV_VERSION = "0.13.10"
     private const val NODE_VERSION = "26.13.1"
     private const val GITHUB_PROXY_PREFIX = "https://gh-proxy.com/"
 
@@ -274,21 +390,21 @@ internal object PinnedLinuxToolArtifacts {
                     architecture = "aarch64",
                     libc = libc,
                     sha256 = if (libc == "musl") {
-                        "0c6f8593fcf1eadfc60e663b685c408267559d7c5d61c689bbb9f3a7e369ba32"
+                        "68174084fe40b6300361c5b2038066120dc62c92920c22a0f31f6fc74b066b57"
                     } else {
-                        "74f2f5c6024d397481db228db8fc25eed420db192243f88438c118e7e013e585"
+                        "14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2"
                     },
-                    sizeBytes = if (libc == "musl") 17_171_170L else 16_065_638L,
+                    sizeBytes = if (libc == "musl") 17_347_393L else 16_275_135L,
                 )
                 "x86_64" -> uvArtifact(
                     architecture = "x86_64",
                     libc = libc,
                     sha256 = if (libc == "musl") {
-                        "61fb26dabc4f0cf1d050fc6c67d40e43e4fae2994af21ebc1e050b233bf2b5ed"
+                        "5597970380083a340b7983af05a84824b4db1c62b7059c796935b7fd6dc95fd2"
                     } else {
-                        "5acfd9177cfecf0bf87578f059728215ccc884388988f55f7a65041b57387d91"
+                        "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c"
                     },
-                    sizeBytes = if (libc == "musl") 18_577_654L else 16_855_069L,
+                    sizeBytes = if (libc == "musl") 18_964_884L else 17_113_138L,
                 )
                 else -> null
             }

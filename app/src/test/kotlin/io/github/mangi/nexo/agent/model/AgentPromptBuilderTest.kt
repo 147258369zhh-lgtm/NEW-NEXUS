@@ -12,6 +12,7 @@ import io.github.mangi.nexo.agent.skill.SkillProvenance
 import io.github.mangi.nexo.agent.device.RootAccessState
 import io.github.mangi.nexo.agent.device.RootAccessStatus
 import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -118,7 +119,7 @@ class AgentPromptBuilderTest {
         )
 
         assertEquals(
-            listOf("system", "system", "system", "system", "user", "assistant", "user"),
+            listOf("system", "system", "system", "system", "system", "user", "assistant", "user"),
             messages.roles(),
         )
         assertEquals("自定义系统约束", messages.getJSONObject(0).getString("content"))
@@ -141,7 +142,7 @@ class AgentPromptBuilderTest {
         assertTrue(messages.systemContents().any { it.contains("禁止把新截图与旧节点混用") })
         assertTrue(messages.systemContents().any { it.contains("不要仅因截断请求截图") })
         assertTrue(messages.systemContents().any { it.contains("主动调用当前已公开的只读工具获取证据") })
-        assertTrue(messages.systemContents().any { it.contains("工具已向你公开表示对应能力已由用户开启") })
+        assertTrue(messages.systemContents().any { it.contains("工具已公开不等于本次操作获准") })
         assertTrue(messages.systemContents().any { it.contains("从多个相关来源按时间和代表性取样") })
         assertTrue(messages.systemContents().any { it.contains("系统记忆") })
         assertTrue(messages.systemContents().any { it.contains("主动使用它们定位并只读检查") })
@@ -150,15 +151,15 @@ class AgentPromptBuilderTest {
         assertTrue(messages.systemContents().any { it.contains("合法且克制的 GitHub Flavored Markdown") })
         assertTrue(messages.systemContents().any { it.contains("不用整句粗体冒充标题") })
         assertTrue(messages.systemContents().any { it.contains("表格前后留空行") })
-        assertTrue(messages.getJSONObject(2).getString("content").contains("只需 command"))
-        assertTrue(messages.getJSONObject(2).getString("content").contains("同一轮最多读取一张"))
-        assertTrue(messages.getJSONObject(2).getString("content").contains("观察返回内容后再读下一张"))
-        assertTrue(messages.getJSONObject(3).getString("content").contains("可调用 subagent 派发子智能体"))
+        assertTrue(messages.getJSONObject(3).getString("content").contains("只需 command"))
+        assertTrue(messages.getJSONObject(3).getString("content").contains("同一轮最多读取一张"))
+        assertTrue(messages.getJSONObject(3).getString("content").contains("观察返回内容后再读下一张"))
+        assertTrue(messages.getJSONObject(4).getString("content").contains("可调用 subagent 派发子智能体"))
         assertFalse(messages.systemContents().any { it.contains("网页浏览、读取") })
-        assertEquals("旧问题", messages.getJSONObject(4).getString("content"))
-        assertEquals("旧回答", messages.getJSONObject(5).getString("content"))
+        assertEquals("旧问题", messages.getJSONObject(5).getString("content"))
+        assertEquals("旧回答", messages.getJSONObject(6).getString("content"))
 
-        val currentContent = messages.getJSONObject(6).getJSONArray("content")
+        val currentContent = messages.getJSONObject(7).getJSONArray("content")
         assertEquals("当前问题", currentContent.getJSONObject(0).getString("text"))
         assertEquals(
             image.reference,
@@ -191,18 +192,18 @@ class AgentPromptBuilderTest {
             skillContext = SkillContext(installedSkills = listOf(skill)),
         )
 
-        assertEquals(listOf("system", "system", "system", "system", "user"), messages.roles())
+        assertEquals(listOf("system", "system", "system", "system", "system", "user"), messages.roles())
         val systemContents = messages.systemContents()
         assertTrue(systemContents.any { it.contains("browser_use") })
         assertFalse(systemContents.any { it.contains("只需 command") })
-        assertTrue(messages.getJSONObject(2).getString("content").contains("可调用 subagent 派发子智能体"))
+        assertTrue(messages.getJSONObject(3).getString("content").contains("可调用 subagent 派发子智能体"))
         val skillMessage = systemContents.single { it.contains("id=screen-audit") }
-        assertEquals(skillMessage, messages.getJSONObject(3).getString("content"))
+        assertEquals(skillMessage, messages.getJSONObject(4).getString("content"))
         assertTrue(skillMessage.contains("path=/skills/screen-audit/SKILL.md"))
         assertTrue(skillMessage.contains("capabilities=scripts, assets"))
         assertTrue(skillMessage.contains("description=检查屏幕 并输出 结论"))
         assertTrue(skillMessage.contains("先调用 skills_read"))
-        assertEquals("读取网页", messages.getJSONObject(4).getString("content"))
+        assertEquals("读取网页", messages.getJSONObject(5).getString("content"))
     }
 
     @Test
@@ -503,7 +504,7 @@ class AgentPromptBuilderTest {
         val postHistory = messages.indexesOfContent("后置模板").let {
             messages.getJSONObject(it.single()).getString("content")
         }
-        assertTrue(postHistory.startsWith("后置模板".repeat(100)))
+        assertTrue(postHistory.substringAfter('\n').startsWith("后置模板".repeat(100)))
         assertTrue(postHistory.endsWith("[已截断]"))
         assertEquals("请解释这个问题", messages.indexesOfContent("请解释这个问题").let {
             messages.getJSONObject(it.single()).getString("content")
@@ -547,6 +548,29 @@ class AgentPromptBuilderTest {
         ).systemContents().joinToString("\n")
 
         assertFalse(text.contains("现实发布经验不应进入剧情"))
+    }
+
+    @Test
+    fun unavailableToolGuidesAreNotSentToProvider() {
+        val config = modelConfig("", terminalTools = true, browserTools = true)
+        val initial = AgentPromptBuilder.buildInitialMessages(
+            config, "当前用户原话", emptyList(), emptyList(), SkillContext.EMPTY,
+            memoryContext = AgentMemoryContext.DISABLED.copy(enabled = true, coreContent = "背景中的偏好"),
+            lazyToolDiscovery = true,
+        )
+        val request = ProviderRequest(config, initial.messages, JSONArray())
+        val projection = AgentPromptBuilder.forRequest(request).messages
+        val systems = projection.systemContents().joinToString("\n")
+        assertTrue(systems.contains("背景中的偏好"))
+        assertFalse(systems.contains("调用 memory_write"))
+        assertFalse(systems.contains("observe_screen"))
+        assertFalse(systems.contains("调用 browser_use"))
+        assertFalse(systems.contains("tool_activate"))
+        val memorySchema = AgentToolSchema.function("memory_write", "save memory", JSONObject().put("type", "object"))
+        val withMemory = AgentPromptBuilder.forRequest(request.copy(tools = JSONArray().put(memorySchema))).messages
+        assertTrue(withMemory.systemContents().any { it.contains("调用 memory_write") })
+        assertFalse(withMemory.toString().contains("_nexo_prompt_required_tools"))
+        assertEquals("当前用户原话", projection.getJSONObject(projection.length() - 1).getString("content"))
     }
 
     private fun modelConfig(

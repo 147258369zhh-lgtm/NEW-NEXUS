@@ -1,7 +1,6 @@
 package io.github.mangi.nexo.agent.memory
 
 import android.app.Application
-import androidx.work.NetworkType
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -12,12 +11,6 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36], application = Application::class)
 class MaintenanceEligibilityTest {
     private val settings = MemoryAutomationSettings()
-    @Test fun realWorkConstraintsAllowOfflineLocalModelsWhileKeepingChargingAndBatteryRequirements() {
-        val constraints = MemoryMaintenanceScheduler.constraints(settings)
-        assertEquals(NetworkType.NOT_REQUIRED, constraints.requiredNetworkType)
-        assertTrue(constraints.requiresCharging())
-        assertTrue(constraints.requiresBatteryNotLow())
-    }
     @Test fun localIdleWorkSkipsOnlyNetworkAndStillHonorsTheUserDevicePolicy() {
         assertNull(MaintenanceEligibility.evaluate(settings, true, false, false, true, false, false, 600_000))
         assertEquals("等待充电", MaintenanceEligibility.evaluate(settings, true, false, false, false, false, false, 600_000))

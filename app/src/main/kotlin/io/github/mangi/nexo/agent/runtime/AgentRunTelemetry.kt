@@ -24,18 +24,23 @@ internal class AgentRunTelemetry(
     private val runId = request.runId
     private val source = identifier(request.handoff?.source.orEmpty()).ifBlank { "runtime" }
     private val operation = identifier(request.operation)
-    private val conversationId = request.handoff?.let { handoff ->
+    private val directMedia = request.operation == AgentRuntimeWire.OP_DIRECT_MEDIA
+    private val mediaSubject = if (directMedia) RuntimeDirectMediaActions.subject(request.handoff) else null
+    private val conversationId = mediaSubject?.takeIf { it.kind == io.github.mangi.nexo.data.model.ConversationSubject.Kind.CHAT }
+        ?.let { identifier(it.id) } ?: request.handoff?.let { handoff ->
         if (handoff.source == AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE || AgentExternalArchivePayload.from(handoff.payload) != null) {
             identifier(AgentConversationIdentity.fromHandoff(handoff, runId))
         } else ""
     }.orEmpty()
-    private val roomId = if (source == AgentRuntimeWire.MEETING_HANDOFF_SOURCE) identifier(request.handoff?.payload.orEmpty()) else ""
+    private val roomId = mediaSubject?.takeIf { it.kind == io.github.mangi.nexo.data.model.ConversationSubject.Kind.MEETING }
+        ?.let { identifier(it.id) } ?: if (source == AgentRuntimeWire.MEETING_HANDOFF_SOURCE) identifier(request.handoff?.payload.orEmpty()) else ""
     private val taskId = if (source == "scheduled_task") identifier(request.handoff?.payload.orEmpty()) else ""
     private val lock = Any()
     private val startedAt = wallClock()
     private val startedMonotonic = monotonicClock()
+    private val mediaOperation = if (directMedia) runCatching { RuntimeDirectMediaActions.command(request).operation }.getOrNull() else null
     private val metrics = AgentRunMetricsCollector()
-    private val modelConfigs = mutableListOf(descriptor(request.config))
+    private val modelConfigs = if (directMedia) mutableListOf<Model>() else mutableListOf(descriptor(request.config))
     private val requestLedger = AgentRequestLedger("", wallClock, ::elapsed)
     private val seen = mutableSetOf<String>()
     private val trace = ArrayDeque<AgentTraceStep>()
@@ -58,13 +63,13 @@ internal class AgentRunTelemetry(
     val scope: AgentMetricScope = createScope("")
 
     init {
-        addStep("model", label = modelConfigs.first().id)
+        modelConfigs.firstOrNull()?.let { addStep("model", label = it.id) }
         publish()
     }
 
     fun modelAttempt(config: AgentModelClient.ModelConfig) = synchronized(lock) {
         if (status != AgentMetricStatus.RUNNING) return@synchronized
-        val last = modelConfigs.last()
+        val last = modelConfigs.lastOrNull() ?: return@synchronized
         val next = descriptor(config)
         if (last.providerId == next.providerId && last.id == next.id) {
             capturePrice(last)
@@ -83,9 +88,10 @@ internal class AgentRunTelemetry(
     fun accept(event: AgentEvent) = synchronized(lock) {
         if (status != AgentMetricStatus.RUNNING) return@synchronized
         val usageBefore = if (event is AgentEvent.UsageReceived) metrics.snapshot() else null
-        if (event is AgentEvent.RoundStarted || event is AgentEvent.ProviderRequestStarted) capturePrice(modelConfigs.last())
-        val model = modelConfigs.last()
-        val requestChanged = requestLedger.accept(event, model.modelConfig, model.price, model.priceCaptured)
+        val requestChanged = modelConfigs.lastOrNull()?.let { model ->
+            if (event is AgentEvent.RoundStarted || event is AgentEvent.ProviderRequestStarted) capturePrice(model)
+            requestLedger.accept(event, model.modelConfig, model.price, model.priceCaptured)
+        } ?: false
         metrics.accept(event)
         val before = sequence
         fun once(key: String, kind: String, round: Int? = null, label: String = "", success: Boolean? = null) {
@@ -104,7 +110,17 @@ internal class AgentRunTelemetry(
             }
             is AgentEvent.AssistantReceived -> if (requestAttempts[event.round] != null) once("assistant:${event.round}:${requestAttempts[event.round]}", "assistant", event.round)
             is AgentEvent.ToolStarted -> once("tool_start:${event.round}:${event.toolCallId}", "tool_start", event.round, toolName(event.name))
-            is AgentEvent.ToolFinished -> once("tool_finish:${event.round}:${event.toolCallId}:${event.success}", "tool_finish", event.round, toolName(event.name), event.success)
+            is AgentEvent.ToolFinished -> {
+                once("tool_finish:${event.round}:${event.toolCallId}:${event.success}", "tool_finish", event.round, toolName(event.name), event.success)
+                if (mediaOperation != null && event.toolCallId == RuntimeDirectMediaActions.CALL_ID) {
+                    val label = event.mediaTraceLabel ?: when {
+                        event.effectUnknown -> "$mediaOperation · unconfirmed"
+                        event.artifacts.isNotEmpty() -> "$mediaOperation · files=${event.artifacts.size.coerceAtMost(8)}"
+                        else -> mediaOperation
+                    }
+                    once("tool_media:${event.round}:${event.toolCallId}", "tool_media", event.round, label, event.success)
+                }
+            }
             is AgentEvent.HostedToolStarted -> once("hosted_start:${event.round}:${event.toolCallId}", "hosted_start", event.round, toolName(event.name))
             is AgentEvent.HostedToolFinished -> once("hosted_finish:${event.round}:${event.toolCallId}:${event.success}", "hosted_finish", event.round, toolName(event.name), event.success)
             is AgentEvent.ModelRetryScheduled -> addStep("retry", event.round,

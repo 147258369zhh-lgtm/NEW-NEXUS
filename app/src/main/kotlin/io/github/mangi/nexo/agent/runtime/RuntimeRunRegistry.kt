@@ -106,6 +106,7 @@ internal class RuntimeRunRegistry(private val capacity: Int = MAX_ACTIVE_RUNS) {
         }
 
         fun snapshotRequest(request: AgentRuntimeWire.RunRequest = this.request): AgentRuntimeWire.RunRequest {
+            if (request.operation == AgentRuntimeWire.OP_DIRECT_MEDIA) return request.copy(directMediaArguments = null)
             val handoff = request.handoff ?: return request
             val snapshot = synchronized(supplementsLock) { supplements.toList() }
             if (snapshot.isEmpty()) return request
@@ -166,12 +167,17 @@ internal class RuntimeRunRegistry(private val capacity: Int = MAX_ACTIVE_RUNS) {
             return Admission.Rejected("GOAL_EDIT_IN_PROGRESS", "正在保存目标，请保存完成后再运行")
         }
         runs[request.runId]?.let { existing ->
-            return if (existing.conversationId == conversationId && existing.request.handoff?.source == request.handoff?.source) Admission.Duplicate(existing)
-            else Admission.Rejected("RUN_ID_CONFLICT", "运行标识与已有会话不一致，请重新发起任务")
+            val sameCommand = request.operation != AgentRuntimeWire.OP_DIRECT_MEDIA ||
+                (existing.request.operation == request.operation &&
+                    existing.request.directMediaArguments == request.directMediaArguments && existing.request.handoff == request.handoff)
+            return if (sameCommand && existing.conversationId == conversationId && existing.request.handoff?.source == request.handoff?.source) {
+                Admission.Duplicate(existing)
+            } else Admission.Rejected("RUN_ID_CONFLICT", "运行标识与已有会话不一致，请重新发起任务")
         }
         val previous = runs.values.filter { it.conversationId == conversationId }
         val source = request.handoff?.source
         val replacesExternalRun = source != null && source != AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE &&
+            source != RuntimeDirectMediaActions.SOURCE &&
             AgentExternalArchivePayload.from(request.handoff.payload) != null &&
             previous.all { it.request.handoff?.source == source }
         if (previous.isNotEmpty() && !replacesExternalRun) {

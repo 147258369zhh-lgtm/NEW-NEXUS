@@ -36,8 +36,50 @@ require(buildMetadata == null || buildMetadata.matches(Regex("[0-9A-Za-z.-]+")))
     "nexo.buildMetadata 只能包含字母、数字、点和连字符"
 }
 val buildMetadataSuffix = buildMetadata?.let { "+$it" }.orEmpty()
+// Public registration identifiers only. Application secrets belong to the HTTPS broker.
+val workBuddyBrokerOrigin = providers.gradleProperty("nexo.workBuddyBrokerOrigin").orNull.orEmpty()
+require(workBuddyBrokerOrigin.isBlank() || workBuddyBrokerOrigin.matches(Regex("https://[A-Za-z0-9.-]{1,253}")))
+val outlookClientId = providers.gradleProperty("nexo.outlookClientId").orNull.orEmpty()
+require(outlookClientId.isBlank() || outlookClientId.matches(Regex("[A-Fa-f0-9-]{36}")))
+val drive115AppId = providers.gradleProperty("nexo.drive115AppId").orNull.orEmpty()
+require(drive115AppId.isBlank() || drive115AppId.matches(Regex("[0-9]{1,20}")))
+
+
+// Package the signed, read-only native worker, never an executable copied into app files.
+val magpieWork = layout.buildDirectory.dir("embeddedMagpieCache")
+val magpieJni = layout.buildDirectory.dir("generated/embeddedMagpie/jniLibs")
+val magpieAssets = layout.buildDirectory.dir("generated/embeddedMagpie/assets")
+val magpieGo = providers.environmentVariable("NEXO_MAGPIE_GO")
+val magpieCache = providers.environmentVariable("NEXO_MAGPIE_BUILD_CACHE")
+val buildEmbeddedMagpie = tasks.register<Exec>("buildEmbeddedMagpie") {
+    group = "build"
+    description = "Builds the pinned Magpie ARM64 worker and its dependency notices."
+    val script = rootProject.file("scripts/build_embedded_magpie.py")
+    inputs.file(script)
+    inputs.dir(rootProject.file("native/embedded-magpie"))
+    inputs.property("goOverride", magpieGo.orElse(""))
+    outputs.dirs(magpieJni, magpieAssets)
+    val python = if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3"
+    commandLine(listOf(
+        python, script.absolutePath,
+        "--work", magpieCache.orNull ?: magpieWork.get().asFile.absolutePath,
+        "--jni", magpieJni.get().asFile.absolutePath,
+        "--assets", magpieAssets.get().asFile.absolutePath,
+    ) + (magpieGo.orNull?.let { listOf("--go", it) } ?: emptyList()))
+}
+
+// Android source sets consume the directory paths, not the producer of a FileCollection.
+tasks.configureEach {
+    if (name.startsWith("merge") && (name.endsWith("Assets") || name.endsWith("JniLibFolders"))) {
+        dependsOn(buildEmbeddedMagpie)
+    }
+}
 
 android {
+    sourceSets.getByName("main").apply {
+        jniLibs.directories.add(magpieJni.get().asFile.path)
+        assets.directories.add(magpieAssets.get().asFile.path)
+    }
     namespace = "io.github.mangi.nexo"
     compileSdk = 37
     ndkVersion = libs.versions.ndk.get()
@@ -47,8 +89,12 @@ android {
         applicationId = "io.github.zhh_lgtm.nexo"
         minSdk = 33
         targetSdk = 37
-        versionCode = 2026112310
-        versionName = "0.7.21"
+        versionCode = 2026112715
+        versionName = "0.7.23"
+        buildConfigField("String", "WORKBUDDY_BROKER_ORIGIN", "\"$workBuddyBrokerOrigin\"")
+        buildConfigField("String", "OUTLOOK_CLIENT_ID", "\"$outlookClientId\"")
+        buildConfigField("String", "DRIVE_115_APP_ID", "\"$drive115AppId\"")
+
 
         ndk {
             // 同时过滤本地与依赖 AAR 的原生库，确保 APK 仅包含 ARM64。
@@ -126,11 +172,12 @@ android {
         }
         jniLibs {
             useLegacyPackaging = true
-            keepDebugSymbols += setOf("**/libproot_exec.so", "**/libproot_loader.so", "**/libnexo_pty.so")
+            keepDebugSymbols += setOf("**/libproot_exec.so", "**/libproot_loader.so", "**/libnexo_pty.so", "**/libnexo_magpie_exec.so")
         }
         resources {
             // 合并 Xposed 模块声明，避免 release 裁剪后模块入口失效
             merges += "META-INF/xposed/*"
+            merges += setOf("META-INF/LICENSE.md", "META-INF/NOTICE.md")
             // 仅排除会引发打包冲突的签名/版本元数据，避免误伤 Compose 资源
             excludes += "META-INF/*.kotlin_module"
             excludes += "META-INF/INDEX.LIST"
@@ -269,6 +316,10 @@ dependencies {
 
     // Coroutines：显式引入，避免依赖传递版本不确定
     implementation(libs.kotlinx.coroutines.android)
+    implementation("com.google.mlkit:translate:17.0.3")
+    implementation("com.google.mlkit:language-id:17.0.6")
+    implementation("com.sun.mail:android-mail:1.6.8")
+    implementation("com.sun.mail:android-activation:1.6.8")
     implementation(libs.kotlinx.collections.immutable)
 
     testImplementation(libs.junit)

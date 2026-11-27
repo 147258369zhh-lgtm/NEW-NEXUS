@@ -14,8 +14,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.SearchOff
-import androidx.compose.material.icons.rounded.SportsBar
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -55,15 +55,9 @@ private val CharacterGridSpacing = 12.dp
 internal fun CharacterLibraryScreen(
     store: CharacterLibraryStore,
     onNavigate: (AppRoute) -> Unit,
-    onOpenInstructions: () -> Unit,
+    onOpenInstructions: () -> Unit = {},
     onBack: () -> Unit,
 ) {
-    var showingCharacters by rememberSaveable { mutableStateOf(false) }
-    EntryBackHandler(enabled = showingCharacters) { showingCharacters = false }
-    if (!showingCharacters) {
-        PromptInjectionScreen(onBack = onBack, onOpenCharacters = { showingCharacters = true })
-        return
-    }
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) store.importCard(uri) { onNavigate(AppRoute.CharacterDetail(it)) }
     }
@@ -75,14 +69,37 @@ internal fun CharacterLibraryScreen(
         onNavigate(AppRoute.CharacterEditor())
     }
     MiuixScaffoldPage(
-        title = "剧情人物与背景",
-        onBack = { showingCharacters = false },
+        title = "角色库",
+        onBack = onBack,
         actions = {
-            IconButton(onClick = importCard, enabled = !store.busy) {
-                Icon(Icons.Rounded.FileUpload, contentDescription = "导入角色卡")
-            }
-            IconButton(onClick = createCharacter, enabled = !store.busy) {
-                Icon(Icons.Rounded.Add, contentDescription = "创建角色")
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(end = 6.dp),
+            ) {
+                io.github.mangi.nexo.ui.components.NexoGlassIconButton(
+                    onClick = importCard,
+                    enabled = !store.busy,
+                    size = 38.dp,
+                ) {
+                    io.github.mangi.nexo.ui.components.NexoSculptedIcon(
+                        icon = Icons.Rounded.FileUpload,
+                        contentDescription = "导入角色卡",
+                        tint = MiuixTheme.colorScheme.onSurface,
+                        size = 19.dp,
+                    )
+                }
+                io.github.mangi.nexo.ui.components.NexoGlassIconButton(
+                    onClick = createCharacter,
+                    enabled = !store.busy,
+                    size = 38.dp,
+                ) {
+                    io.github.mangi.nexo.ui.components.NexoSculptedIcon(
+                        icon = Icons.Rounded.Add,
+                        contentDescription = "创建角色",
+                        tint = MiuixTheme.colorScheme.onSurface,
+                        size = 20.dp,
+                    )
+                }
             }
         },
     ) {
@@ -125,7 +142,7 @@ internal fun CharacterLibraryScreen(
                     ListEmptyState(
                         title = "还没有角色",
                         summary = "创建一个角色，或导入 PNG、JSON 角色卡开始对话",
-                        icon = Icons.Rounded.SportsBar,
+                        icon = Icons.Rounded.Person,
                         action = {
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 TextButton(

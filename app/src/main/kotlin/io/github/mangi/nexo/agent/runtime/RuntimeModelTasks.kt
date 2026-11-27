@@ -11,6 +11,7 @@ import org.json.JSONObject
 internal enum class RuntimeModelTaskKind(val source: String, val purpose: ProviderRequestPurpose, val timeoutMs: Long) {
     MEMORY("memory_extraction", ProviderRequestPurpose.MEMORY_EXTRACTION, 90_000),
     SKILL("skill_evolution", ProviderRequestPurpose.MEMORY_EXTRACTION, 90_000),
+    SKILL_TRANSLATION("skill_translation", ProviderRequestPurpose.MEMORY_EXTRACTION, 30_000),
     TRANSCRIPT("transcript_refine", ProviderRequestPurpose.TRANSCRIPT_REFINE, 8_000),
     NOTEPAD("notepad_organize", ProviderRequestPurpose.MEMORY_EXTRACTION, 90_000),
 }

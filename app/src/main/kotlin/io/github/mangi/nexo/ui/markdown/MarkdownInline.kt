@@ -29,6 +29,7 @@ import org.intellij.markdown.parser.LinkMap
 internal data class MarkdownInlineStyle(
     val linkColor: Color,
     val codeBackground: Color,
+    val codeFontScale: Float = 0.88f,
 ) {
     companion object {
         val Default = MarkdownInlineStyle(linkColor = Color(0xFF3482FF), codeBackground = Color(0x1F808080))
@@ -269,7 +270,7 @@ internal class MarkdownInlineBuilder(
         "small" -> SpanStyle(fontSize = .85.em) to false
         "code", "kbd" -> SpanStyle(
             fontFamily = FontFamily.Monospace,
-            fontSize = 0.88.em,
+            fontSize = style.codeFontScale.em,
             background = style.codeBackground,
         ) to true
         else -> null
@@ -279,7 +280,7 @@ internal class MarkdownInlineBuilder(
         withStyle(
             SpanStyle(
                 fontFamily = FontFamily.Monospace,
-                fontSize = 0.88.em,
+                fontSize = style.codeFontScale.em,
                 background = style.codeBackground,
             ),
         ) {

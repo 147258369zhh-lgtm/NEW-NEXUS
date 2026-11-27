@@ -4,11 +4,11 @@ import android.content.Context
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.agent.model.ContextBudgetPolicy
 import io.github.mangi.nexo.agent.runtime.AgentRuntimeClient
+import io.github.mangi.nexo.agent.runtime.AgentRuntimeResultStore
 import io.github.mangi.nexo.agent.runtime.AgentRuntimeWire
 import io.github.zhh_lgtm.nexo.toolpermissions.AgentToolPolicy
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.cancelAndJoin
 import org.json.JSONObject
 import io.github.mangi.nexo.core.AndroidAgentLogger
 import io.github.mangi.nexo.core.safeLogType
@@ -33,6 +33,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.runInterruptible
 
 /** Executes durable task runs against the shared Runtime or a remote A2A peer. */
@@ -120,7 +121,7 @@ internal class DefaultAgentTaskRunner(
             )
         }
         val client = AgentRuntimeClient(appContext, AndroidAgentLogger)
-        val result = runInterruptible(Dispatchers.IO) { client.run(
+        val delivered = runInterruptible(Dispatchers.IO) { client.run(
             request = AgentRuntimeWire.RunRequest(
                 runId = request.runtimeRunId,
                 prompt = prompt,
@@ -128,7 +129,7 @@ internal class DefaultAgentTaskRunner(
                 images = emptyList(),
                 handoff = AgentRuntimeWire.EntryHandoff(
                     id = request.runtimeRunId,
-                    source = SCHEDULED_HANDOFF_SOURCE,
+                    source = AgentRuntimeWire.SCHEDULED_TASK_HANDOFF_SOURCE,
                     payload = request.definitionId,
                 ),
                 modelSessionId = "scheduled-task:${request.definitionId}",
@@ -137,9 +138,9 @@ internal class DefaultAgentTaskRunner(
             ),
             onEvent = { },
         ) }
-        if (result.contextSnapshotRef.isNotBlank() || result.runId != request.runtimeRunId) {
-            return AgentTaskExecutionResult.Failed("RUNTIME_RESULT_UNCONFIRMED", "运行结果未完整返回，已保留待确认结果；未自动重放")
-        }
+        val result = if (delivered.contextSnapshotRef.isBlank() && delivered.runId == request.runtimeRunId) delivered
+        else readTerminalResult(request.runtimeRunId, request.definitionId)
+            ?: return AgentTaskExecutionResult.Failed(RUNTIME_RESULT_UNCONFIRMED, "运行结果未完整返回，已保留待确认结果；未自动重放")
         AgentTaskResultStore(appContext).save(request.taskRunId, result)
         return if (result.ok) {
             AgentTaskExecutionResult.Succeeded(result.runId, result.content, runtimeResultId = result.runId)
@@ -152,6 +153,9 @@ internal class DefaultAgentTaskRunner(
             )
         }
     }
+
+    override suspend fun readTerminalResult(runtimeRunId: String, definitionId: String): AgentRuntimeWire.RunResult? =
+        AgentRuntimeResultStore.readScheduledResult(appContext, runtimeRunId, definitionId)
 
     override suspend fun acknowledge(result: AgentTaskExecutionResult) {
         val id = when (result) {
@@ -196,12 +200,13 @@ internal class DefaultAgentTaskRunner(
                 } else ""
                 coroutineScope {
                     val client = AgentRuntimeClient(appContext, AndroidAgentLogger)
+                    val stepJob = currentCoroutineContext()[kotlinx.coroutines.Job]!!
                     val watcher = launch {
                         while (true) {
                             delay(400)
                             if (dao.run(request.taskRunId)?.state != AgentTaskState.RUNNING) {
-                                client.cancelRun(stepRunId)
-                                throw kotlinx.coroutines.CancellationException("任务已取消")
+                                stepJob.cancel(kotlinx.coroutines.CancellationException("任务已取消"))
+                                return@launch
                             }
                         }
                     }
@@ -218,7 +223,12 @@ internal class DefaultAgentTaskRunner(
                         }
                         outcome
                     }
-                    finally { withContext(kotlinx.coroutines.NonCancellable) { watcher.cancelAndJoin(); client.cancelRun(stepRunId) } }
+                    finally {
+                        watcher.cancel()
+                        withContext(kotlinx.coroutines.NonCancellable) {
+                            withTimeoutOrNull(5_000L) { runInterruptible(Dispatchers.IO) { client.cancelRun(stepRunId) } }
+                        }
+                    }
                 }
             },
             notify = { title, text -> AutomationNotifications.show(appContext, request.taskRunId, title, text) },
@@ -509,7 +519,6 @@ internal class DefaultAgentTaskRunner(
     }
 
     private companion object {
-        const val SCHEDULED_HANDOFF_SOURCE = "scheduled_task"
         const val DEFAULT_A2A_POLL_ATTEMPTS = 6
         const val DEFAULT_A2A_POLL_INTERVAL_MILLIS = 5_000L
         const val DEFAULT_A2A_REMOTE_WAIT_MILLIS = 60_000L

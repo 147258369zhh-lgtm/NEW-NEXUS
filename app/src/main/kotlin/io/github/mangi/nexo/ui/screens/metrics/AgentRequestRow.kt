@@ -116,7 +116,10 @@ private fun RequestFact(text: String) {
 }
 
 @Composable
-internal fun AgentRequestDetails(request: MetricRequest) {
+internal fun AgentRequestDetails(
+    request: MetricRequest,
+    localSample: io.github.mangi.nexo.agent.runtime.LocalModelMetricSample? = null,
+) {
     val cost = AgentTokenCostEstimator.estimateRequest(request.usage, request.price)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -144,6 +147,20 @@ internal fun AgentRequestDetails(request: MetricRequest) {
             requestOutputSpeed(request.usage, request.firstTextMs, request.totalMs) ?: "—"))
         if (request.usage.reported) {
             RequestDetailLine("上下文 ${metricNumber(request.usage.contextTokens?.toLong())} · 未缓存输入 ${metricNumber(request.usage.uncachedInputTokens)} · 计费输出 ${metricNumber(request.usage.billableOutputTokens)}")
+        }
+        localSample?.let { sample ->
+            val local = sample.metrics
+            val decodeStr = local.tokensPerSecond?.let { String.format(java.util.Locale.US, "%.1f tok/s", it) } ?: "—"
+            val prefillStr = local.promptTokens?.takeIf { it > 0 }?.let { pt ->
+                local.prefillMs?.takeIf { it > 0L }?.let { pm ->
+                    String.format(java.util.Locale.US, "%.1f tok/s", pt * 1_000.0 / pm)
+                }
+            } ?: "—"
+            val kvStr = if (local.kvCacheUsedTokens != null && (local.kvCacheCapacityTokens ?: local.contextWindow) != null) {
+                "${local.kvCacheUsedTokens}/${local.kvCacheCapacityTokens ?: local.contextWindow}"
+            } else "—"
+            RequestDetailLine("本地硬件：${local.modelFormat} · ${local.backendDetail ?: local.backend.name}")
+            RequestDetailLine("本地速度：Decode $decodeStr · Prefill $prefillStr · KV 缓存 $kvStr · 加载 ${metricDuration(local.loadMs)}")
         }
         RequestDetailLine(metricCostLabel(cost, request.recordId))
         RequestDetailLine(request.price?.let { price ->

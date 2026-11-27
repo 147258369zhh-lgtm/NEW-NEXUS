@@ -33,21 +33,26 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material.icons.rounded.History
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -56,33 +61,52 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.os.SystemClock
+import android.widget.Toast
 import io.github.mangi.nexo.agent.control.NexoAppControlAuditStore
 import io.github.mangi.nexo.agent.control.NexoAppControlRegistry
 import io.github.mangi.nexo.agent.control.NexoControlDanger
+import io.github.mangi.nexo.agent.control.NexoSettingsControlPlane
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.agent.runtime.AgentEvent
 import io.github.mangi.nexo.agent.runtime.AgentRuntimeClient
 import io.github.mangi.nexo.agent.runtime.AgentRuntimeWire
 import io.github.mangi.nexo.core.AndroidAgentLogger
+import io.github.mangi.nexo.data.model.EntryTextModelRole
 import io.github.mangi.nexo.data.repository.RuntimeConfigRepository
-import io.github.mangi.nexo.ui.components.NexoIconTile
+import io.github.mangi.nexo.ui.app.LocalNexoDesignTokens
+import io.github.mangi.nexo.ui.components.ConversationComposerSurface
+import io.github.mangi.nexo.ui.components.LocalNexoBackdrop
 import io.github.mangi.nexo.ui.components.MiuixScaffold
+import io.github.mangi.nexo.ui.components.NexoGlassIconButton
+import io.github.mangi.nexo.ui.components.NexoIconTile
 import io.github.mangi.nexo.ui.components.NexoSculptedIcon
-import io.github.mangi.nexo.ui.components.nexoPressScale
 import io.github.mangi.nexo.ui.components.nexoControlSurface
 import io.github.mangi.nexo.ui.components.nexoGlassSurface
+import io.github.mangi.nexo.ui.components.nexoPageAtmosphere
+import io.github.mangi.nexo.ui.components.nexoPressScale
+import io.github.mangi.nexo.ui.components.rememberGlassRenderPolicy
 import io.github.mangi.nexo.ui.components.smoothShape
 import io.github.mangi.nexo.ui.markdown.MarkdownTone
 import io.github.mangi.nexo.ui.markdown.StaticMarkdown
 import io.github.mangi.nexo.ui.navigation.AppRoute
+import io.github.mangi.nexo.ui.voice.SpeechDictationButton
+import io.github.mangi.nexo.ui.voice.SpeechInputFeedback
+import io.github.mangi.nexo.ui.voice.rememberSpeechInput
+import io.github.zhh_lgtm.nexo.application.api.SettingsActorKind
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -191,8 +215,14 @@ internal fun AppControlScreen(
     var loadingConfig by remember { mutableStateOf(true) }
     var running by remember { mutableStateOf(false) }
     var activeRunId by remember { mutableStateOf<String?>(null) }
+    var rollingBackMessageId by remember { mutableStateOf<String?>(null) }
     var auditSummary by remember { mutableStateOf<NexoControlAuditSummary>(NexoControlAuditSummary()) }
     var showSettingsHistory by remember { mutableStateOf(false) }
+    val controlPlane = remember(context.applicationContext) { NexoSettingsControlPlane.get(context.applicationContext) }
+
+    suspend fun loadAppManagerConfig() = withContext(Dispatchers.IO) {
+        RuntimeConfigRepository.entryTextRuntimeConfig(EntryTextModelRole.APP_MANAGER)
+    }
 
     fun updateAssistant(id: String, transform: (AppControlMessage) -> AppControlMessage) {
         messages = messages.map { message -> if (message.id == id) transform(message) else message }
@@ -203,10 +233,61 @@ internal fun AppControlScreen(
         scope.launch(Dispatchers.IO) { runCatching { historyStore.save(snapshot) } }
     }
 
+    fun rollbackMessage(target: AppControlMessage) {
+        val pendingIds = target.auditIds.filterNot { it in target.rolledBackAuditIds }
+        if (pendingIds.isEmpty() || rollingBackMessageId != null || running) return
+        rollingBackMessageId = target.id
+        scope.launch {
+            try {
+                val succeeded = mutableListOf<String>()
+                var failureReason: String? = null
+                withContext(Dispatchers.IO) {
+                    // 按倒序依次回滚本轮设置变更，确保前后依赖顺序安全
+                    for (auditId in pendingIds.asReversed()) {
+                        runCatching {
+                            controlPlane.rollbackJson(auditId, SettingsActorKind.LOCAL_USER)
+                            succeeded += auditId
+                        }.onFailure { error ->
+                            if (error is CancellationException) throw error
+                            failureReason = if (error.message == "SETTINGS_CHANGED_SINCE_AUDIT") {
+                                "该项设置已有后续修改，无法自动回滚"
+                            } else {
+                                "部分设置回滚未完成，请在设置记录中核对"
+                            }
+                        }
+                    }
+                }
+                if (succeeded.isNotEmpty()) {
+                    updateAssistant(target.id) { current ->
+                        current.copy(rolledBackAuditIds = (current.rolledBackAuditIds + succeeded).distinct())
+                    }
+                    saveMessages()
+                    config = loadAppManagerConfig()
+                    auditSummary = withContext(Dispatchers.IO) {
+                        val summary = runCatching { auditStore.summary() }.getOrNull()
+                        NexoControlAuditSummary(
+                            total = summary?.optInt("total", 0) ?: 0,
+                            failed = summary?.optInt("failed", 0) ?: 0,
+                            lastTimestamp = summary?.optLong("lastTimestamp", 0L) ?: 0L,
+                        )
+                    }
+                }
+                Toast.makeText(
+                    context,
+                    failureReason ?: "已撤销本次修改",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            } finally {
+                rollingBackMessageId = null
+            }
+        }
+    }
+
     fun submit() {
         val prompt = draft.trim()
         if (prompt.isEmpty() || running || config == null) return
         val priorMessages = messages
+        val runStartedAt = System.currentTimeMillis()
         val userMessage = AppControlMessage(
             id = UUID.randomUUID().toString(),
             role = AppControlMessageRole.USER,
@@ -227,8 +308,8 @@ internal fun AppControlScreen(
         scope.launch {
             try {
             runCatching {
-                // A previous command may have changed the active model, its key or its tool settings.
-                val modelConfig = withContext(Dispatchers.IO) { RuntimeConfigRepository.currentRuntimeConfig() }
+                // A previous command may have changed the App Manager binding, credentials or tool settings.
+                val modelConfig = loadAppManagerConfig()
                 config = modelConfig
                 checkNotNull(modelConfig) { "当前没有可用的模型" }
                 val request = AgentRuntimeWire.RunRequest(
@@ -303,20 +384,41 @@ internal fun AppControlScreen(
                         collector.join()
                     }
                 }
+                val recentAuditIds = withContext(Dispatchers.IO) {
+                    runCatching {
+                        controlPlane.audit(24)
+                            .filter { entry ->
+                                entry.optString("operation") == "execute" &&
+                                    entry.optBoolean("rollbackSafe") &&
+                                    entry.optBoolean("success") &&
+                                    !entry.optBoolean("undone") &&
+                                    (entry.optString("sourceRunId") == runId || entry.optLong("timestamp") >= runStartedAt - 400L)
+                            }
+                            .mapNotNull { it.optString("id").takeIf(String::isNotBlank) }
+                            .distinct()
+                    }.getOrDefault(emptyList())
+                }
                 if (!result.ok) {
                     updateAssistant(assistantId) { message ->
                         message.copy(
                             text = message.text.ifBlank { result.error ?: "软件管家运行失败" },
                             isError = true,
                             toolStatus = "",
+                            auditIds = recentAuditIds,
                         )
                     }
-                } else if (messages.firstOrNull { it.id == assistantId }?.text.isNullOrBlank()) {
+                } else {
                     updateAssistant(assistantId) { message ->
+                        val nextText = if (message.text.isBlank()) {
+                            result.content.ifBlank { "未收到最终执行结果" }
+                        } else {
+                            message.text
+                        }
                         message.copy(
-                            text = result.content.ifBlank { "未收到最终执行结果" },
-                            isError = result.content.isBlank(),
+                            text = nextText,
+                            isError = message.text.isBlank() && result.content.isBlank(),
                             toolStatus = "",
+                            auditIds = recentAuditIds,
                         )
                     }
                 }
@@ -358,7 +460,7 @@ internal fun AppControlScreen(
                     lastTimestamp = summary?.optLong("lastTimestamp", 0L) ?: 0L,
                 )
             }
-            config = withContext(Dispatchers.IO) { RuntimeConfigRepository.currentRuntimeConfig() }
+            config = loadAppManagerConfig()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -372,84 +474,129 @@ internal fun AppControlScreen(
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex + 3)
     }
 
-    MiuixScaffold(title = "软件管家", onBack = onBack) { padding, _, sidePadding ->
-        Column(
+    val sampleBackdrop = rememberGlassRenderPolicy().sampleBackdrop
+    val composerBackdrop = if (sampleBackdrop) rememberLayerBackdrop() else null
+    val glass = LocalNexoDesignTokens.current.skin.isGlass
+    val density = LocalDensity.current
+    var composerHeightPx by remember { mutableIntStateOf(0) }
+    val composerBottomInset = with(density) { composerHeightPx.toDp() }
+
+    MiuixScaffold(
+        title = "软件管家",
+        onBack = onBack,
+        actions = {
+            NexoGlassIconButton(
+                onClick = { showSettingsHistory = true },
+                size = 38.dp,
+                modifier = Modifier.padding(end = 6.dp),
+            ) {
+                NexoSculptedIcon(
+                    icon = Icons.Rounded.History,
+                    contentDescription = "设置记录",
+                    tint = MiuixTheme.colorScheme.onSurface,
+                    size = 19.dp,
+                )
+            }
+        },
+    ) { padding, _, sidePadding ->
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = padding.calculateTopPadding())
-                .imePadding(),
+                .padding(top = padding.calculateTopPadding()),
         ) {
-            LazyColumn(
-                state = listState,
+            Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(
-                    start = sidePadding + 14.dp,
-                    end = sidePadding + 14.dp,
-                    top = 10.dp,
-                    bottom = 10.dp,
-                ),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .matchParentSize()
+                    .then(if (sampleBackdrop && composerBackdrop != null) Modifier.layerBackdrop(composerBackdrop) else Modifier)
+                    .then(if (glass) Modifier.nexoPageAtmosphere() else Modifier),
             ) {
-                item(key = "control_status") {
-                    ControlStatusCard(
-                        model = config,
-                        loading = loadingConfig,
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = sidePadding + 16.dp,
+                        end = sidePadding + 16.dp,
+                        top = 10.dp,
+                        bottom = composerBottomInset + 16.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    item(key = "control_status") {
+                        ControlStatusCard(
+                            model = config,
+                            loading = loadingConfig,
+                            running = running,
+                            capabilityCount = capabilities.size,
+                            writeCount = capabilities.count { it.danger == NexoControlDanger.WRITE },
+                            confirmationCount = capabilities.count { it.danger == NexoControlDanger.CONFIRM },
+                            audit = auditSummary,
+                            onStop = {
+                                activeRunId?.let { runId -> scope.launch(Dispatchers.IO) { runtime.cancelRun(runId) } }
+                            },
+                        )
+                    }
+                    item(key = "control_shortcuts") {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(horizontal = 1.dp),
+                        ) {
+                            items(controlShortcuts, key = { it.title }) { shortcut ->
+                                ControlShortcutItem(shortcut) { onNavigate(shortcut.route) }
+                            }
+                        }
+                    }
+                    item(key = "settings_history") {
+                        val histInteraction = remember { MutableInteractionSource() }
+                        val histPressed by histInteraction.collectIsPressedAsState()
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .nexoPressScale(histInteraction, enabled = true, pressedScale = 0.97f, label = "ctrl-history")
+                                .nexoControlSurface(cornerRadius = 16.dp, elevated = false, pressed = histPressed, shadowElevation = 0.dp)
+                                .clickable(interactionSource = histInteraction, indication = null) { showSettingsHistory = true }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            NexoIconTile(Icons.Rounded.History, size = 32.dp, glyphSize = 17.dp)
+                            Text("设置修改与回滚记录", style = MiuixTheme.textStyles.body2, modifier = Modifier.weight(1f))
+                            Icon(Icons.Rounded.ChevronRight, null, Modifier.size(17.dp), tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        }
+                    }
+                    if (messages.isEmpty()) {
+                        item(key = "control_intro") {
+                            ControlIntroduction(onExampleClick = { draft = it })
+                        }
+                    }
+                    items(messages, key = AppControlMessage::id) { message ->
+                        ControlMessageCard(
+                            message = message,
+                            rollingBack = rollingBackMessageId == message.id,
+                            onRollback = { rollbackMessage(message) },
+                        )
+                    }
+                }
+            }
+            CompositionLocalProvider(LocalNexoBackdrop provides composerBackdrop) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = sidePadding)
+                        .onGloballyPositioned { composerHeightPx = it.size.height },
+                ) {
+                    ControlComposer(
+                        value = draft,
+                        onValueChange = { draft = it.take(12_000) },
+                        canSend = draft.isNotBlank() && !running && config != null,
                         running = running,
-                        capabilityCount = capabilities.size,
-                        writeCount = capabilities.count { it.danger == NexoControlDanger.WRITE },
-                        confirmationCount = capabilities.count { it.danger == NexoControlDanger.CONFIRM },
-                        audit = auditSummary,
                         onStop = {
                             activeRunId?.let { runId -> scope.launch(Dispatchers.IO) { runtime.cancelRun(runId) } }
                         },
+                        onSubmit = ::submit,
                     )
                 }
-                item(key = "control_shortcuts") {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(horizontal = 1.dp),
-                    ) {
-                        items(controlShortcuts, key = { it.title }) { shortcut ->
-                            ControlShortcutItem(shortcut) { onNavigate(shortcut.route) }
-                        }
-                    }
-                }
-                item(key = "settings_history") {
-                    val histInteraction = remember { MutableInteractionSource() }
-                    val histPressed by histInteraction.collectIsPressedAsState()
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .nexoPressScale(histInteraction, enabled = true, pressedScale = 0.97f, label = "ctrl-history")
-                            .nexoControlSurface(cornerRadius = 16.dp, elevated = false, pressed = histPressed, shadowElevation = 0.dp)
-                            .clickable(interactionSource = histInteraction, indication = null) { showSettingsHistory = true }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        NexoIconTile(Icons.Rounded.History, size = 32.dp, glyphSize = 17.dp)
-                        Text("设置记录", style = MiuixTheme.textStyles.body2, modifier = Modifier.weight(1f))
-                        Icon(Icons.Rounded.ChevronRight, null, Modifier.size(17.dp), tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                    }
-                }
-                if (messages.isEmpty()) {
-                    item(key = "control_intro") {
-                        ControlIntroduction(onExampleClick = { draft = it })
-                    }
-                }
-                items(messages, key = AppControlMessage::id) { message ->
-                    ControlMessageCard(message)
-                }
             }
-            ControlComposer(
-                value = draft,
-                onValueChange = { draft = it.take(12_000) },
-                canSend = draft.isNotBlank() && !running && config != null,
-                running = running,
-                onSubmit = ::submit,
-            )
         }
     }
     if (showSettingsHistory) SettingsHistoryDialog(onDismiss = { showSettingsHistory = false })
@@ -542,11 +689,16 @@ private fun ControlStatusCard(
                     }
                 }
             }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(0.5.dp)
+                    .background(scheme.dividerLine.copy(alpha = 0.45f)),
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(scheme.surfaceContainer.copy(alpha = 0.62f))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 15.dp, vertical = 11.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 ControlMetric("公开接口", capabilityCount.toString(), Modifier.weight(1f))
@@ -677,9 +829,18 @@ private fun ControlPromptExample(text: String, onClick: (String) -> Unit) {
 }
 
 @Composable
-private fun ControlMessageCard(message: AppControlMessage) {
+private fun ControlMessageCard(
+    message: AppControlMessage,
+    rollingBack: Boolean = false,
+    onRollback: () -> Unit = {},
+) {
     val scheme = MiuixTheme.colorScheme
+    val glass = LocalNexoDesignTokens.current.skin.isGlass
+    val dark = scheme.surface.luminance() < 0.42f
     val isUser = message.role == AppControlMessageRole.USER
+    val bubbleShape = remember { smoothShape(18.dp) }
+    val pendingAuditCount = message.auditIds.count { it !in message.rolledBackAuditIds }
+    val allRolledBack = message.auditIds.isNotEmpty() && pendingAuditCount == 0
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
@@ -689,38 +850,70 @@ private fun ControlMessageCard(message: AppControlMessage) {
             Box(
                 modifier = Modifier
                     .padding(end = 8.dp, top = 2.dp)
-                    .size(25.dp)
-                    .clip(CircleShape)
-                    .background(scheme.primary.copy(alpha = 0.12f)),
+                    .size(28.dp)
+                    .nexoControlSurface(
+                        cornerRadius = 14.dp,
+                        accent = if (message.isError) scheme.error else scheme.primary,
+                        elevated = false,
+                        shadowElevation = 0.dp,
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = if (message.isError) Icons.Rounded.ErrorOutline else Icons.Rounded.AutoAwesome,
+                NexoSculptedIcon(
+                    icon = if (message.isError) Icons.Rounded.ErrorOutline else Icons.Rounded.AutoAwesome,
                     contentDescription = null,
                     tint = if (message.isError) scheme.error else scheme.primary,
-                    modifier = Modifier.size(14.dp),
+                    size = 15.dp,
                 )
             }
         }
+        val userFill = if (glass) {
+            if (dark) Color(0xFF22242A).copy(alpha = 0.88f) else Color(0xFFF6F5F3).copy(alpha = 0.94f)
+        } else {
+            scheme.primary
+        }
+        val userTextColor = if (glass) scheme.onSurface else scheme.onPrimary
         Column(
             modifier = Modifier
-                .widthIn(max = 320.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(if (isUser) scheme.primary else scheme.surfaceContainer)
-                .border(
-                    width = 1.dp,
-                    color = if (isUser) scheme.primary else scheme.outline.copy(alpha = 0.22f),
-                    shape = RoundedCornerShape(16.dp),
+                .widthIn(max = 332.dp)
+                .then(
+                    if (isUser) {
+                        Modifier
+                            .clip(bubbleShape)
+                            .background(userFill, bubbleShape)
+                            .border(
+                                width = 0.75.dp,
+                                brush = Brush.verticalGradient(
+                                    if (glass) {
+                                        if (dark) {
+                                            listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.05f))
+                                        } else {
+                                            listOf(Color.White.copy(alpha = 0.88f), Color(0xFFCBD5E1).copy(alpha = 0.28f))
+                                        }
+                                    } else {
+                                        listOf(scheme.primary, scheme.primary)
+                                    },
+                                ),
+                                shape = bubbleShape,
+                            )
+                    } else {
+                        Modifier.nexoControlSurface(
+                            cornerRadius = 18.dp,
+                            accent = if (message.isError) scheme.error else scheme.primary,
+                            elevated = false,
+                            shadowElevation = 0.dp,
+                        )
+                    },
                 )
-                .padding(horizontal = 13.dp, vertical = 11.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp),
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (message.text.isNotBlank()) {
                 if (isUser) {
                     Text(
                         text = message.text,
                         style = MiuixTheme.textStyles.body2,
-                        color = scheme.onPrimary,
+                        color = userTextColor,
                     )
                 } else {
                     StaticMarkdown(
@@ -755,6 +948,50 @@ private fun ControlMessageCard(message: AppControlMessage) {
                     )
                 }
             }
+            if (!isUser && message.auditIds.isNotEmpty()) {
+                val undoInteraction = remember { MutableInteractionSource() }
+                val undoPressed by undoInteraction.collectIsPressedAsState()
+                val canUndo = pendingAuditCount > 0 && !rollingBack
+                Row(
+                    modifier = Modifier
+                        .nexoPressScale(undoInteraction, enabled = canUndo, pressedScale = 0.96f, label = "ctrl-undo-${message.id}")
+                        .nexoControlSurface(
+                            cornerRadius = 12.dp,
+                            accent = scheme.primary,
+                            elevated = false,
+                            selected = canUndo,
+                            pressed = undoPressed,
+                            shadowElevation = 0.dp,
+                        )
+                        .clickable(
+                            interactionSource = undoInteraction,
+                            indication = null,
+                            enabled = canUndo,
+                            onClick = onRollback,
+                        )
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = if (allRolledBack) Icons.Rounded.Check else Icons.AutoMirrored.Rounded.Undo,
+                        contentDescription = null,
+                        tint = if (allRolledBack) scheme.onSurfaceVariantSummary else scheme.primary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = when {
+                            rollingBack -> "正在撤销…"
+                            allRolledBack -> "本次修改已撤销"
+                            pendingAuditCount > 1 -> "撤销本次修改（$pendingAuditCount 项）"
+                            else -> "撤销本次修改"
+                        },
+                        style = MiuixTheme.textStyles.footnote2,
+                        fontWeight = FontWeight.Medium,
+                        color = if (allRolledBack) scheme.onSurfaceVariantSummary else scheme.primary,
+                    )
+                }
+            }
         }
     }
 }
@@ -765,32 +1002,34 @@ private fun ControlComposer(
     onValueChange: (String) -> Unit,
     canSend: Boolean,
     running: Boolean,
+    onStop: () -> Unit,
     onSubmit: () -> Unit,
 ) {
     val scheme = MiuixTheme.colorScheme
-    Box(
+    val dictation = rememberSpeechInput(
+        onResult = { transcript ->
+            if (transcript.isNotBlank()) {
+                val joined = if (value.isBlank()) transcript.trim() else "${value.trimEnd()} ${transcript.trim()}"
+                onValueChange(joined)
+            }
+        },
+    )
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(scheme.background.copy(alpha = 0.97f))
+            .imePadding()
             .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
-                .background(scheme.surfaceContainerHigh)
-                .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        SpeechInputFeedback(dictation)
+        ConversationComposerSurface(modifier = Modifier.fillMaxWidth()) {
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
                 modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 36.dp, max = 116.dp)
-                    .padding(vertical = 7.dp),
+                    .fillMaxWidth()
+                    .heightIn(min = 38.dp, max = 120.dp)
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
                 textStyle = MiuixTheme.textStyles.body2.copy(color = scheme.onSurface),
                 cursorBrush = SolidColor(scheme.primary),
                 maxLines = 6,
@@ -800,7 +1039,7 @@ private fun ControlComposer(
                     Box {
                         if (value.isBlank()) {
                             Text(
-                                text = if (running) "正在执行，请稍候" else "告诉软件管家要做什么",
+                                text = if (running) "正在执行，请稍候…" else "告诉软件管家要调整什么",
                                 style = MiuixTheme.textStyles.body2,
                                 color = scheme.onSurfaceVariantSummary,
                             )
@@ -809,20 +1048,58 @@ private fun ControlComposer(
                     }
                 },
             )
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(if (canSend) scheme.primary else scheme.surfaceContainer)
-                    .clickable(enabled = canSend, onClick = onSubmit),
-                contentAlignment = Alignment.Center,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.Send,
-                    contentDescription = "发送",
-                    tint = if (canSend) scheme.onPrimary else scheme.onSurfaceVariantSummary,
-                    modifier = Modifier.size(17.dp),
+                Spacer(Modifier.weight(1f))
+                SpeechDictationButton(
+                    controller = dictation,
+                    enabled = !running,
                 )
+                Spacer(Modifier.width(4.dp))
+                if (running) {
+                    val stopInteraction = remember { MutableInteractionSource() }
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .nexoPressScale(stopInteraction, enabled = true, pressedScale = 0.90f, label = "ctrl-stop")
+                            .clip(CircleShape)
+                            .background(scheme.surfaceContainerHigh)
+                            .clickable(interactionSource = stopInteraction, indication = null, onClick = onStop),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Stop,
+                            contentDescription = "停止",
+                            tint = scheme.onSurface,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                } else {
+                    val sendInteraction = remember { MutableInteractionSource() }
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .nexoPressScale(sendInteraction, enabled = canSend, pressedScale = 0.90f, label = "ctrl-send")
+                            .clip(CircleShape)
+                            .background(if (canSend) scheme.primary else scheme.surfaceContainerHigh)
+                            .clickable(
+                                interactionSource = sendInteraction,
+                                indication = null,
+                                enabled = canSend,
+                                onClick = onSubmit,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowUpward,
+                            contentDescription = "发送",
+                            tint = if (canSend) scheme.onPrimary else scheme.onSurfaceVariantSummary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
             }
         }
     }

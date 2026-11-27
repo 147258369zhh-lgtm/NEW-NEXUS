@@ -6,6 +6,9 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import io.github.mangi.nexo.R
+import io.github.mangi.nexo.data.model.McpAuthorizationType
+import io.github.mangi.nexo.data.model.McpCredential
+import org.json.JSONObject
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -24,24 +27,98 @@ internal class McpSecretStore(
     )
 
     @Synchronized
-    fun bearerToken(serverId: String): String? {
-        if (!preferences.contains(tokenKey(serverId))) return null
+    fun bearerToken(serverId: String): String? = decrypt(preferences, tokenKey(serverId))
+
+    private val protectedPreferences = this.context.getSharedPreferences(PROTECTED_PREFERENCES_NAME, Context.MODE_PRIVATE)
+
+    @Synchronized
+    fun protectedCredential(serverId: String, authorizationType: String, endpoint: String): McpCredential? {
+        val key = protectedKey(serverId)
+        val raw = decrypt(protectedPreferences, key, protectedBinding(serverId, authorizationType, endpoint)) ?: return null
         return try {
-            val encoded = requireNotNull(preferences.getString(tokenKey(serverId), null))
+            val body = JSONObject(raw)
+            when (authorizationType) {
+                McpAuthorizationType.HEADERS -> McpCredential.Headers(body.keys().asSequence().associateWith(body::getString))
+                McpAuthorizationType.STDIO_ENV -> McpCredential.StdioEnvironment(body.keys().asSequence().associateWith { body.getString(it) })
+                McpAuthorizationType.URL_KEY -> McpCredential.UrlKey(body.getString("name"), body.getString("value"))
+                else -> error("Invalid MCP credential type")
+            }
+        } catch (_: Exception) {
+            throw unavailable()
+        }
+    }
+
+    @Synchronized
+    fun setProtectedCredential(serverId: String, endpoint: String, credential: McpCredential) {
+        val body = when (credential) {
+            is McpCredential.Headers -> JSONObject(credential.headers)
+            is McpCredential.StdioEnvironment -> JSONObject(credential.values)
+            is McpCredential.UrlKey -> JSONObject().put("name", credential.parameterName).put("value", credential.value)
+        }
+        val encoded = encrypt(body.toString(), protectedBinding(serverId, credential.authorizationType, endpoint))
+        restoreProtectedEncryptedSnapshot(serverId, encoded)
+    }
+
+    @Synchronized
+    fun protectedEncryptedSnapshot(serverId: String): String? = protectedPreferences.getString(protectedKey(serverId), null)
+
+    @Synchronized
+    @SuppressLint("UseKtx")
+    fun restoreProtectedEncryptedSnapshot(serverId: String, encoded: String?) {
+        check(protectedPreferences.edit().putString(protectedKey(serverId), encoded).commit()) { "MCP 凭据保存失败" }
+    }
+
+    @Synchronized
+    fun oauthBinding(serverId: String, createdAt: Long, resource: String): String? =
+        decrypt(protectedPreferences, oauthKey(serverId), oauthBindingAad(serverId, createdAt, resource))
+
+    @Synchronized
+    fun setOAuthBinding(serverId: String, createdAt: Long, resource: String, json: String) =
+        restoreOAuthBinding(serverId, encrypt(json, oauthBindingAad(serverId, createdAt, resource)))
+
+    @Synchronized
+    fun oauthBindingSnapshot(serverId: String): String? = protectedPreferences.getString(oauthKey(serverId), null)
+
+    @Synchronized
+    @SuppressLint("UseKtx")
+    fun restoreOAuthBinding(serverId: String, encoded: String?) {
+        check(protectedPreferences.edit().putString(oauthKey(serverId), encoded).commit()) { "MCP OAuth 配置保存失败" }
+    }
+
+    private fun oauthKey(serverId: String) = "oauth_binding_$serverId"
+
+    private fun oauthBindingAad(serverId: String, createdAt: Long, resource: String) =
+        JSONObject().put("type", "mcp-oauth-binding-v1").put("id", serverId).put("createdAt", createdAt)
+            .put("resource", resource).toString().toByteArray(Charsets.UTF_8)
+
+    private fun protectedKey(serverId: String) = "protected_$serverId"
+
+    private fun protectedBinding(serverId: String, authorizationType: String, endpoint: String) =
+        JSONObject().put("id", serverId).put("auth", authorizationType).put("endpoint", endpoint).toString().toByteArray(Charsets.UTF_8)
+
+    private fun unavailable() = McpCredentialsUnavailable(context.getString(R.string.mcp_credentials_unavailable))
+
+    private fun decrypt(storage: android.content.SharedPreferences, key: String, binding: ByteArray? = null): String? {
+        if (!storage.contains(key)) return null
+        return try {
+            val encoded = requireNotNull(storage.getString(key, null))
             val payload = Base64.decode(encoded, Base64.NO_WRAP)
             require(payload.size > GCM_IV_BYTES)
             val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(
-                Cipher.DECRYPT_MODE,
-                keyProvider(false),
-                GCMParameterSpec(GCM_TAG_BITS, payload, 0, GCM_IV_BYTES),
-            )
+            cipher.init(Cipher.DECRYPT_MODE, keyProvider(false), GCMParameterSpec(GCM_TAG_BITS, payload, 0, GCM_IV_BYTES))
+            binding?.let { cipher.updateAAD(it) }
             cipher.doFinal(payload, GCM_IV_BYTES, payload.size - GCM_IV_BYTES)
                 .toString(Charsets.UTF_8).also { require(it.isNotBlank()) }
         } catch (_: Exception) {
-            // 不返回 null，也不在读取时生成密钥：避免将失效密文误判成无认证。
-            throw McpCredentialsUnavailable(context.getString(R.string.mcp_credentials_unavailable))
+            throw unavailable()
         }
+    }
+
+    private fun encrypt(value: String, binding: ByteArray? = null): String {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, keyProvider(true))
+        binding?.let { cipher.updateAAD(it) }
+        return Base64.encodeToString(cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
     }
 
     fun credentialStatus(serverId: String): McpCredentialStatus = try {
@@ -67,15 +144,7 @@ internal class McpSecretStore(
             clear(serverId)
             return
         }
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, keyProvider(true))
-        val encrypted = cipher.doFinal(normalized.toByteArray(Charsets.UTF_8))
-        val payload = cipher.iv + encrypted
-        check(
-            preferences.edit()
-            .putString(tokenKey(serverId), Base64.encodeToString(payload, Base64.NO_WRAP))
-            .commit()
-        ) { "MCP 凭据保存失败" }
+        restoreEncryptedSnapshot(serverId, encrypt(normalized))
     }
 
     @Synchronized
@@ -85,7 +154,9 @@ internal class McpSecretStore(
 
     private fun tokenKey(serverId: String): String = "bearer_$serverId"
 
-    private companion object {
+    companion object {
+        const val PROTECTED_PREFERENCES_NAME = "nexo_mcp_protected_secrets"
+
         fun secretKey(create: Boolean): SecretKey {
             val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
             (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }

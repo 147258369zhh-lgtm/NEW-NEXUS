@@ -1,0 +1,217 @@
+package io.github.mangi.nexo.application.capability
+
+import io.github.mangi.nexo.agent.cloud.CloudMediaTools
+import io.github.mangi.nexo.agent.cloud.CloudToolAvailability
+import io.github.mangi.nexo.agent.cloud.OnlineImageGeneration
+import io.github.mangi.nexo.agent.cloud.OnlineMusicGeneration
+import io.github.mangi.nexo.agent.cloud.OnlineVideoGeneration
+import io.github.mangi.nexo.agent.model.AgentCloudToolCatalog
+import io.github.mangi.nexo.agent.voice.SpeechCredentialPolicy
+import io.github.mangi.nexo.agent.voice.validateSpeechSettings
+import io.github.mangi.nexo.data.model.*
+import io.github.mangi.nexo.data.provider.GeminiModelCapabilities
+import io.github.mangi.nexo.data.provider.SharedProviderCredentials
+import io.github.mangi.nexo.data.repository.ServiceConnection
+import io.github.mangi.nexo.data.repository.resolveCloudProviderCredentials
+import io.github.mangi.nexo.data.repository.validateWebToolsConfiguration
+import kotlinx.coroutines.CancellationException
+
+/** Configuration evidence only; composing the catalog never calls a remote provider. */
+internal object ConfiguredCapabilities {
+    data class Capability(val label: String, val selectable: Boolean)
+    data class Account(val id: String, val name: String, val capabilities: List<Capability>)
+    data class CloudChoice(val backend: String, val accountId: String? = null, val accountName: String? = null)
+    data class SpeechChoice(val asr: AsrProvider? = null, val tts: TtsProvider? = null, val accountId: String? = null,
+        val accountName: String? = null, val source: SpeechConnectionSource = SpeechConnectionSource.DEFAULT,
+        val ready: Boolean = true, val current: Boolean = false)
+
+    fun webAccounts(settings: WebToolsSettings, providers: List<ProviderSetting>): List<ProviderSetting> = providers.filter {
+        SharedProviderCredentials.deepSeek(settings.deepSeek.baseUrl.ifBlank { DeepSeekWebConfig.DEFAULT_BASE_URL }, listOf(it)) != null
+    }
+
+    fun customWebReady(settings: WebToolsSettings, credentials: WebToolsCredentials, search: Boolean): Boolean =
+        runCatching {
+            val probe = if (search) settings.copy(searchBackend = WebToolBackend.CUSTOM, fetchBackend = WebToolBackend.BUILTIN)
+                else settings.copy(searchBackend = WebToolBackend.BUILTIN, fetchBackend = WebToolBackend.CUSTOM)
+            validateWebToolsConfiguration(probe, credentials, hasProviderDeepSeekKey = false)
+        }.isSuccess
+
+    fun cloudAccounts(provider: String, settings: CloudToolsSettings, providers: List<ProviderSetting>): List<ProviderSetting> =
+        providers.filter { row -> when (provider) {
+            "deepseek" -> SharedProviderCredentials.deepSeek(settings.deepSeek.baseUrl, listOf(row)) != null
+            "bailian" -> SharedProviderCredentials.bailianCloud(publicBailianBase(settings).orEmpty(), listOf(row)) != null
+            else -> false
+        } }
+
+    private fun publicBailianBase(settings: CloudToolsSettings): String? = settings.bailian.baseUrl.ifBlank {
+        if (settings.bailian.workspaceId.isBlank() && settings.bailian.region == "cn-beijing") "https://dashscope.aliyuncs.com"
+        else return null
+    }
+
+    fun cloudAccountId(settings: CloudToolsSettings, backend: String): String? = when (backend) {
+        "deepseek" -> settings.deepSeekAccountId
+        "bailian" -> settings.bailianAccountId
+        else -> null
+    }
+
+    fun selectCloudAccount(settings: CloudToolsSettings, choice: CloudChoice): CloudToolsSettings = when (choice.backend) {
+        "deepseek" -> settings.copy(deepSeekAccountId = choice.accountId)
+        "bailian" -> settings.copy(bailianAccountId = choice.accountId, bailian =
+            if (choice.accountId == null) settings.bailian else settings.bailian.copy(
+                baseUrl = publicBailianBase(settings) ?: settings.bailian.baseUrl))
+        else -> settings
+    }
+
+    fun cloudChoices(definition: CloudCapabilityDefinition, settings: CloudToolsSettings,
+        credentials: CloudToolsCredentials, providers: List<ProviderSetting>): List<CloudChoice> = buildList {
+        definition.providers.forEach { backend ->
+            if (backend == OnlineMusicGeneration.PROVIDER) {
+                val bound = OnlineMusicGeneration.bound(providers, settings.defaultMusicGeneration)
+                if (bound != null && cloudChoiceReady(definition, backend, settings, credentials, providers))
+                    add(CloudChoice(backend, bound.provider.id, bound.provider.name))
+                return@forEach
+            }
+            cloudAccounts(backend, settings, providers).forEach { account ->
+                val choice = CloudChoice(backend, account.id, account.name)
+                if (cloudChoiceReady(definition, backend, selectCloudAccount(settings, choice), credentials, providers)) add(choice)
+            }
+            val choice = CloudChoice(backend)
+            if (credentials.configured(backend) &&
+                cloudChoiceReady(definition, backend, selectCloudAccount(settings, choice), credentials, emptyList())) add(choice)
+        }
+    }
+
+    fun cloudChoiceReady(definition: CloudCapabilityDefinition, provider: String, settings: CloudToolsSettings,
+        credentials: CloudToolsCredentials, providers: List<ProviderSetting>): Boolean {
+        if (provider !in definition.providers) return false
+        val operation = definition.operation
+        val route = settings.routes[operation] ?: CloudCapabilityRoute(provider)
+        val resolved = resolveCloudProviderCredentials(settings.copy(enabled = true,
+            routes = settings.routes + (operation to route.copy(primary = provider, backup = "", enabled = true))), credentials, providers)
+        val tool = if (operation in CloudMediaTools.operations) AgentCloudToolCatalog.MEDIA else AgentCloudToolCatalog.DOCUMENT
+        val routeOnly = if (operation in setOf("image_generate", "image_edit", "image_status", "video_generate", "video_status", "media_tasks")) {
+            // These selectors are for the legacy service route. Model-account choices live above it.
+            CloudToolsRuntimeConfig(resolved.settings.copy(onlineImage = OnlineImageGenerationConfig(),
+                defaultImageGeneration = null, defaultImageEditing = null, defaultVideoGeneration = null, defaultImageToVideo = null),
+                resolved.credentials, emptyList())
+        } else resolved
+        return CloudToolAvailability.unavailableCode(tool, operation, routeOnly) == null
+    }
+
+    suspend fun speechChoices(settings: SpeechSettings, stored: SpeechCredentials?, providers: List<ProviderSetting>,
+        cloud: Pair<CloudToolsSettings, CloudToolsCredentials>?, synthesis: Boolean, localInstalled: Boolean,
+        includeSetup: Boolean = false): List<SpeechChoice> {
+        val id = if (synthesis) settings.ttsAccountId else settings.asrAccountId
+        val source = if (synthesis) settings.ttsConnectionSource else settings.asrConnectionSource
+        val selected = SpeechChoice(asr = settings.asr.takeUnless { synthesis }, tts = settings.tts.takeIf { synthesis },
+            accountId = id, accountName = providers.firstOrNull { it.id == id }?.name, source = source)
+        val result = mutableListOf(selected.copy(current = true, ready = selected.tts == TtsProvider.NONE ||
+            stored != null && speechReady(settings, stored, synthesis, cloud, providers)))
+        fun add(choice: SpeechChoice) {
+            if (choice.asr != selected.asr || choice.tts != selected.tts || choice.accountId != selected.accountId ||
+                choice.source != selected.source) result += choice
+        }
+        val candidates = if (synthesis) TtsProvider.entries.map { SpeechChoice(tts = it) }
+            else AsrProvider.entries.map { SpeechChoice(asr = it) }
+        for (choice in candidates) {
+            val target = selectSpeech(settings, choice)
+            val local = choice.tts == TtsProvider.LOCAL || choice.asr == AsrProvider.LOCAL
+            if (local || choice.tts == TtsProvider.NONE) {
+                if (!local || localInstalled) add(choice)
+                continue
+            }
+            if (stored == null) continue
+            for (account in SpeechCredentialPolicy.accounts(target, synthesis, providers)) {
+                val explicit = choice.copy(accountId = account.id, accountName = account.name)
+                val ready = speechReady(selectSpeech(settings, explicit), stored, synthesis, cloud, providers)
+                if (ready || includeSetup) add(explicit.copy(ready = ready))
+            }
+            val dedicatedReady = speechReady(target, stored, synthesis, cloud, emptyList())
+            if (dedicatedReady || includeSetup && hasIndependentSpeechCredential(choice, stored))
+                add(choice.copy(ready = dedicatedReady))
+            val sharedCloud = choice.copy(source = SpeechConnectionSource.CLOUD, accountName = "共享云连接")
+            if (SpeechCredentialPolicy.cloudConnection(target, synthesis) != null &&
+                speechReady(selectSpeech(settings, sharedCloud), stored, synthesis, cloud, providers)) add(sharedCloud)
+            if (synthesis && SpeechCredentialPolicy.canReuseRecognition(target)) {
+                val sharedAsr = choice.copy(source = SpeechConnectionSource.RECOGNITION, accountName = "与识别共用")
+                if (speechReady(selectSpeech(settings, sharedAsr), stored, true, cloud, providers)) add(sharedAsr)
+            }
+        }
+        return result
+    }
+
+    private fun hasIndependentSpeechCredential(choice: SpeechChoice, credentials: SpeechCredentials): Boolean {
+        val engine = (choice.tts?.name ?: choice.asr?.name ?: return false).let {
+            when {
+                it.startsWith("QWEN_") -> "QWEN"
+                it == "XIAOMI" -> "MIMO"
+                else -> it
+            }
+        }
+        val kind = if (choice.tts != null) "TTS" else "ASR"
+        val connection = ServiceConnection.entries.firstOrNull { it.name == "${engine}_$kind" } ?: return false
+        return connection.speech.isNotEmpty() && connection.speech.all { credentials.value(it).isNotBlank() }
+    }
+
+    fun selectSpeech(settings: SpeechSettings, choice: SpeechChoice): SpeechSettings = when {
+        choice.current -> settings
+        choice.asr != null -> settings.copy(asr = choice.asr, asrAccountId = choice.accountId, asrConnectionSource = choice.source)
+        choice.tts != null -> settings.copy(tts = choice.tts, ttsAccountId = choice.accountId, ttsConnectionSource = choice.source)
+        else -> settings
+    }
+
+    private suspend fun speechReady(settings: SpeechSettings, credentials: SpeechCredentials, synthesis: Boolean,
+        cloud: Pair<CloudToolsSettings, CloudToolsCredentials>?, providers: List<ProviderSetting>): Boolean = try {
+        val resolved = SpeechCredentialPolicy.resolve(settings, credentials, synthesis, cloud = { cloud }, providers = { providers })
+        validateSpeechSettings(settings.copy(recognitionEnabled = true), resolved, synthesis)
+        true
+    } catch (cancelled: CancellationException) { throw cancelled }
+    catch (_: Exception) { false }
+
+    fun accountOverview(providers: List<ProviderSetting>, cloud: CloudToolsSettings, web: WebToolsSettings,
+        asr: List<SpeechChoice>, tts: List<SpeechChoice>, connected: (ProviderSetting) -> Boolean): List<Account> =
+        providers.distinctBy { it.id }.filter { it.isEnabled && connected(it) }.map { provider ->
+            val single = listOf(provider)
+            val modelLabels = provider.models.filter(Model::isEnabled).flatMap { it.catalogCapabilities() }.toSet()
+            val capabilities = linkedMapOf<String, Boolean>()
+            fun support(label: String, state: Boolean) { capabilities[label] = capabilities[label] == true || state }
+            val text = provider.models.any { provider.chatSelectionIssue(it) == null }
+            if (text) support("文本对话", true)
+            val generate = OnlineImageGeneration.candidates(single).any(OnlineImageGeneration::candidateValid)
+            val edit = OnlineImageGeneration.candidates(single, edit = true).any(OnlineImageGeneration::candidateValid)
+            if (generate || CatalogCapability.IMAGE_GENERATION in modelLabels) support("生图", generate)
+            if (edit) support("改图", true)
+            val textVideo = OnlineVideoGeneration.candidates(single, fromImage = false).isNotEmpty()
+            val imageVideo = OnlineVideoGeneration.candidates(single, fromImage = true).isNotEmpty()
+            if (textVideo || !imageVideo && CatalogCapability.VIDEO in modelLabels) support("文生视频", textVideo)
+            if (imageVideo) support("图生视频", true)
+            val music = OnlineMusicGeneration.candidates(single).isNotEmpty()
+            if (music || CatalogCapability.MUSIC in modelLabels) support("音乐生成", music)
+            val recognition = asr.any { it.accountId == provider.id && it.ready }
+            val synthesis = tts.any { it.accountId == provider.id && it.ready }
+            if (recognition || CatalogCapability.ASR in modelLabels) support("语音识别", recognition)
+            if (synthesis || CatalogCapability.TTS in modelLabels) support("语音播报", synthesis)
+            if (webAccounts(web, single).isNotEmpty()) {
+                support("网页搜索", true)
+                support("网页读取", true)
+            }
+            if (provider.hostedWebSearchEnabled && provider.models.any { model -> provider.chatSelectionIssue(model) == null && when (provider) {
+                is OpenAiCompatibleProviderSetting -> provider.endpointMode == OpenAiEndpointMode.RESPONSES
+                is CustomProviderSetting -> provider.endpointMode == OpenAiEndpointMode.RESPONSES
+                is GeminiProviderSetting -> provider.geminiEndpointMode == GeminiEndpointMode.AI_STUDIO &&
+                    GeminiModelCapabilities.supportsHostedSearch(model.modelId)
+                else -> false
+            } }) support("模型自带联网", true)
+            val mediaDefaults = setOf("image_generate", "image_edit", "image_status", "video_generate", "video_status", "media_tasks", "music_generate")
+            CloudCapabilities.definitions.filterNot { it.operation in mediaDefaults }.forEach { definition ->
+                definition.providers.forEach { backend ->
+                    if (cloudAccounts(backend, cloud, single).isNotEmpty()) {
+                        val choice = CloudChoice(backend, provider.id, provider.name)
+                        support(definition.label, cloudChoiceReady(definition, backend, selectCloudAccount(cloud, choice),
+                            CloudToolsCredentials(), single))
+                    }
+                }
+            }
+            Account(provider.id, provider.name, capabilities.map { (label, state) -> Capability(label, state) })
+        }
+}

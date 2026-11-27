@@ -46,6 +46,7 @@ internal object AgentToolCatalog {
             AgentScheduleToolCatalog.appendTo(tools)
             AgentWorkflowToolCatalog.appendTo(tools)
             NexoAppControlToolCatalog.appendTo(tools)
+            io.github.mangi.nexo.agent.plugin2.Plugin2ToolCatalog.appendTo(tools)
             io.github.mangi.nexo.agent.connector.ConnectorToolCatalog.appendTo(tools)
             tools.put(io.github.mangi.nexo.fork.tasks.AgentAutomationTools.schema())
             if (terminalTools) {

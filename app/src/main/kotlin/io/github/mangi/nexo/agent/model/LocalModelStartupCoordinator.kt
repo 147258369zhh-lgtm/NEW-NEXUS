@@ -19,6 +19,23 @@ internal object LocalModelStartupCoordinator {
     suspend fun resumeSelectedModel(context: Context) = mutex.withLock {
         if (resumed) return@withLock
         resumed = true
+        warmSelectedInternal(context)
+    }
+
+    /** Non-blocking background warm-up when user selects or enters chat with a local model. */
+    suspend fun warmSelectedOnSwitch(context: Context, providerId: String?, modelId: String?) {
+        if (providerId !in setOf(LocalModelRepository.BUILTIN_PROVIDER_ID,
+                LocalModelRepository.BUILTIN_GGUF_PROVIDER_ID, LocalModelRepository.BUILTIN_MNN_PROVIDER_ID)) return
+        mutex.withLock {
+            withContext(Dispatchers.IO) {
+                LocalModelRepository.init(context.applicationContext)
+                val record = chooseRecord(providerId, modelId, LocalModelRepository.models.value) ?: return@withContext
+                LocalModelApplicationService().warmConversationText(record)
+            }
+        }
+    }
+
+    private suspend fun warmSelectedInternal(context: Context) {
         withContext(Dispatchers.IO) {
             val (selection, revision) = SettingsDataStore.settingsWithModelSelectionRevision()
             if (selection.selectedProviderId !in setOf(LocalModelRepository.BUILTIN_PROVIDER_ID,

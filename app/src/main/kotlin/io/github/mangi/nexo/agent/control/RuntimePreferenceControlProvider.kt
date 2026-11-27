@@ -13,6 +13,9 @@ internal object RuntimePreferenceControlProvider : NexoControlProvider {
         Prefs.Keys.AGENT_DEVICE_DIRECT_TOOLS to "设备工具", Prefs.Keys.AGENT_DEVICE_SENSITIVE_READ_TOOLS to "敏感设备信息",
         Prefs.Keys.AGENT_DEVICE_SENSITIVE_ACTION_TOOLS to "敏感设备操作", Prefs.Keys.AGENT_THINKING_ENABLED to "默认思考",
         Prefs.Keys.AGENT_AUTO_COMPACTION_ENABLED to "自动压缩上下文", Prefs.Keys.AGENT_SUBAGENT_ENABLED to "子 Agent 工具",
+        Prefs.Keys.AGENT_MAIN_RESOURCE_LIMIT to "主 Agent 资源上限",
+        Prefs.Keys.AGENT_CHILD_RESOURCE_LIMIT to "子 Agent 资源上限",
+        Prefs.Keys.AGENT_BACKGROUND_RESOURCE_LIMIT to "定时任务资源上限",
         Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED to "虚拟屏工具",
     )
     fun id(key: String): String {

@@ -3,6 +3,7 @@ package io.github.mangi.nexo.agent.runtime
 import android.app.Application
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.data.db.*
+import io.github.mangi.nexo.data.datastore.SettingsDataStore
 import io.github.mangi.nexo.fork.conversations.ConversationExtensionDatabase
 import io.github.mangi.nexo.fork.projects.ProjectDatabase
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +25,7 @@ class AgentBranchSetupGateTest {
         NexoDatabase.closeForTests(); ConversationExtensionDatabase.closeForTests(); ProjectDatabase.closeForTests()
     }
     @Before fun reset() {
+        SettingsDataStore.init(context)
         close(); listOf("nexo.db", "nexo_fork.db", "nexo_projects.db").forEach(context::deleteDatabase)
     }
     @After fun tearDown() { close() }

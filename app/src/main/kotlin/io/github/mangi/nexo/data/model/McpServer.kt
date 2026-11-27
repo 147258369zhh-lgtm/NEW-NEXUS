@@ -11,6 +11,31 @@ internal object McpProtocolMode {
 internal object McpAuthorizationType {
     const val NONE = "none"
     const val BEARER = "bearer"
+    const val HEADERS = "headers"
+    const val URL_KEY = "url_key"
+    const val OAUTH = "oauth"
+    const val STDIO_ENV = "stdio_env"
+
+    fun isBoundCredential(type: String): Boolean = isProtected(type) || type == STDIO_ENV
+
+    fun requiresProtectedEndpoint(type: String): Boolean = isProtected(type) || type == OAUTH
+
+    fun isProtected(type: String): Boolean = type == HEADERS || type == URL_KEY
+}
+
+/** Write-only UI input / in-memory transport material. Never part of McpServerSetting. */
+internal sealed class McpCredential(val authorizationType: String) {
+    class Headers(headers: Map<String, String>) : McpCredential(McpAuthorizationType.HEADERS) {
+        val headers: Map<String, String> = java.util.Collections.unmodifiableMap(LinkedHashMap(headers))
+    }
+
+    class StdioEnvironment(values: Map<String, String>) : McpCredential(McpAuthorizationType.STDIO_ENV) {
+        val values: Map<String, String> = java.util.Collections.unmodifiableMap(LinkedHashMap(values))
+    }
+
+    class UrlKey(val parameterName: String, val value: String) : McpCredential(McpAuthorizationType.URL_KEY)
+
+    final override fun toString(): String = "McpCredential($authorizationType, redacted)"
 }
 
 internal object McpTransportType {

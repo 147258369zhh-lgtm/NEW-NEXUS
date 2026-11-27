@@ -10,8 +10,9 @@ class RunPolicySnapshot(
     val capturedRevision: Long,
     val capturedMode: AgentPermissionMode,
     toolPolicy: AgentToolPolicy,
+    rememberedRestriction: AgentPermissionMode = capturedMode,
 ) {
-    @Volatile private var restriction = capturedMode
+    @Volatile private var restriction = maxOf(capturedMode, rememberedRestriction, compareBy(::strictness))
     @Volatile var toolPolicy: AgentToolPolicy = toolPolicy
         private set
     @Volatile var persistRestriction: (() -> Unit)? = null
@@ -27,12 +28,17 @@ class RunPolicySnapshot(
             state.lastSmartRestrictionRevision > capturedRevision -> AgentPermissionMode.SMART_APPROVAL
             else -> capturedMode
         }
-        restriction = listOf(restriction, state.mode, sinceCapture).maxBy(::strictness)
+        val next = listOf(restriction, state.mode, sinceCapture).maxBy(::strictness)
+        if (restriction != next) {
+            restriction = next
+            persistRestriction?.invoke()
+        }
         return restriction
     }
 
     fun toJson() = JSONObject().put("run_id", runId).put("captured_at", capturedAt)
         .put("captured_revision", capturedRevision).put("mode", capturedMode.wireValue)
+        .put("effective_mode", restriction.wireValue)
         .put("allowed_tools", toolPolicy.allowedTools?.let { org.json.JSONArray(it) } ?: JSONObject.NULL)
         .put("denied_tools", org.json.JSONArray(toolPolicy.disallowedTools))
 

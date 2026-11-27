@@ -219,11 +219,12 @@ internal class VirtualDisplaySessionController(
         } finally { lock.unlock() }
     }
 
-    /** Run one bounded platform dispatch while lease transfer is fenced. */
+    /** Run one bounded Agent dispatch; user takeover and lease transfer share this lock. */
     internal fun dispatchIfLeaseCurrent(lease: VirtualDisplayLease?, dispatch: () -> Unit): Boolean =
         lock.withLock {
             val current = mutableSnapshots.value
-            if (!virtualDisplayEnabled() || lease == null || current.lease != lease || !current.canTryInput) return false
+            if (!virtualDisplayEnabled() || lease == null || current.lease != lease ||
+                !current.canTryInput || current.userControlling) return false
             dispatch()
             true
         }
@@ -782,7 +783,7 @@ internal class VirtualDisplaySessionController(
                     var outcome = VirtualDisplayInputOutcome.REJECTED
                     withControl {
                         if (target.matches(mutableSnapshots.value)) {
-                            val service = AgentAccessibilityService.current()
+                            val service = io.github.mangi.nexo.agent.accessibility.AgentAccessibilityBridge.client(controllerContext)
                             val result = if (swipeMs != null) service?.gestureSwipe(x1.toFloat(), y1.toFloat(),
                                 x2.toFloat(), y2.toFloat(), duration.toLong(), displayId = target.lease.displayId,
                                 expectedLease = target.lease, manualTarget = target)
@@ -799,8 +800,8 @@ internal class VirtualDisplaySessionController(
                                         var commandResult: BoundedRootCommandExecutor.Result? = null
                                         val displayId = target.lease.displayId
                                         val gesture = if (swipeMs != null || longPress) "swipe $x1 $y1 $x2 $y2 $duration" else "tap $x2 $y2"
-                                        dispatchIfLeaseCurrent(target.lease) {
-                                            if (target.matches(mutableSnapshots.value)) {
+                                        lock.withLock {
+                                            if (virtualDisplayEnabled() && target.matches(mutableSnapshots.value)) {
                                                 commandResult = exec.execute("input -d $displayId $gesture", timeoutMillis = 5_000L)
                                             }
                                         }
@@ -1061,7 +1062,7 @@ internal class VirtualDisplaySessionController(
         if (!before.awaitingTargetWindow || before.packageName.isBlank() || before.surfacePaused ||
             before.materializingToMain || before.sessionId != probe.sessionId) return
         // Binder/UI probe outside the session lock; validate again before publishing.
-        val observed = AgentAccessibilityService.current()?.currentPackageName(probe.displayId)
+        val observed = io.github.mangi.nexo.agent.accessibility.AgentAccessibilityBridge.client(controllerContext)?.currentPackageName(probe.displayId)
         lock.withLock {
             val current = mutableSnapshots.value
             if (!isHealthProbeCurrentLocked(probe, current) || current.startedAtElapsedMs != before.startedAtElapsedMs ||
@@ -1237,7 +1238,7 @@ internal class VirtualDisplaySessionController(
             startedAtElapsedMs = SystemClock.elapsedRealtime(), lastFrameAtElapsedMs = if (reusePicture) current.lastFrameAtElapsedMs else 0L,
             userControlling = false, manualInputGeneration = manualGeneration.incrementAndGet(),
             focusObservation = VirtualDisplayFocusObservation.UNKNOWN, inputResult = null, touchEffect = null,
-            awaitingTargetWindow = packageName.isNotBlank() && AgentAccessibilityService.current() != null,
+            awaitingTargetWindow = packageName.isNotBlank() && io.github.mangi.nexo.agent.accessibility.AgentAccessibilityBridge.isAvailable(controllerContext),
             materializingToMain = false, failureReason = null)
     }
 

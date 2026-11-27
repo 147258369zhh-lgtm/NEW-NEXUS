@@ -70,6 +70,15 @@ internal object AgentRuntimeResultStore {
         NexoDatabase.get(context.applicationContext).runtimeRunDao().ownedResult(runId, owner)?.toDomain()
     }
 
+    /** Scheduled results are bound to the exact Runtime attempt and its owning task definition. */
+    suspend fun readScheduledResult(context: Context, runId: String, definitionId: String): AgentRuntimeWire.RunResult? {
+        val row = NexoDatabase.get(context.applicationContext).runtimeRunDao().ownedResult(runId, definitionId)
+            ?: return null
+        if (row.handoffSource != AgentRuntimeWire.SCHEDULED_TASK_HANDOFF_SOURCE || row.handoffId != runId ||
+            row.operation != AgentRuntimeWire.OP_CHAT || row.runId != runId || !row.pauseJson.isNullOrBlank()) return null
+        return row.toDomain().result.takeIf { it.pause == null && it.contextSnapshotRef.isBlank() }
+    }
+
     fun remove(context: Context, runId: String, source: String? = null) {
         if (runId.isBlank()) return
         val appContext = context.applicationContext
@@ -113,7 +122,9 @@ internal object AgentRuntimeResultStore {
             content = result.content,
             error = result.error,
             reasoningContent = result.reasoningContent,
-            transcriptJson = AgentConversationCodec.encodeTranscriptForStorage(result.transcript),
+            transcriptJson = AgentConversationCodec.encodeTranscriptForStorage(
+                if (result.operation == AgentRuntimeWire.OP_DIRECT_MEDIA) emptyList() else result.transcript,
+            ),
             contextSnapshotJson = result.contextSnapshot?.encode().orEmpty(),
             operation = result.operation,
             rewriteTargetMessageId = result.rewriteTargetMessageId,
@@ -140,7 +151,7 @@ internal object AgentRuntimeResultStore {
                 operation = operation,
                 rewriteTargetMessageId = rewriteTargetMessageId,
                 pause = AgentRuntimeWire.pauseFromJson(pauseJson),
-                transcript = legacyCompatibleTranscript(
+                transcript = if (operation == AgentRuntimeWire.OP_DIRECT_MEDIA) emptyList() else legacyCompatibleTranscript(
                     raw = transcriptJson,
                     ok = ok,
                     content = content,

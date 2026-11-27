@@ -24,19 +24,37 @@ import io.github.mangi.nexo.ui.components.NexoSettingsDropdownPreference as Over
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
-internal fun SkillEvolutionScreen(onBack: () -> Unit) {
+internal fun SkillEvolutionScreen(onClose: () -> Unit) = LegacySkillEvolutionScreen(onClose)
+
+internal enum class SkillEvolutionPresentation { Memory, Legacy }
+
+/** Memory already calls with named `onBack`; the Skills route uses a trailing lambda.
+ * Keep these call shapes separate so this UI change cannot alter the Capability Center path.
+ */
+@Composable
+internal fun SkillEvolutionScreen(
+    onBack: () -> Unit,
+    presentation: SkillEvolutionPresentation = SkillEvolutionPresentation.Memory,
+) {
+    when (presentation) {
+        SkillEvolutionPresentation.Memory -> MemorySkillEvolutionScreen(onBack)
+        SkillEvolutionPresentation.Legacy -> LegacySkillEvolutionScreen(onBack)
+    }
+}
+
+@Composable
+private fun LegacySkillEvolutionScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val dao = remember { LearningDatabase.get(context).skillEvolutionDao() }
     val recipes by dao.observe().collectAsState(emptyList())
     var enabled by remember { mutableStateOf(SkillEvolution.enabled(context)) }
-    var dailyLimit by remember { mutableIntStateOf(SkillEvolution.dailyLimit(context)) }
     var autoPublish by remember { mutableStateOf(SkillEvolution.autoPublish(context)) }
     var notice by remember { mutableStateOf(SkillEvolution.notice(context)) }
     var selected by remember { mutableStateOf<SkillRecipe?>(null) }
     var message by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
-    fun changeSettings(nextEnabled: Boolean = enabled, nextLimit: Int = dailyLimit, nextAutoPublish: Boolean = autoPublish) {
+    fun changeSettings(nextEnabled: Boolean = enabled, nextAutoPublish: Boolean = autoPublish) {
         if (saving) return
         saving = true
         scope.launch {
@@ -44,10 +62,10 @@ internal fun SkillEvolutionScreen(onBack: () -> Unit) {
                 val after = withContext(Dispatchers.IO) {
                     io.github.mangi.nexo.agent.control.NexoSettingsControlPlane.get(context).applyJson(
                         "settings.skill.evolution", org.json.JSONObject().put("value", org.json.JSONObject()
-                            .put("enabled", nextEnabled).put("dailyLimit", nextLimit).put("autoPublish", nextAutoPublish)),
+                            .put("enabled", nextEnabled).put("autoPublish", nextAutoPublish)),
                         io.github.zhh_lgtm.nexo.application.api.SettingsActorKind.LOCAL_USER, "skill_evolution")
                 }
-                enabled = after.getBoolean("enabled"); dailyLimit = after.getInt("dailyLimit")
+                enabled = after.getBoolean("enabled")
                 autoPublish = after.getBoolean("autoPublish")
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled
             } catch (_: Exception) { message = "设置未保存，请重试"
@@ -65,17 +83,12 @@ internal fun SkillEvolutionScreen(onBack: () -> Unit) {
         IconButton(onClick = { SkillEvolution.enqueue(context, immediate = true); message = "已加入整理队列" }) { Icon(Icons.Rounded.Refresh, "整理 Skill 证据") }
     }) {
         item {
-            SwitchPreference(title = "从已验证的执行结果生成草稿", checked = enabled, enabled = !saving,
+            SwitchPreference(title = "从任务结果学习", checked = enabled, enabled = !saving,
                 onCheckedChange = { changeSettings(nextEnabled = it) })
         }
         item {
-            SwitchPreference(title = "自动发布已验证技能", summary = "默认关闭；关闭时先审阅草稿，当前版本照常使用", checked = autoPublish, enabled = !saving,
+            SwitchPreference(title = "自动启用已验证的 Skill", checked = autoPublish, enabled = !saving,
                 onCheckedChange = { changeSettings(nextAutoPublish = it) })
-        }
-        item {
-            val limits = listOf(1, 3, 5, 10, 20, 30)
-            OverlayDropdownPreference(title = "每日提炼额度", items = limits.map { "$it 次" }, selectedIndex = limits.indexOf(dailyLimit).coerceAtLeast(0),
-                onSelectedIndexChange = { changeSettings(nextLimit = limits[it]) })
         }
         if (message.isNotBlank()) item { Text(message, modifier = Modifier.padding(horizontal = 16.dp), style = MiuixTheme.textStyles.footnote1) }
         notice?.let { current -> item { BasicComponent(
@@ -100,7 +113,7 @@ internal fun SkillEvolutionScreen(onBack: () -> Unit) {
 }
 
 internal fun skillRecipeState(state: String) = when (state) {
-    "user_draft" -> "手动草稿，待确认"
+    "user_draft" -> "文字草稿 · 未启用"
     "review" -> "待软件管家复核"
     "butler_approved" -> "已验证，等待确认发布"
     "update_collecting" -> "更新积累中"
@@ -125,7 +138,7 @@ internal fun skillScopeLabel(scope: String): String = when {
 }
 
 @Composable
-private fun SkillRecipeDetail(initial: SkillRecipe, onBack: () -> Unit) {
+internal fun SkillRecipeDetail(initial: SkillRecipe, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val dao = remember { LearningDatabase.get(context).skillEvolutionDao() }
@@ -168,15 +181,25 @@ private fun SkillRecipeDetail(initial: SkillRecipe, onBack: () -> Unit) {
         if (message.isNotBlank()) item { Text(message, modifier = Modifier.padding(20.dp), style = MiuixTheme.textStyles.body2) }
         item { TextField(value = body, onValueChange = { body = it }, label = "技能正文", minLines = 12, maxLines = 40,
             enabled = !busy && recipe.state != "locked", modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) }
-        item { SmallTitle(if (recipe.tools.isBlank()) "文字指引 · 无已验证工具" else "已验证工具") }
+        item { SmallTitle(if (recipe.tools.isBlank()) "文字指引 · 无已验证工具，不授予权限" else "已验证工具") }
         recipe.tools.lines().filter(String::isNotBlank).forEach { name -> item(key = "tool:$name") {
             DetailListRow(io.github.mangi.nexo.agent.overlay.toolDisplayName(name), name, iconForTool(name))
         } }
         item { SmallTitle("来源 · ${evidence.size}") }
         evidence.take(20).forEach { source -> item(key = source.runId) {
-            val task = runCatching { org.json.JSONObject(source.digest).optString("task") }.getOrDefault("")
-            val label = when (source.state) { "accepted" -> if (SkillEvolution.isUserDraft(source)) "用户要求生成" else "成功执行证据"; "used_success" -> "调用后完成"; "used_failure" -> "调用后未完成"; else -> "来源记录" }
-            DetailListRow(label, source.runId.take(36), Icons.Rounded.ReceiptLong, preview = task.ifBlank { source.detail })
+            val proof = runCatching { org.json.JSONObject(source.digest) }.getOrNull()
+            val task = proof?.optString("task").orEmpty()
+            val sourceRun = proof?.optString("context_run").orEmpty()
+            val label = when (source.state) { "accepted" -> when {
+                sourceRun.isNotBlank() -> "上一轮已完成 · 有工具回执"
+                SkillEvolution.isUserDraft(source) -> "用户要求生成"
+                else -> "成功执行证据"
+            }; "used_success" -> "调用后完成"; "used_failure" -> "调用后未完成"; else -> "来源记录" }
+            DetailListRow(label, sourceRun.ifBlank { source.runId }, Icons.Rounded.ReceiptLong, preview = task.ifBlank { source.detail })
+            proof?.optJSONArray("context_tools")?.let { tools ->
+                val names = (0 until tools.length()).map { tools.optString(it) }.filter(String::isNotBlank)
+                BasicComponent(title = "已核验工具回执", summary = names.joinToString("、") + "\n只证明原任务的工具返回成功，不证明拟稿已试跑，也不增加任何权限。")
+            }
         } }
         item { SmallTitle("版本记录") }
         versions.forEach { version -> item(key = "version:${version.version}") {

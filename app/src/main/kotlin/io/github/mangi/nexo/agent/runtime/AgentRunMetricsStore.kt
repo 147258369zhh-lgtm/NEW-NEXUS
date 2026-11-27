@@ -9,6 +9,7 @@ import io.github.zhh_lgtm.nexo.metrics.AgentMetricsTime
 import io.github.zhh_lgtm.nexo.metrics.AgentRequestTimingSummary
 import io.github.zhh_lgtm.nexo.metrics.AgentRunMetrics
 import io.github.zhh_lgtm.nexo.metrics.AgentRunTelemetrySnapshot
+import io.github.zhh_lgtm.nexo.metrics.ModelRequestSample
 import android.content.Context
 import io.github.mangi.nexo.core.AndroidAgentLogger
 import io.github.mangi.nexo.core.safeLogType
@@ -121,6 +122,10 @@ internal object AgentRunMetricsStore {
         emitAll(AgentMetricsDatabase.get(context).dao().requestTimingSummariesFlow())
     }.flowOn(Dispatchers.IO)
 
+    fun modelRequestSamples(context: Context): Flow<List<ModelRequestSample>> = flow {
+        emitAll(AgentMetricsDatabase.get(context).dao().modelRequestSamplesFlow())
+    }.flowOn(Dispatchers.IO)
+
     fun overview(context: Context): Flow<List<AgentMetricOverview>> = flow {
         val db = AgentMetricsDatabase.get(context)
         migrateLegacy(context, db)
@@ -145,7 +150,7 @@ internal object AgentRunMetricsStore {
         writer.submit {
             val db = AgentMetricsDatabase.get(context)
             migrateLegacy(context, db)
-            db.runInTransaction { db.dao().clearCompleted() }
+            db.runInTransaction { db.dao().clearCompleted(); db.dao().clearPhases() }
             runCatching { AgentCnyExchangeStore.retain(context, db.dao().records().map { it.recordId }) }
         }.get(10, TimeUnit.SECONDS)
         Unit

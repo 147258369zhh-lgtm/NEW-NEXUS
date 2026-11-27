@@ -4,6 +4,7 @@ import io.github.mangi.nexo.application.conversation.RoleplayConversationReducer
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.agent.runtime.AgentRuntimeWire
 import io.github.mangi.nexo.agent.runtime.AgentUiHandoffPayload
+import io.github.mangi.nexo.agent.runtime.RuntimeDirectMediaActions
 import io.github.mangi.nexo.ui.model.AgentChatHomeUiState
 import io.github.mangi.nexo.ui.model.AgentChatMessageUi
 import io.github.mangi.nexo.ui.model.AgentMessageUi
@@ -31,7 +32,7 @@ internal object AgentPendingResultRecovery {
         val stateWithSupplements = state.copy(messages = mergeSupplements(
             runId, listOfNotNull(promptSupplement) + supplements, state.messages,
         ))
-        val content = result.content.takeIf { result.ok && it.isNotBlank() }
+        val content = resultDisplayContent(result).takeIf { result.ok && it.isNotBlank() }
         val history = AgentRuntimeHistoryReducer.apply(
             state = stateWithSupplements,
             runId = runId,
@@ -107,7 +108,7 @@ internal object AgentPendingResultRecovery {
                 messages = mergeSupplements(
                     runId = runId,
                     supplements = listOfNotNull(promptSupplement) + supplements,
-                    messages = messagesWithResult,
+                    messages = AgentRunMessageProjector.applyDirectMediaArtifacts(runId, result, messagesWithResult),
                     beforeLatestAssistant = true,
                 ),
                 history = history.state.history,
@@ -116,6 +117,11 @@ internal object AgentPendingResultRecovery {
             ).let { RoleplayConversationReducer.linkRun(it, runId) },
             alreadyApplied = false,
         )
+    }
+
+    fun resultDisplayContent(result: AgentRuntimeWire.RunResult): String {
+        if (result.operation != AgentRuntimeWire.OP_DIRECT_MEDIA) return result.content
+        return if (result.ok) RuntimeDirectMediaActions.displayResult(result) else ""
     }
 
     private fun AgentChatMessageUi.copyWithId(id: String): AgentChatMessageUi = when (this) {

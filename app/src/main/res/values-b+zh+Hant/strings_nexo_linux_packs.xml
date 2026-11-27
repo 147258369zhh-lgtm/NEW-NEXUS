@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="linux_toolbox_profile_archive_utilities">ZIP / Zstandard 壓縮封存</string>
+    <string name="linux_toolbox_profile_webp_tools">WebP 圖片轉換</string>
+    <string name="linux_toolbox_profile_pandoc">Pandoc 文件轉換（Debian）</string>
+    <string name="linux_toolbox_profile_structured_data">CSV / JSON / SQLite 資料整理</string>
+    <string name="linux_toolbox_profile_excel_workbooks">Excel 試算表（XLSX）</string>
+    <string name="linux_toolbox_profile_ocr_chi_tra">OCR 擴充：繁體中文</string>
+</resources>

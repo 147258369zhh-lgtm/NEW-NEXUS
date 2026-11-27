@@ -49,16 +49,16 @@ internal fun NexoCompactAction(
     role: Role = Role.Button,
 ) {
     val colors = MiuixTheme.colorScheme
-    val light = colors.background.luminance() > 0.5f
-    val glass = LocalNexoDesignTokens.current.skin.isGlass
-    val shape = remember { smoothShape(13.dp) }
+    val appearance = io.github.mangi.nexo.ui.app.LocalAppearanceSettings.current
+    val effectiveRadius = (13f * appearance.buttonCornerScale.coerceIn(0.4f, 1.6f)).dp
+    val effectiveMinHeight = (40f * appearance.buttonHeightScale.coerceIn(0.82f, 1.22f)).dp
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val foreground = if (selected) {
         colors.primary
     } else colors.onSurface
     val surfaceModifier = Modifier.nexoControlSurface(
-        cornerRadius = 13.dp,
+        cornerRadius = effectiveRadius,
         accent = colors.primary,
         elevated = false,
         selected = selected,
@@ -68,7 +68,7 @@ internal fun NexoCompactAction(
     Row(
         modifier = modifier
             .widthIn(min = 44.dp)
-            .heightIn(min = 40.dp)
+            .heightIn(min = effectiveMinHeight)
             .nexoPressScale(interaction, enabled, 0.95f, "compact:$text")
             .alpha(if (enabled) 1f else 0.45f)
             .then(surfaceModifier)

@@ -48,11 +48,16 @@ internal object AgentHttpClient {
         modelClient.newBuilder().callTimeout(30, TimeUnit.SECONDS).build()
     }
 
+    private val titleClient: OkHttpClient by lazy {
+        modelClient.newBuilder().callTimeout(AutomaticTitleGenerator.TIMEOUT_MS, TimeUnit.MILLISECONDS).build()
+    }
+
     fun modelClient(purpose: ProviderRequestPurpose): OkHttpClient =
         when (purpose) {
             ProviderRequestPurpose.COMPACTION -> compactionClient
             ProviderRequestPurpose.MEMORY_EXTRACTION -> memoryClient
             ProviderRequestPurpose.APPROVAL_REVIEW -> approvalClient
+            ProviderRequestPurpose.TITLE_GENERATION -> titleClient
             ProviderRequestPurpose.CHAT, ProviderRequestPurpose.REPLY_REWRITE,
             ProviderRequestPurpose.TRANSCRIPT_REFINE, ProviderRequestPurpose.FALLBACK -> modelClient
         }

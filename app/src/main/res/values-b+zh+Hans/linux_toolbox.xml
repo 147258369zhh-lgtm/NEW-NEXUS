@@ -27,6 +27,8 @@
     <string name="linux_toolbox_version">已验证版本：%1$s</string>
     <string name="linux_toolbox_version_unknown">版本信息未返回</string>
     <string name="linux_toolbox_repair_needed">检测到版本 %1$s，能力包尚需修复。</string>
+    <string name="linux_toolbox_maintain">更新／修复</string>
+    <string name="linux_toolbox_retrying_download">正在重试下载</string>
     <string name="linux_toolbox_upgrade">升级</string>
     <string name="linux_toolbox_repair">修复</string>
     <string name="linux_toolbox_terminal_summary">在终端选择当前 Linux 环境，执行命令或配置服务。</string>
@@ -46,6 +48,9 @@
     <string name="linux_toolbox_profile_c_cpp_summary">编译本地程序，准备编译器与构建工具。</string>
     <string name="linux_toolbox_profile_go">Go 开发</string>
     <string name="linux_toolbox_profile_go_summary">构建与运行 Go 程序。</string>
+    <string name="linux_toolbox_profile_frida">Frida</string>
+    <string name="linux_toolbox_frida_unverified">未检测到可用客户端</string>
+    <string name="linux_toolbox_profile_playwright">Playwright</string>
     <string name="linux_toolbox_profile_rust">Rust 开发</string>
     <string name="linux_toolbox_profile_rust_summary">使用 Rust 工具链与 Cargo 构建程序。</string>
     <string name="linux_toolbox_profile_java">Java 开发</string>

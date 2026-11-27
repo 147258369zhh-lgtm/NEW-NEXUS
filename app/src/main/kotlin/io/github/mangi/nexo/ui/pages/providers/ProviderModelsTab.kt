@@ -76,6 +76,7 @@ import androidx.navigationevent.compose.rememberNavigationEventState
 import io.github.mangi.nexo.NexoApp
 import io.github.mangi.nexo.R
 import io.github.mangi.nexo.agent.auth.ProviderAuthException
+import io.github.mangi.nexo.agent.model.ContextBudgetPolicy
 import io.github.mangi.nexo.data.model.Model
 import io.github.mangi.nexo.data.model.isChatModel
 import io.github.mangi.nexo.data.model.ModelReasoningCapabilities
@@ -85,6 +86,8 @@ import io.github.mangi.nexo.data.provider.GeminiModelCapabilities
 import io.github.mangi.nexo.data.model.ProviderSetting
 import io.github.mangi.nexo.data.model.ReasoningEffort
 import io.github.mangi.nexo.data.repository.ModelRepository
+import io.github.mangi.nexo.data.model.ModelToolMode
+import io.github.mangi.nexo.data.model.catalogAcceptsChat
 import io.github.mangi.nexo.data.model.catalogCapabilities
 import io.github.mangi.nexo.data.model.chatSelectionIssue
 import io.github.mangi.nexo.data.model.modelCatalogSource
@@ -174,7 +177,7 @@ internal fun contextWindowInputError(
     errorMessage: String = "Context window must be a positive integer",
 ): String? {
     val normalized = value.trim()
-    return if (normalized.toIntOrNull()?.let { it > 0 } == true) {
+    return if (normalized.isEmpty() || normalized.toIntOrNull()?.let { it > 0 } == true) {
         null
     } else {
         errorMessage
@@ -258,7 +261,9 @@ internal fun ProviderModelsTab(
                         ArrowPreference(
                             title = if (isFetching) context.getString(R.string.page_retrieving_a880c9)
                             else context.getString(R.string.page_automatically_pull_from_remote_f883d0),
-                            summary = stringResource(R.string.provider_models_endpoint_summary, provider.baseUrl),
+                            summary = if (io.github.mangi.nexo.agent.cloud.OnlineMusicGeneration.catalog(provider) != null)
+                                stringResource(R.string.provider_music_presets_summary)
+                            else stringResource(R.string.provider_models_endpoint_summary, provider.baseUrl),
                             enabled = !isFetching && !isMutatingModel,
                             onClick = {
                                 fetchScope.launch {
@@ -274,8 +279,11 @@ internal fun ProviderModelsTab(
                                         }
                                         if (ProviderAuthModes.isOAuth(provider.authMode)) {
                                             val sync = ModelRepository.syncRemoteCatalog(catalog)
-                                            RuntimeConfigRepository.syncToRemotePreferences(NexoApp.serviceInstance)
-                                            message = "已同步 ${sync.fetchedCount} 个远端模型"
+                                            if (sync.applied) {
+                                                RuntimeConfigRepository.syncToRemotePreferences(NexoApp.serviceInstance)
+                                            }
+                                            message = if (sync.applied) "已同步 ${sync.fetchedCount} 个远端模型"
+                                            else "远端目录未返回可用模型，已保留现有模型"
                                             return@launch
                                         }
                                         val candidates = ModelRepository.newRemoteModels(provider.id, catalog.models)
@@ -283,7 +291,7 @@ internal fun ProviderModelsTab(
                                             pendingImport = RemoteModelImport(catalog, candidates)
                                             return@launch
                                         }
-                                        // 没有新模型时仍同步一次，刷新已添加模型的元数据并移除远端已下线的模型。
+                                        // 没有新模型时仍刷新已有条目的元数据；目录缺项不代表下线。
                                         val sync = ModelRepository.syncRemoteCatalog(catalog, emptySet())
                                         if (sync.applied) {
                                             RuntimeConfigRepository.syncToRemotePreferences(NexoApp.serviceInstance)
@@ -307,6 +315,26 @@ internal fun ProviderModelsTab(
                             },
                         )
 
+                        if (io.github.mangi.nexo.data.provider.OfficialModelCatalog.missingBailianMediaModels(provider).isNotEmpty()) {
+                            ArrowPreference(
+                                title = stringResource(R.string.bailian_media_add_presets),
+                                summary = stringResource(R.string.bailian_media_add_presets_summary),
+                                enabled = !isFetching && !isMutatingModel,
+                                onClick = {
+                                    fetchScope.launch {
+                                        isFetching = true
+                                        message = null
+                                        try {
+                                            val count = ModelRepository.addBailianMediaPresets(provider.id)
+                                            if (count > 0) RuntimeConfigRepository.syncToRemotePreferences(NexoApp.serviceInstance)
+                                            message = context.getString(R.string.bailian_media_presets_added, count)
+                                        } catch (cancelled: CancellationException) { throw cancelled }
+                                        catch (_: Exception) { message = context.getString(R.string.provider_sync_failed) }
+                                        finally { isFetching = false }
+                                    }
+                                },
+                            )
+                        }
                         ArrowPreference(
                             title = stringResource(R.string.ui_add_custom_model_a5ddc0),
                             summary = stringResource(R.string.ui_manually_fill_in_the_display_name_and_model_id_077a7b),
@@ -429,8 +457,10 @@ internal fun ProviderModelsTab(
                         val health = modelHealth[ModelHealthKey(provider.id, model.id)]?.takeIf { it.wireModelId == model.modelId }
                         ModelListItem(
                             model = model,
-                            catalogDetails = modelCatalogDetails(provider.modelCatalogSource(model), model.catalogCapabilities(),
-                                modelHealthLabel(health), issue),
+                            catalogDetails = modelCatalogDetails(
+                                provider.modelCatalogSource(model), model.catalogCapabilities(includeAutoTryTools = true),
+                                modelHealthLabel(health), issue,
+                            ),
                             lastCheck = health?.let { "${healthCheckedAt(it.checkedAt)} · ${it.message}" },
                             probing = probingModelId == model.id,
                             onProbe = if (issue == null && probingModelId == null && !isFetching && !isMutatingModel) {
@@ -890,12 +920,8 @@ private fun ModelEditDialog(
     val capabilitiesScrollState = rememberScrollState()
     var displayName by remember(model.id, isNew) { mutableStateOf(model.displayName) }
     var modelId by remember(model.id, isNew) { mutableStateOf(model.modelId) }
-    var contextWindowOverrideText by remember(model.id, isNew, localService) {
-        // 早先拉取、未写入窗口的模型也带着远端标注，打开编辑时直接预填。
-        mutableStateOf(
-            (model.contextWindowOverride ?: model.contextWindow)?.toString().orEmpty()
-                .ifBlank { if (localService && isNew) "32768" else "" },
-        )
+    var contextWindowOverrideText by remember(model.id, isNew) {
+        mutableStateOf(model.contextWindowOverride?.toString().orEmpty())
     }
     var reasoningOverrideActive by remember(model.id, isNew) {
         mutableStateOf(
@@ -923,8 +949,17 @@ private fun ModelEditDialog(
         )
     }
     val contextError = contextWindowInputError(contextWindowOverrideText)
-    val contextValue = contextWindowOverrideText.toIntOrNull()
-    val hasConfirmedContextWindow = contextValue != null && contextValue > 0 && contextError == null
+    val contextValue = contextWindowOverrideText.trim().toIntOrNull()
+    val draftOutputModalities = if (!imageOutput && model.outputModalities.none { it.equals(Model.IMAGE_MODALITY, true) }) {
+        model.outputModalities
+    } else imageOutputModalities(model.outputModalities, imageOutput, textOutput)
+    val draft = model.copy(
+        modelId = modelId.trim(),
+        contextWindowOverride = contextValue,
+        outputModalities = draftOutputModalities,
+        toolCall = toolsSupported,
+        tryUnknownCapabilities = model.tryUnknownCapabilities || isNew,
+    )
     val geminiCapabilities = if (nativeGemini) GeminiModelCapabilities.requestReasoningCapabilities(modelId) else null
     val availableContextPresets = if (localService) localContextWindowPresets else contextWindowPresets
 
@@ -940,9 +975,7 @@ private fun ModelEditDialog(
     fun updated(): Model = model.copy(
         displayName = displayName.trim(),
         modelId = modelId.trim(),
-        contextWindowOverride = contextWindowOverrideText.trim()
-            .takeIf(String::isNotEmpty)
-            ?.toInt(),
+        contextWindowOverride = contextValue,
         reasoningOverride = reasoningEnabled.takeIf { reasoningOverrideActive && geminiCapabilities == null },
         reasoningCapabilitiesOverride = if (reasoningOverrideActive && reasoningEnabled && geminiCapabilities == null) {
             val canDisable = ReasoningEffort.OFF in selectedReasoningEfforts
@@ -963,9 +996,7 @@ private fun ModelEditDialog(
         toolCall = toolsSupported,
         attachment = visionSupported,
         supportsImageEditing = if (openAiImages) imageOutput && imageEditing else model.supportsImageEditing,
-        outputModalities = if (!imageOutput && model.outputModalities.none { it.equals(Model.IMAGE_MODALITY, true) }) {
-            model.outputModalities
-        } else imageOutputModalities(model.outputModalities, imageOutput, textOutput),
+        outputModalities = draftOutputModalities,
     )
 
     OverlayDialog(
@@ -1015,8 +1046,8 @@ private fun ModelEditDialog(
                     Spacer(modifier = Modifier.height(12.dp))
                     TextField(
                         value = contextWindowOverrideText,
-                        onValueChange = { value -> contextWindowOverrideText = value.filter(Char::isDigit) },
-                        label = stringResource(R.string.ui_context_length_tokens_227860),
+                        onValueChange = { contextWindowOverrideText = it },
+                        label = "上下文覆盖（Token，可留空）",
                         singleLine = true,
                         enabled = !isSaving,
                         keyboardOptions = KeyboardOptions(
@@ -1040,17 +1071,13 @@ private fun ModelEditDialog(
                         }
                     }
                     Text(
-                        text = when {
-                            contextWindowOverrideText.isBlank() ->
-                                stringResource(R.string.provider_context_window_hint)
-                            contextError != null ->
-                                stringResource(R.string.provider_context_window_invalid)
-                            contextValue != null && contextValue !in availableContextPresets ->
-                                stringResource(R.string.provider_context_window_value, formatCompactTokenCount(contextValue))
-                            else -> stringResource(R.string.provider_context_window_usage)
+                        text = if (contextError != null) {
+                            stringResource(R.string.provider_context_window_invalid)
+                        } else {
+                            modelContextWindowSummary(draft)
                         },
                         style = MiuixTheme.textStyles.footnote2,
-                        color = if (contextError != null && contextWindowOverrideText.isNotBlank()) {
+                        color = if (contextError != null) {
                             StatusError
                         } else {
                             MiuixTheme.colorScheme.onSurfaceVariantSummary
@@ -1059,7 +1086,7 @@ private fun ModelEditDialog(
                     )
                     if (localService) {
                         Text(
-                            text = "本地小模型常见上下文为 8K–32K；请按模型实际能力选择，填得过大会在请求前触发不必要的压缩。",
+                            text = "本地小模型常见上下文为 8K–32K；手动覆盖请按模型的实际能力填写。",
                             style = MiuixTheme.textStyles.footnote2,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                             modifier = Modifier.padding(start = 4.dp, top = 6.dp),
@@ -1143,8 +1170,13 @@ private fun ModelEditDialog(
                     }
                     SwitchPreference(
                         title = "工具调用",
-                        summary = "只有明确开启后才会向模型发送工具定义；未声明时按不支持处理，避免 HTTP 400",
-                        checked = toolsSupported == true,
+                        summary = when (draft.toolMode) {
+                            ModelToolMode.SUPPORTED -> "已声明支持或手动开启"
+                            ModelToolMode.AUTO_TRY -> "未确认支持，运行时会自动尝试；可关闭"
+                            ModelToolMode.DISABLED -> "已关闭，不会向模型发送工具定义"
+                            ModelToolMode.UNKNOWN -> "未声明支持，不会向模型发送工具定义"
+                        },
+                        checked = draft.supportsTools,
                         onCheckedChange = { toolsSupported = it },
                         enabled = !isSaving,
                     )
@@ -1237,13 +1269,27 @@ private fun ModelEditDialog(
             confirmEnabled = !isSaving &&
                 displayName.isNotBlank() &&
                 modelId.isNotBlank() &&
-                (hasConfirmedContextWindow || imageOutput && contextWindowOverrideText.isBlank()),
+                contextError == null,
             cancelEnabled = !isSaving,
             onCancel = onDismiss,
             onConfirm = { onSubmit(updated()) },
             modifier = Modifier.padding(top = 16.dp),
         )
     }
+}
+
+internal fun modelContextWindowSummary(model: Model): String {
+    val upstream = model.upstreamContextWindow
+    val limit = upstream?.let { "目录上限：${formatCompactTokenCount(it)} Token" } ?: "目录未提供上限"
+    val effective = model.effectiveContextWindow
+    val usage = when {
+        effective != null && model.contextWindowOverride?.let { it > 0 } == true ->
+            "覆盖生效值：${formatCompactTokenCount(effective)} Token"
+        effective != null -> "自动使用：${formatCompactTokenCount(effective)} Token"
+        model.catalogAcceptsChat() -> "自动压缩按 ${formatCompactTokenCount(ContextBudgetPolicy.UNKNOWN_WINDOW_FALLBACK_TOKENS)} Token 估算（非模型上限）"
+        else -> "无自动对话预算"
+    }
+    return "$limit · $usage"
 }
 
 @Composable

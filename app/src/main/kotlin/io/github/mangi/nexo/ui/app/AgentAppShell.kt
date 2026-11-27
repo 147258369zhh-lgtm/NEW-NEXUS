@@ -126,11 +126,6 @@ internal fun AgentAppShell(
     onSearchConversations: (String) -> Unit,
     onConversationPaneModeChange: (showMeetings: Boolean, meetingRoomId: String?) -> Unit,
     onOpenTerminal: () -> Unit,
-    onLaunchKimiWeb: () -> Unit,
-    kimiWebLabel: String,
-    canStopKimiWeb: Boolean,
-    onStopKimiWeb: () -> Unit,
-    onRefreshKimiWeb: () -> Unit,
     onOpenBrowser: () -> Unit,
     onOpenBranches: () -> Unit = {},
     onSelectConversation: (String) -> Unit,
@@ -172,7 +167,9 @@ internal fun AgentAppShell(
 ) {
     val scrollBehavior = MiuixScrollBehavior()
     val glass = LocalNexoDesignTokens.current.skin.isGlass
-    val backdrop = rememberTopBarBackdrop()
+    // 首页内容区位于顶栏下方独立裁剪区域，不会滚入顶栏背后；跳过外层整屏二次 LayerBackdrop 录制与重复氛围绘制，消除双倍 FBO 带宽开销
+    val isHomeStage = currentRoute is AppRoute.Home
+    val backdrop = rememberTopBarBackdrop(skipCapture = isHomeStage)
     val topBarColor = topBarContainerColor(backdrop)
     val pageContent: @Composable () -> Unit = {
         Scaffold(
@@ -191,11 +188,6 @@ internal fun AgentAppShell(
                                 onBack = onBack,
                                 onOpenConversationPane = onOpenConversationPane,
                                 onOpenTerminal = onOpenTerminal,
-                                onLaunchKimiWeb = onLaunchKimiWeb,
-                                kimiWebLabel = kimiWebLabel,
-                                canStopKimiWeb = canStopKimiWeb,
-                                onStopKimiWeb = onStopKimiWeb,
-                                onRefreshKimiWeb = onRefreshKimiWeb,
                                 onOpenBrowser = onOpenBrowser,
                                 onOpenBranches = onOpenBranches,
                                 homeTitle = homeTitle,
@@ -226,7 +218,15 @@ internal fun AgentAppShell(
                 modifier = Modifier
                     .fillMaxSize()
                     .captureForTopBar(backdrop)
-                    .then(if (glass) Modifier.nexoPageAtmosphere() else Modifier)
+                    .then(
+                        if (isHomeStage) {
+                            Modifier.background(MiuixTheme.colorScheme.background)
+                        } else if (glass || LocalNexoDesignTokens.current.atmosphereIntensity > 0.02f) {
+                            Modifier.nexoPageAtmosphere()
+                        } else {
+                            Modifier.background(MiuixTheme.colorScheme.background)
+                        },
+                    )
                     .nestedScroll(scrollBehavior.nestedScrollConnection),
             ) {
                 content(padding)
@@ -290,11 +290,6 @@ private fun AgentTopBar(
     onBack: () -> Unit,
     onOpenConversationPane: () -> Unit,
     onOpenTerminal: () -> Unit,
-    onLaunchKimiWeb: () -> Unit,
-    kimiWebLabel: String,
-    canStopKimiWeb: Boolean,
-    onStopKimiWeb: () -> Unit,
-    onRefreshKimiWeb: () -> Unit,
     onOpenBrowser: () -> Unit,
     onOpenBranches: () -> Unit,
     homeTitle: String?,
@@ -339,11 +334,6 @@ private fun AgentTopBar(
                 }
                 TopBarOverflowMenu(
                     onOpenTerminal = onOpenTerminal,
-                    onLaunchKimiWeb = onLaunchKimiWeb,
-                    kimiWebLabel = kimiWebLabel,
-                    canStopKimiWeb = canStopKimiWeb,
-                    onStopKimiWeb = onStopKimiWeb,
-                    onRefreshKimiWeb = onRefreshKimiWeb,
                     onOpenBrowser = onOpenBrowser,
                     onOpenBranches = onOpenBranches,
                     onOpenAppControl = onOpenAppControl,
@@ -562,11 +552,6 @@ private val TopBarMenuIconSize = 20.dp
 @Composable
 private fun TopBarOverflowMenu(
     onOpenTerminal: () -> Unit,
-    onLaunchKimiWeb: () -> Unit,
-    kimiWebLabel: String,
-    canStopKimiWeb: Boolean,
-    onStopKimiWeb: () -> Unit,
-    onRefreshKimiWeb: () -> Unit,
     onOpenBrowser: () -> Unit,
     onOpenBranches: () -> Unit,
     onOpenAppControl: () -> Unit,
@@ -578,7 +563,7 @@ private fun TopBarOverflowMenu(
     val autoReadEnabled = speechSettings?.chatAutoSpeak == true
     Box {
         NexoGlassIconButton(
-            onClick = { onRefreshKimiWeb(); showMenu = true },
+            onClick = { showMenu = true },
             modifier = Modifier.padding(end = 6.dp),
             size = 38.dp,
         ) {
@@ -597,8 +582,6 @@ private fun TopBarOverflowMenu(
         ) {
             val openTerminalText = stringResource(R.string.action_open_terminal)
             val appControlText = "软件管家"
-            val launchKimiWebText = kimiWebLabel
-            val stopKimiWebText = stringResource(R.string.capability_kimi_stop)
             val openBrowserText = stringResource(R.string.action_open_browser)
             val branchesText = stringResource(R.string.branch_graph_title)
             val autoReadText = stringResource(
@@ -607,11 +590,8 @@ private fun TopBarOverflowMenu(
             val menuItems = remember(
                 openTerminalText,
                 appControlText,
-                launchKimiWebText,
                 openBrowserText,
                 branchesText,
-                stopKimiWebText,
-                canStopKimiWeb,
                 autoReadText,
                 hasSpeechPlayback,
                 autoReadEnabled,
@@ -638,16 +618,6 @@ private fun TopBarOverflowMenu(
                         },
                     ),
                     DropdownItem(
-                        text = launchKimiWebText,
-                        icon = { modifier ->
-                            Icon(
-                                painter = painterResource(R.drawable.ic_kimi_code),
-                                contentDescription = null,
-                                modifier = modifier.size(TopBarMenuIconSize),
-                            )
-                        },
-                    ),
-                    DropdownItem(
                         text = openBrowserText,
                         icon = { modifier ->
                             Icon(
@@ -658,22 +628,7 @@ private fun TopBarOverflowMenu(
                         },
                     ),
                     DropdownItem(text = branchesText),
-                ) + (if (canStopKimiWeb) {
-                    listOf(
-                        DropdownItem(
-                            text = stopKimiWebText,
-                            icon = { modifier ->
-                                Icon(
-                                    imageVector = Icons.Rounded.Stop,
-                                    contentDescription = null,
-                                    modifier = modifier.size(TopBarMenuIconSize),
-                                )
-                            },
-                        ),
-                    )
-                } else {
-                    emptyList()
-                }) + if (hasSpeechPlayback) {
+                ) + if (hasSpeechPlayback) {
                     listOf(
                         DropdownItem(
                             text = autoReadText,
@@ -701,10 +656,8 @@ private fun TopBarOverflowMenu(
                             when {
                                 index == 0 -> onOpenAppControl()
                                 index == 1 -> onOpenTerminal()
-                                index == 2 -> onLaunchKimiWeb()
-                                index == 3 -> onOpenBrowser()
-                                index == 4 -> onOpenBranches()
-                                canStopKimiWeb && index == 5 -> onStopKimiWeb()
+                                index == 2 -> onOpenBrowser()
+                                index == 3 -> onOpenBranches()
                                 hasSpeechPlayback && index == menuItems.lastIndex -> speechSettings?.let { current ->
                                     scope.launch {
                                         SpeechSettingsRepository.save(current.copy(chatAutoSpeak = !current.chatAutoSpeak))
@@ -725,18 +678,21 @@ private fun titleForRoute(route: AppRoute?): String = when (route) {
     is AppRoute.AppControlCenter -> "软件管家"
     is AppRoute.Terminal -> stringResource(R.string.route_terminal)
     is AppRoute.Tools -> stringResource(R.string.route_tools)
-    is AppRoute.ToolsAndDevices -> stringResource(R.string.settings_tools_devices_title)
+    is AppRoute.ToolsAndDevices -> "系统与权限"
     is AppRoute.WebToolsSettings -> stringResource(R.string.web_tools_settings_title)
     is AppRoute.CloudToolsSettings -> "云端工具"
     is AppRoute.Skills -> stringResource(R.string.route_skills)
-    is AppRoute.PromptInjection -> "角色与指令"
+    is AppRoute.PromptInjection -> "指令注入"
     is AppRoute.CapabilityCenter -> "能力中心"
+    is AppRoute.Plugin2Center -> "插件工坊"
+    is AppRoute.Plugin2Page -> route.title.ifBlank { "插件界面" }
+    is AppRoute.Plugin2Preferences -> "插件设置"
     is AppRoute.ApiConnectors -> "REST API 连接"
     is AppRoute.Subagents -> "Subagent"
     is AppRoute.TaskCenter -> stringResource(R.string.route_task_center)
     is AppRoute.A2AAgents -> stringResource(R.string.route_a2a_agents)
     is AppRoute.SelfLearning -> stringResource(R.string.route_self_learning)
-    is AppRoute.Characters -> "角色与指令"
+    is AppRoute.Characters -> "角色库"
     is AppRoute.CharacterDetail -> "角色详情"
     is AppRoute.CharacterEditor -> "编辑角色"
     is AppRoute.CharacterPersona -> "我的人设"
@@ -769,7 +725,9 @@ private fun titleForRoute(route: AppRoute?): String = when (route) {
     is AppRoute.ServiceConnections -> "服务账户与凭据"
     is AppRoute.ExistingImageConnection -> "已有图片连接"
     is AppRoute.ModelProviders -> stringResource(R.string.route_model_providers)
+    is AppRoute.MagpieAccounts -> stringResource(R.string.magpie_accounts_title)
     is AppRoute.LocalModels -> stringResource(R.string.local_models_title)
+    is AppRoute.CapabilitySettings -> "能力配置"
     is AppRoute.CommunityCatalog -> "从 models.dev 添加"
     is AppRoute.CommunityCatalogProvider -> "选择模型"
     is AppRoute.McpServers -> stringResource(R.string.route_mcp_servers)

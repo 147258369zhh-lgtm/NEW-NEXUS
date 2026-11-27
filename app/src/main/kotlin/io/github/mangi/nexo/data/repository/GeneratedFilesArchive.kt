@@ -5,21 +5,21 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
 import android.provider.DocumentsContract
-import androidx.core.net.toUri
 import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
 import io.github.mangi.nexo.fork.projects.SafProjectTree
 import io.github.mangi.nexo.fork.projects.SafProjectTree.Companion.validateName
 import io.github.zhh_lgtm.nexo.application.api.ArtifactRecord
 import io.github.zhh_lgtm.nexo.application.api.ArtifactStatus
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.InterruptedIOException
 import java.util.UUID
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.runBlocking
 
 internal data class GeneratedFilesArchiveSettings(
     val tree: String = "",
@@ -54,7 +54,7 @@ internal object GeneratedFilesArchiveSettingsStore {
 
     fun hasWriteAccess(context: Context, settings: GeneratedFilesArchiveSettings): Boolean =
         settings.configured && context.applicationContext.contentResolver.persistedUriPermissions.any {
-            it.uri == settings.tree.toUri() && it.isReadPermission && it.isWritePermission
+            it.uri == Uri.parse(settings.tree) && it.isReadPermission && it.isWritePermission
         }
 
     @Synchronized
@@ -107,52 +107,106 @@ internal object GeneratedFilesArchive {
         subjectId: String?,
         label: String,
     ): Published? {
+        return publishStream(context, runId, subjectType, subjectId, label) {
+            if (!source.isFile) null else {
+                require(source.length() in 1..MAX_FILE_BYTES) { "GENERATED_FILE_SIZE_INVALID" }
+                source.inputStream()
+            }
+        }
+    }
+
+    private fun publishStream(
+        context: Context,
+        runId: String,
+        subjectType: String?,
+        subjectId: String?,
+        label: String,
+        expectedBytes: Long? = null,
+        openSource: () -> InputStream?,
+    ): Published? {
         val settings = GeneratedFilesArchiveSettingsStore.read(context)
-        if (!settings.enabled || !settings.configured || !source.isFile) return null
-        require(source.length() in 1..MAX_FILE_BYTES) { "GENERATED_FILE_SIZE_INVALID" }
-        RuntimeInvocationScope.controller?.throwIfCancelled()
-        val tree = SafProjectTree(context.applicationContext, settings.tree.toUri())
+        if (!settings.enabled || !settings.configured) return null
+        require(expectedBytes == null || expectedBytes in 1..MAX_FILE_BYTES) { "GENERATED_FILE_SIZE_INVALID" }
+        val controller = RuntimeInvocationScope.controller
+        fun checkActive() {
+            if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
+            controller?.throwIfCancelled()
+        }
+        checkActive()
+        val tree = SafProjectTree(context.applicationContext, Uri.parse(settings.tree))
         tree.ensureAccess(write = true)
         val directories = archiveDirectories(subjectType, subjectId)
-        var parent = tree.rootId
-        directories.forEach { requested ->
-            RuntimeInvocationScope.controller?.throwIfCancelled()
-            parent = ensureDirectory(tree, parent, requested)
-        }
-        val desiredName = GeneratedFilesArchivePlan.safeName(label, "nexo-${runId.takeLast(8)}.bin")
-        val finalName = GeneratedFilesArchivePlan.uniqueFileName(desiredName, tree.children(parent))
-        val temporaryName = ".nexo-${UUID.randomUUID()}.part"
-        val temporary = tree.create(parent, temporaryName, directory = false)
-        var published = false
+        val resolver = context.applicationContext.contentResolver
+        fun documentUri(id: String) = DocumentsContract.buildDocumentUriUsingTree(tree.uri, id)
+        var stagedUri: Uri? = null
         try {
-            tree.write(temporary.id).use { output ->
-                source.inputStream().use { input ->
+            val finalName = (openSource() ?: return null).use { input ->
+                var parent = tree.rootId
+                for (requested in directories) {
+                    checkActive()
+                    parent = ensureDirectory(tree, parent, requested)
+                }
+                val desiredName = GeneratedFilesArchivePlan.safeName(label, "nexo-${runId.takeLast(8)}.bin")
+                val name = GeneratedFilesArchivePlan.uniqueFileName(desiredName, tree.children(parent))
+                val stagingName = ".nexo-${UUID.randomUUID()}.part"
+                tree.ensureAccess(write = true)
+                val created = requireNotNull(DocumentsContract.createDocument(
+                    resolver, documentUri(parent), "application/octet-stream", stagingName,
+                )) { "GENERATED_FILE_CREATE_FAILED" }
+                val id = DocumentsContract.getDocumentId(created)
+                stagedUri = documentUri(id)
+                val temporary = tree.document(id)
+                check(!temporary.directory && temporary.name == stagingName) { "GENERATED_FILE_CREATE_FAILED" }
+                tree.write(id).use { output ->
                     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    val limit = expectedBytes ?: MAX_FILE_BYTES
                     var total = 0L
                     while (true) {
-                        RuntimeInvocationScope.controller?.throwIfCancelled()
+                        checkActive()
                         val read = input.read(buffer)
                         if (read < 0) break
+                        if (read == 0) throw IOException("GENERATED_FILE_READ_STALLED")
                         total += read
-                        require(total <= MAX_FILE_BYTES) { "GENERATED_FILE_SIZE_INVALID" }
+                        require(total <= limit) { "GENERATED_FILE_SIZE_INVALID" }
                         output.write(buffer, 0, read)
                     }
+                    require(total > 0 && (expectedBytes == null || total == expectedBytes)) { "GENERATED_FILE_SIZE_INVALID" }
                     output.flush()
                 }
+                name
             }
-            val document = tree.rename(temporary.id, finalName)
-            published = true
-            return Published(
-                uri = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree.uri, document.id).toString(),
-                relativePath = (directories + finalName).joinToString("/"),
-            )
+            checkActive()
+            val currentSettings = GeneratedFilesArchiveSettingsStore.read(context)
+            if (!currentSettings.enabled || currentSettings.tree != settings.tree) return null
+            tree.ensureAccess(write = true)
+            val renamed = requireNotNull(DocumentsContract.renameDocument(resolver, checkNotNull(stagedUri), finalName)) {
+                "GENERATED_FILE_RENAME_FAILED"
+            }
+            // The provider may return a different ID after rename. It is still our copy.
+            val id = DocumentsContract.getDocumentId(renamed)
+            val publishedUri = documentUri(id)
+            stagedUri = publishedUri
+            val document = tree.document(id)
+            check(!document.directory && document.name == finalName) { "GENERATED_FILE_RENAME_FAILED" }
+            stagedUri = null
+            return Published(publishedUri.toString(), (directories + finalName).joinToString("/"))
         } finally {
-            if (!published) runCatching { tree.delete(temporary.id) }
+            // Only our staging document; cleanup must not be prevented by run cancellation.
+            stagedUri?.let { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
         }
     }
 
     fun publishArtifact(context: Context, artifact: ArtifactRecord): Published? {
-        if (artifact.status != ArtifactStatus.VERIFIED) return null
+        // A verified input can be readable without being a generated output.
+        if (artifact.status != ArtifactStatus.VERIFIED || artifact.kind in NON_OUTPUT_KINDS ||
+            artifact.runId in NON_OUTPUT_RUNS) return null
+        if (artifact.location == "content") {
+            val uri = artifactContentUri(artifact.path) ?: return null
+            return publishStream(context, artifact.runId, artifact.subjectType, artifact.subjectId, artifact.label, artifact.sizeBytes) {
+                // The record is a producer receipt, not a URI found in model text. Do not resolve it to a local path.
+                context.contentResolver.openInputStream(uri)
+            }
+        }
         val source = when (artifact.location) {
             "workspace" -> {
                 val root = io.github.mangi.nexo.agent.terminal.TerminalPrivateStorage.workspace(context.filesDir).canonicalFile
@@ -161,15 +215,8 @@ internal object GeneratedFilesArchive {
             "device" -> File(artifact.path)
             else -> return null
         }
-        if (!source.isFile) return null
-        return publish(
-            context = context,
-            source = source,
-            runId = artifact.runId,
-            subjectType = artifact.subjectType,
-            subjectId = artifact.subjectId,
-            label = artifact.label.ifBlank { source.name },
-        )
+        return publish(context, source, artifact.runId, artifact.subjectType, artifact.subjectId,
+            artifact.label.ifBlank { source.name })
     }
 
     private fun archiveDirectories(subjectType: String?, subjectId: String?): List<String> {
@@ -197,7 +244,15 @@ internal object GeneratedFilesArchive {
         return tree.create(parentId, candidate, directory = true).id
     }
 
+    private val NON_OUTPUT_KINDS = setOf("input", "directory")
+    private val NON_OUTPUT_RUNS = setOf("manual-import", "subject-import", "subject-directory")
     private const val MAX_FILE_BYTES = 32L * 1024 * 1024
+}
+
+internal fun artifactContentUri(path: String): Uri? {
+    val value = path.trim()
+    if (!value.startsWith("content://") || value.length > 4096 || '\u0000' in value) return null
+    return Uri.parse(value).takeIf { !it.authority.isNullOrBlank() }
 }
 
 internal object GeneratedFilesPublicationStore {
@@ -274,5 +329,8 @@ internal object GeneratedFilesArchivePlan {
         }
     }
 
-    fun withSequence(base: String, sequence: Int): String = "$base-$sequence".take(96).trimEnd(' ', '.')
+    fun withSequence(base: String, sequence: Int): String {
+        val suffix = "-$sequence"
+        return base.take(96 - suffix.length).trimEnd(' ', '.') + suffix
+    }
 }

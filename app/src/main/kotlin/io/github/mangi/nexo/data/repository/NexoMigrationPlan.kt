@@ -12,11 +12,11 @@ internal object NexoMigrationPlan {
         Entry("conversation_extensions", 7, "conversation_extensions", "nexo_fork.db"),
         Entry("meeting", 7, "meeting", "nexo_meeting.db"),
         Entry("learning", LEARNING_DATABASE_VERSION, "learning", "nexo_learning.db"),
-        Entry("tasks", 5, "tasks", "nexo_task.db"),
+        Entry("tasks", 6, "tasks", "nexo_task.db"),
         Entry("a2a", 5, "a2a", "nexo_a2a.db"),
         Entry("projects", 2, "projects", "nexo_projects.db"),
         Entry("mcp_skills", NEXO_DATABASE_VERSION, "mcp_skills", "nexo.db"),
-        Entry("run_metrics", 4, "runtime", "nexo_run_metrics.db"),
+        Entry("run_metrics", 5, "runtime", "nexo_run_metrics.db"),
         Entry("execution_ledger", NexoExecutionStore.VERSION, "runtime", NexoExecutionStore.DATABASE_NAME),
         Entry("input_resume_outbox", 1, "runtime", "nexo_run_input_outbox.db"),
     )

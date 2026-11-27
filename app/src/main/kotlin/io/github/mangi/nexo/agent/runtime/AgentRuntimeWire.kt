@@ -46,10 +46,12 @@ internal object AgentRuntimeWire {
     const val OP_REWRITE_REPLY = "rewrite_reply"
     const val OP_MODEL_TASK = "model_task"
     const val OP_PACKAGE_ACTION = "package_action"
+    const val OP_DIRECT_MEDIA = "direct_media"
 
     const val AGENT_UI_HANDOFF_SOURCE = "agent_ui"
     const val NEXO_VOICE_HANDOFF_SOURCE = "nexo_voice"
     const val MEETING_HANDOFF_SOURCE = "meeting"
+    const val SCHEDULED_TASK_HANDOFF_SOURCE = "scheduled_task"
 
     internal class PayloadTooLargeException(sizeBytes: Int) : IllegalArgumentException(
         "Agent Runtime 请求元数据过大（$sizeBytes bytes）；请缩短输入或会话历史后重试"
@@ -225,6 +227,8 @@ internal object AgentRuntimeWire {
          */
         val a2aSettledCalls: List<String> = emptyList(),
         val quietProgress: Boolean = false,
+        /** Private command input, not part of the persisted result handoff. */
+        val directMediaArguments: String? = null,
     ) {
         // 旧入口沿用会话 handoff；无持久会话的入口以首个 run 为会话起点。
         val effectiveModelSessionId: String
@@ -435,6 +439,10 @@ internal object AgentRuntimeWire {
         putString(KEY_MODEL, request.config.model)
         putString(KEY_MODEL_DISPLAY_NAME, request.config.modelDisplayName)
         putString("operation", request.operation)
+        request.directMediaArguments?.let {
+            require(request.operation == OP_DIRECT_MEDIA && it.length <= RuntimeDirectMediaActions.MAX_ARGUMENT_CHARS)
+            putString("direct_media_arguments", it)
+        }
         request.compactionSelection?.let { putInt(KEY_COMPACTION_START, it.first); putInt(KEY_COMPACTION_END, it.last) }
         request.rewriteTargetMessageId?.let { putString("rewrite_target_message_id", it) }
         request.config.contextWindow?.let { putInt(KEY_CONTEXT_WINDOW, it) }
@@ -582,7 +590,7 @@ internal object AgentRuntimeWire {
             assistantScreenContext = bundle.getString(KEY_ASSISTANT_SCREEN_CONTEXT).orEmpty().also {
                 require(it.length <= AssistantScreenContextProjection.MAX_CHARS) { "助理屏幕上下文超过容量预算" }
             },
-            operation = bundle.getString("operation")?.also { require(it in setOf(OP_CHAT, OP_RESUME_INPUT, OP_COMPACT, OP_REWRITE_REPLY, OP_MODEL_TASK, OP_PACKAGE_ACTION)) } ?: OP_CHAT,
+            operation = bundle.getString("operation")?.also { require(it in setOf(OP_CHAT, OP_RESUME_INPUT, OP_COMPACT, OP_REWRITE_REPLY, OP_MODEL_TASK, OP_PACKAGE_ACTION, OP_DIRECT_MEDIA)) } ?: OP_CHAT,
             compactionSelection = if (bundle.containsKey(KEY_COMPACTION_START) && bundle.containsKey(KEY_COMPACTION_END)) {
                 bundle.getInt(KEY_COMPACTION_START)..bundle.getInt(KEY_COMPACTION_END)
             } else null,
@@ -684,6 +692,9 @@ internal object AgentRuntimeWire {
             } else null,
             a2aSettledCalls = bundle.getStringArrayList("a2a_settled_calls").orEmpty().toList(),
             quietProgress = bundle.getBoolean(KEY_QUIET_PROGRESS, false),
+            directMediaArguments = bundle.getString("direct_media_arguments")?.also {
+                require(bundle.getString("operation") == OP_DIRECT_MEDIA && it.length <= RuntimeDirectMediaActions.MAX_ARGUMENT_CHARS)
+            },
         )
 
     fun toBundle(handoff: EntryHandoff): Bundle = Bundle().apply {

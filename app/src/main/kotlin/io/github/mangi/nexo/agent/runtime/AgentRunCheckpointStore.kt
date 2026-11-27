@@ -36,7 +36,9 @@ internal object AgentRunCheckpointStore {
         now: Long = System.currentTimeMillis(),
     ): Boolean {
         val handoff = request.handoff ?: return false
-        if (handoff.source != AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE) return false
+        if (handoff.source != AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE &&
+            !(request.operation == AgentRuntimeWire.OP_DIRECT_MEDIA && RuntimeDirectMediaActions.subjectOrNull(handoff) != null)
+        ) return false
         val runId = request.runId.takeIf(String::isNotBlank) ?: return false
         runBlocking(Dispatchers.IO) {
             NexoDatabase.get(context.applicationContext).runtimeRunDao().replaceInFlightRun(

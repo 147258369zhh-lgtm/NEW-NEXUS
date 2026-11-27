@@ -54,6 +54,9 @@ internal fun AgentMetricDetailScreen(recordId: String, onBack: () -> Unit, onOpe
         RunMetricsActions.queries(context).detail(recordId).onEach { loading = false; failed = false }
             .catch { loading = false; failed = true }
     }.collectAsState(initial = null)
+    val localSamples by remember(context, recordId, reload) {
+        RunMetricsActions.localModelSamplesForRuns(context, listOf(recordId)).catch { emit(emptyList()) }
+    }.collectAsState(initial = emptyList())
     val currencies = (detail?.models.orEmpty().mapNotNull { it.price?.currency } +
         detail?.children.orEmpty().mapNotNull { it.price?.currency }).distinct().sorted()
     LaunchedEffect(recordId, currencies) {
@@ -84,7 +87,12 @@ internal fun AgentMetricDetailScreen(recordId: String, onBack: () -> Unit, onOpe
             title = request.name.ifBlank { request.modelId },
             onDismissRequest = { inspectedRequest = null },
         ) {
-            AgentRequestDetails(request)
+            AgentRequestDetails(
+                request = request,
+                localSample = localSamples.firstOrNull { it.requestId == request.requestId }
+                    ?: localSamples.firstOrNull { it.metrics.modelId.equals(request.modelId, ignoreCase = true) }
+                    ?: localSamples.takeIf { request.providerId.startsWith("local", ignoreCase = true) }?.firstOrNull(),
+            )
             NexoCompactAction(stringResource(R.string.metrics_clear), onClick = { inspectedRequest = null })
         } }
     }) {
@@ -134,6 +142,14 @@ internal fun AgentMetricDetailScreen(recordId: String, onBack: () -> Unit, onOpe
                 }
                 val billable = loaded.models + loaded.children.map { it.asModel() }
                 AgentMetricsOverview(listOf(record), billable, billable.map { it.metrics }.ifEmpty { listOf(record.metrics) }, costAvailable = !failed)
+                if (localSamples.isNotEmpty()) {
+                    LocalModelHardwareMetricsCard(
+                        samples = localSamples,
+                        liveRuntime = null,
+                        title = "本次本地推理硬件指标",
+                        showSampleList = true,
+                    )
+                }
             }
             if (record.metrics.approvalRequests > 0) item(key = "approval_summary") {
                 SmallTitle("审批")
@@ -234,6 +250,7 @@ internal fun AgentMetricDetailScreen(recordId: String, onBack: () -> Unit, onOpe
     if (kind == "first_text") return "收到首段文字"
     if (kind == "assistant") return "模型回复完成"
     if (kind == "accessibility") return "无障碍状态变化"
+    if (kind == "tool_media") return "媒体服务回执"
     return stringResource(when (kind) {
     "model" -> R.string.metrics_trace_model
     "start" -> R.string.metrics_trace_start

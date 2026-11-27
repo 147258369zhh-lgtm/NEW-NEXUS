@@ -1,6 +1,7 @@
 package io.github.mangi.nexo.agent.model
 
 import io.github.mangi.nexo.data.model.ProviderTypes
+import io.github.mangi.nexo.data.model.EmbeddedMagpieConnection
 import io.github.mangi.nexo.data.model.OpenAiEndpointMode
 import io.github.mangi.nexo.data.provider.ProviderConnectionProfile
 import io.github.mangi.nexo.data.repository.LocalModelRepository
@@ -19,6 +20,9 @@ internal object ProviderClientFactory {
         if (config.providerId == LocalModelRepository.BUILTIN_MNN_PROVIDER_ID) {
             return MnnAgentProvider
         }
+        if (config.openAiEndpointMode == EmbeddedMagpieConnection.MODE ||
+            config.openAiEndpointMode == EmbeddedMagpieConnection.GATEWAY_MODE
+        ) return OpenAiChatCompletionsProvider
         ProviderConnectionProfile.forAuthMode(config.authMode)?.let { profile ->
             return when (profile.endpointMode) {
                 OpenAiEndpointMode.RESPONSES -> OpenAiResponsesProvider

@@ -5,6 +5,8 @@ import android.content.Context
 import io.github.mangi.nexo.agent.capability.NexoCapabilityDirectory
 import io.github.mangi.nexo.agent.capability.NexoRunHosts
 import io.github.mangi.nexo.agent.control.NexoSettingsControlPlane
+import io.github.mangi.nexo.data.datastore.SettingsDataStore
+import io.github.zhh_lgtm.nexo.approval.AgentPermissionMode
 import io.github.zhh_lgtm.nexo.application.api.SettingsActorKind
 import io.github.zhh_lgtm.nexo.application.api.WorkspaceBinding
 import io.github.zhh_lgtm.nexo.kernel.api.HostKind
@@ -13,6 +15,10 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import io.github.mangi.nexo.agent.control.NexoAppControlConfirmation
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
@@ -68,11 +74,27 @@ class LinuxRunHostTest {
     @Test fun linuxLimitsAreSavedThroughTheAuditedControlPlaneAndUndoKeepsCurrentStateChecks() = runBlocking {
         val plane = NexoSettingsControlPlane.get(app)
         val original = LinuxExecutionSettings.read(app)
-        val result = plane.applyJson("settings.linux.resources", LinuxExecutionLimits(90, 2048, 2).json(), SettingsActorKind.LOCAL_USER, "linux-ui")
-        assertEquals(LinuxExecutionLimits(90, 2048, 2), LinuxExecutionSettings.read(app))
-        assertEquals("APPLIED", plane.audit().single { it.optString("id") == result.getString("auditId") }.getString("phase"))
-        plane.rollback(result.getString("auditId"), SettingsActorKind.LOCAL_USER)
-        assertEquals(original, LinuxExecutionSettings.read(app))
+        suspend fun <T> approve(block: suspend () -> T): T {
+            val pending = async { block() }
+            val requested = withTimeout(5_000) { NexoAppControlConfirmation.pending.filterNotNull().first() }
+            assertEquals("settings.linux.resources", requested.capabilityId)
+            assertTrue(NexoAppControlConfirmation.approve(requested.id))
+            return pending.await()
+        }
+        SettingsDataStore.init(app)
+        val mode = SettingsDataStore.agentPermissionMode()
+        try {
+            SettingsDataStore.setAgentPermissionMode(AgentPermissionMode.MANUAL_APPROVAL)
+            val result = approve {
+                plane.applyJson("settings.linux.resources", LinuxExecutionLimits(90, 2048, 2).json(), SettingsActorKind.LOCAL_USER, "linux-ui")
+            }
+            assertEquals(LinuxExecutionLimits(90, 2048, 2), LinuxExecutionSettings.read(app))
+            assertEquals("APPLIED", plane.audit().single { it.optString("id") == result.getString("auditId") }.getString("phase"))
+            approve { plane.rollback(result.getString("auditId"), SettingsActorKind.LOCAL_USER) }
+            assertEquals(original, LinuxExecutionSettings.read(app))
+        } finally {
+            SettingsDataStore.setAgentPermissionMode(mode)
+        }
         assertThrows(IllegalArgumentException::class.java) { LinuxExecutionLimits(cpuSeconds = 0) }
         assertThrows(IllegalArgumentException::class.java) { LinuxExecutionSettings.save(app, LinuxExecutionLimits().json().put("memory_mb", 10)) }
         Unit

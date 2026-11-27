@@ -27,14 +27,43 @@ import io.github.mangi.nexo.agent.skill.skillRevision
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
 internal object AutomationTriggers {
     internal const val MATCH_WINDOW = 5L * 60_000
     @Volatile private var cachedLocation: Location? = null
+    private val clockChangeLock = Mutex()
+    // This is the scheduler's disposable wake-up, not a task execution chain.
+    private const val NEXT_DEADLINE_WORK_NAME = "nexo_agent_task_next_deadline"
+
+    internal suspend fun rescheduleAfterClockChange(context: Context, wallClockChanged: Boolean): Unit =
+        clockChangeLock.withLock {
+            val dao = AgentTaskDatabase.get(context).agentTaskDao()
+            if (dao.executingCount() > 0) {
+                // A wall-clock jump can make a live lease look expired. Update the calendar
+                // alarm, but don't accelerate a fallback wake that runs lease recovery.
+                ExactTaskAlarm.sync(context, dao.earliestNextRunAt()?.takeIf { it > System.currentTimeMillis() })
+                return@withLock
+            }
+            if (wallClockChanged) {
+                val manager = WorkManager.getInstance(context)
+                val pending = manager.getWorkInfosForUniqueWork(NEXT_DEADLINE_WORK_NAME)
+                    .get(5, TimeUnit.SECONDS)
+                // The epoch tag may still match, but the OS job's relative delay was armed
+                // against the old clock. Invalidate only the pending deadline by ID.
+                pending.filter { it.state == WorkInfo.State.ENQUEUED && AgentTaskDeadlineWorker::class.java.name in it.tags }
+                    .forEach { manager.cancelWorkById(it.id).result.get(5, TimeUnit.SECONDS) }
+            }
+            // Calendar rules retain their stored zone and cursor; normal missed-run policy
+            // still handles any due slots. Never run a recovery tick from this broadcast.
+            AgentTaskWorkScheduler.refreshNextDeadline(context)
+        }
 
     @Suppress("DEPRECATION")
     suspend fun conditionState(context: Context, condition: AutomationCondition, base: AutomationState = state(context)): AutomationState {
@@ -102,9 +131,10 @@ internal object AutomationTriggers {
                         val condition = AutomationSpec.parse(definition.policyJson).condition
                         val stateForRule = conditionState(context, condition, state)
                         val mismatch = condition.mismatch(stateForRule)
-                        if (mismatch != null && (trigger.cursor != "false" || trigger.detail != mismatch))
-                            triggers.save(trigger.copy(cursor = "false", detail = mismatch))
-                        else if (mismatch == null && trigger.cursor != "true") fire(context, trigger, UUID.randomUUID().toString(), JSONObject(), stateForRule, "true")
+                        if (mismatch != null && (trigger.cursor.edgeState() != false || trigger.detail != mismatch))
+                            saveEdgeObservation(context, trigger, false, mismatch)
+                        else if (mismatch == null && trigger.cursor.edgeState() != true)
+                            fireEdge(context, trigger, UUID.randomUUID().toString(), JSONObject(), stateForRule)
                     }
                     AutomationTrigger.BATTERY_ABOVE, AutomationTrigger.BATTERY_BELOW ->
                         pollBattery(trigger, type, state, context)
@@ -281,13 +311,11 @@ internal object AutomationTriggers {
             else -> false
         }
         val matches = current == desired
-        val previous = trigger.cursor.toBooleanStrictOrNull()
+        val previous = trigger.cursor.edgeState()
         if (previous == null) {
-            AgentTaskDatabase.get(context).triggerDao().save(
-                trigger.copy(cursor = matches.toString(), detail = "监听就绪"),
-            )
+            saveEdgeObservation(context, trigger, matches, "监听就绪")
         } else if (matches && !previous) {
-            fire(
+            fireEdge(
                 context,
                 trigger,
                 eventKey.ifBlank { UUID.randomUUID().toString() },
@@ -295,12 +323,9 @@ internal object AutomationTriggers {
                     .put("headset", state.headset)
                     .put("airplaneMode", state.airplaneMode),
                 state,
-                "true",
             )
         } else if (!matches && previous) {
-            AgentTaskDatabase.get(context).triggerDao().save(
-                trigger.copy(cursor = "false", detail = "等待状态变化"),
-            )
+            saveEdgeObservation(context, trigger, false, "等待状态变化")
         }
     }
 
@@ -354,7 +379,7 @@ internal object AutomationTriggers {
         ) == AppOpsManager.MODE_ALLOWED
     }
 
-    private suspend fun pollBattery(
+    internal suspend fun pollBattery(
         trigger: AutomationTriggerEntity,
         type: AutomationTrigger,
         state: AutomationState,
@@ -366,24 +391,19 @@ internal object AutomationTriggers {
             AutomationTrigger.BATTERY_BELOW -> state.battery <= threshold
             else -> false
         }
-        val previous = trigger.cursor.toBooleanStrictOrNull()
+        val previous = trigger.cursor.edgeState()
         if (previous == null) {
-            AgentTaskDatabase.get(context).triggerDao().save(
-                trigger.copy(cursor = matches.toString(), detail = "基线电量 ${state.battery}% · 阈值 ${threshold}%"),
-            )
+            saveEdgeObservation(context, trigger, matches, "基线电量 ${state.battery}% · 阈值 ${threshold}%")
         } else if (matches && !previous) {
-            fire(
+            fireEdge(
                 context,
                 trigger,
-                "battery:${type.name}:$state.battery:$threshold",
+                UUID.randomUUID().toString(),
                 JSONObject().put("battery", state.battery).put("threshold", threshold),
                 state,
-                "true",
             )
         } else if (!matches && previous) {
-            AgentTaskDatabase.get(context).triggerDao().save(
-                trigger.copy(cursor = "false", detail = "等待电量跨过 ${threshold}%（当前 ${state.battery}%）"),
-            )
+            saveEdgeObservation(context, trigger, false, "等待电量跨过 ${threshold}%（当前 ${state.battery}%）")
         }
     }
 
@@ -413,22 +433,21 @@ internal object AutomationTriggers {
             AutomationTrigger.LOCATION_EXIT -> !inside
             else -> false
         }
-        val previous = trigger.cursor.toBooleanStrictOrNull()
+        val previous = trigger.cursor.edgeState()
         val detail = "距区域 ${distance[0].toInt()} 米 · 半径 ${area.radiusMeters} 米"
         if (previous == null) {
-            AgentTaskDatabase.get(context).triggerDao().save(trigger.copy(cursor = matches.toString(), detail = detail))
+            saveEdgeObservation(context, trigger, matches, detail)
         } else if (matches && !previous) {
-            fire(
+            fireEdge(
                 context,
                 trigger,
                 "location:${type.name}:${location.time}:${location.accuracy.toInt()}",
                 JSONObject().put("latitude", location.latitude).put("longitude", location.longitude)
                     .put("distanceMeters", distance[0].toInt()),
                 state,
-                "true",
             )
         } else if (!matches && previous) {
-            AgentTaskDatabase.get(context).triggerDao().save(trigger.copy(cursor = "false", detail = detail))
+            saveEdgeObservation(context, trigger, false, detail)
         }
     }
 
@@ -515,6 +534,35 @@ internal object AutomationTriggers {
         val latest = dao.get(trigger.id) ?: return
         dao.save(latest.copy(cursor = previous.toString()))
     }
+
+    private fun String.edgeState(): Boolean? = when {
+        startsWith("true:") -> true
+        startsWith("false:") -> false
+        else -> toBooleanStrictOrNull()
+    }
+
+    private suspend fun saveEdgeObservation(context: Context, snapshot: AutomationTriggerEntity, matched: Boolean, detail: String) {
+        val db = AgentTaskDatabase.get(context)
+        db.withTransaction {
+            val dao = db.triggerDao()
+            val current = dao.get(snapshot.id) ?: return@withTransaction
+            if (current != snapshot) return@withTransaction
+            val previous = current.cursor.edgeState()
+            val cursor = when {
+                previous == matched -> current.cursor
+                // Distinguish re-arming from an older false snapshot in fire's cursor CAS.
+                previous == true && !matched -> "false:${UUID.randomUUID()}"
+                else -> matched.toString()
+            }
+            dao.save(current.copy(cursor = cursor, detail = detail))
+        }
+    }
+
+    // A boolean cursor says whether the detector is armed, not which occurrence the
+    // AND rule consumed. Keep old true/false baselines readable and persist the new edge ID.
+    private suspend fun fireEdge(context: Context, snapshot: AutomationTriggerEntity, eventKey: String,
+        payload: JSONObject, state: AutomationState): Boolean =
+        fire(context, snapshot, eventKey, payload, state, "true:${skillRevision(eventKey.toByteArray())}")
 
     suspend fun fire(context: Context, snapshot: AutomationTriggerEntity, eventKey: String, payload: JSONObject,
         state: AutomationState, nextCursor: String, observedAt: Long? = null): Boolean {
@@ -648,21 +696,33 @@ internal object AutomationTriggers {
 
 internal open class AutomationSystemReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
-            AgentTaskWorkScheduler.ensureScheduled(context)
-            AutomationMonitorService.restoreIfEnabled(context)
-            AutomationTriggers.signal(context, AutomationTrigger.BOOT, "boot:${android.provider.Settings.Global.getInt(context.contentResolver, "boot_count", 0)}")
-        }
-        if (intent.action in setOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED,
-                android.app.AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED)) {
-            val pending = goAsync()
-            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                try {
-                    AgentTaskWorkScheduler.refreshNextDeadline(context.applicationContext)
-                } catch (failure: Exception) {
-                    io.github.mangi.nexo.core.AndroidAgentLogger.warn("Task deadline restore failed: type=${failure.javaClass.simpleName}")
-                } finally { pending.finish() }
+        val action = intent.action
+        when (action) {
+            Intent.ACTION_BOOT_COMPLETED -> {
+                AgentTaskWorkScheduler.ensureScheduled(context)
+                AutomationMonitorService.restoreIfEnabled(context)
+                AutomationTriggers.signal(context, AutomationTrigger.BOOT, "boot:${android.provider.Settings.Global.getInt(context.contentResolver, "boot_count", 0)}")
             }
+            Intent.ACTION_MY_PACKAGE_REPLACED,
+            android.app.AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED,
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED -> Unit
+            else -> return
+        }
+        val appContext = context.applicationContext
+        val pending = goAsync()
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            try {
+                if (action == Intent.ACTION_TIME_CHANGED || action == Intent.ACTION_TIMEZONE_CHANGED) {
+                    AutomationTriggers.rescheduleAfterClockChange(appContext, wallClockChanged = action == Intent.ACTION_TIME_CHANGED)
+                } else {
+                    AgentTaskWorkScheduler.refreshNextDeadline(appContext)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                io.github.mangi.nexo.core.AndroidAgentLogger.warn("Task deadline restore failed: type=${failure.javaClass.simpleName}")
+            } finally { pending.finish() }
         }
     }
 }

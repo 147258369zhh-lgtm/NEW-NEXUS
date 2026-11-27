@@ -10,6 +10,7 @@ import io.github.mangi.nexo.BuildConfig
 import io.github.mangi.nexo.data.repository.LocalModelFormat
 import io.github.mangi.nexo.data.repository.LocalModelRecord
 import io.github.mangi.nexo.data.repository.LocalModelRuntimeSettings
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
@@ -52,6 +53,7 @@ internal object LocalModelNativeCrashGuard {
 
     @Volatile private var appContext: Context? = null
     private val reconciled = AtomicBoolean(false)
+    private val hotVerifiedTurns = ConcurrentHashMap<String, Boolean>()
 
     fun initialize(context: Context) {
         appContext = context.applicationContext
@@ -93,10 +95,40 @@ internal object LocalModelNativeCrashGuard {
             }
         }
         preferences(context).edit().putString(KEY_ATTEMPT, attempt.toJson().toString()).commit()
-        return NativeAttemptLease(attempt)
+        return NativeAttemptLease(attempt, persistent = true)
+    }
+
+    /**
+     * Lightweight per-turn guard: avoids blocking SharedPreferences.commit() fsync calls on every
+     * hot generation turn once this model+engine+backend already passed cold startup & first turn.
+     */
+    fun beginTurnAttempt(
+        record: LocalModelRecord,
+        engine: NativeModelEngine,
+        backend: String,
+        phase: String,
+    ): NativeAttemptLease {
+        val context = requireNotNull(appContext) { "本地模型崩溃保护尚未初始化" }
+        val normalizedBackend = normalizeBackend(backend)
+        val attempt = NativeAttempt(
+            recordId = record.id,
+            modelSha256 = record.sha256,
+            engine = engine,
+            backend = normalizedBackend,
+            phase = phase.take(80),
+            startedAt = System.currentTimeMillis(),
+            processId = android.os.Process.myPid(),
+            processName = Application.getProcessName(),
+        )
+        if (hotVerifiedTurns.containsKey(attempt.signature())) {
+            return NativeAttemptLease(attempt, persistent = false)
+        }
+        preferences(context).edit().putString(KEY_ATTEMPT, attempt.toJson().toString()).commit()
+        return NativeAttemptLease(attempt, persistent = true)
     }
 
     fun phase(attempt: NativeAttemptLease, phase: String) {
+        if (!attempt.persistent) return
         val context = appContext ?: return
         preferences(context).edit()
             .putString(KEY_ATTEMPT, attempt.snapshot.copy(phase = phase.take(80)).toJson().toString())
@@ -105,6 +137,8 @@ internal object LocalModelNativeCrashGuard {
 
     /** Call only after a real token has been received from the selected backend. */
     fun healthy(attempt: NativeAttemptLease) {
+        hotVerifiedTurns[attempt.snapshot.signature()] = true
+        if (!attempt.persistent) return
         val context = appContext ?: return
         preferences(context).edit().remove(KEY_ATTEMPT).commit()
         clearConsecutiveFailure(context, attempt.snapshot)
@@ -112,6 +146,7 @@ internal object LocalModelNativeCrashGuard {
 
     /** A managed Kotlin failure is not a native process crash and must not permanently quarantine. */
     fun failed(attempt: NativeAttemptLease) {
+        if (!attempt.persistent) return
         val context = appContext ?: return
         val active = readAttempt(preferences(context))
         if (active?.signature() == attempt.snapshot.signature()) {
@@ -375,7 +410,10 @@ internal object LocalModelNativeCrashGuard {
     }
 }
 
-internal class NativeAttemptLease internal constructor(internal val snapshot: NativeAttempt) {
+internal class NativeAttemptLease internal constructor(
+    internal val snapshot: NativeAttempt,
+    internal val persistent: Boolean = true,
+) {
     private val completed = AtomicBoolean(false)
 
     /** Marks that native generation produced text. The breadcrumb intentionally stays armed. */

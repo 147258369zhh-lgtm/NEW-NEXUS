@@ -2,6 +2,13 @@ package io.github.mangi.nexo.fork.tasks
 
 import android.content.Context
 import androidx.room.Room
+import io.github.mangi.nexo.agent.runtime.AgentRuntimeResultStore
+import io.github.mangi.nexo.agent.runtime.AgentRuntimeWire
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -368,27 +375,261 @@ class AgentTaskDatabaseTest {
     fun runDeadlineFailsClosedAndCancelsRuntimeWithoutQueueingARetry() = runBlocking {
         insertTask("deadline", now = 1_000)
         dao.setSchedulePausedRow("deadline-schedule", paused = true, nextRunAt = null, now = 1_000)
-        var runtimeCancelled = false
+        val cleanupEntered = CompletableDeferred<Unit>()
+        val releaseCleanup = CompletableDeferred<Unit>()
+        val cancellationRequested = CompletableDeferred<Unit>()
+        val releaseCancellation = CompletableDeferred<Unit>()
         val coordinator = AgentTaskCoordinator(
             dao = dao,
             runner = AgentTaskRunner {
-                delay(5_000)
-                AgentTaskExecutionResult.Succeeded("late-result")
+                try { awaitCancellation() } finally {
+                    withContext(NonCancellable) { cleanupEntered.complete(Unit); releaseCleanup.await() }
+                }
             },
             ownerId = "coordinator",
             clock = { 1_000 },
-            runtimeCanceller = AgentTaskRuntimeCanceller { runtimeCancelled = true },
-            runTimeoutMillis = 100,
+            runtimeCanceller = AgentTaskRuntimeCanceller {
+                cancellationRequested.complete(Unit)
+                releaseCancellation.await()
+            },
+            runTimeoutMillis = 500,
         )
 
-        val summary = coordinator.tick()
+        val tick = launch { assertEquals(1, coordinator.tick().executedRuns) }
+        try {
+            withTimeout(4_000) { cleanupEntered.await(); cancellationRequested.await() }
+            assertEquals(AgentTaskState.FAILED, dao.run("deadline-run")?.state)
+            assertNull(dao.lease("deadline-run"))
+            assertTrue(tick.isActive)
+        } finally {
+            releaseCleanup.complete(Unit)
+            releaseCancellation.complete(Unit)
+            tick.join()
+        }
 
-        assertEquals(1, summary.executedRuns)
         val run = requireNotNull(dao.run("deadline-run"))
         assertEquals(AgentTaskState.FAILED, run.state)
         assertEquals("RUN_TIMEOUT", run.errorCode)
-        assertTrue(runtimeCancelled)
+        assertTrue(cancellationRequested.isCompleted)
         assertEquals(1, dao.runsForDefinition("deadline-definition").size)
+    }
+
+    @Test fun workerCancellationSettlesOwnedRunBeforeRunnerCleanupFinishes() = runBlocking {
+        insertTask("interrupted", 1_000)
+        dao.setSchedulePausedRow("interrupted-schedule", true, null, 1_000)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val cancelCalled = CompletableDeferred<String>()
+        val task = AgentTaskCoordinator(dao, AgentTaskRunner {
+            entered.complete(Unit)
+            try { awaitCancellation() } finally { withContext(NonCancellable) { release.await() } }
+        }, clock = { 1_000 }, runtimeCanceller = AgentTaskRuntimeCanceller { cancelCalled.complete(it) })
+        val tick = launch { task.tick() }
+        try {
+            withTimeout(4_000) { entered.await() }
+            val runtimeId = dao.run("interrupted-run")?.localRunId
+            tick.cancel()
+            assertEquals(runtimeId, withTimeout(4_000) { cancelCalled.await() })
+            assertEquals("RUN_INTERRUPTED", dao.run("interrupted-run")?.errorCode)
+            assertNull(dao.lease("interrupted-run"))
+            assertEquals(1, dao.runsForDefinition("interrupted-definition").size)
+        } finally { release.complete(Unit); tick.join() }
+    }
+
+    @Test fun lostCallbackRecoversFromRealRuntimeOutboxWithoutExecutingAgain() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val runId = "lost-callback-${System.nanoTime()}"
+        insertTask("lost-callback", 1_000)
+        dao.setSchedulePausedRow("lost-callback-schedule", true, null, 1_000)
+        val claim = requireNotNull(dao.claimNextQueued("old-owner", 1_000, 2_000))
+        assertTrue(dao.markRunning(claim.runId, "old-owner", runId, 1_100, 2_000))
+        val result = AgentRuntimeWire.RunResult(runId, true, "durable output")
+        val completed = AgentRuntimeWire.CompletedRun(
+            AgentRuntimeWire.EntryHandoff(runId, AgentRuntimeWire.SCHEDULED_TASK_HANDOFF_SOURCE, claim.definitionId),
+            result, 1_900,
+        )
+        assertTrue(AgentRuntimeResultStore.add(context, completed))
+        try {
+            val store = AgentTaskResultStore(context)
+            assertNull(store.read(runId, claim.runId))
+            var acknowledgements = 0
+            val runner = object : AgentTaskRunner {
+                override suspend fun execute(request: AgentTaskExecutionRequest): AgentTaskExecutionResult =
+                    error("Recovery must not execute the scheduled action")
+                override suspend fun readTerminalResult(runtimeRunId: String, definitionId: String) =
+                    AgentRuntimeResultStore.readScheduledResult(context, runtimeRunId, definitionId)
+                override suspend fun acknowledge(result: AgentTaskExecutionResult) {
+                    assertEquals(AgentTaskState.SUCCEEDED, dao.run(claim.runId)?.state)
+                    assertEquals("durable output", store.read(runId, claim.runId)?.content)
+                    acknowledgements++
+                }
+            }
+            val coordinator = AgentTaskCoordinator(dao, runner, clock = { 2_001 }, resultStore = store)
+            assertEquals(1, coordinator.tick().recovery.recoveredReceiptRuns)
+            assertEquals(0, coordinator.tick().recovery.recoveredReceiptRuns)
+            assertEquals(1, acknowledgements)
+            assertNull(dao.lease(claim.runId))
+            assertEquals(runId, dao.run(claim.runId)?.resultRef)
+        } finally { AgentRuntimeResultStore.remove(context, runId) }
+    }
+
+    @Test fun unconfirmedDeliveryReconcilesLateOwnedOutboxReceiptWithoutAnotherExecution() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val runtimeId = "late-owned-runtime"
+        val taskId = "late-owned"
+        insertTask(taskId, 1_000)
+        dao.setSchedulePausedRow("$taskId-schedule", true, null, 1_000)
+        val store = AgentTaskResultStore(context)
+        val executions = AtomicInteger()
+        val acknowledgements = AtomicInteger()
+        val runner = object : AgentTaskRunner {
+            override suspend fun execute(request: AgentTaskExecutionRequest): AgentTaskExecutionResult {
+                assertEquals(1, executions.incrementAndGet())
+                assertNull(readTerminalResult(request.runtimeRunId, request.definitionId))
+                // The first lookup lost the race with the outbox writer after Binder delivery failed.
+                assertTrue(AgentRuntimeResultStore.add(context, AgentRuntimeWire.CompletedRun(
+                    AgentRuntimeWire.EntryHandoff(runtimeId, AgentRuntimeWire.SCHEDULED_TASK_HANDOFF_SOURCE, request.definitionId),
+                    AgentRuntimeWire.RunResult(runtimeId, true, "late durable output"),
+                    1_000,
+                )))
+                return AgentTaskExecutionResult.Failed(RUNTIME_RESULT_UNCONFIRMED, "delivery unknown")
+            }
+
+            override suspend fun readTerminalResult(runtimeRunId: String, definitionId: String) =
+                AgentRuntimeResultStore.readScheduledResult(context, runtimeRunId, definitionId)
+
+            override suspend fun acknowledge(result: AgentTaskExecutionResult) {
+                assertEquals(AgentTaskState.SUCCEEDED, dao.run("$taskId-run")?.state)
+                assertNull(dao.lease("$taskId-run"))
+                assertEquals("late durable output", store.read(runtimeId, "$taskId-run")?.content)
+                assertEquals(runtimeId, (result as AgentTaskExecutionResult.Succeeded).runtimeResultId)
+                acknowledgements.incrementAndGet()
+            }
+        }
+        try {
+            val coordinator = AgentTaskCoordinator(dao, runner, clock = { 1_000 }, idFactory = { runtimeId }, resultStore = store)
+            assertEquals(1, coordinator.tick().executedRuns)
+            assertEquals(0, coordinator.tick().executedRuns)
+            assertEquals(1, executions.get())
+            assertEquals(1, acknowledgements.get())
+            assertEquals(runtimeId, dao.run("$taskId-run")?.resultRef)
+            assertEquals(1, dao.events("$taskId-run").count { it.eventType == "RECEIPT_RECOVERED_SUCCEEDED" })
+        } finally { AgentRuntimeResultStore.remove(context, runtimeId) }
+    }
+
+    @Test fun unconfirmedDeliveryWithNoMatchingReceiptFailsClosedWithoutAcknowledgementOrRetry() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        // Leave the schedule active so a retry would be possible if this failure were misclassified.
+        insertTask("unknown-delivery", 1_000)
+        dao.setSchedulePausedRow("unknown-delivery-schedule", false, 10_000, 1_000)
+        val executions = AtomicInteger()
+        val acknowledgements = AtomicInteger()
+        val runner = object : AgentTaskRunner {
+            override suspend fun execute(request: AgentTaskExecutionRequest): AgentTaskExecutionResult {
+                executions.incrementAndGet()
+                return AgentTaskExecutionResult.Failed(RUNTIME_RESULT_UNCONFIRMED, "delivery unknown")
+            }
+            override suspend fun readTerminalResult(runtimeRunId: String, definitionId: String) =
+                AgentRuntimeWire.RunResult("another-attempt", true, "not this run")
+            override suspend fun acknowledge(result: AgentTaskExecutionResult) { acknowledgements.incrementAndGet() }
+        }
+        val coordinator = AgentTaskCoordinator(dao, runner, clock = { 1_000 }, idFactory = { "ambiguous-runtime" },
+            resultStore = AgentTaskResultStore(context))
+        assertEquals(1, coordinator.tick().executedRuns)
+        assertEquals(0, coordinator.tick().executedRuns)
+        assertEquals(1, executions.get())
+        assertEquals(0, acknowledgements.get())
+        val run = dao.runsForDefinition("unknown-delivery-definition").single()
+        assertEquals(AgentTaskState.FAILED, run.state)
+        assertEquals(RUNTIME_RESULT_UNCONFIRMED, run.errorCode)
+        assertNull(run.resultRef)
+        assertNull(dao.lease(run.id))
+    }
+
+    @Test fun firstQueueTimestampUsesPersistedMissedRunAcceptanceInsteadOfCreation() = runBlocking {
+        insertTask("ask", now = 1_000, scheduledFor = 1_000, policy = MissedRunPolicy.ASK_USER)
+        assertEquals(1, dao.materializeDueSchedules(121_000, runIdFactory = { "missed-run" }, attentionIdFactory = { "attention" }).attentionRuns)
+        assertNull(dao.claimNextQueued("worker", 130_000, 140_000))
+        assertTrue(dao.queueMissedRun("missed-run", 131_000))
+        val claim = requireNotNull(dao.claimNextQueued("worker", 132_000, 140_000))
+        assertEquals(131_000L, claim.firstQueuedAt)
+        assertTrue(dao.markRunning(claim.runId, "worker", "missed-runtime", 133_000, 140_000))
+        assertTrue(dao.defer(claim.runId, "worker", 134_000, 133_000))
+        assertNull(requireNotNull(dao.claimNextQueued("worker", 134_000, 140_000)).firstQueuedAt)
+    }
+
+    @Test fun deadlineReconcilesDurableResultWhileLeaseIsStillOwned() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val runtimeId = "deadline-receipt-${System.nanoTime()}"
+        val store = AgentTaskResultStore(context)
+        insertTask("deadline-receipt", 1_000)
+        dao.setSchedulePausedRow("deadline-receipt-schedule", true, null, 1_000)
+        val completed = AgentRuntimeWire.CompletedRun(
+            AgentRuntimeWire.EntryHandoff(runtimeId, AgentRuntimeWire.SCHEDULED_TASK_HANDOFF_SOURCE, "deadline-receipt-definition"),
+            AgentRuntimeWire.RunResult(runtimeId, true, "durable deadline output"),
+            1_001,
+        )
+        assertTrue(AgentRuntimeResultStore.add(context, completed))
+        try {
+            val executions = AtomicInteger()
+            val runtimeCancels = AtomicInteger()
+            var acknowledgements = 0
+            val runner = object : AgentTaskRunner {
+                override suspend fun execute(request: AgentTaskExecutionRequest): AgentTaskExecutionResult {
+                    executions.incrementAndGet()
+                    awaitCancellation() // The Runtime has stored the result, but delivery is stuck.
+                }
+
+                override suspend fun readTerminalResult(runtimeRunId: String, definitionId: String) =
+                    AgentRuntimeResultStore.readScheduledResult(context, runtimeRunId, definitionId)
+
+                override suspend fun acknowledge(result: AgentTaskExecutionResult) {
+                    assertEquals(runtimeId, (result as AgentTaskExecutionResult.Succeeded).runtimeResultId)
+                    assertEquals(AgentTaskState.SUCCEEDED, dao.run("deadline-receipt-run")?.state)
+                    assertEquals("durable deadline output", store.read(runtimeId, "deadline-receipt-run")?.content)
+                    assertNull(dao.lease("deadline-receipt-run"))
+                    AgentRuntimeResultStore.remove(context, runtimeId, AgentRuntimeWire.SCHEDULED_TASK_HANDOFF_SOURCE)
+                    acknowledgements++
+                }
+            }
+            val coordinator = AgentTaskCoordinator(
+                dao = dao,
+                runner = runner,
+                ownerId = "current-owner",
+                clock = { 1_000 },
+                idFactory = { runtimeId },
+                runtimeCanceller = AgentTaskRuntimeCanceller { runtimeCancels.incrementAndGet() },
+                runTimeoutMillis = 1_000,
+                resultStore = store,
+            )
+            assertEquals(1, withTimeout(6_000) { coordinator.tick() }.executedRuns)
+            assertEquals(1, executions.get())
+            assertEquals(1, acknowledgements)
+            assertEquals(0, runtimeCancels.get())
+            assertEquals(runtimeId, dao.run("deadline-receipt-run")?.resultRef)
+            assertNull(AgentRuntimeResultStore.readScheduledResult(context, runtimeId, "deadline-receipt-definition"))
+            assertEquals(1, dao.runsForDefinition("deadline-receipt-definition").size)
+        } finally {
+            AgentRuntimeResultStore.remove(context, runtimeId)
+        }
+    }
+
+    @Test fun recoveryCannotCommitAgainstAnotherOwnerOrRuntimeAttempt() = runBlocking {
+        insertTask("ownership", 1_000)
+        val claim = requireNotNull(dao.claimNextQueued("current-owner", 1_000, 2_000))
+        assertTrue(dao.markRunning(claim.runId, "current-owner", "current-runtime", 1_100, 2_000))
+        suspend fun recover(runtimeId: String, now: Long, owner: String? = null, definitionId: String = claim.definitionId) =
+            dao.recoverReceipt(claim.runId, definitionId, true, runtimeId, "", "", "", now, owner)
+
+        assertFalse(recover("current-runtime", 1_200))
+        assertFalse(recover("current-runtime", 1_200, "old-owner"))
+        assertFalse(recover("old-runtime", 2_001))
+        assertFalse(recover("current-runtime", 2_001, definitionId = "other-definition"))
+        assertFalse(dao.failInterruptedExecution(claim.runId, "current-owner", "old-runtime", "RUN_INTERRUPTED", "", 1_200))
+        assertEquals(AgentTaskState.RUNNING, dao.run(claim.runId)?.state)
+        assertTrue(dao.cancel(claim.runId, 1_300))
+        assertFalse(recover("current-runtime", 2_001))
+        assertEquals(AgentTaskState.CANCELED, dao.run(claim.runId)?.state)
     }
 
     @Test fun resultIsAcknowledgedOnlyAfterSuccessTransactionAndCompleteOutputIsPreserved() = runBlocking {
@@ -457,25 +698,102 @@ class AgentTaskDatabaseTest {
         assertEquals(1, acknowledgements)
     }
 
-    @Test fun transactionFailureAndExpiredLeaseCannotAcknowledgeOrComplete() = runBlocking {
+    @Test fun terminalSuccessCommitFailureReconcilesUnderCurrentLeaseWithoutReplay() = runBlocking {
+        assertTerminalCommitFailureReconciles(ok = true)
+    }
+
+    @Test fun terminalFailureCommitFailureReconcilesUnderCurrentLeaseWithoutRetry() = runBlocking {
+        assertTerminalCommitFailureReconciles(ok = false)
+    }
+
+    private suspend fun assertTerminalCommitFailureReconciles(ok: Boolean) {
+        insertTask("early-receipt", 1_000)
+        dao.setSchedulePausedRow("early-receipt-schedule", true, null, 1_000)
+        val state = if (ok) AgentTaskState.SUCCEEDED else AgentTaskState.FAILED
+        val event = if (ok) "SUCCEEDED" else "FAILED"
+        database.openHelper.writableDatabase.execSQL("""
+            CREATE TRIGGER reject_normal_terminal_event BEFORE INSERT ON agent_task_events
+            WHEN NEW.event_type = '$event' BEGIN SELECT RAISE(ABORT, 'fixture commit failure'); END
+        """.trimIndent())
+        val store = AgentTaskResultStore(RuntimeEnvironment.getApplication())
+        val runtimeId = "early-receipt-${System.nanoTime()}"
+        val executions = AtomicInteger()
+        var acknowledgements = 0
+        val runner = object : AgentTaskRunner {
+            override suspend fun execute(request: AgentTaskExecutionRequest): AgentTaskExecutionResult {
+                check(executions.incrementAndGet() == 1) { "Recovery must not replay the task" }
+                store.save(request.taskRunId, AgentRuntimeWire.RunResult(
+                    runId = request.runtimeRunId, ok = ok, content = "output",
+                    error = if (ok) null else "fixture failure", failureCode = if (ok) null else "FIXTURE_FAILURE",
+                ))
+                return if (ok) AgentTaskExecutionResult.Succeeded(runtimeId, "output", runtimeId)
+                else AgentTaskExecutionResult.Failed("FIXTURE_FAILURE", "fixture failure", runtimeResultId = runtimeId)
+            }
+
+            override suspend fun acknowledge(result: AgentTaskExecutionResult) {
+                assertEquals(state, dao.run("early-receipt-run")?.state)
+                assertNull(dao.lease("early-receipt-run"))
+                acknowledgements++
+            }
+        }
+        val coordinator = AgentTaskCoordinator(dao, runner, clock = { 1_000 }, idFactory = { runtimeId }, resultStore = store)
+        assertEquals(1, coordinator.tick().executedRuns)
+        val settled = requireNotNull(dao.run("early-receipt-run"))
+        assertEquals(state, settled.state)
+        assertEquals(1_000L, settled.finishedAt)
+        if (ok) assertEquals(runtimeId, settled.resultRef) else assertEquals("FIXTURE_FAILURE", settled.errorCode)
+        assertNull(dao.lease(settled.id))
+        assertEquals(1, dao.events(settled.id).count { it.eventType == "RECEIPT_RECOVERED_$event" })
+        assertEquals(0, coordinator.tick().executedRuns)
+        assertEquals(1, dao.runsForDefinition("early-receipt-definition").size)
+        assertEquals(1, executions.get())
+        assertEquals(1, acknowledgements)
+    }
+
+    @Test fun transactionFailureCannotAcknowledgeAndNextTickRecoversReceiptWithoutReplay() = runBlocking {
         insertTask("uncommitted", 1_000)
         dao.setSchedulePausedRow("uncommitted-schedule", true, null, 1_000)
         database.openHelper.writableDatabase.execSQL("""
             CREATE TRIGGER reject_success BEFORE INSERT ON agent_task_events
-            WHEN NEW.event_type = 'SUCCEEDED' BEGIN SELECT RAISE(ABORT, 'fixture commit failure'); END
+            WHEN NEW.event_type IN ('SUCCEEDED', 'RECEIPT_RECOVERED_SUCCEEDED')
+            BEGIN SELECT RAISE(ABORT, 'fixture commit failure'); END
         """.trimIndent())
-        var acknowledged = false
+        val store = AgentTaskResultStore(RuntimeEnvironment.getApplication())
+        val runtimeId = "uncommitted-${System.nanoTime()}"
+        val executions = AtomicInteger()
+        var acknowledgements = 0
         val runner = object : AgentTaskRunner {
-            override suspend fun execute(request: AgentTaskExecutionRequest) = AgentTaskExecutionResult.Succeeded("result", "output", "result")
-            override suspend fun acknowledge(result: AgentTaskExecutionResult) { acknowledged = true }
+            override suspend fun execute(request: AgentTaskExecutionRequest): AgentTaskExecutionResult {
+                check(executions.incrementAndGet() == 1) { "Recovery must not replay the task" }
+                store.save(request.taskRunId, AgentRuntimeWire.RunResult(request.runtimeRunId, true, "output"))
+                return AgentTaskExecutionResult.Succeeded(request.runtimeRunId, "output", request.runtimeRunId)
+            }
+
+            override suspend fun acknowledge(result: AgentTaskExecutionResult) {
+                assertEquals(AgentTaskState.SUCCEEDED, dao.run("uncommitted-run")?.state)
+                assertEquals(runtimeId, (result as AgentTaskExecutionResult.Succeeded).runtimeResultId)
+                acknowledgements++
+            }
         }
-        try { AgentTaskCoordinator(dao, runner, clock = { 1_000 }).tick(); org.junit.Assert.fail("Commit must fail") }
-        catch (_: android.database.sqlite.SQLiteException) { }
-        assertFalse(acknowledged)
-        assertEquals(AgentTaskState.RUNNING, dao.run("uncommitted-run")!!.state)
-        val expiry = dao.lease("uncommitted-run")!!.expiresAt
-        assertFalse(dao.complete("uncommitted-run", dao.lease("uncommitted-run")!!.owner, "late", expiry))
-        assertEquals(AgentTaskState.RUNNING, dao.run("uncommitted-run")!!.state)
+        try {
+            AgentTaskCoordinator(dao, runner, clock = { 1_000 }, idFactory = { runtimeId }, resultStore = store).tick()
+            org.junit.Assert.fail("Commit must fail")
+        } catch (_: android.database.sqlite.SQLiteException) { }
+        assertEquals(0, acknowledgements)
+        assertEquals("output", store.read(runtimeId, "uncommitted-run")?.content)
+        assertEquals(AgentTaskState.RUNNING, dao.run("uncommitted-run")?.state)
+        val lease = requireNotNull(dao.lease("uncommitted-run"))
+        assertFalse(dao.complete("uncommitted-run", lease.owner, "late", lease.expiresAt))
+        assertEquals(AgentTaskState.RUNNING, dao.run("uncommitted-run")?.state)
+
+        database.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_success")
+        val recovery = AgentTaskCoordinator(dao, runner, clock = { lease.expiresAt }, resultStore = store).tick()
+        assertEquals(1, recovery.recovery.recoveredReceiptRuns)
+        assertEquals(0, recovery.executedRuns)
+        assertEquals(1, executions.get())
+        assertEquals(1, acknowledgements)
+        assertEquals(runtimeId, dao.run("uncommitted-run")?.resultRef)
+        assertNull(dao.lease("uncommitted-run"))
     }
 
     @Test fun cancelStopsActiveOwnerAndDuplicateResumeCreatesNoLease() = runBlocking {
@@ -527,6 +845,12 @@ class AgentTaskDatabaseTest {
         assertFalse(acknowledged)
         val events = dao.events("lease-lost-run").map { org.json.JSONObject(it.payloadJson) }
         assertEquals("owner\"\n", events.first().getString("owner"))
+        assertTrue(dao.hasUnleasedExecutions())
+        assertEquals(1, coordinator.tick().recovery.failedRunningRuns)
+        assertEquals("LEASE_MISSING", dao.run("lease-lost-run")?.errorCode)
+        assertEquals(0, dao.executingCount())
+        assertFalse(dao.hasUnleasedExecutions())
+        assertEquals(1, dao.runsForDefinition("lease-lost-definition").size)
     }
 
     @Test fun blockedDefinitionDoesNotWakeQueuedWorkUntilLeaseExpires() = runBlocking {

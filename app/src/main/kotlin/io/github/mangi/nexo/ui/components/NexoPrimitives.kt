@@ -95,6 +95,7 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.mangi.nexo.data.model.AppearanceGlassStyle
+import io.github.mangi.nexo.ui.app.LocalAppearanceSettings
 import io.github.mangi.nexo.ui.app.LocalNexoDesignTokens
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Button
@@ -134,37 +135,40 @@ import kotlin.math.roundToInt
 internal fun nexoOverlayColorScheme(): Colors {
     val base = MiuixTheme.colorScheme
     val tokens = LocalNexoDesignTokens.current
+    val appearance = LocalAppearanceSettings.current
     val dark = base.surface.luminance() < 0.42f
+    val dialogOp = appearance.dialogOpacityMultiplier.coerceIn(0.45f, 1.45f)
+    val dimAlpha = appearance.dialogDimAmount.coerceIn(0.08f, 0.75f)
+    val dimming = Color.Black.copy(alpha = if (dark) (dimAlpha * 1.25f).coerceIn(0.10f, 0.85f) else dimAlpha)
     if (!tokens.skin.isGlass) {
+        val classicSurface = if (dark) Color(0xFF1E2028) else Color.White
+        val classicAlpha = if (dialogOp >= 0.99f) 1f else dialogOp.coerceIn(0.45f, 1f)
         return base.copy(
-            background = base.surface,
-            surfaceContainer = base.surface,
-            surfaceContainerHigh = if (dark) Color(0xFF282B36) else Color(0xFFECEEF3),
-            secondaryContainer = if (dark) Color(0xFF2B2F3C) else Color(0xFFE3E6EE),
+            background = classicSurface.copy(alpha = classicAlpha),
+            surface = classicSurface.copy(alpha = classicAlpha),
+            surfaceContainer = classicSurface.copy(alpha = classicAlpha),
+            surfaceContainerHigh = (if (dark) Color(0xFF282B36) else Color(0xFFF3F4F8)).copy(alpha = classicAlpha),
+            secondaryContainer = (if (dark) Color(0xFF2B2F3C) else Color(0xFFE7EAF2)).copy(alpha = classicAlpha),
+            windowDimming = dimming,
         )
     }
     val clear = tokens.glassStyle == AppearanceGlassStyle.CLEAR
     val container = if (dark) {
-        Color(0xFF151A28).copy(alpha = if (clear) 0.64f else 0.84f)
+        Color(0xFF151A28).copy(alpha = ((if (clear) 0.64f else 0.84f) * dialogOp).coerceIn(0.24f, 0.96f))
     } else {
-        Color(0xFFF8FAFF).copy(alpha = if (clear) 0.72f else 0.88f)
+        Color(0xFFF8FAFF).copy(alpha = ((if (clear) 0.72f else 0.88f) * dialogOp).coerceIn(0.28f, 0.98f))
     }
     val containerHigh = if (dark) {
-        Color(0xFF20273A).copy(alpha = if (clear) 0.72f else 0.88f)
+        Color(0xFF20273A).copy(alpha = ((if (clear) 0.72f else 0.88f) * dialogOp).coerceIn(0.30f, 0.98f))
     } else {
-        Color(0xFFEEF3FC).copy(alpha = if (clear) 0.78f else 0.92f)
-    }
-    val dimming = if (dark) {
-        Color.Black.copy(alpha = if (clear) 0.44f else 0.52f)
-    } else {
-        Color.Black.copy(alpha = if (clear) 0.24f else 0.32f)
+        Color(0xFFEEF3FC).copy(alpha = ((if (clear) 0.78f else 0.92f) * dialogOp).coerceIn(0.34f, 0.98f))
     }
     return base.copy(
         background = container,
         surface = container,
         surfaceContainer = container,
         surfaceContainerHigh = containerHigh,
-        secondaryContainer = if (dark) Color(0xFF242B3E).copy(alpha = if (clear) 0.68f else 0.84f) else Color(0xFFE3E9F6).copy(alpha = if (clear) 0.74f else 0.88f),
+        secondaryContainer = if (dark) Color(0xFF242B3E).copy(alpha = ((if (clear) 0.68f else 0.84f) * dialogOp).coerceIn(0.28f, 0.96f)) else Color(0xFFE3E9F6).copy(alpha = ((if (clear) 0.74f else 0.88f) * dialogOp).coerceIn(0.32f, 0.98f)),
         dividerLine = if (dark) Color.White.copy(alpha = 0.14f) else Color(0xFF94A3B8).copy(alpha = 0.18f),
         outline = if (dark) Color.White.copy(alpha = 0.18f) else Color(0xFF94A3B8).copy(alpha = 0.22f),
         windowDimming = dimming,
@@ -235,6 +239,9 @@ internal fun NexoTextButton(
 ) {
     val scheme = MiuixTheme.colorScheme
     val tokens = LocalNexoDesignTokens.current
+    val appearance = LocalAppearanceSettings.current
+    val effectiveRadius = (cornerRadius.value * appearance.buttonCornerScale.coerceIn(0.4f, 1.6f)).dp
+    val effectiveMinHeight = (minHeight.value * appearance.buttonHeightScale.coerceIn(0.82f, 1.22f)).dp
     val glass = tokens.skin.isGlass
     val clear = glass && tokens.glassStyle == AppearanceGlassStyle.CLEAR
     val interaction = interactionSource ?: remember { MutableInteractionSource() }
@@ -243,13 +250,13 @@ internal fun NexoTextButton(
     val surfaceMod = if (isAccentFill) {
         Modifier.nexoAccentButtonSurface(
             accent = colors.color,
-            cornerRadius = cornerRadius,
+            cornerRadius = effectiveRadius,
             enabled = enabled,
             pressed = pressed,
         )
     } else {
         Modifier.nexoControlSurface(
-            cornerRadius = cornerRadius,
+            cornerRadius = effectiveRadius,
             accent = scheme.primary,
             elevated = glass,
             pressed = pressed && enabled,
@@ -267,9 +274,9 @@ internal fun NexoTextButton(
             .nexoPressScale(interaction, enabled = enabled, pressedScale = 0.96f, label = "btn:$text")
             .then(surfaceMod),
         enabled = enabled,
-        cornerRadius = cornerRadius,
+        cornerRadius = effectiveRadius,
         minWidth = minWidth,
-        minHeight = minHeight,
+        minHeight = effectiveMinHeight,
         colors = innerColors,
         insideMargin = insideMargin,
         textStyle = textStyle,
@@ -721,14 +728,18 @@ private fun NexoGlassDialogImpl(
     cornerRadius: Dp?,
     content: @Composable () -> Unit,
 ) {
-    val glass = LocalNexoDesignTokens.current.skin.isGlass
-    val useGlassCard = glass && backgroundColor == null
+    val appearance = LocalAppearanceSettings.current
+    val useGlassCard = backgroundColor == null
     if (useOverlayHost) {
         TrackNexoActiveOverlay(show)
     }
     val overlayColors = nexoOverlayColorScheme()
     val overlayTextStyles = nexoOverlayTextStyles()
-    val resolvedCorner = cornerRadius ?: 28.dp
+    val resolvedCorner = if (cornerRadius == null || cornerRadius == 28.dp) {
+        appearance.dialogCornerRadiusDp.coerceIn(14f, 38f).dp
+    } else {
+        cornerRadius
+    }
     MiuixTheme(colors = overlayColors, textStyles = overlayTextStyles) {
         if (useOverlayHost) {
             OverlayDialog(
@@ -821,32 +832,44 @@ private fun NexoGlassDialogCard(
 ) {
     TrackNexoActiveOverlay(LocalNexoOverlayHostAvailable.current)
     val colors = MiuixTheme.colorScheme
+    val appearance = LocalAppearanceSettings.current
+    val tokens = LocalNexoDesignTokens.current
+    val glass = tokens.skin.isGlass
     val dark = colors.surface.luminance() < 0.42f
     val policy = rememberGlassRenderPolicy()
     val backdrop = LocalNexoRootBackdrop.current ?: LocalNexoBackdrop.current
     val shape = remember(cornerRadius) { smoothShape(cornerRadius) }
+    val dialogOp = appearance.dialogOpacityMultiplier.coerceIn(0.45f, 1.45f)
+    val dialogBorderMul = appearance.dialogBorderIntensity.coerceIn(0f, 1.8f)
+    val shadowElev = (22f * appearance.shadowIntensity.coerceIn(0f, 1.8f)).dp
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(
-                elevation = 22.dp,
-                shape = shape,
-                clip = false,
-                ambientColor = Color.Black.copy(alpha = if (dark) 0.44f else 0.14f),
-                spotColor = Color.Black.copy(alpha = if (dark) 0.50f else 0.20f),
+            .then(
+                if (tokens.surfaceShadowEnabled && shadowElev > 0.dp) {
+                    Modifier.shadow(
+                        elevation = shadowElev,
+                        shape = shape,
+                        clip = false,
+                        ambientColor = Color.Black.copy(alpha = if (dark) 0.44f else 0.14f),
+                        spotColor = Color.Black.copy(alpha = if (dark) 0.50f else 0.20f),
+                    )
+                } else {
+                    Modifier
+                },
             )
             .clip(shape),
     ) {
-        if (backdrop != null && policy.sampleBackdrop) {
+        if (glass && backdrop != null && policy.sampleBackdrop) {
             NexoGlassBackdrop(
                 modifier = Modifier.matchParentSize(),
                 backdrop = backdrop,
                 cornerRadius = cornerRadius,
                 selected = true,
                 refract = true,
-                intensity = 0.94f,
+                intensity = (0.94f * dialogOp).coerceIn(0.42f, 1.35f),
             )
-        } else {
+        } else if (glass) {
             Box(
                 modifier = Modifier
                     .matchParentSize()
@@ -856,19 +879,60 @@ private fun NexoGlassDialogCard(
                         shadowElevation = 0.dp,
                     ),
             )
+        } else {
+            val baseFill = if (dark) Color(0xFF1C1E26) else Color.White
+            val fillAlpha = if (dialogOp >= 0.99f) 1f else dialogOp.coerceIn(0.45f, 1f)
+            val rimColor = if (dark) {
+                Color.White.copy(alpha = (0.14f * dialogBorderMul).coerceIn(0f, 0.50f))
+            } else {
+                Color(0xFF0F172A).copy(alpha = (0.08f * dialogBorderMul).coerceIn(0f, 0.35f))
+            }
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(baseFill.copy(alpha = fillAlpha), shape)
+                    .drawBehind {
+                        // 顶部柔和主题微光漫射，消除经典弹窗的苍白死板感
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    colors.primary.copy(alpha = if (dark) 0.08f else 0.045f),
+                                    Color.Transparent,
+                                ),
+                                startY = 0f,
+                                endY = size.height * 0.36f,
+                            ),
+                        )
+                    }
+                    .then(
+                        if (dialogBorderMul > 0.02f) {
+                            Modifier.border(
+                                width = (0.65f * dialogBorderMul.coerceIn(0.5f, 1.6f)).dp,
+                                color = rimColor,
+                                shape = shape,
+                            )
+                        } else {
+                            Modifier
+                        },
+                    ),
+            )
         }
+        val padH = maxOf(insideMargin.width, 20.dp)
+        val padTop = maxOf(insideMargin.height, 20.dp)
+        val padBot = maxOf(insideMargin.height, 22.dp)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = insideMargin.width, vertical = insideMargin.height),
+                .padding(start = padH, top = padTop, end = padH, bottom = padBot),
         ) {
             title?.let {
                 Text(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 12.dp),
+                        .padding(bottom = if (summary != null) 6.dp else 12.dp),
                     text = it,
-                    fontSize = MiuixTheme.textStyles.title4.fontSize,
+                    fontSize = MiuixTheme.textStyles.title3.fontSize,
+                    lineHeight = MiuixTheme.textStyles.title3.lineHeight,
                     fontWeight = FontWeight.SemiBold,
                     textAlign = TextAlign.Center,
                     color = titleColor,
@@ -878,9 +942,10 @@ private fun NexoGlassDialogCard(
                 Text(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 12.dp),
+                        .padding(bottom = 14.dp),
                     text = it,
-                    fontSize = MiuixTheme.textStyles.body1.fontSize,
+                    fontSize = MiuixTheme.textStyles.body2.fontSize,
+                    lineHeight = MiuixTheme.textStyles.body2.lineHeight,
                     textAlign = TextAlign.Center,
                     color = summaryColor,
                 )
@@ -1261,7 +1326,16 @@ private fun NexoGlassOverlayBottomSheetContent(
                             if (imeBottom == 0) sheetHeightPx.intValue = coords.size.height
                         }
                         .then(if (defaultWindowInsetsPadding) Modifier.imePadding() else Modifier)
-                        .padding(horizontal = outsideMargin.width, vertical = outsideMargin.height)
+                        .padding(
+                            start = outsideMargin.width,
+                            top = outsideMargin.height,
+                            end = outsideMargin.width,
+                            bottom = if (outsideMargin.height > 0.dp) {
+                                outsideMargin.height + navBottom + 6.dp
+                            } else {
+                                0.dp
+                            },
+                        )
                         .shadow(
                             elevation = if (glass) 22.dp else 14.dp,
                             shape = sheetShape,
@@ -1366,11 +1440,12 @@ private fun NexoGlassOverlayBottomSheetContent(
                             }
                         }
 
+                        val resolvedContentBottomPad = maxOf(insideMargin.height, 22.dp)
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = insideMargin.width)
-                                .padding(bottom = insideMargin.height),
+                                .padding(horizontal = maxOf(insideMargin.width, 18.dp))
+                                .padding(bottom = resolvedContentBottomPad),
                         ) {
                             CompositionLocalProvider(LocalDismissState provides requestDismiss) {
                                 content()
@@ -1519,6 +1594,8 @@ private fun NexoListPopupImpl(
     opaqueSurface: Boolean = false,
     content: @Composable () -> Unit,
 ) {
+    val appearance = LocalAppearanceSettings.current
+    val resolvedPopupRadius = (cornerRadius.value * (appearance.dialogCornerRadiusDp.coerceIn(14f, 38f) / 26f)).dp
     val glass = LocalNexoDesignTokens.current.skin.isGlass && !opaqueSurface
     val resolvedWindowDim = if (glass) false else enableWindowDim
     if (useOverlayHost && !opaqueSurface) {
@@ -1537,7 +1614,7 @@ private fun NexoListPopupImpl(
         }
         if (glass) {
             NexoGlassPopupSurface(
-                cornerRadius = cornerRadius,
+                cornerRadius = resolvedPopupRadius,
                 shadowElevation = 0.dp,
                 contentPadding = PaddingValues(0.dp),
             ) {

@@ -2,6 +2,8 @@ package io.github.mangi.nexo.ui.app
 
 import io.github.mangi.nexo.agent.runtime.AgentRunCheckpointStore
 import io.github.mangi.nexo.agent.runtime.AgentRuntimeWire
+import io.github.mangi.nexo.agent.runtime.AgentUiHandoffPayload
+import io.github.mangi.nexo.agent.runtime.RuntimeDirectMediaActions
 
 /** 用持久 checkpoint、终态 outbox 与 Runtime 活跃状态共同判定恢复动作。 */
 internal object AgentRunRecoveryCoordinator {
@@ -16,6 +18,10 @@ internal object AgentRunRecoveryCoordinator {
         val interrupted: List<AgentRunCheckpointStore.Checkpoint>,
     )
 
+    fun owner(handoff: AgentRuntimeWire.EntryHandoff): AgentUiHandoffPayload? =
+        if (handoff.source == AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE) AgentUiHandoffPayload.from(handoff.payload)
+        else RuntimeDirectMediaActions.chatSubjectId(handoff)?.let { AgentUiHandoffPayload(conversationId = it) }
+
     fun plan(
         checkpoints: List<AgentRunCheckpointStore.Checkpoint>,
         completedRuns: List<AgentRuntimeWire.CompletedRun>,
@@ -25,11 +31,11 @@ internal object AgentRunRecoveryCoordinator {
         locallyObservedRunIds: Set<String>,
     ): Plan {
         val uiCheckpoints = checkpoints
-            .filter { it.handoff.source == AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE }
+            .filter { owner(it.handoff) != null }
             .associateBy { it.runId }
         val completed = completedRuns
             .asSequence()
-            .filter { it.handoff.source == AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE }
+            .filter { owner(it.handoff) != null }
             .filterNot { it.stableRunId in locallyObservedRunIds }
             .sortedBy { it.createdAt }
             .map { run -> Completed(run, uiCheckpoints[run.stableRunId]) }

@@ -86,6 +86,10 @@ internal object AgentConversationCodec {
         )
     }
 
+    fun isActualUserInput(message: JSONObject): Boolean =
+        message.optString("role") == "user" && !message.optBoolean(PROMPT_INJECTION_MARKER) &&
+            !message.optBoolean("_nexo_observation")
+
     fun userTextMessage(text: String): JSONObject =
         JSONObject()
             .put("role", "user")

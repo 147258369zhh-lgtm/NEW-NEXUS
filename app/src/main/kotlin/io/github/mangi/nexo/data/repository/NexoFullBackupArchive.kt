@@ -92,7 +92,14 @@ internal object NexoFullBackupArchive {
         "files/roleplay", "files/conversation_attachment_drafts", "files/conversation_attachment_images")
     private val legacyConfigurationFileScopesV4 = configurationFileScopes.filterNot { it == "files/linux-environment" || it == "files/independent-notepad" }
     private val legacyConfigurationFileScopesV5 = configurationFileScopes.filterNot { it == "files/independent-notepad" }
-    private val excludedPaths = setOf(
+    private val noMcpCredentialFiles = setOf(
+        "no_backup/mcp-oauth-v1",
+        "shared_prefs/${McpSecretStore.PROTECTED_PREFERENCES_NAME}.xml",
+        "shared_prefs/${McpSecretStore.PROTECTED_PREFERENCES_NAME}.xml.bak",
+    )
+    private val excludedPaths = noMcpCredentialFiles + setOf(
+        "shared_prefs/${McpSecretStore.PREFERENCES_NAME}.xml",
+        "shared_prefs/${McpSecretStore.PREFERENCES_NAME}.xml.bak",
         CONTROL_DIR,
         "files/eta-restore-staging",
         "files/nexo-restore-staging",
@@ -838,17 +845,7 @@ internal object NexoFullBackupArchive {
                 .onFailure { unreadableProviderCredentials++ }
         }
 
-        val mcpBearerTokens = linkedMapOf<String, String>()
         val mcpStorage = McpSecretStore(context)
-        var unreadableMcpTokens = 0
-        NexoDatabase.get(context).mcpServerDao().servers().forEach { server ->
-            try {
-                mcpStorage.bearerToken(server.id)?.let { token -> mcpBearerTokens[server.id] = token }
-            } catch (_: McpCredentialsUnavailable) {
-                unreadableMcpTokens++
-            }
-        }
-
         val apiCredentials = ApiConnectorCredentialTransfer.capture(context, mcpStorage)
         val packageEnvironments = linkedMapOf<String, String>()
         val environmentStore = io.github.mangi.nexo.agent.packages.PackageEnvironmentStore(context)
@@ -881,18 +878,15 @@ internal object NexoFullBackupArchive {
             }
             .getOrNull()
 
-        if (unreadableProviderCredentials > 0 || unreadableA2ATokens > 0 ||
-            unreadableMcpTokens > 0 || unreadableApiTokens > 0
-        ) {
+        if (unreadableProviderCredentials > 0 || unreadableA2ATokens > 0 || unreadableApiTokens > 0) {
             AndroidAgentLogger.warn(
                 "Nexo backup skipped unreadable portable credentials: " +
                     "providers=$unreadableProviderCredentials a2a=$unreadableA2ATokens " +
-                    "mcp=$unreadableMcpTokens api=$unreadableApiTokens",
+                    "api=$unreadableApiTokens",
             )
         }
         return NexoPortableSecrets(
             providerCredentials = providerCredentials,
-            mcpBearerTokens = mcpBearerTokens,
             apiConnectorCredentials = apiCredentials.credentials,
             packageEnvironments = packageEnvironments,
             connectorCredentials = io.github.mangi.nexo.agent.connector.ConnectorConfigStore(context).exportCredentials(),
@@ -1259,6 +1253,9 @@ internal object NexoFullBackupArchive {
             if (!paths.add(path)) throw NexoBackupException("备份文件、目录与链接路径冲突")
             if (path != manifest.logicalEntry) {
                 val relative = path.removePrefix(DATA_PREFIX)
+                if (noMcpCredentialFiles.any { relative == it || relative.startsWith("$it/") }) {
+                    throw NexoBackupException("备份不能恢复 MCP 本机凭据")
+                }
                 if (!path.startsWith(DATA_PREFIX) || relative.substringBefore('/') !in roots ||
                     (!directory && '/' !in relative)
                 ) throw NexoBackupException("备份元数据路径无效")

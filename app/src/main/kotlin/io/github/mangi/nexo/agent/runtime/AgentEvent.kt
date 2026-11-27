@@ -219,6 +219,9 @@ internal sealed interface AgentEvent {
         val effectUnknown: Boolean = false,
         val artifacts: List<AgentArtifactReference> = emptyList(),
         val failureCode: String? = null,
+        /** Locally derived and sanitized; not needed by the IPC presentation path. */
+        val mediaTraceLabel: String? = null,
+        val verifiedGuiDisplay: Int? = null,
     ) : AgentEvent {
         override fun toLogLine(): String =
             "tool_finished round=$round, name=${name.toSafeLogToken()}, " +

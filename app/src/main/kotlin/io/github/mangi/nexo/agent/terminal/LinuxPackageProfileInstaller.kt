@@ -61,7 +61,7 @@ internal class LinuxPackageProfileInstaller(
             report(PackageProfileInstallStage.CHECKING)
             if (!target.specs.containsKey(distribution)) return PackageProfileInstallResult.Failed(PackageProfileInstallStage.CHECKING, target.id, reason = "Unsupported distribution: ${distribution.wireName}")
             // Existing command readiness never implies that it is the newest upstream release.
-            val alreadyReady = !force && probe(target).ready
+            val alreadyReady = !force && !repair && probe(target).ready
             target.dependsOn?.let { dependency ->
                 // Upgrading the requested capability must not reinstall a large, healthy dependency.
                 val result = installLocked(dependency, false, false, onProgress, visiting)
@@ -77,10 +77,29 @@ internal class LinuxPackageProfileInstaller(
                 report(PackageProfileInstallStage.COMPLETE)
                 return PackageProfileInstallResult.AlreadyReady
             }
+            if (target.id == LinuxFridaClientProbe.PROFILE_ID) {
+                if (runGuest("test -x /usr/bin/python3 && /usr/bin/python3 -c 'import venv'", 20).exitCode != 0) {
+                    execute(packageInstallScript(LinuxPackageSpec(packages = listOf("python3")), false, false),
+                        PackageProfileInstallStage.DOWNLOADING)?.let { return it }
+                }
+                LinuxFridaClientProbe.install(context, distribution, backend, rootfs) { update ->
+                    currentStage = update.stage
+                    onProgress(update)
+                }?.let { return it }
+                report(PackageProfileInstallStage.COMPLETE)
+                return PackageProfileInstallResult.Installed
+            }
             val spec = target.spec(distribution)
+            // A healthy local native linker is sufficient for the verified Rust bundle. Do not
+            // make the install depend on apt/apk network availability just to redownload it.
+            val rustLinkerReady = target.id == LinuxCapabilityCatalog.RUST.id &&
+                runGuest(linuxRustLinkerProbe(), 30).exitCode == 0
             // Preserve a previous marker until the replacement has passed its live probes.
-            if (spec.packages.isNotEmpty()) execute(packageInstallScript(spec, force, repair), PackageProfileInstallStage.DOWNLOADING)?.let { return it }
-            (listOfNotNull(spec.managedTool) + spec.managedTools).distinct().forEach { tool ->
+            if (spec.packages.isNotEmpty() && !rustLinkerReady) {
+                execute(packageInstallScript(spec, force, repair), PackageProfileInstallStage.DOWNLOADING)?.let { return it }
+            }
+            val managedTools = (listOfNotNull(spec.managedTool) + spec.managedTools).distinct()
+            managedTools.forEach { tool ->
                 val installed = managedToolInstaller.install(tool, distribution, rootfs,
                     onStage = { stage -> report(stage, tool.name) },
                     onProgress = { downloaded, total ->
@@ -91,6 +110,11 @@ internal class LinuxPackageProfileInstaller(
             }
             val setup = setupScript(target, spec)
             if (setup.isNotBlank()) execute(setup, PackageProfileInstallStage.INSTALLING)?.let { return it }
+            // Rust commits its marker in the same transaction as its verified launchers.
+            if (target.id == LinuxCapabilityCatalog.RUST.id && managedTools == listOf(ManagedLinuxTool.RUST)) {
+                report(PackageProfileInstallStage.COMPLETE)
+                return PackageProfileInstallResult.Installed
+            }
             report(PackageProfileInstallStage.VERIFYING)
             val verified = runGuest(linuxProfileProbeScript(target, distribution, writeMarker = true), VERIFY_TIMEOUT_SECONDS)
             AndroidAgentLogger.info("Package profile distribution=${distribution.wireName} backend=${backend.wireName} profile=${target.id} exitCode=${verified.exitCode}")

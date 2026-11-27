@@ -4,10 +4,13 @@ import android.content.Context
 import io.github.mangi.nexo.core.AndroidAgentLogger
 import io.github.mangi.nexo.core.safeLogType
 import java.io.File
+import java.io.IOException
+import java.util.UUID
 import java.util.zip.ZipInputStream
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -34,22 +37,54 @@ internal sealed interface ApkAnalysisInstallResult {
     data object EnvironmentNotReady : ApkAnalysisInstallResult
     data class InsufficientSpace(val requiredBytes: Long, val availableBytes: Long) : ApkAnalysisInstallResult
     data object Installed : ApkAnalysisInstallResult
-    data class Failed(val stage: ApkAnalysisInstallStage) : ApkAnalysisInstallResult
+    data class Failed(val stage: ApkAnalysisInstallStage, val failure: LinuxInstallFailure) : ApkAnalysisInstallResult
 }
+
+internal enum class LinuxInstallFailureKind {
+    DOWNLOAD, EXTRACTION, DEPENDENCY, SETUP, PROBE, SHELL_UNAVAILABLE, TIMEOUT,
+}
+
+internal data class LinuxInstallFailure(
+    val kind: LinuxInstallFailureKind,
+    val subject: String,
+    val exitCode: Int? = null,
+    val detail: String? = null,
+) {
+    fun reason(): String = listOfNotNull("$subject: ${kind.name}", detail).joinToString(": ")
+}
+
+private fun linuxApkCommandFailureKind(exitCode: Int?, kind: LinuxInstallFailureKind): LinuxInstallFailureKind =
+    when (exitCode) {
+        -1 -> LinuxInstallFailureKind.SHELL_UNAVAILABLE
+        -2 -> LinuxInstallFailureKind.TIMEOUT
+        else -> kind
+    }
+
+private fun InstallerCommandResult.apkFailure(kind: LinuxInstallFailureKind, subject: String): LinuxInstallFailure? =
+    if (exitCode == 0) null else LinuxInstallFailure(
+        linuxApkCommandFailureKind(exitCode, kind), subject, exitCode,
+        linuxPackageFailureReason(this).ifBlank { null },
+    )
 
 internal fun linuxApkAnalysisReady(rootfs: File): Boolean {
     val marker = File(rootfs, AlpineEnvironmentPaths.APK_ANALYSIS_MARKER)
     if (!marker.isFile) return false
-    return marker.useLines { lines ->
-        lines.any { line -> line.trim() == "profile=${AlpineEnvironmentPaths.APK_ANALYSIS_REVISION}" }
-    }
+    return runCatching {
+        marker.useLines { lines ->
+            lines.any { line -> line.trim() == "profile=${AlpineEnvironmentPaths.APK_ANALYSIS_REVISION}" }
+        }
+    }.getOrDefault(false)
 }
 
-internal fun linuxApkJavaInstallCommand(distribution: LinuxDistribution): String =
-    when (distribution) {
-        LinuxDistribution.ALPINE -> "/usr/local/bin/nexo-apk install openjdk25-jdk"
-        LinuxDistribution.DEBIAN -> "/usr/local/bin/nexo-apt install openjdk-25-jdk-headless"
-    }
+internal fun linuxApkAnalysisRuntimePackage(distribution: LinuxDistribution): String = when (distribution) {
+    LinuxDistribution.ALPINE -> "openjdk25-jre-headless"
+    LinuxDistribution.DEBIAN -> "openjdk-21-jre-headless"
+}
+
+private const val APK_ANALYSIS_SYSTEM_JAVA = "/usr/bin/java"
+private val APK_ANALYSIS_JAVA_CANDIDATES = listOf(APK_ANALYSIS_SYSTEM_JAVA, "/usr/local/bin/java")
+private const val APK_ANALYSIS_HOME = "/opt/nexo/apk-analysis/current"
+private val APK_ANALYSIS_COMMANDS = listOf("jadx", "apktool", "smali", "baksmali")
 
 /** 为当前 Linux 发行版安装 Java 分析工具；APK 资源回编译仍需 ARM64 AAPT2 支持。 */
 internal class LinuxApkAnalysisInstaller(
@@ -60,7 +95,18 @@ internal class LinuxApkAnalysisInstaller(
 ) {
     private val rootfs = LinuxEnvironmentPaths.rootfsDir(context, distribution, backend)
 
+    fun hasInstallationMarker(): Boolean = File(rootfs, AlpineEnvironmentPaths.APK_ANALYSIS_MARKER).isFile
+
     fun isReady(): Boolean = linuxApkAnalysisReady(rootfs)
+
+    /** Read-only, live readiness of the installed launchers, not just of their cached marker. */
+    suspend fun status(): LinuxPackageProfileStatus = withContext(Dispatchers.IO) {
+        if (!LinuxEnvironmentPaths.rootfsReady(rootfs.absolutePath)) {
+            return@withContext LinuxPackageProfileStatus(false, null, System.currentTimeMillis())
+        }
+        val result = runGuest(probeScript())
+        LinuxPackageProfileStatus.fromProbe(result.exitCode, result.output)
+    }
 
     suspend fun install(
         force: Boolean = false,
@@ -78,12 +124,15 @@ internal class LinuxApkAnalysisInstaller(
         force: Boolean,
         onProgress: suspend (ApkAnalysisInstallProgress) -> Unit,
     ): ApkAnalysisInstallResult = withContext(Dispatchers.IO) {
-        if (!force && isReady()) return@withContext ApkAnalysisInstallResult.AlreadyReady
         onProgress(ApkAnalysisInstallProgress(ApkAnalysisInstallStage.CHECKING))
         if (!LinuxEnvironmentPaths.rootfsReady(rootfs.absolutePath) ||
             !File(rootfs, AlpineEnvironmentPaths.COMMON_TOOLS_MARKER).isFile
         ) {
             return@withContext ApkAnalysisInstallResult.EnvironmentNotReady
+        }
+        if (!force && isReady()) {
+            onProgress(ApkAnalysisInstallProgress(ApkAnalysisInstallStage.VERIFYING))
+            if (status().ready) return@withContext ApkAnalysisInstallResult.AlreadyReady
         }
         val availableBytes = rootfs.parentFile?.usableSpace ?: context.filesDir.usableSpace
         if (availableBytes < MIN_AVAILABLE_BYTES) {
@@ -115,47 +164,47 @@ internal class LinuxApkAnalysisInstaller(
                 )
             }
             if (!downloaded) {
-                return@withContext ApkAnalysisInstallResult.Failed(ApkAnalysisInstallStage.DOWNLOADING)
+                return@withContext ApkAnalysisInstallResult.Failed(
+                    ApkAnalysisInstallStage.DOWNLOADING,
+                    LinuxInstallFailure(LinuxInstallFailureKind.DOWNLOAD, "${artifact.id} ${artifact.version}"),
+                )
             }
             downloadedArtifacts[artifact] = target
         }
 
         coroutineContext.ensureActive()
         onProgress(ApkAnalysisInstallProgress(ApkAnalysisInstallStage.PREPARING))
-        val staging = AlpineEnvironmentPaths.profileStagingDir(context, PROFILE_ID)
-        if (!prepareStaging(staging, downloadedArtifacts)) {
-            return@withContext ApkAnalysisInstallResult.Failed(ApkAnalysisInstallStage.PREPARING)
-        }
+        val staging = AlpineEnvironmentPaths.profileStagingDir(context, "$PROFILE_ID-${UUID.randomUUID()}")
+        try {
+            prepareStaging(staging, downloadedArtifacts)?.let {
+                return@withContext ApkAnalysisInstallResult.Failed(ApkAnalysisInstallStage.PREPARING, it)
+            }
 
-        coroutineContext.ensureActive()
-        onProgress(ApkAnalysisInstallProgress(ApkAnalysisInstallStage.INSTALLING_JAVA))
-        if (!installJava(force)) {
-            return@withContext ApkAnalysisInstallResult.Failed(ApkAnalysisInstallStage.INSTALLING_JAVA)
-        }
+            onProgress(ApkAnalysisInstallProgress(ApkAnalysisInstallStage.INSTALLING_JAVA))
+            val javaPath = findInstalledJava() ?: run {
+                installJava()?.let {
+                    return@withContext ApkAnalysisInstallResult.Failed(ApkAnalysisInstallStage.INSTALLING_JAVA, it)
+                }
+                APK_ANALYSIS_SYSTEM_JAVA
+            }
 
-        coroutineContext.ensureActive()
-        onProgress(ApkAnalysisInstallProgress(ApkAnalysisInstallStage.ACTIVATING))
-        if (!activateStaging(rootfs, staging)) {
-            return@withContext ApkAnalysisInstallResult.Failed(ApkAnalysisInstallStage.ACTIVATING)
-        }
+            onProgress(ApkAnalysisInstallProgress(ApkAnalysisInstallStage.ACTIVATING))
+            activateStaging(staging, javaPath, onProgress)?.let { result ->
+                return@withContext result
+            }
 
-        coroutineContext.ensureActive()
-        onProgress(ApkAnalysisInstallProgress(ApkAnalysisInstallStage.VERIFYING))
-        if (!verifyAndMark(rootfs)) {
-            rollback(rootfs)
-            return@withContext ApkAnalysisInstallResult.Failed(ApkAnalysisInstallStage.VERIFYING)
+            downloadedArtifacts.values.forEach(File::delete)
+            onProgress(ApkAnalysisInstallProgress(ApkAnalysisInstallStage.COMPLETE))
+            ApkAnalysisInstallResult.Installed
+        } finally {
+            staging.deleteRecursively()
         }
-
-        cleanupAfterSuccess(rootfs, downloadedArtifacts.values)
-        onProgress(ApkAnalysisInstallProgress(ApkAnalysisInstallStage.COMPLETE))
-        ApkAnalysisInstallResult.Installed
     }
 
     private fun prepareStaging(
         staging: File,
         artifacts: Map<VerifiedArtifact, File>,
-    ): Boolean = try {
-        staging.deleteRecursively()
+    ): LinuxInstallFailure? = try {
         check(staging.mkdirs())
         val jadxArchive = artifacts.getValue(JADX_ARTIFACT)
         check(extractJadx(jadxArchive, staging))
@@ -164,11 +213,11 @@ internal class LinuxApkAnalysisInstaller(
         artifacts.getValue(SMALI_ARTIFACT).copyTo(File(libraryDir, "smali.jar"), overwrite = true)
         artifacts.getValue(BAKSMALI_ARTIFACT).copyTo(File(libraryDir, "baksmali.jar"), overwrite = true)
         val binDir = File(staging, "bin").apply { check(mkdirs()) }
-        File(binDir, "java").writeText(JAVA_WRAPPER)
+        File(binDir, "jadx").writeText(JADX_WRAPPER)
         File(binDir, "apktool").writeText(APKTOOL_WRAPPER)
         File(binDir, "smali").writeText(javaJarWrapper("smali.jar"))
         File(binDir, "baksmali").writeText(javaJarWrapper("baksmali.jar"))
-        true
+        null
     } catch (cancellation: CancellationException) {
         throw cancellation
     } catch (throwable: Throwable) {
@@ -176,12 +225,11 @@ internal class LinuxApkAnalysisInstaller(
             "APK analysis profile action=prepare outcome=failed errorType=${throwable.safeLogType()}",
         )
         staging.deleteRecursively()
-        false
+        LinuxInstallFailure(LinuxInstallFailureKind.EXTRACTION, "APK analysis staging", detail = throwable.safeLogType())
     }
 
     private fun extractJadx(archive: File, staging: File): Boolean {
         val targets = mapOf(
-            "bin/jadx" to File(staging, "jadx/bin/jadx"),
             "lib/jadx-$JADX_VERSION-all.jar" to File(staging, "jadx/lib/jadx-$JADX_VERSION-all.jar"),
             "LICENSE" to File(staging, "licenses/jadx-LICENSE"),
         )
@@ -211,172 +259,145 @@ internal class LinuxApkAnalysisInstaller(
         return extracted == targets.keys
     }
 
-    private suspend fun installJava(force: Boolean): Boolean {
-        val result = LinuxPackageProfileInstaller(context, distribution, LinuxCapabilityCatalog.JAVA, backend).install(force)
-        return result == PackageProfileInstallResult.Installed || result == PackageProfileInstallResult.AlreadyReady
+    private suspend fun findInstalledJava(): String? {
+        val result = runGuest(linuxApkJavaSelection())
+        return if (result.exitCode == 0) {
+            result.output.lineSequence().map(String::trim).firstOrNull { it in APK_ANALYSIS_JAVA_CANDIDATES }
+        } else null
     }
 
-    private suspend fun activateStaging(rootfs: File, staging: File): Boolean {
-        if (LinuxEnvironmentPaths.backendOf(rootfs.absolutePath) == LinuxExecutionBackend.PROOT) {
-            return activateRootless(rootfs, staging)
+    private suspend fun installJava(): LinuxInstallFailure? {
+        val runtimePackage = linuxApkAnalysisRuntimePackage(distribution)
+        // APK tools only need a JRE. Do not replace an existing independent Java development kit.
+        val runtime = LinuxPackageProfile(
+            id = "apk-analysis-java",
+            markerName = ".nexo-apk-analysis-java-ready",
+            revision = 1,
+            specs = mapOf(distribution to LinuxPackageSpec(
+                packages = listOf(runtimePackage),
+                checks = listOf(LinuxPackageCheck(APK_ANALYSIS_SYSTEM_JAVA, linuxApkJavaProbe())),
+            )),
+        )
+        return when (val result = LinuxPackageProfileInstaller(context, distribution, runtime, backend).install(repair = true)) {
+            PackageProfileInstallResult.Installed, PackageProfileInstallResult.AlreadyReady -> null
+            PackageProfileInstallResult.EnvironmentNotReady ->
+                LinuxInstallFailure(LinuxInstallFailureKind.DEPENDENCY, "Java", detail = "Environment not ready")
+            is PackageProfileInstallResult.DependencyMissing ->
+                LinuxInstallFailure(LinuxInstallFailureKind.DEPENDENCY, result.profileId, detail = "Dependency missing")
+            is PackageProfileInstallResult.Failed -> LinuxInstallFailure(
+                kind = linuxApkCommandFailureKind(result.exitCode, LinuxInstallFailureKind.DEPENDENCY),
+                subject = runtimePackage,
+                exitCode = result.exitCode,
+                detail = result.stage.name + (result.reason?.let { linuxPackageDiagnosticText(it) }
+                    ?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""),
+            )
         }
-        val profileRoot = File(rootfs, "opt/nexo/apk-analysis")
-        val current = File(profileRoot, "current")
-        val installing = File(profileRoot, "current.installing")
-        val previous = File(profileRoot, "previous")
-        val command = """
-            ${AndroidBusyBox.discoveryScript()}
-            [ -n "${'$'}nexo_busybox" ] || exit 127
-            "${'$'}nexo_busybox" mkdir -p ${shellQuote(profileRoot.absolutePath)} || exit 70
-            "${'$'}nexo_busybox" rm -rf ${shellQuote(installing.absolutePath)} ${shellQuote(previous.absolutePath)}
-            "${'$'}nexo_busybox" mv ${shellQuote(staging.absolutePath)} ${shellQuote(installing.absolutePath)} || exit 71
-            "${'$'}nexo_busybox" chmod 0755 \
-              ${shellQuote(File(installing, "jadx/bin/jadx").absolutePath)} \
-              ${shellQuote(File(installing, "bin/java").absolutePath)} \
-              ${shellQuote(File(installing, "bin/apktool").absolutePath)} \
-              ${shellQuote(File(installing, "bin/smali").absolutePath)} \
-              ${shellQuote(File(installing, "bin/baksmali").absolutePath)} || exit 72
-            nexo_link_commands() {
-              "${'$'}nexo_busybox" mkdir -p ${shellQuote(File(rootfs, "usr/local/bin").absolutePath)} || return 1
-              for nexo_command in jadx apktool smali baksmali; do
-                "${'$'}nexo_busybox" rm -f ${shellQuote(File(rootfs, "usr/local/bin").absolutePath)}/"${'$'}nexo_command"
-              done
-              "${'$'}nexo_busybox" ln -s ../../../opt/nexo/apk-analysis/current/jadx/bin/jadx \
-                ${shellQuote(File(rootfs, "usr/local/bin/jadx").absolutePath)} || return 1
-              for nexo_command in apktool smali baksmali; do
-                "${'$'}nexo_busybox" ln -s ../../../opt/nexo/apk-analysis/current/bin/"${'$'}nexo_command" \
-                  ${shellQuote(File(rootfs, "usr/local/bin").absolutePath)}/"${'$'}nexo_command" || return 1
-              done
-            }
-            nexo_restore_previous() {
-              "${'$'}nexo_busybox" rm -rf ${shellQuote(current.absolutePath)}
-              if [ -d ${shellQuote(previous.absolutePath)} ]; then
-                "${'$'}nexo_busybox" mv ${shellQuote(previous.absolutePath)} ${shellQuote(current.absolutePath)}
-                nexo_link_commands || true
-              fi
-            }
-            if [ -d ${shellQuote(current.absolutePath)} ]; then
-              "${'$'}nexo_busybox" mv ${shellQuote(current.absolutePath)} ${shellQuote(previous.absolutePath)} || exit 73
-            fi
-            "${'$'}nexo_busybox" mv ${shellQuote(installing.absolutePath)} ${shellQuote(current.absolutePath)} || {
-              nexo_restore_previous
-              exit 74
-            }
-            nexo_link_commands || {
-              nexo_restore_previous
-              exit 76
-            }
-            "${'$'}nexo_busybox" rm -f ${shellQuote(File(rootfs, AlpineEnvironmentPaths.APK_ANALYSIS_MARKER).absolutePath)}
-        """.trimIndent()
-        val result = InstallerShellRunner.run(
-            command = command,
-            timeoutSeconds = 60,
-            environment = TerminalEnvironment.ANDROID,
-        )
-        AndroidAgentLogger.info(
-            "APK analysis profile action=activate " +
-                "outcome=${if (result.exitCode == 0) "succeeded" else "failed"} exitCode=${result.exitCode}",
-        )
-        return result.exitCode == 0
     }
 
-    private suspend fun verifyAndMark(rootfs: File): Boolean {
-        val command = """
-            rm -f /${AlpineEnvironmentPaths.APK_ANALYSIS_MARKER}
-            java -version >/dev/null 2>&1 || exit 81
-            jadx --version >/dev/null 2>&1 || exit 82
-            apktool --version >/dev/null 2>&1 || exit 83
-            smali --version >/dev/null 2>&1 || exit 84
-            baksmali --version >/dev/null 2>&1 || exit 85
-            cat > /${AlpineEnvironmentPaths.APK_ANALYSIS_MARKER} <<'NEXO_APK_ANALYSIS_EOF'
-            profile=${AlpineEnvironmentPaths.APK_ANALYSIS_REVISION}
-            jadx=$JADX_VERSION
-            apktool=$APKTOOL_VERSION
-            smali=$SMALI_VERSION
-            NEXO_APK_ANALYSIS_EOF
-            chmod 0644 /${AlpineEnvironmentPaths.APK_ANALYSIS_MARKER} || exit 86
-        """.trimIndent()
-        val result = InstallerShellRunner.run(
-            command = command,
-            timeoutSeconds = 90,
-            environment = distribution.terminalEnvironment,
-            linuxRootfsPath = rootfs.absolutePath,
-        )
-        AndroidAgentLogger.info(
-            "APK analysis profile action=verify " +
-                "outcome=${if (result.exitCode == 0) "succeeded" else "failed"} " +
-                "exitCode=${result.exitCode} outputChars=${result.output.length}",
-        )
-        return result.exitCode == 0
-    }
-
-    private suspend fun rollback(rootfs: File) {
-        val profileRoot = File(rootfs, "opt/nexo/apk-analysis")
-        val current = File(profileRoot, "current")
-        val previous = File(profileRoot, "previous")
-        if (LinuxEnvironmentPaths.backendOf(rootfs.absolutePath) == LinuxExecutionBackend.PROOT) {
-            current.deleteRecursively()
-            File(rootfs, AlpineEnvironmentPaths.APK_ANALYSIS_MARKER).delete()
-            if (previous.exists()) previous.renameTo(current)
-            return
-        }
-        val command = """
-            ${AndroidBusyBox.discoveryScript()}
-            [ -n "${'$'}nexo_busybox" ] || exit 127
-            "${'$'}nexo_busybox" rm -rf ${shellQuote(current.absolutePath)}
-            "${'$'}nexo_busybox" rm -f ${shellQuote(File(rootfs, AlpineEnvironmentPaths.APK_ANALYSIS_MARKER).absolutePath)}
-            if [ -d ${shellQuote(previous.absolutePath)} ]; then
-              "${'$'}nexo_busybox" mv ${shellQuote(previous.absolutePath)} ${shellQuote(current.absolutePath)}
-            fi
-        """.trimIndent()
-        InstallerShellRunner.run(command, 30, TerminalEnvironment.ANDROID)
-    }
-
-    private suspend fun cleanupAfterSuccess(rootfs: File, artifacts: Collection<File>) {
-        artifacts.forEach(File::delete)
-        val previous = File(rootfs, "opt/nexo/apk-analysis/previous")
-        if (LinuxEnvironmentPaths.backendOf(rootfs.absolutePath) == LinuxExecutionBackend.PROOT) {
-            previous.deleteRecursively()
-            return
-        }
-        val command = """
-            ${AndroidBusyBox.discoveryScript()}
-            [ -n "${'$'}nexo_busybox" ] || exit 127
-            "${'$'}nexo_busybox" rm -rf ${shellQuote(previous.absolutePath)}
-        """.trimIndent()
-        InstallerShellRunner.run(command, 30, TerminalEnvironment.ANDROID)
-    }
-
-    private fun activateRootless(rootfs: File, staging: File): Boolean {
-        val profileRoot = File(rootfs, "opt/nexo/apk-analysis").apply { mkdirs() }
-        val current = File(profileRoot, "current")
-        val previous = File(profileRoot, "previous")
-        if (previous.exists() && !previous.deleteRecursively()) return false
-        if (current.exists() && !current.renameTo(previous)) return false
+    private suspend fun activateStaging(
+        staging: File,
+        javaPath: String,
+        onProgress: suspend (ApkAnalysisInstallProgress) -> Unit,
+    ): ApkAnalysisInstallResult.Failed? {
+        fun failed(stage: ApkAnalysisInstallStage, failure: LinuxInstallFailure) = ApkAnalysisInstallResult.Failed(stage, failure)
+        val pending = "/opt/nexo/apk-analysis.installing-${UUID.randomUUID()}"
+        val pendingTools = "$pending/tools"
+        val hostPending = File(rootfs, pendingTools.removePrefix("/"))
         try {
-            if (!staging.renameTo(current)) throw java.io.IOException("无法激活工具目录")
-            listOf("jadx/bin/jadx", "bin/java", "bin/apktool", "bin/smali", "bin/baksmali").forEach {
-                if (!File(current, it).setExecutable(true, false)) throw java.io.IOException("无法设置工具权限")
+            val mkdir = runGuest("mkdir -p $pending /opt/nexo/apk-analysis /usr/local/bin")
+            mkdir.apkFailure(LinuxInstallFailureKind.SETUP, "APK analysis staging")?.let {
+                return failed(ApkAnalysisInstallStage.ACTIVATING, it)
             }
-            val localBin = File(rootfs, "usr/local/bin").apply { mkdirs() }
-            listOf("jadx", "apktool", "smali", "baksmali").forEach { name ->
-                val path = File(localBin, name).toPath()
-                java.nio.file.Files.deleteIfExists(path)
-                val relative = if (name == "jadx") "jadx/bin/jadx" else "bin/$name"
-                java.nio.file.Files.createSymbolicLink(path, java.nio.file.Paths.get("../../../opt/nexo/apk-analysis/current/$relative"))
+            if (backend == LinuxExecutionBackend.PROOT) {
+                if (!staging.renameTo(hostPending) && !staging.copyRecursively(hostPending)) {
+                    throw IOException("Cannot copy APK analysis staging directory")
+                }
+            } else {
+                val moved = InstallerShellRunner.run("""
+                    ${AndroidBusyBox.discoveryScript()}
+                    [ -n "${'$'}nexo_busybox" ] || exit 127
+                    "${'$'}nexo_busybox" mv ${shellQuote(staging.absolutePath)} ${shellQuote(hostPending.absolutePath)}
+                """.trimIndent(), 120, TerminalEnvironment.ANDROID, identity = "root")
+                moved.apkFailure(LinuxInstallFailureKind.SETUP, "APK analysis staging")?.let {
+                    return failed(ApkAnalysisInstallStage.ACTIVATING, it)
+                }
             }
-            File(rootfs, AlpineEnvironmentPaths.APK_ANALYSIS_MARKER).delete()
-            return true
-        } catch (_: java.io.IOException) {
-            current.deleteRecursively()
-            if (previous.exists()) previous.renameTo(current)
-            return false
+
+            val marker = "$pending/readiness"
+            val script = buildString {
+                appendLine("set -e")
+                appendLine("printf %s ${shellQuote(linuxApkJavaWrapper(javaPath))} > $pendingTools/bin/java || exit 76")
+                appendLine("chmod 0755 $pendingTools/bin/* || exit 76")
+                APK_ANALYSIS_COMMANDS.forEach { name ->
+                    val launcher = "#!/bin/sh\nexec $APK_ANALYSIS_HOME/bin/$name \"${'$'}@\"\n"
+                    appendLine("printf %s ${shellQuote(launcher)} > $pending/$name && chmod 0755 $pending/$name || exit 76")
+                }
+                append(linuxVerifiedGuestActivation(
+                    pending,
+                    listOf(pendingTools to APK_ANALYSIS_HOME) + APK_ANALYSIS_COMMANDS.map { "$pending/$it" to "/usr/local/bin/$it" },
+                    verify = "printf '%s\\n' NEXO_APK_VERIFYING\n" + probeScript() + "\n" + markerScript(marker),
+                    marker = marker to "/${AlpineEnvironmentPaths.APK_ANALYSIS_MARKER}",
+                ))
+            }
+            // Once swapping starts, finish the bounded verify/rollback transaction even if the caller is cancelled.
+            val result = withContext(NonCancellable) {
+                runGuest(script, timeout = 240) { line ->
+                    if (line == "NEXO_APK_VERIFYING") onProgress(ApkAnalysisInstallProgress(ApkAnalysisInstallStage.VERIFYING))
+                }
+            }
+            val verifying = result.output.lineSequence().any { it == "NEXO_APK_VERIFYING" } || result.exitCode in 81..86
+            val subject = when (result.exitCode) {
+                81 -> "Java"
+                82 -> "jadx"
+                83 -> "apktool"
+                84 -> "smali"
+                85 -> "baksmali"
+                86 -> "APK analysis readiness marker"
+                else -> "APK analysis activation"
+            }
+            AndroidAgentLogger.info("APK analysis transaction distribution=${distribution.wireName} exitCode=${result.exitCode}")
+            return result.apkFailure(if (verifying) LinuxInstallFailureKind.PROBE else LinuxInstallFailureKind.SETUP, subject)?.let {
+                failed(if (verifying) ApkAnalysisInstallStage.VERIFYING else ApkAnalysisInstallStage.ACTIVATING, it)
+            }
+        } catch (error: IOException) {
+            return failed(ApkAnalysisInstallStage.ACTIVATING, LinuxInstallFailure(
+                LinuxInstallFailureKind.SETUP, "APK analysis staging", detail = error.safeLogType(),
+            ))
+        } finally {
+            withContext(NonCancellable) {
+                runGuest("""
+                    for nexo_backup in $pending/.activate.*; do [ ! -d "${'$'}nexo_backup" ] || exit 0; done
+                    rm -rf $pending
+                """.trimIndent())
+            }
         }
     }
+
+    private fun probeScript(): String = linuxApkAnalysisProbe(
+        bin = "/usr/local/bin",
+        java = "$APK_ANALYSIS_HOME/bin/java",
+        versions = ARTIFACTS.associate { it.id to it.version },
+    )
+
+    private fun markerScript(marker: String): String = """
+        printf '%s\n' 'profile=${AlpineEnvironmentPaths.APK_ANALYSIS_REVISION}' \
+          'jadx=$JADX_VERSION' 'apktool=$APKTOOL_VERSION' 'smali=$SMALI_VERSION' 'baksmali=$SMALI_VERSION' \
+          > ${shellQuote(marker)} && chmod 0644 ${shellQuote(marker)} || exit 86
+    """.trimIndent()
+
+    private suspend fun runGuest(
+        command: String,
+        timeout: Long = 90,
+        onOutput: (suspend (String) -> Unit)? = null,
+    ): InstallerCommandResult = InstallerShellRunner.run(
+        command, timeout, distribution.terminalEnvironment, rootfs.absolutePath,
+        identity = if (backend == LinuxExecutionBackend.PROOT) "user" else "root",
+        onOutput = onOutput,
+    )
 
     companion object {
         private const val PROFILE_ID = "apk-analysis"
-        private const val JADX_VERSION = "1.5.6"
+        private const val JADX_VERSION = "1.5.7"
         private const val APKTOOL_VERSION = "3.0.3"
         private const val SMALI_VERSION = "3.0.10"
         private const val MAX_JADX_EXTRACTED_BYTES = 128L * 1024L * 1024L
@@ -393,8 +414,8 @@ internal class LinuxApkAnalysisInstaller(
             fileName = "jadx-$JADX_VERSION.zip",
             repository = "skylot/jadx",
             tag = "v$JADX_VERSION",
-            sha256 = "545ea2be9c242511bc145755cf4bda2485ade42966e096f8b4d3da2a230e8974",
-            sizeBytes = 72_646_741L,
+            sha256 = "1755e4242ade71a077438723689f404079592ec7764a3a0572f98fef94ebcbf3",
+            sizeBytes = 74_766_896L,
         )
         internal val APKTOOL_ARTIFACT = githubReleaseArtifact(
             id = "apktool",
@@ -459,15 +480,52 @@ internal class LinuxApkAnalysisInstaller(
                 exit 64
                 ;;
             esac
-            exec java -jar /opt/nexo/apk-analysis/current/lib/apktool.jar "${'$'}@"
+            exec $APK_ANALYSIS_HOME/bin/java -jar $APK_ANALYSIS_HOME/lib/apktool.jar "${'$'}@"
         """.trimIndent() + "\n"
 
-        internal val JAVA_WRAPPER = """
+        internal val JADX_WRAPPER = """
             #!/bin/sh
-            exec /usr/bin/java "${'$'}@"
+            exec $APK_ANALYSIS_HOME/bin/java -cp $APK_ANALYSIS_HOME/jadx/lib/jadx-$JADX_VERSION-all.jar jadx.cli.JadxCLI "${'$'}@"
         """.trimIndent() + "\n"
 
         private fun javaJarWrapper(fileName: String): String =
-            "#!/bin/sh\nexec java -jar /opt/nexo/apk-analysis/current/lib/$fileName \"${'$'}@\"\n"
+            "#!/bin/sh\nexec $APK_ANALYSIS_HOME/bin/java -jar $APK_ANALYSIS_HOME/lib/$fileName \"${'$'}@\"\n"
     }
 }
+
+/** Prefer system Java, but reuse a healthy Nexo Java when it is the only usable runtime. */
+internal fun linuxApkJavaSelection(candidates: List<String> = APK_ANALYSIS_JAVA_CANDIDATES): String = buildString {
+    appendLine("export LC_ALL=C")
+    for (java in candidates) {
+        appendLine("if (\n${linuxApkJavaProbe(java)}\n) >/dev/null 2>&1; then")
+        appendLine("  printf '%s\\n' ${shellQuote(java)}; exit 0")
+        appendLine("fi")
+    }
+    appendLine("exit 81")
+}
+
+internal fun linuxApkJavaWrapper(java: String): String =
+    "#!/bin/sh\nexec ${shellQuote(java)} \"${'$'}@\"\n"
+
+internal fun linuxApkJavaProbe(java: String = APK_ANALYSIS_SYSTEM_JAVA): String = """
+    nexo_java=$(${shellQuote(java)} -version 2>&1) || { printf '%s\n' "${'$'}nexo_java"; exit 81; }
+    nexo_java_version=$(printf '%s\n' "${'$'}nexo_java" | awk -F '"' '/^(openjdk|java) version "/ {print ${'$'}2; exit}')
+    nexo_java_major=${'$'}{nexo_java_version%%.*}
+    [ "${'$'}nexo_java_major" -ge 11 ] 2>/dev/null || { printf 'Java 11+ required: %s\n' "${'$'}nexo_java"; exit 81; }
+    printf 'NEXO_VERSION=java: %s\n' "${'$'}nexo_java_version"
+""".trimIndent()
+
+internal fun linuxApkAnalysisProbe(bin: String, java: String, versions: Map<String, String>): String = buildString {
+    appendLine("export LC_ALL=C")
+    appendLine(linuxApkJavaProbe(java))
+    APK_ANALYSIS_COMMANDS.forEachIndexed { index, name ->
+        val version = versions.getValue(name)
+        val prefix = if (name == "smali" || name == "baksmali") "$name $version" else version
+        val failure = 82 + index
+        appendLine("nexo_output=$(${shellQuote("$bin/$name")} --version 2>&1) || { printf '%s\\n' \"${'$'}nexo_output\"; exit $failure; }")
+        // Select an exact release line; warning banners and another version must not certify this bundle.
+        appendLine("nexo_version=$(printf '%s\\n' \"${'$'}nexo_output\" | awk -v expected=${shellQuote(prefix)} '${'$'}0 == expected || index(${'$'}0, expected \" (\") == 1 { print; exit }')")
+        appendLine("[ -n \"${'$'}nexo_version\" ] || { printf 'Unexpected %s version: %s\\n' ${shellQuote(name)} \"${'$'}nexo_output\"; exit $failure; }")
+        appendLine("printf 'NEXO_VERSION=%s: %s\\n' ${shellQuote(name)} ${shellQuote(version)}")
+    }
+}.trimEnd()

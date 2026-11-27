@@ -1,15 +1,30 @@
 package io.github.mangi.nexo.data.provider
 
+import io.github.mangi.nexo.data.model.CustomProviderSetting
 import io.github.mangi.nexo.data.model.Model
 import io.github.mangi.nexo.data.model.ModelSource
-import io.github.mangi.nexo.data.model.CustomProviderSetting
 import io.github.mangi.nexo.data.model.OpenAiCompatibleProviderSetting
 import io.github.mangi.nexo.data.model.OpenAiEndpointMode
+import io.github.mangi.nexo.data.model.ProviderAuthModes
 import io.github.mangi.nexo.data.model.ProviderSetting
 import io.github.mangi.nexo.data.model.ProviderSourceTypes
+import java.util.UUID
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal object OfficialModelCatalog {
-    internal const val CURRENT_REVISION = 7
+    internal const val CURRENT_REVISION = 8
+    private const val BAILIAN_MEDIA_REVISION = 8
+
+    // Published DashScope models with matching native media adapters, not account entitlements.
+    // wan2.6-image is the image-only edit mode, not the interleaved text/image streaming API.
+    private val bailianMediaModels = listOf(
+        bailianMediaModel("wan2.6-t2i", "Wan 2.6 Text to Image", Model.IMAGE_MODALITY),
+        bailianMediaModel("wan2.6-image", "Wan 2.6 Image Edit", Model.IMAGE_MODALITY, imageInput = true),
+        bailianMediaModel("wan2.7-t2v", "Wan 2.7 Text to Video", "video"),
+        bailianMediaModel("wan2.6-i2v", "Wan 2.6 Image to Video", "video", imageInput = true),
+        bailianMediaModel("wan2.6-i2v-flash", "Wan 2.6 Image to Video Flash", "video", imageInput = true),
+    )
+    private val bailianMediaById = bailianMediaModels.associateBy { it.modelId }
 
     // 旧安装只补入本次新增的模型，避免恢复用户主动删除的旧预设。
     private val additionsByRevision = mapOf(
@@ -26,6 +41,7 @@ internal object OfficialModelCatalog {
         2 to mapOf(ProviderSourceTypes.OPENAI to setOf("gpt-6.1-sol")),
         4 to mapOf(ProviderSourceTypes.GEMINI to setOf("gemini-3.8-flash", "gemini-4-argon", "gemini-3.5-flash-lite")),
         7 to mapOf(ProviderSourceTypes.GEMINI to setOf("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon")),
+        BAILIAN_MEDIA_REVISION to mapOf(ProviderSourceTypes.BAILIAN to bailianMediaById.keys),
     )
 
     private val modelsByCatalogId: Map<String, List<Model>> = mapOf(
@@ -63,7 +79,7 @@ internal object OfficialModelCatalog {
                 structuredOutput = true,
                 contextWindow = 1_050_000,
             ),
-        ).map { it.copy(contextWindowOverride = it.contextWindow) },
+        ),
         ProviderSourceTypes.GEMINI to listOf(
             officialModel(
                 id = "builtin-gemini-3-8-flash",
@@ -131,7 +147,7 @@ internal object OfficialModelCatalog {
                 structuredOutput = true,
                 contextWindow = 1_048_576,
             ),
-        ).map { it.copy(contextWindowOverride = it.contextWindow) },
+        ),
         ProviderSourceTypes.ANTHROPIC to listOf(
             officialModel(
                 id = "builtin-anthropic-claude-fable-5-1",
@@ -412,11 +428,22 @@ internal object OfficialModelCatalog {
         ),
     )
 
-    fun modelsForProvider(provider: ProviderSetting): List<Model> =
-        modelsForCatalogId(catalogIdFor(provider))
-            .map { it.withCatalogReasoningCapabilities(catalogIdFor(provider)) }
-            .map { it.withRuntimeContextWindow() }
+    fun modelsForProvider(provider: ProviderSetting): List<Model> {
+        val catalogId = catalogIdFor(provider)
+        return (modelsForCatalogId(catalogId) + bailianMediaModelsFor(provider, catalogId))
+            .map { it.withCatalogReasoningCapabilities(catalogId) }
             .withStableSortOrder()
+    }
+
+    /** Candidates for explicit adoption on an existing connection. Never rewrites stored rows. */
+    fun missingBailianMediaModels(provider: ProviderSetting): List<Model> {
+        val existingIds = provider.models.mapTo(mutableSetOf()) { it.id }
+        val existingModelIds = provider.models.mapTo(mutableSetOf()) { it.modelId.trim().lowercase() }
+        val nextSortOrder = (provider.models.maxOfOrNull { it.sortOrder } ?: -1) + 1
+        return bailianMediaModelsFor(provider, catalogIdFor(provider))
+            .filterNot { it.id in existingIds || it.modelId in existingModelIds }
+            .mapIndexed { index, model -> model.copy(sortOrder = nextSortOrder + index) }
+    }
 
     fun modelsAddedSince(provider: ProviderSetting, revision: Int): List<Model> {
         val catalogId = catalogIdFor(provider) ?: return emptyList()
@@ -425,11 +452,42 @@ internal object OfficialModelCatalog {
             .values
             .flatMap { it[catalogId].orEmpty() }
             .toSet()
-        return modelsForProvider(provider).filter { it.modelId in addedIds }
+        val missingMediaIds = if (catalogId == ProviderSourceTypes.BAILIAN && revision < BAILIAN_MEDIA_REVISION) {
+            missingBailianMediaModels(provider).mapTo(mutableSetOf()) { it.modelId }
+        } else {
+            emptySet()
+        }
+        return modelsForProvider(provider).filter {
+            it.modelId in addedIds && (it.modelId !in bailianMediaById || it.modelId in missingMediaIds)
+        }
     }
 
-    fun enrich(provider: ProviderSetting, models: List<Model>): List<Model> =
-        enrich(catalogId = catalogIdFor(provider), models = models)
+    fun enrich(provider: ProviderSetting, models: List<Model>): List<Model> {
+        val catalogId = catalogIdFor(provider)
+        val enriched = enrich(catalogId, models)
+        if (!supportsBailianMediaCatalog(provider, catalogId)) return enriched
+        // /models can be ID-only or report generic chat metadata. Normalize only the exact
+        // published media IDs observed in this response; absence says nothing about entitlement.
+        return enriched.map { discovered ->
+            val preset = bailianMediaById[discovered.modelId.trim().lowercase()]
+            if (preset == null || discovered.source != ModelSource.REMOTE) return@map discovered
+            discovered.copy(
+                displayName = discovered.displayName.takeUnless { it.isBlank() || it == discovered.modelId }
+                    ?: preset.displayName,
+                ownedBy = discovered.ownedBy ?: preset.ownedBy,
+                contextWindow = null,
+                inputModalities = preset.inputModalities,
+                outputModalities = preset.outputModalities,
+                attachment = preset.attachment,
+                toolCall = false,
+                tryUnknownCapabilities = false,
+                reasoning = false,
+                reasoningCapabilities = null,
+                structuredOutput = false,
+                supportsTemperature = false,
+            )
+        }
+    }
 
     internal fun enrich(catalogId: String?, models: List<Model>): List<Model> {
         if (catalogId == null) return models
@@ -471,13 +529,6 @@ internal object OfficialModelCatalog {
                 ?: catalogId?.let { ReasoningCapabilityResolver.catalogCapabilities(it, modelId) }
         )
 
-    private fun Model.withRuntimeContextWindow(): Model =
-        if (contextWindowOverride == null && contextWindow != null) {
-            copy(contextWindowOverride = contextWindow)
-        } else {
-            this
-        }
-
     private fun List<Model>.withStableSortOrder(): List<Model> =
         mapIndexed { index, model -> model.copy(sortOrder = index) }
 
@@ -491,6 +542,53 @@ internal object OfficialModelCatalog {
         }
         return ProviderSourceTypes.OPENAI.takeIf { endpointMode == OpenAiEndpointMode.RESPONSES }
     }
+
+    private fun supportsBailianMediaCatalog(provider: ProviderSetting, catalogId: String?): Boolean {
+        if (catalogId != ProviderSourceTypes.BAILIAN || provider.authMode != ProviderAuthModes.API_KEY ||
+            provider.customHeaders.isNotEmpty() || provider.customBody.isNotEmpty()
+        ) return false
+        val endpointMode = when (provider) {
+            is OpenAiCompatibleProviderSetting -> provider.endpointMode
+            is CustomProviderSetting -> provider.endpointMode
+            else -> return false
+        }
+        if (endpointMode != OpenAiEndpointMode.CHAT_COMPLETIONS) return false
+        val url = provider.baseUrl.toHttpUrlOrNull() ?: return false
+        return url.isHttps && url.host == "dashscope.aliyuncs.com" && url.port == 443 &&
+            url.username.isEmpty() && url.password.isEmpty() && url.query == null && url.fragment == null &&
+            url.encodedPath in setOf("/compatible-mode/v1", "/compatible-mode/v1/")
+    }
+
+    private fun bailianMediaModelsFor(provider: ProviderSetting, catalogId: String?): List<Model> {
+        if (!supportsBailianMediaCatalog(provider, catalogId)) return emptyList()
+        if (provider.id == BuiltinProviders.BAILIAN_ID) return bailianMediaModels
+        // Room uses a globally unique row ID. Keep bindings stable without sharing IDs across providers.
+        return bailianMediaModels.map { model ->
+            val id = UUID.nameUUIDFromBytes("nexo-bailian-media:${provider.id}:${model.modelId}".toByteArray(Charsets.UTF_8))
+            model.copy(id = id.toString(), isBuiltIn = false)
+        }
+    }
+
+    private fun bailianMediaModel(
+        modelId: String,
+        displayName: String,
+        output: String,
+        imageInput: Boolean = false,
+    ): Model =
+        officialModel(
+            id = "builtin-bailian-${modelId.replace('.', '-')}",
+            modelId = modelId,
+            displayName = displayName,
+            ownedBy = "wan",
+            inputModalities = if (imageInput) listOf(Model.TEXT_MODALITY, Model.IMAGE_MODALITY)
+                else listOf(Model.TEXT_MODALITY),
+            outputModalities = listOf(output),
+            attachment = imageInput,
+            toolCall = false,
+            reasoning = false,
+            structuredOutput = false,
+            supportsTemperature = false,
+        )
 
     private fun officialModel(
         id: String,

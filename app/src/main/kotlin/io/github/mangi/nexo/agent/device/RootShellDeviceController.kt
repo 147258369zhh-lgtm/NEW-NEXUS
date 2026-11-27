@@ -32,10 +32,20 @@ internal class RootShellDeviceController(
     private val screenshotExcludedPackages: () -> Set<String> = { emptySet() },
     private val rootAvailable: () -> Boolean = { RootAccess.isGranted },
     guiLease: VirtualDisplayLease? = null,
+    private val context: Context? = null,
 ) : AutoCloseable {
+    private fun accessibilityClient() =
+        io.github.mangi.nexo.agent.accessibility.AgentAccessibilityBridge.client(context)
     @Volatile
     private var guiLease: VirtualDisplayLease? = guiLease
-    fun updateDisplayLease(lease: VirtualDisplayLease?) { guiLease = lease }
+    @Volatile private var verifiedInputLease: VirtualDisplayLease? = null
+    fun updateDisplayLease(lease: VirtualDisplayLease?) {
+        if (guiLease != lease) verifiedInputLease = null
+        guiLease = lease
+    }
+    fun recordVerifiedInput(lease: VirtualDisplayLease) {
+        if (guiLease == lease && VirtualDisplayController.validate(lease)) verifiedInputLease = lease
+    }
 
     private val processSupervisor = ShellProcessSupervisor(rootAvailable = rootAvailable)
 
@@ -53,6 +63,7 @@ internal class RootShellDeviceController(
         val image: AgentModelClient.ModelImage?,
         val elementObservation: ElementObservation?,
         val coordinateSpace: CoordinateSpace?,
+        val screenSize: Pair<Int, Int>? = null,
     )
 
     data class ElementObservation(
@@ -128,7 +139,7 @@ internal class RootShellDeviceController(
         if (CanvasRoutingPolicy.isVirtualDisplay(displayId) && !displayOwnedByGuiRun(displayId)) {
             return Observation(displayOwnedByAnotherRun(), null, null, null)
         }
-        val accessibility = AgentAccessibilityService.current()
+        val accessibility = accessibilityClient()
         if (accessibility == null && !rootAvailable()) {
             return Observation(accessibilityUnavailable(), null, null, null)
         }
@@ -226,7 +237,7 @@ internal class RootShellDeviceController(
                     JSONObject()
                         .put("flag_profile", snapshot.flagProfile.wireValue)
                         .put("application_window_focus_observed", snapshot.hasObservedApplicationWindowFocus)
-                        .put("input_acceptance_verified", false)
+                        .put("input_acceptance_verified", focusLease != null && verifiedInputLease == focusLease)
                         .put("focus_status", focusSnapshot?.focusObservation?.wireValue ?: "unavailable")
                         .put("focus_observed_at_elapsed_ms", focusSnapshot?.focusObservedAtElapsedMs ?: 0L)
                         .put("focus_session_id", focusSnapshot?.sessionId.orEmpty())
@@ -286,7 +297,7 @@ internal class RootShellDeviceController(
             .put("window_id", elementObservation?.windowId ?: JSONObject.NULL)
             .put("node_limit", elementObservation?.maxNodes ?: 0)
             .put("ui_tree_truncated", elementObservation?.truncated ?: false)
-            .put("ui_nodes", nodes.toJsonArray())
+            .put("ui_nodes", nodes.toJsonArray(display))
             .put(
                 "screenshot",
                 if (image == null) {
@@ -300,7 +311,7 @@ internal class RootShellDeviceController(
                         .put("height", image.height)
                 }
             )
-        return Observation(json.toString(), image, elementObservation, coordinateSpace)
+        return Observation(json.toString(), image, elementObservation, coordinateSpace, display)
     }
 
     fun tap(
@@ -310,9 +321,9 @@ internal class RootShellDeviceController(
         expectedLease: VirtualDisplayLease? = guiLease,
     ): String {
         if (!isActionLeaseCurrent(displayId, expectedLease)) return expiredDisplayLease("tap")
-        if (AgentAccessibilityService.current() == null && !rootAvailable()) return accessibilityUnavailable()
+        if (accessibilityClient() == null && !rootAvailable()) return accessibilityUnavailable()
         validatePoint(x, y, displayId)
-        AgentAccessibilityService.current()?.let { service ->
+        accessibilityClient()?.let { service ->
             val result = service.gestureTap(x.toFloat(), y.toFloat(), displayId = displayId, expectedLease = expectedLease)
             if (result.ok) {
                 waitForUiSettle("tap")
@@ -334,10 +345,10 @@ internal class RootShellDeviceController(
         expectedLease: VirtualDisplayLease? = guiLease,
     ): String {
         if (!isActionLeaseCurrent(displayId, expectedLease)) return expiredDisplayLease("long_press")
-        if (AgentAccessibilityService.current() == null && !rootAvailable()) return accessibilityUnavailable()
+        if (accessibilityClient() == null && !rootAvailable()) return accessibilityUnavailable()
         validatePoint(x, y, displayId)
         val duration = durationMs.coerceIn(300, 3_000)
-        AgentAccessibilityService.current()?.let { service ->
+        accessibilityClient()?.let { service ->
             val result = service.gestureTap(
                 x.toFloat(), y.toFloat(), duration.toLong(), displayId = displayId, expectedLease = expectedLease,
             )
@@ -365,11 +376,11 @@ internal class RootShellDeviceController(
         expectedLease: VirtualDisplayLease? = guiLease,
     ): String {
         if (!isActionLeaseCurrent(displayId, expectedLease)) return expiredDisplayLease("swipe")
-        if (AgentAccessibilityService.current() == null && !rootAvailable()) return accessibilityUnavailable()
+        if (accessibilityClient() == null && !rootAvailable()) return accessibilityUnavailable()
         validatePoint(x1, y1, displayId)
         validatePoint(x2, y2, displayId)
         val duration = durationMs.coerceIn(100, 2_000)
-        AgentAccessibilityService.current()?.let { service ->
+        accessibilityClient()?.let { service ->
             val result = service.gestureSwipe(
                 x1.toFloat(),
                 y1.toFloat(),
@@ -412,7 +423,7 @@ internal class RootShellDeviceController(
             )
         val parsedAmount = ScrollAmount.parse(amount)
             ?: return scrollErrorJson("scroll", parsed, "INVALID_ARGUMENT", "amount 仅支持 small/page")
-        AgentAccessibilityService.current()?.let { service ->
+        accessibilityClient()?.let { service ->
             return scrollActionJson(
                 "scroll", service.scrollCurrent(
                     parsed, parsedAmount, displayId = displayId, expectedLease = expectedLease,
@@ -445,7 +456,7 @@ internal class RootShellDeviceController(
         if (text.length > MAX_INPUT_TEXT_CHARS) {
             return errorJson("TEXT_TOO_LONG", "input_text 最多支持 $MAX_INPUT_TEXT_CHARS 个字符")
         }
-        AgentAccessibilityService.current()?.let { service ->
+        accessibilityClient()?.let { service ->
             val result = service.inputTextFocused(text, displayId = displayId)
             if (result.ok) {
                 waitForUiSettle("input_text")
@@ -468,7 +479,7 @@ internal class RootShellDeviceController(
         if (text.length > MAX_REPLACE_TEXT_CHARS) {
             return errorJson("TEXT_TOO_LONG", "replace_text 最多支持 $MAX_REPLACE_TEXT_CHARS 个字符")
         }
-        AgentAccessibilityService.current()?.let { service ->
+        accessibilityClient()?.let { service ->
             val snapshot = observation?.accessibilitySnapshot
             val result = service.setTextNode(snapshot, index, text, displayId = displayId)
             if (result.ok) {
@@ -507,7 +518,7 @@ internal class RootShellDeviceController(
         if (!isActionLeaseCurrent(displayId, expectedLease)) return expiredDisplayLease("tap_element")
         val snapshot = observation.accessibilitySnapshot
         if (snapshot != null) {
-            val service = AgentAccessibilityService.current()
+            val service = accessibilityClient()
                 ?: return errorJson("ACCESSIBILITY_UNAVAILABLE", "无障碍服务已断开，请重新观察屏幕")
             val result = service.clickNode(snapshot, index, expectedLease)
             if (result.ok) {
@@ -545,7 +556,7 @@ internal class RootShellDeviceController(
         if (!isActionLeaseCurrent(displayId, expectedLease)) return expiredDisplayLease("long_press_element")
         val snapshot = observation.accessibilitySnapshot
         if (snapshot != null) {
-            val service = AgentAccessibilityService.current()
+            val service = accessibilityClient()
                 ?: return errorJson("ACCESSIBILITY_UNAVAILABLE", "无障碍服务已断开，请重新观察屏幕")
             val result = service.longClickNode(snapshot, index, durationMs.toLong(), expectedLease)
             if (result.ok) {
@@ -584,7 +595,7 @@ internal class RootShellDeviceController(
             ?: return scrollErrorJson("scroll_element", parsed, "INVALID_ARGUMENT", "amount 仅支持 small/page")
         val snapshot = observation.accessibilitySnapshot
         if (snapshot != null) {
-            val service = AgentAccessibilityService.current()
+            val service = accessibilityClient()
                 ?: return scrollErrorJson(
                     "scroll_element",
                     parsed,
@@ -633,7 +644,7 @@ internal class RootShellDeviceController(
         val normalized = button.uppercase()
         if (normalized == "PASTE" && !rootAvailable()) return rootRequired()
         val isVirtual = CanvasRoutingPolicy.isVirtualDisplay(displayId)
-        AgentAccessibilityService.current()?.let { service ->
+        accessibilityClient()?.let { service ->
             when (normalized) {
                 "BACK", "HOME", "RECENTS", "NOTIFICATIONS", "QUICK_SETTINGS" -> {
                     // 虚拟屏上若存在 Root，优先通过 input -d 定向发送按键，避免 GLOBAL_ACTION 误作用于物理主屏。
@@ -712,7 +723,7 @@ internal class RootShellDeviceController(
         val isVirtual = CanvasRoutingPolicy.isVirtualDisplay(displayId)
         while (System.currentTimeMillis() <= deadline) {
             attempts++
-            val service = AgentAccessibilityService.current()
+            val service = accessibilityClient()
             if (service == null && !rootAvailable()) return accessibilityUnavailable()
             val nodes = service
                 ?.queryNodes(120, displayId)
@@ -724,7 +735,7 @@ internal class RootShellDeviceController(
                 haystacks.any { value -> matches(value, needle, matchMode) }
             }
             if (match != null) {
-                val matchedNode = match.toJson()
+                val matchedNode = match.toJson(screenSize(displayId))
                 matchedNode.remove("index")
                 matchedNode.put("actionable", false)
                 return JSONObject()
@@ -760,7 +771,7 @@ internal class RootShellDeviceController(
         val isVirtual = CanvasRoutingPolicy.isVirtualDisplay(displayId)
         while (System.currentTimeMillis() <= deadline) {
             attempts++
-            val service = AgentAccessibilityService.current()
+            val service = accessibilityClient()
             if (service == null && !rootAvailable()) return accessibilityUnavailable()
             lastPackage = service?.currentPackageName(displayId).orEmpty()
             if (lastPackage == target) {
@@ -799,7 +810,7 @@ internal class RootShellDeviceController(
         if (text.length > MAX_CLIPBOARD_TEXT_CHARS) {
             return errorJson("TEXT_TOO_LONG", "剪贴板文本最多支持 $MAX_CLIPBOARD_TEXT_CHARS 个字符")
         }
-        val serviceResult = AgentAccessibilityService.current()?.copyToClipboard(text)
+        val serviceResult = accessibilityClient()?.copyToClipboard(text)
         val ok = serviceResult?.ok ?: runCatching {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             clipboard.setPrimaryClip(ClipData.newPlainText("nexo_agent", text))
@@ -821,7 +832,7 @@ internal class RootShellDeviceController(
     }
 
     fun clipboardGet(context: Context): String {
-        val serviceResult = AgentAccessibilityService.current()?.readClipboard()
+        val serviceResult = accessibilityClient()?.readClipboard()
         val result = serviceResult ?: run {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             val clip = runCatching { clipboard.primaryClip }.getOrNull()
@@ -854,7 +865,7 @@ internal class RootShellDeviceController(
         if (text.length > MAX_CLIPBOARD_TEXT_CHARS) {
             return errorJson("TEXT_TOO_LONG", "paste_text 最多支持 $MAX_CLIPBOARD_TEXT_CHARS 个字符")
         }
-        AgentAccessibilityService.current()?.let { service ->
+        accessibilityClient()?.let { service ->
             val result = service.pasteText(text, displayId = displayId)
             if (result.ok) {
                 waitForUiSettle("input_text")
@@ -875,7 +886,7 @@ internal class RootShellDeviceController(
             "quick_settings", "quicksettings", "settings" -> "QUICK_SETTINGS"
             else -> return errorJson("INVALID_ARGUMENT", "panel 仅支持 notifications/quick_settings")
         }
-        AgentAccessibilityService.current()?.let { service ->
+        accessibilityClient()?.let { service ->
             val actionResult = service.globalActionResult(accessibilityAction)
             if (actionResult.ok) {
                 waitForUiSettle("press_key")
@@ -939,7 +950,7 @@ internal class RootShellDeviceController(
             if (!VirtualDisplayController.validate(lease)) {
                 return ScreenCapture.failed(source = "virtual_display", code = "DISPLAY_LEASE_EXPIRED")
             }
-            val a11yResult = AgentAccessibilityService.current()?.captureDisplayScreenshot(displayId)
+            val a11yResult = accessibilityClient()?.captureDisplayScreenshot(displayId)
             val a11yBitmap = a11yResult?.bitmap
             if (a11yBitmap != null) {
                 if (!VirtualDisplayController.validate(lease)) {
@@ -969,7 +980,7 @@ internal class RootShellDeviceController(
         }
         val excludedPackages = screenshotExcludedPackages()
         // Android 14 起优先逐窗口截图，排除 Nexo 浮层；旧系统只保留满足排除合同的 Root 回退。
-        val service = AgentAccessibilityService.current()
+        val service = accessibilityClient()
         val windowScreenshotSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
         if (service != null && windowScreenshotSupported) {
             val captureStartedAt = SystemClock.elapsedRealtime()
@@ -1166,7 +1177,7 @@ internal class RootShellDeviceController(
                 return vd.width to vd.height
             }
         }
-        AgentAccessibilityService.current()?.displaySize(displayId)?.let { return it }
+        accessibilityClient()?.displaySize(displayId)?.let { return it }
         if (!rootAvailable()) throw DeviceControlUnavailableException()
         val result = runSuText("wm size", timeoutSeconds = 5)
         return AndroidDisplaySizeParser.parse(result.output)
@@ -1410,12 +1421,12 @@ internal class RootShellDeviceController(
         }
     }
 
-    private fun List<UiNode>.toJsonArray(): JSONArray =
+    private fun List<UiNode>.toJsonArray(screenSize: Pair<Int, Int>): JSONArray =
         JSONArray().also { array ->
-            forEach { node -> array.put(node.toJson()) }
+            forEach { node -> array.put(node.toJson(screenSize)) }
         }
 
-    private fun UiNode.toJson(): JSONObject =
+    private fun UiNode.toJson(screenSize: Pair<Int, Int>): JSONObject =
         JSONObject()
             .put("index", index)
             .put("text", text)
@@ -1424,7 +1435,6 @@ internal class RootShellDeviceController(
             .put("package", packageName)
             .put("view_id", viewId)
             .put("bounds", bounds.toShortString())
-            .put("center", JSONObject().put("x", centerX).put("y", centerY))
             .put("clickable", clickable)
             .put("long_clickable", longClickable)
             .put("scrollable", scrollable)
@@ -1433,6 +1443,9 @@ internal class RootShellDeviceController(
             .put("password", password)
             .put("enabled", enabled)
             .apply {
+                if (centerX in 0 until screenSize.first && centerY in 0 until screenSize.second) {
+                    put("center", JSONObject().put("x", centerX).put("y", centerY))
+                }
                 checked?.let { put("checked", it) }
                 if (selected) put("selected", true)
                 if (hint.isNotBlank()) put("hint", hint)

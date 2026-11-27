@@ -151,6 +151,22 @@ class LocalTextToolProtocolTest {
     }
 
     @Test
+    fun `templates never bootstrap an action or become transcript user evidence`() {
+        val tools = JSONArray().put(tool("launch_app", "启动应用"))
+        val template = JSONObject().put("role", "user").put("content", "打开微信")
+            .put(io.github.mangi.nexo.agent.prompt.PROMPT_INJECTION_MARKER, true)
+        val user = AgentConversationCodec.userTextMessage("你好")
+        val messages = JSONArray().put(user).put(template)
+        assertEquals(null, LocalTextToolProtocol.bootstrapCall(messages, tools))
+        assertEquals(listOf("你好"), AgentConversationCodec.transcript(messages, 0).map { it.content })
+        val explicit = JSONArray().put(AgentConversationCodec.userTextMessage("打开相机")).put(template)
+        val call = LocalTextToolProtocol.bootstrapCall(explicit, tools)
+        assertEquals("相机", JSONObject(checkNotNull(call).argumentsJson).getString("app_name"))
+        explicit.put(JSONObject().put("role", "tool").put("content", "{}")); explicit.put(template)
+        assertEquals(null, LocalTextToolProtocol.bootstrapCall(explicit, tools))
+    }
+
+    @Test
     fun `local provider returns a tool-use response for a bootstrapped command`() {
         val tools = JSONArray().put(tool("get_current_context", "读取当前时间"))
         val messages = JSONArray().put(JSONObject().put("role", "user").put("content", "现在几点？"))

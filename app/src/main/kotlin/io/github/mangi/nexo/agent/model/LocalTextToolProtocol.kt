@@ -24,7 +24,6 @@ internal object LocalTextToolProtocol {
         "<|tool_call|>" to "</|tool_call|>",
     )
     private val callName = Regex("[A-Za-z0-9_.-]{1,128}")
-    private val stopWords = setOf("这个", "那个", "一下", "帮我", "现在", "可以", "进行", "工具", "任务", "使用", "当前")
 
     data class Decoded(
         val visibleText: String,
@@ -70,7 +69,7 @@ internal object LocalTextToolProtocol {
         val exposed = if (tools.length() == 0) {
             emptySet()
         } else {
-            val instruction = buildInstruction(tools, contextWindow, concreteUserIntent(projected))
+            val instruction = buildStaticInstruction(tools, contextWindow)
             mergeSystemInstruction(projected, instruction.first)
             instruction.second
         }
@@ -318,8 +317,10 @@ internal object LocalTextToolProtocol {
         if (available.isEmpty()) return null
         // Bootstrap only a brand-new user turn. After a tool result the last message is `tool`, and
         // replaying an older command would double-execute the action while the agent continues.
-        val latest = source.optJSONObject(source.length() - 1)
-        if (latest?.optString("role") != "user") return null
+        val latest = (source.length() - 1 downTo 0).asSequence().mapNotNull(source::optJSONObject)
+            .firstOrNull { !it.optBoolean(io.github.mangi.nexo.agent.prompt.PROMPT_INJECTION_MARKER) }
+            ?: return null
+        if (!AgentConversationCodec.isActualUserInput(latest)) return null
         val intent = contentText(latest.opt("content")).trim()
         if (intent.isBlank() || NEGATED_ACTION.containsMatchIn(intent)) return null
 
@@ -428,27 +429,26 @@ internal object LocalTextToolProtocol {
         )
     }
 
-    private fun buildInstruction(tools: JSONArray, contextWindow: Int?, conversation: String): Pair<String, Set<String>> {
+    /**
+     * Builds a strictly deterministic system tool instruction whose ordering does NOT change
+     * across turns of the same conversation, preserving KV prefix cache and Conversation reuse.
+     */
+    private fun buildStaticInstruction(tools: JSONArray, contextWindow: Int?): Pair<String, Set<String>> {
         val window = contextWindow?.takeIf { it > 0 } ?: 4_096
-        // Small local models need enough room for both the call format and the complete schemas
-        // of the tools relevant to the current request. The runtime still enforces the final
-        // context budget before inference, so this can safely be more generous than the old
-        // 480-character floor that often exposed only one unrelated tool.
-        val budget = (window * 0.26f).toInt().coerceIn(640, 3_200)
+        val budget = (window * 0.18f).toInt().coerceIn(480, 1_600)
         val ranked = (0 until tools.length()).mapNotNull { index ->
             val tool = tools.optJSONObject(index) ?: return@mapNotNull null
             val function = tool.optJSONObject("function") ?: return@mapNotNull null
             val name = function.optString("name")
             if (!callName.matches(name)) return@mapNotNull null
-            val description = function.optString("description").replace(Regex("\\s+"), " ").take(72)
+            val description = function.optString("description").replace(Regex("\\s+"), " ").take(42)
             val schema = compactSchema(function.optJSONObject("parameters") ?: JSONObject().put("type", "object"))
-            val line = "- $name：$description；args=$schema"
-            Triple(name, line, relevance(name, description, conversation))
+            val line = "- $name: $description; args=$schema"
+            Triple(name, line, staticPriority(name))
         }.sortedWith(compareByDescending<Triple<String, String, Int>> { it.third }.thenBy { it.first })
 
-        val prefix = "工具调用协议：需要设备、文件、网络、记忆或执行操作时必须调用工具；先取得真实结果再答复，禁止编造完成状态。只能调用下列工具，参数必须符合 args。"
-        val suffix = "调用格式：$CANONICAL_OPEN{\"name\":\"工具名\",\"arguments\":{...}}$CANONICAL_CLOSE" +
-            "。每次调用一个标签，可连续输出多个；标签不得展示给用户。工具结果会作为下一条观察继续本轮。无关闲聊不要调用。"
+        val prefix = "可用工具（按需调用，勿编造结果）："
+        val suffix = "格式：$CANONICAL_OPEN{\"name\":\"工具名\",\"arguments\":{...}}$CANONICAL_CLOSE（闲聊勿调用）。"
         val builder = StringBuilder(prefix).append('\n')
         val reserved = prefix.length + suffix.length + 2
         val lineBudget = (budget - reserved).coerceAtLeast(0)
@@ -467,50 +467,15 @@ internal object LocalTextToolProtocol {
         return builder.toString() to selected
     }
 
-    private val explicitHints = listOf(
-        Triple(listOf("几点", "时间", "日期", "现在"), "get_current_context", 120),
-        Triple(listOf("搜索", "查询", "最新", "新闻", "网页", "资料", "网上"), "web_search", 110),
-        Triple(listOf("文件", "目录", "文件夹", "路径", "代码", "日志"), "read_file", 90),
-        Triple(listOf("文件", "目录", "文件夹", "路径"), "list_directory", 90),
-        Triple(listOf("屏幕", "点击", "打开", "滑动", "界面", "应用", "设置"), "observe_screen", 90),
-        Triple(listOf("打开", "启动", "应用", "app"), "launch_app", 135),
-        Triple(listOf("找应用", "应用列表", "安装了什么"), "search_apps", 90),
-        Triple(listOf("点击", "点一下", "按钮"), "tap_element", 125),
-        Triple(listOf("点击", "点一下", "位置"), "tap_area", 85),
-        Triple(listOf("输入", "填写", "键入"), "type_text", 120),
-        Triple(listOf("返回", "主页", "回车", "按键"), "press_key", 95),
-        Triple(listOf("滑动", "上滑", "下滑", "滚动"), "swipe", 80),
-        Triple(listOf("记住", "记忆", "偏好"), "memory_write", 100),
-        Triple(listOf("终端", "命令", "shell", "root"), "terminal", 100),
-        Triple(listOf("定时", "自动任务", "计划", "工作流"), "automation", 110),
-        Triple(listOf("技能", "skill"), "skill", 90),
-    )
-
-    private fun relevance(name: String, description: String, intent: String): Int {
-        val haystack = "$name $description".lowercase()
-        val lower = intent.lowercase()
-        var score = 0
-        if (name.lowercase() in lower) score += 240
-        explicitHints.forEach { (terms, prefix, weight) ->
-            if (terms.any(lower::contains) && (name.startsWith(prefix) || name == prefix)) score += weight
-        }
-        val terms = Regex("[a-z0-9_.-]{2,}|[\\u4e00-\\u9fff]{2,}")
-            .findAll(lower)
-            .map { it.value }
-            .filterNot(stopWords::contains)
-            .take(24)
-        terms.forEach { term ->
-            if (term.length >= 2 && term in haystack) score += minOf(24, term.length * 2)
-        }
-        // Balanced defaults keep common chat, device and file tasks usable when wording is vague.
-        score += when {
-            name == "get_current_context" -> 30
-            name == "web_search" || name == "fetch_url" -> 24
-            name == "observe_screen" || name == "tap_element" || name == "type_text" -> 22
-            name == "read_file" || name == "list_directory" || name == "terminal" -> 18
-            else -> 0
-        }
-        return score
+    private fun staticPriority(name: String): Int = when {
+        name == "get_current_context" -> 120
+        name == "web_search" || name == "fetch_url" -> 110
+        name == "launch_app" || name == "search_apps" -> 100
+        name == "observe_screen" || name == "tap_element" || name == "type_text" -> 90
+        name == "tap_area" || name == "press_key" || name == "swipe" -> 80
+        name == "read_file" || name == "list_directory" || name == "terminal" -> 70
+        name.startsWith("memory_") || name.startsWith("automation") || name.startsWith("skill") -> 60
+        else -> 0
     }
 
     private fun compactSchema(source: JSONObject): JSONObject {
@@ -550,19 +515,6 @@ internal object LocalTextToolProtocol {
             return
         }
         messages.put(0, JSONObject().put("role", "system").put("content", instruction))
-    }
-
-    private fun concreteUserIntent(messages: JSONArray): String = buildString {
-        for (index in messages.length() - 1 downTo 0) {
-            val message = messages.optJSONObject(index) ?: continue
-            if (message.optString("role") == "user") {
-                val value = contentText(message.opt("content"))
-                if (value.isNotBlank()) {
-                    appendLine(value.takeLast(1_200))
-                    if (length >= 1_200) break
-                }
-            }
-        }
     }
 
     private fun contentText(raw: Any?): String = when (raw) {

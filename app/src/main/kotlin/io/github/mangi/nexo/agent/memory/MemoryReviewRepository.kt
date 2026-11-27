@@ -1,5 +1,6 @@
 package io.github.mangi.nexo.agent.memory
 
+import io.github.zhh_lgtm.nexo.memory.LayeredMemoryRouting
 import io.github.zhh_lgtm.nexo.memory.MemoryAutomationPolicy
 import io.github.zhh_lgtm.nexo.memory.MemoryHybridRetriever
 import io.github.zhh_lgtm.nexo.memory.MemoryRetrievalResult
@@ -12,11 +13,14 @@ import io.github.mangi.nexo.fork.learning.LearningDatabase
 import io.github.mangi.nexo.fork.learning.LearningPolicy
 import io.github.mangi.nexo.fork.learning.SedimentReviewPolicy
 import java.util.UUID
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.withLock
 
 internal val memoryReviewStatuses = setOf("butler_approved", "pending", "butler_review", "conflict")
 
-/** Candidates become retrievable only after review. Markdown remains an independent editable source. */
+internal enum class MemoryWriteOrigin(val confidence: Double) { USER(1.0), INFERRED(.65), VERIFIED(.9) }
+
+/** SQLite owns effective memories. Legacy candidate rows are not part of the live write path. */
 internal class MemoryReviewRepository(
     private val db: LearningDatabase,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -26,34 +30,82 @@ internal class MemoryReviewRepository(
     }
     private val dao = db.memoryDao()
     suspend fun entry(id: String) = dao.entry(id)
+    /** One atomic update of effective value and its history, never a candidate. */
+    suspend fun writeActive(scope: AgentMemoryScope, layer: String, topic: String, content: String,
+        evidence: String, source: String, origin: MemoryWriteOrigin, expiresAt: Long? = null,
+        expectedVersion: String? = null,
+    ): MemoryEntry? = db.withTransaction {
+        val combined = "$topic\n$content\n$evidence"
+        if (!MemoryAutomationPolicy.allowed(combined) || MemoryAutomationPolicy.sensitive(combined) ||
+            MemoryAutomationPolicy.attemptsContextOverride(combined) || layer !in LayeredMemoryRouting.storageLayers ||
+            topic.trim().length !in 1..100 || content.trim().length !in 1..1200 || evidence.isBlank()) return@withTransaction null
+        val safeTopic = sanitizeMemoryForStorage(topic, 100)
+        val safeContent = sanitizeMemoryForStorage(content, 1200)
+        if (safeTopic.isBlank() || safeContent.isBlank()) return@withTransaction null
+        val key = topicKey(safeTopic)
+        val now = clock()
+        if (expiresAt != null && expiresAt <= now) return@withTransaction null
+        val all = dao.entriesInScope(scope.key)
+        val fingerprint = LearningPolicy.evidenceHash(scope.key + MemoryAutomationPolicy.dedupKey(safeContent))
+        if (origin != MemoryWriteOrigin.USER && all.any { it.status == "forgotten" && it.fingerprint == fingerprint }) return@withTransaction null
+        val sameKind = all.filter { (it.layer == LayeredMemoryRouting.EXPERIENCE) == (layer == LayeredMemoryRouting.EXPERIENCE) }
+        val current = sameKind.filter { it.status == "active" && (it.expiresAt == null || it.expiresAt > now) }
+        val sameTopic = current.filter { topicKey(it.topic) == key }
+        val expected = expectedVersion?.let { id -> current.singleOrNull { it.id == id } ?: return@withTransaction null }
+        val replaced = (listOfNotNull(expected) + sameTopic).distinctBy { it.id }
+        val equivalent = replaced.singleOrNull()?.takeIf { MemoryAutomationPolicy.equivalent(it.content, safeContent) &&
+            topicKey(it.topic) == key && it.confidence >= origin.confidence && it.expiresAt == expiresAt }
+        if (equivalent != null) return@withTransaction equivalent
+        if (replaced.any { it.confidence > origin.confidence ||
+                origin != MemoryWriteOrigin.USER && it.updatedAt > now }) return@withTransaction null
+        // An equivalent fact under a different heading need not be inserted twice.
+        if (replaced.isEmpty()) current.firstOrNull { MemoryAutomationPolicy.equivalent(it.content, safeContent) &&
+            it.confidence >= origin.confidence && it.expiresAt == expiresAt }?.let { return@withTransaction it }
+        val revisionTime = maxOf(now, (replaced.maxOfOrNull { it.updatedAt } ?: (now - 1)) + 1)
+        val entry = MemoryEntry(UUID.randomUUID().toString(), scope.key, layer, safeTopic, safeContent,
+            sanitizeMemoryForStorage(evidence, 600), sanitizeMemoryForStorage(source, 256), fingerprint,
+            "active", origin.confidence, revisionTime, revisionTime, expiresAt,
+            supersedes = replaced.sortedBy { it.id }.joinToString(",") { it.id })
+        replaced.forEach { dao.update(it.copy(status = "superseded")) }
+        dao.insert(entry)
+        entry
+    }
+
     suspend fun propose(scope: AgentMemoryScope, layer: String, topic: String, content: String,
         evidence: String, source: String, expiresAt: Long? = null, correction: Boolean = false,
         explicitlyRequested: Boolean = false, exactTopicCorrection: Boolean = false,
-        reaffirmedAt: Long? = null,
+        reaffirmedAt: Long? = null, trustedPreference: Boolean = false, verifiedExperience: Boolean = false,
+        userCuratedImport: Boolean = false,
     ): MemoryEntry? = db.withTransaction {
         val combined = "$topic\n$content\n$evidence"
-        if (!MemoryAutomationPolicy.allowed(combined) || MemoryAutomationPolicy.sensitive(combined)) return@withTransaction null
+        if (!MemoryAutomationPolicy.allowed(combined) || MemoryAutomationPolicy.sensitive(combined) ||
+            MemoryAutomationPolicy.attemptsContextOverride(combined)) return@withTransaction null
         val safeTopic = sanitizeMemoryForStorage(topic, 100)
         val safeContent = sanitizeMemoryForStorage(content, 1200)
         val safeEvidence = sanitizeMemoryForStorage(evidence, 600)
-        val command = if (explicitlyRequested) SubjectMemory.command(evidence, listOf(scope)) as? SubjectMemory.Command.Write else null
-        val humanCommand = command != null && command.topic == topic && command.content == content && command.correction == correction
+        val workingCommand = if (explicitlyRequested && layer == "working") LayeredMemoryRouting.workingNote(evidence, listOf(scope)) else null
+        val command = if (explicitlyRequested) (SubjectMemory.command(evidence, listOf(scope)) as? SubjectMemory.Command.Write)
+            ?: workingCommand else null
+        val humanCommand = userCuratedImport || trustedPreference || command != null && command.topic == topic && command.content == content && command.correction == correction
         if (safeTopic.isBlank() || safeContent.length < (if (humanCommand) 1 else 4)) return@withTransaction null
         val now = clock()
         val all = dao.entriesInScope(scope.key)
         val fingerprint = LearningPolicy.evidenceHash(scope.key + MemoryAutomationPolicy.dedupKey(safeContent))
         if (!explicitlyRequested && all.any { it.status == "forgotten" && it.fingerprint == fingerprint }) return@withTransaction null
-        val entries = all.filterNot { it.status == "forgotten" }
+        val entries = all.filterNot { it.status == "forgotten" }.filter {
+            (layer == LayeredMemoryRouting.EXPERIENCE) == (it.layer == LayeredMemoryRouting.EXPERIENCE)
+        }
         // An explicit named revision versions the value, not its retention policy. Keep even
         // an equal active value as a predecessor so the new human source isn't lost to dedup.
         val namedRevision = explicitlyRequested && correction && exactTopicCorrection
         val requestedTopic = topicKey(safeTopic)
         val predecessors = if (namedRevision) entries.filter {
-            it.status == "active" && (it.expiresAt == null || it.expiresAt > now) && topicKey(it.topic) == requestedTopic
+            it.status == "active" && (it.expiresAt == null || it.expiresAt > now) && topicKey(it.topic) == requestedTopic &&
+                (workingCommand == null || it.layer == "working")
         } else emptyList()
         val prior = predecessors.firstOrNull()
         val storedLayer = prior?.layer ?: layer
-        val storedExpiry = if (prior != null) prior.expiresAt else expiresAt
+        val storedExpiry = if (prior != null && workingCommand == null) prior.expiresAt else expiresAt
         fun peers() = if (namedRevision) predecessors else conflicts(entries, safeTopic, safeContent, now, exactTopicCorrection)
         val duplicate = entries.firstOrNull { entry ->
             if (!MemoryAutomationPolicy.equivalent(entry.content, safeContent)) return@firstOrNull false
@@ -119,16 +171,16 @@ internal class MemoryReviewRepository(
         )
         // A direct, syntactically valid human command is not an inferred candidate.
         // Always enforce storage safety above; don't make a short human preference pass the model-candidate quality gate.
-        if (!review.approved && !(humanCommand && (correction || conflicts.isEmpty()))) return@withTransaction null
+        if (!review.approved && !verifiedExperience && !userCuratedImport && !(humanCommand && (correction || conflicts.isEmpty()))) return@withTransaction null
         // 明确纠正直接生效，但旧值完整保留为 superseded；普通冲突仍停在候选队列等待确认。
         val appliedCorrection = correction && conflicts.isNotEmpty()
-        val activate = appliedCorrection || explicitlyRequested && conflicts.isEmpty()
+        val activate = appliedCorrection || (explicitlyRequested || verifiedExperience) && conflicts.isEmpty()
         val reviewedEvidence = if (activate) safeEvidence else buildString {
             append(review.summary)
             if (safeEvidence.isNotBlank()) append('\n').append(safeEvidence)
         }.take(800)
         val entry = MemoryEntry(UUID.randomUUID().toString(), scope.key,
-            storedLayer.takeIf { it in setOf("core", "project", "task", "long_term", "working", "other") } ?: "long_term",
+            storedLayer.takeIf { it in LayeredMemoryRouting.storageLayers } ?: "long_term",
             safeTopic, safeContent, reviewedEvidence, sanitizeMemoryForStorage(source, 256),
             fingerprint,
             if (activate) "active" else "butler_approved", review.score.coerceIn(0.0, 1.0), now, now, storedExpiry,
@@ -154,7 +206,97 @@ internal class MemoryReviewRepository(
         matched.size
     }
 
+    suspend fun forgetVersion(id: String, expectedUpdatedAt: Long): String? = db.withTransaction {
+        val entry = dao.entry(id) ?: return@withTransaction "这条记忆已不存在"
+        if (entry.status != "active" || entry.updatedAt != expectedUpdatedAt) return@withTransaction "记忆已更新，请重新打开"
+        val scope = MemoryAutomationPolicy.parseScope(entry.scope)
+        forget(scope, entry.topic)
+        null
+    }
+
+    suspend fun versions(id: String): List<MemoryEntry> = db.withTransaction {
+        val entry = dao.entry(id)?.takeUnless { it.status == "forgotten" } ?: return@withTransaction emptyList()
+        val entries = dao.entriesInScope(entry.scope).filter { it.status != "forgotten" }.associateBy { it.id }
+        val pending = ArrayDeque(entry.supersedes.split(',').filter(String::isNotBlank))
+        val seen = mutableSetOf(entry.id)
+        buildList {
+            while (pending.isNotEmpty() && seen.size <= 100) {
+                val predecessorId = pending.removeFirst()
+                if (!seen.add(predecessorId)) continue
+                val predecessor = entries[predecessorId] ?: continue
+                add(predecessor)
+                pending.addAll(predecessor.supersedes.split(',').filter(String::isNotBlank))
+            }
+        }.sortedByDescending { it.createdAt }
+    }
+
+    /** User edit creates an immutable predecessor; never overwrites a different active topic. */
+    suspend fun correct(id: String, expectedUpdatedAt: Long, content: String): String? = db.withTransaction {
+        val entry = dao.entry(id) ?: return@withTransaction "条目已不存在"
+        if (entry.updatedAt != expectedUpdatedAt || entry.status != "active") return@withTransaction "记忆已变化，请关闭后重新查看"
+        val now = clock().coerceAtLeast(entry.updatedAt + 1)
+        if (entry.expiresAt?.let { it <= now } == true) return@withTransaction "此记忆已过期，不能更正为生效版本"
+        if (content.trim().length !in 1..1200 || !MemoryAutomationPolicy.allowed(content) ||
+            MemoryAutomationPolicy.sensitive(content) || MemoryAutomationPolicy.attemptsContextOverride(content)) {
+            return@withTransaction "内容无效或含敏感信息、伪装指令"
+        }
+        val safe = sanitizeMemoryForStorage(content, 1200)
+        if (safe.isBlank()) return@withTransaction "记忆正文不能为空"
+        if (safe == entry.content) return@withTransaction "正文未变化"
+        dao.update(entry.copy(status = "superseded"))
+        dao.insert(entry.copy(id = UUID.randomUUID().toString(), content = safe, evidence = "",
+            source = "${entry.scope}/manual_edit", createdAt = now, updatedAt = now, supersedes = entry.id,
+            confidence = 1.0, conflictIds = "", fingerprint = LearningPolicy.evidenceHash(entry.scope + MemoryAutomationPolicy.dedupKey(safe))))
+        null
+    }
+
+    /** Full-note editor applies changed sections and newly added `## Heading` sections; missing/stale sections never erase data. */
+    suspend fun saveNotebook(original: List<MemoryEntry>, markdown: String): String? {
+        val plan = MemoryNotebookDocument.editPlan(markdown, original) ?: return "请保留每个段落的标记和标题；删除记忆请在条目详情操作"
+        val changes = plan.changes
+        val additions = plan.additions
+        return try {
+            io.github.mangi.nexo.data.repository.NexoBackupOperations.exclusive { db.withTransaction {
+                if ((changes.isNotEmpty() || additions.isNotEmpty()) && !io.github.mangi.nexo.data.repository.AgentMemoryRepository.isEnabled())
+                    throw NotebookSaveException("记忆已关闭")
+                for ((entry, topic, body) in changes) {
+                    val current = dao.entry(entry.id)
+                    if (current?.updatedAt != entry.updatedAt || current.status != "active")
+                        throw NotebookSaveException("有条目已更新。请返回并重新打开笔记")
+                    val target = MemoryAutomationPolicy.parseScope(entry.scope)
+                    val duplicate = dao.entriesInScope(entry.scope).any { it.id != entry.id && it.status == "active" &&
+                        it.layer == entry.layer && topicKey(it.topic) == topicKey(topic) }
+                    if (duplicate) throw NotebookSaveException("标题已存在：$topic")
+                    writeActive(target, entry.layer, topic, body, "用户编辑完整笔记", "${entry.scope}/manual_edit",
+                        MemoryWriteOrigin.USER, entry.expiresAt, entry.id)
+                        ?: throw NotebookSaveException("条目未保存：$topic")
+                }
+                val baseEntry = original.firstOrNull()
+                if (baseEntry != null && additions.isNotEmpty()) {
+                    val target = MemoryAutomationPolicy.parseScope(baseEntry.scope)
+                    for ((topic, body) in additions) {
+                        val duplicate = dao.entriesInScope(baseEntry.scope).any { it.status == "active" &&
+                            it.layer == baseEntry.layer && topicKey(it.topic) == topicKey(topic) }
+                        if (duplicate) throw NotebookSaveException("标题已存在：$topic")
+                        writeActive(target, baseEntry.layer, topic, body, "用户编辑完整笔记新增段落", "${baseEntry.scope}/manual_edit",
+                            MemoryWriteOrigin.USER, baseEntry.expiresAt)
+                            ?: throw NotebookSaveException("条目未保存：$topic")
+                    }
+                }
+            } }
+            null
+        } catch (e: NotebookSaveException) { e.message }
+    }
+
+    private class NotebookSaveException(message: String) : Exception(message)
+
     fun observeEntries() = dao.observeEntries()
+
+    /** Unlike the activity feed, the notebook must see all active entries, including older scopes. */
+    fun observeActiveEntries() = dao.observeActiveEntries().map { entries ->
+        val now = clock()
+        entries.filter { it.expiresAt == null || it.expiresAt > now }
+    }
     fun observeJobs() = dao.observeJobs()
     fun observeQueueSize() = dao.observeQueueSize()
 
@@ -277,9 +419,10 @@ internal class MemoryReviewRepository(
         if (review.approved) null else "软件管家审核未通过：${review.reasonCodes.joinToString("；")}"
     }
 
-    suspend fun edit(id: String, content: String): String? = db.withTransaction {
+    suspend fun edit(id: String, content: String, expectedUpdatedAt: Long? = null): String? = db.withTransaction {
         val entry = dao.entry(id) ?: return@withTransaction "条目已不存在"
-        if (entry.status !in setOf("butler_approved", "pending", "conflict")) return@withTransaction "只有管家审核通过的条目可以修改"
+        if (expectedUpdatedAt != null && entry.updatedAt != expectedUpdatedAt) return@withTransaction "条目已更新，请重新审阅"
+        if (entry.status !in memoryReviewStatuses) return@withTransaction "只有待确认记忆可以在此修改"
         if (content.trim().length !in 4..1200 || MemoryAutomationPolicy.sensitive(content) || !MemoryAutomationPolicy.allowed(content)) return@withTransaction "内容无效或包含敏感字段"
         val safe = sanitizeMemoryForStorage(content, 1200)
         val peers = dao.entriesInScope(entry.scope).filter { it.id != id }

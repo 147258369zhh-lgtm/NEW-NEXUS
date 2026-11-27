@@ -14,16 +14,16 @@ import io.github.mangi.nexo.core.AndroidAgentLogger
 object AgentAccessibilityKeeper {
     internal fun ensureEnabledForGuiOperation(context: Context): AccessibilityEnableResult {
         val startedAt = SystemClock.elapsedRealtime()
-        val result = if (!AgentAccessibilityService.isAvailable() && RootAccessibilityRecovery.canRecover(context) &&
+        val result = if (!AgentAccessibilityBridge.isAvailable(context) && RootAccessibilityRecovery.canRecover(context) &&
             !(NexoApp.serviceInstance != null && AccessibilityProtectionClient.isEnabled(context))
         ) RootAccessibilityRecovery.recoverBlocking(context) else ensureAvailable(
-            serviceAvailable = AgentAccessibilityService::isAvailable,
+            serviceAvailable = { AgentAccessibilityBridge.isAvailable(context) },
             protectionEnabled = { AccessibilityProtectionClient.isEnabled(context) },
             requestRecovery = {
                 AccessibilityProtectionClient.requestRecoveryBlocking(context) ==
                     AccessibilityProtectionClient.ControlStatus.APPLIED
             },
-            awaitServiceBinding = ::awaitServiceBinding,
+            awaitServiceBinding = { awaitServiceBinding(context) },
             protectionAvailable = { NexoApp.serviceInstance != null },
             serviceConfigured = { AgentAccessibilityHealth.configured(context) == true },
         )
@@ -84,13 +84,13 @@ object AgentAccessibilityKeeper {
         return AccessibilityEnableResult.available(recoveryRequested = true)
     }
 
-    private fun awaitServiceBinding(): Boolean {
+    private fun awaitServiceBinding(context: Context): Boolean {
         repeat(SERVICE_BIND_ATTEMPTS) {
             if (Thread.currentThread().isInterrupted) return false
-            if (AgentAccessibilityService.isAvailable()) return true
+            if (AgentAccessibilityBridge.isAvailable(context)) return true
             SystemClock.sleep(SERVICE_BIND_POLL_MS)
         }
-        return AgentAccessibilityService.isAvailable()
+        return AgentAccessibilityBridge.isAvailable(context)
     }
 
     private const val SERVICE_BIND_ATTEMPTS = 60

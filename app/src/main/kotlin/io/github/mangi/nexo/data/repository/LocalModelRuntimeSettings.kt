@@ -63,6 +63,9 @@ internal data class LocalModelRuntimeSnapshot(
     val message: String = "",
     val loadedAt: Long? = null,
     val lastTokenCount: Int? = null,
+    val liveTokensPerSecond: Double? = null,
+    val liveFirstTokenMs: Long? = null,
+    val liveGeneratedTokens: Int? = null,
 )
 
 internal enum class LocalModelRuntimeState {

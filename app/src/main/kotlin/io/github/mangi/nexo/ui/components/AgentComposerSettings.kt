@@ -270,8 +270,8 @@ internal val WorkflowMode.initial: String
 internal val WorkflowMode.title: String
     get() = when (this) {
         WorkflowMode.CHAT -> "普通会话"
-        WorkflowMode.PLAN -> "计划"
-        WorkflowMode.GOAL -> "目标"
+        WorkflowMode.PLAN -> "计划模式"
+        WorkflowMode.GOAL -> "持久目标"
     }
 
 private val WorkflowMode.summary: String

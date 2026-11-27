@@ -27,7 +27,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AccountTree
-import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Cloud
@@ -48,7 +47,6 @@ import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Psychology
@@ -64,7 +62,7 @@ import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Source
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.TouchApp
-import androidx.compose.material.icons.rounded.TravelExplore
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.runtime.Composable
@@ -392,29 +390,28 @@ private fun SettingsPageContent(
     val settingsSearchEntries = if (isHome) listOf(
         SettingsSearchEntry(stringResource(R.string.ui_model_provider_e8c7f5), "模型 换模型 提供商 接口 连接 model provider api", AppRoute.ModelProviders),
         SettingsSearchEntry("本地模型 / Local models", "本地 离线 推理 local model", AppRoute.LocalModels),
+        SettingsSearchEntry("能力配置", "云端工具 OCR 文档 表格 翻译 生图 改图 图片 视频 音乐 向量 网页 搜索 读取 抓取 语音 识别 播报 合成 capability settings cloud media search fetch speech voice", AppRoute.CapabilitySettings),
         SettingsSearchEntry(stringResource(R.string.route_memory), "记忆 自学习 memory learning", AppRoute.Memory),
-        SettingsSearchEntry("角色与指令 / Characters", "角色 提示词 character prompt", AppRoute.Characters),
+        SettingsSearchEntry("角色库 / Characters", "角色 人设 角色卡 character roleplay", AppRoute.Characters),
+        SettingsSearchEntry("指令注入 / Prompt Injection", "指令 提示词 注入 模板 prompt injection", AppRoute.PromptInjection),
         SettingsSearchEntry("Subagent", "子智能体 智能体 agent", AppRoute.Subagents),
         SettingsSearchEntry(stringResource(R.string.route_task_center), "自动任务 定时 触发 workflow automation task", AppRoute.TaskCenter),
         SettingsSearchEntry(stringResource(R.string.route_agent_metrics), "统计 费用 token 用量 statistics", AppRoute.AgentMetrics),
         SettingsSearchEntry("能力中心 / Capabilities", "能力 插件 连接 capabilities", AppRoute.CapabilityCenter),
+        SettingsSearchEntry("插件工坊 / Plugin 2.0", "插件 工坊 热重载 扩展 plugin", AppRoute.Plugin2Center),
         SettingsSearchEntry(stringResource(R.string.route_skills), "技能 skill", AppRoute.Skills),
         SettingsSearchEntry(stringResource(R.string.route_mcp_servers), "mcp 服务 工具 server", AppRoute.McpServers),
         SettingsSearchEntry("API 连接 / API connectors", "api 连接 接口 oauth connector", AppRoute.ApiConnectors),
         SettingsSearchEntry(stringResource(R.string.route_a2a_agents), "a2a 远程 智能体 remote agent", AppRoute.A2AAgents),
-        SettingsSearchEntry(stringResource(R.string.settings_tools_devices_title), "工具 设备 软重启 root reboot tools device", AppRoute.ToolsAndDevices),
+        SettingsSearchEntry("系统与权限", "系统 权限 工具 设备 软重启 root reboot tools device", AppRoute.ToolsAndDevices),
         SettingsSearchEntry(stringResource(R.string.route_tools), "工具 tools", AppRoute.Tools),
-        SettingsSearchEntry("云端工具", "云 OCR 文档 表格 翻译 生图 视频 向量 cloud", AppRoute.CloudToolsSettings),
-        SettingsSearchEntry(stringResource(R.string.web_tools_settings_title), "云端工具 网页 搜索 读取 抓取 search fetch web", AppRoute.WebToolsSettings),
         SettingsSearchEntry(stringResource(R.string.route_linux_environment), "linux 终端 环境 rootfs", AppRoute.LinuxEnvironment),
         SettingsSearchEntry(stringResource(R.string.route_permissions), "权限 授权 permission", AppRoute.Permissions),
         SettingsSearchEntry(stringResource(R.string.capability_enhancements), "系统 增强 root system", AppRoute.SystemEnhance),
-        SettingsSearchEntry(stringResource(R.string.settings_digital_assistant_title), "默认 助手 唤醒 语音唤醒 assistant", AppRoute.DigitalAssistantSettings),
-        SettingsSearchEntry(stringResource(R.string.settings_search_gestures_title), "手势 圈选 gestures", AppRoute.SearchGestureSettings),
+        SettingsSearchEntry(stringResource(R.string.settings_digital_assistant_title), "默认 助手 唤醒 语音唤醒 搜索手势 圈选 assistant gestures", AppRoute.DigitalAssistantSettings),
         SettingsSearchEntry(stringResource(R.string.meeting_settings_title), "会议 协作 meeting", AppRoute.MeetingSettings),
         SettingsSearchEntry(stringResource(R.string.appearance_title), "外观 主题 皮肤 玻璃 字体 排版 颜色 效果 手势 appearance theme glass font", AppRoute.AppearanceSettings),
         SettingsSearchEntry(stringResource(R.string.settings_language), "语言 中文 英文 language locale", AppRoute.AppearanceSettings),
-        SettingsSearchEntry(stringResource(R.string.speech_settings_title), "语音 识别 合成 speech voice", AppRoute.SpeechSettings),
         SettingsSearchEntry("文件与文件夹", "文件 文件夹 总目录 工作区 workspace files", AppRoute.Workspace),
         SettingsSearchEntry(stringResource(R.string.data_backup_title), "备份 恢复 自动 backup restore", AppRoute.DataBackup),
         SettingsSearchEntry(stringResource(R.string.conversation_archive_settings_title), "会话 会议室 归档 时间线 archive meeting", AppRoute.ConversationArchiveSettings),
@@ -452,16 +449,25 @@ private fun SettingsPageContent(
         }
         return
     }
+    val settingsTakeover = if (isHome) io.github.mangi.nexo.ui.screens.plugin2.rememberPlugin2TakeoverScreen(
+        io.github.mangi.nexo.agent.plugin2.Plugin2ScreenTargets.SETTINGS,
+    ) else null
+    if (settingsTakeover != null) {
+        MiuixScaffoldPage(title = settingsTakeover.screen.title.resolve(), compactTitle = true, onBack = onBack) {
+            item { io.github.mangi.nexo.ui.screens.plugin2.Plugin2DslScreen(entry = settingsTakeover) }
+        }
+        return
+    }
     MiuixScaffoldPage(
-        title = stringResource(when (page) {
-            SettingsPage.HOME -> R.string.ui_set_up_7debf9
-            SettingsPage.ASSISTANT -> R.string.settings_digital_assistant_title
-            SettingsPage.GESTURES -> R.string.settings_search_gestures_title
-            SettingsPage.SYSTEM_TOOLS -> R.string.settings_tools_devices_title
-        }),
+        title = when (page) {
+            SettingsPage.HOME -> stringResource(R.string.ui_set_up_7debf9)
+            SettingsPage.ASSISTANT -> stringResource(R.string.settings_digital_assistant_title)
+            SettingsPage.GESTURES -> stringResource(R.string.settings_search_gestures_title)
+            SettingsPage.SYSTEM_TOOLS -> "系统与权限"
+        },
         listState = when (page) {
             SettingsPage.HOME -> homeList
-            SettingsPage.ASSISTANT -> listOf(defaultAssistantList, takeoverList, voiceAssistantList)[assistantTab]
+            SettingsPage.ASSISTANT -> listOf(defaultAssistantList, takeoverList, voiceAssistantList, gesturesList)[assistantTab.coerceIn(0, 3)]
             SettingsPage.GESTURES -> gesturesList
             SettingsPage.SYSTEM_TOOLS -> homeList
         },
@@ -481,10 +487,14 @@ private fun SettingsPageContent(
                 )
             }
             if (isAssistant) NexoSettingsTabs(
-                listOf(stringResource(R.string.settings_assistant_default),
+                listOf(
+                    stringResource(R.string.settings_assistant_default),
                     stringResource(R.string.settings_assistant_takeover),
-                    stringResource(R.string.settings_assistant_voice)),
-                assistantTab, { assistantTab = it },
+                    stringResource(R.string.settings_assistant_voice),
+                    stringResource(R.string.settings_search_gestures_title),
+                ),
+                assistantTab.coerceIn(0, 3),
+                { assistantTab = it },
             )
         },
         onBack = onBack,
@@ -498,15 +508,13 @@ private fun SettingsPageContent(
                     SettingsGroupCard {
                         matchingSettings.forEach { entry ->
                             val group = when (entry.route) {
-                                AppRoute.ModelProviders -> "模型与推理"
-                                AppRoute.Memory, AppRoute.Characters, AppRoute.Subagents -> "记忆与智能体"
+                                AppRoute.ModelProviders, AppRoute.LocalModels, AppRoute.CapabilitySettings -> "模型与推理"
+                                AppRoute.Memory, AppRoute.Characters, AppRoute.PromptInjection, AppRoute.Subagents -> "记忆与智能体"
                                 AppRoute.TaskCenter, AppRoute.AgentMetrics, AppRoute.CapabilityCenter -> "自动化与能力"
                                 AppRoute.Skills, AppRoute.McpServers, AppRoute.ApiConnectors, AppRoute.A2AAgents -> "自动化与能力 / 能力中心"
-                                AppRoute.ToolsAndDevices -> "工具与设备"
-                                AppRoute.Tools, AppRoute.LinuxEnvironment, AppRoute.Permissions -> stringResource(R.string.settings_tools_devices_title)
-                                AppRoute.LocalModels -> "模型与推理"
-                                AppRoute.SystemEnhance, AppRoute.DigitalAssistantSettings, AppRoute.SearchGestureSettings -> stringResource(R.string.settings_tools_devices_title)
-                                AppRoute.AppearanceSettings, AppRoute.SpeechSettings -> "语音与外观"
+                                AppRoute.ToolsAndDevices, AppRoute.AppearanceSettings -> "外观、语音与系统"
+                                AppRoute.Tools, AppRoute.LinuxEnvironment, AppRoute.Permissions -> "系统与权限"
+                                AppRoute.SystemEnhance, AppRoute.DigitalAssistantSettings, AppRoute.SearchGestureSettings -> "系统与权限"
                                 AppRoute.MeetingSettings -> "会议室 / 会议设置"
                                 else -> "文件与数据"
                             }
@@ -535,6 +543,11 @@ private fun SettingsPageContent(
                         startAction = { SettingsIcon(Icons.Rounded.Smartphone, tint = SettingsIconColors.Blue) },
                         onClick = { onNavigate(AppRoute.LocalModels) },
                     )
+                    ArrowPreference(
+                        title = "能力配置",
+                        startAction = { SettingsIcon(Icons.Rounded.Tune, tint = SettingsIconColors.Blue) },
+                        onClick = { onNavigate(AppRoute.CapabilitySettings) },
+                    )
                 }
             }
 
@@ -553,14 +566,24 @@ private fun SettingsPageContent(
                         onClick = { onNavigate(AppRoute.Memory) },
                     )
                     ArrowPreference(
-                        title = "角色与指令",
+                        title = "角色库",
                         startAction = {
                             SettingsIcon(
-                                icon = Icons.Rounded.Description,
+                                icon = Icons.Rounded.Favorite,
                                 tint = SettingsIconColors.Green,
                             )
                         },
                         onClick = { onNavigate(AppRoute.Characters) },
+                    )
+                    ArrowPreference(
+                        title = "指令注入",
+                        startAction = {
+                            SettingsIcon(
+                                icon = Icons.Rounded.Description,
+                                tint = SettingsIconColors.Blue,
+                            )
+                        },
+                        onClick = { onNavigate(AppRoute.PromptInjection) },
                     )
                     ArrowPreference(
                         title = "Subagent",
@@ -607,18 +630,10 @@ private fun SettingsPageContent(
                         onClick = { onNavigate(AppRoute.CapabilityCenter) },
                     )
                 }
-            }
-
-            // ── 工具与设备 ─────────────────────────────────────────────
-            if (isHome && !searchingSettings) item(key = "section_tools") {
-                SettingsSectionHeader(stringResource(R.string.settings_tools_devices_title))
-                SettingsGroupCard {
-                    ArrowPreference(
-                        title = stringResource(R.string.settings_tools_devices_title),
-                        startAction = { SettingsIcon(Icons.Rounded.Build, tint = SettingsIconColors.Tool) },
-                        onClick = { onNavigate(AppRoute.ToolsAndDevices) },
-                    )
-                }
+                io.github.mangi.nexo.ui.screens.plugin2.Plugin2SettingsSlotRows(
+                    slot = io.github.mangi.nexo.agent.plugin2.Plugin2UiSlots.SETTINGS_GENERAL,
+                    onNavigate = onNavigate,
+                )
             }
 
             if (isAssistant && assistantTab == 0) item(key = "assistant_default") {
@@ -799,7 +814,7 @@ private fun SettingsPageContent(
                 }
             }
 
-            if (page == SettingsPage.GESTURES) item(key = "search_gestures") {
+            if (page == SettingsPage.GESTURES || (isAssistant && assistantTab == 3)) item(key = "search_gestures") {
                 SettingsSectionHeader(stringResource(R.string.settings_search_gestures_title))
                 SettingsGroupCard {
 
@@ -835,9 +850,9 @@ private fun SettingsPageContent(
             }
 
 
-            // ── 语音与外观 ──────────────────────────────────────────────
+            // ── 外观、语音与系统 ──────────────────────────────────────────────
             if (isHome && !searchingSettings) item(key = "section_general") {
-                SettingsSectionHeader("语音与外观")
+                SettingsSectionHeader("外观、语音与系统")
                 SettingsGroupCard {
                     ArrowPreference(
                         title = stringResource(R.string.appearance_title),
@@ -850,9 +865,9 @@ private fun SettingsPageContent(
                         onClick = { onNavigate(AppRoute.AppearanceSettings) },
                     )
                     ArrowPreference(
-                        title = stringResource(R.string.speech_settings_title),
-                        startAction = { SettingsIcon(icon = Icons.Rounded.Mic, tint = SettingsIconColors.Blue) },
-                        onClick = { onNavigate(AppRoute.SpeechSettings) },
+                        title = "系统与权限",
+                        startAction = { SettingsIcon(Icons.Rounded.VerifiedUser, tint = SettingsIconColors.System) },
+                        onClick = { onNavigate(AppRoute.ToolsAndDevices) },
                     )
                 }
             }
@@ -881,16 +896,6 @@ private fun SettingsPageContent(
                         },
                         onClick = { onNavigate(AppRoute.DataBackup) },
                     )
-                    ArrowPreference(
-                        title = stringResource(R.string.conversation_archive_settings_title),
-                        startAction = {
-                            SettingsIcon(
-                                icon = Icons.Rounded.Archive,
-                                tint = SettingsIconColors.Orange,
-                            )
-                        },
-                        onClick = { onNavigate(AppRoute.ConversationArchiveSettings) },
-                    )
                 }
             }
 
@@ -901,6 +906,12 @@ private fun SettingsPageContent(
                 ArrowPreference(title = stringResource(R.string.route_linux_environment),
                     startAction = { SettingsIcon(Icons.Rounded.Terminal, SettingsIconColors.Orange) },
                     onClick = { onNavigate(AppRoute.LinuxEnvironment) })
+                ArrowPreference(title = stringResource(R.string.capability_enhancements),
+                    startAction = { SettingsIcon(Icons.Rounded.Security, SettingsIconColors.System) },
+                    onClick = { onNavigate(AppRoute.SystemEnhance) })
+                ArrowPreference(title = stringResource(R.string.ui_permissions_and_status_35f368),
+                    startAction = { SettingsIcon(Icons.Rounded.VerifiedUser, SettingsIconColors.Green) },
+                    onClick = { onNavigate(AppRoute.Permissions) })
                 ArrowPreference(title = stringResource(R.string.system_tools_terminal),
                     startAction = { SettingsIcon(Icons.Rounded.Code, SettingsIconColors.Blue) },
                     onClick = { onNavigate(AppRoute.Terminal) })
@@ -919,9 +930,7 @@ private fun SettingsPageContent(
                             Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED,
                             Icons.Rounded.Layers,
                             SettingsIconColors.System,
-                            activeSummary = stringResource(if (capabilities.root.isGranted || capabilities.xposedConnected)
-                                R.string.vd_settings_ready else R.string.vd_settings_missing),
-                            disabledSummary = stringResource(R.string.vd_settings_disabled),
+                            missingPrerequisite = !capabilities.root.isGranted && !capabilities.xposedConnected,
                         ),
                         ToolToggleSpec(
                             stringResource(R.string.ui_enable_device_direct_tools_e2d595),
@@ -952,7 +961,6 @@ private fun SettingsPageContent(
                 SettingsGroupCard {
                     SwitchPreference(
                         title = stringResource(R.string.nexo_soft_reboot),
-                        summary = stringResource(R.string.nexo_soft_reboot_summary),
                         checked = requestingSoftReboot,
                         enabled = !requestingSoftReboot,
                         startAction = { SettingsIcon(Icons.Rounded.PowerSettingsNew, SettingsIconColors.Orange) },
@@ -966,31 +974,16 @@ private fun SettingsPageContent(
                 ArrowPreference(title = stringResource(R.string.settings_tools_list),
                     startAction = { SettingsIcon(Icons.Rounded.Build, SettingsIconColors.Tool) },
                     onClick = { onNavigate(AppRoute.Tools) })
-                ArrowPreference(title = "云端工具",
-                    startAction = { SettingsIcon(Icons.Rounded.Cloud, SettingsIconColors.Blue) },
-                    onClick = { onNavigate(AppRoute.CloudToolsSettings) })
             }
         }
         item(key = "assistant_and_gestures") {
             SettingsSectionHeader(stringResource(R.string.settings_system_assistant_group))
             SettingsGroupCard {
-                ArrowPreference(title = stringResource(R.string.settings_digital_assistant_title),
+                ArrowPreference(
+                    title = stringResource(R.string.settings_digital_assistant_title),
                     startAction = { SettingsIcon(Icons.Rounded.SupportAgent, SettingsIconColors.Green) },
-                    onClick = { onNavigate(AppRoute.DigitalAssistantSettings) })
-                ArrowPreference(title = stringResource(R.string.settings_search_gestures_title),
-                    startAction = { SettingsIcon(Icons.Rounded.TouchApp, SettingsIconColors.Blue) },
-                    onClick = { onNavigate(AppRoute.SearchGestureSettings) })
-            }
-        }
-        item(key = "enhancement_and_permissions") {
-            SettingsSectionHeader(stringResource(R.string.system_tools_access))
-            SettingsGroupCard {
-                ArrowPreference(title = stringResource(R.string.capability_enhancements),
-                    startAction = { SettingsIcon(Icons.Rounded.Security, SettingsIconColors.System) },
-                    onClick = { onNavigate(AppRoute.SystemEnhance) })
-                ArrowPreference(title = stringResource(R.string.ui_permissions_and_status_35f368),
-                    startAction = { SettingsIcon(Icons.Rounded.VerifiedUser, SettingsIconColors.Green) },
-                    onClick = { onNavigate(AppRoute.Permissions) })
+                    onClick = { onNavigate(AppRoute.DigitalAssistantSettings) },
+                )
             }
         }
             }
@@ -1035,7 +1028,6 @@ private fun SettingsPageContent(
                     )
                     ArrowPreference(
                         title = stringResource(R.string.ui_accessibility_enhancement_tools_8fd257),
-                        summary = accessibilityItem.summary,
                         startAction = {
                             SettingsIcon(
                                 icon = Icons.Rounded.AccessibilityNew,
@@ -1218,6 +1210,7 @@ private fun DebugDiagnosticsCard() {
     val scope = rememberCoroutineScope()
     val snapshot by RuntimeDebugTrace.snapshot.collectAsState()
     var runtimeQuery by remember { mutableStateOf("查询中…") }
+    var showDetailDialog by remember { mutableStateOf(false) }
     val client = remember(context.applicationContext) {
         AgentRuntimeClient(context.applicationContext, AndroidAgentLogger)
     }
@@ -1240,42 +1233,73 @@ private fun DebugDiagnosticsCard() {
     }
 
     LaunchedEffect(client) { refreshRuntime() }
-    Card(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
+    SettingsGroupCard {
+        ArrowPreference(
+            title = if (snapshot.serviceConnected) "Runtime 已连接" else "Runtime 未连接/空闲",
+            summary = "运行中：$runtimeQuery · 会议：${snapshot.activeMeetings} · 点击查看诊断日志",
+            startAction = {
+                SettingsIcon(
+                    icon = Icons.Rounded.Dashboard,
+                    tint = if (snapshot.serviceConnected) SettingsIconColors.Green else SettingsIconColors.Blue,
+                )
+            },
+            onClick = {
+                refreshRuntime()
+                showDetailDialog = true
+            },
+        )
+    }
+    if (showDetailDialog) {
+        WindowDialog(
+            show = true,
+            title = "Runtime 调试诊断",
+            summary = if (snapshot.serviceConnected) "后台运行服务连接正常" else "后台运行服务当前空闲或未连接",
+            onDismissRequest = { showDetailDialog = false },
         ) {
-            Text(
-                text = if (snapshot.serviceConnected) "Runtime 已连接" else "Runtime 未连接/空闲",
-                style = MiuixTheme.textStyles.body1,
-            )
-            Text(
-                text = "运行中：$runtimeQuery · 会议：${snapshot.activeMeetings} · 后台执行：${snapshot.backgroundRunCount} · 超时：${snapshot.timeoutCount}",
-                style = MiuixTheme.textStyles.footnote1,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-            Text(
-                text = "Agent 累计：工具 ${snapshot.agentToolCallCount} 次（失败 ${snapshot.agentFailedToolCount}）· 输入 ${snapshot.agentInputTokens} · 输出 ${snapshot.agentOutputTokens} tokens",
-                style = MiuixTheme.textStyles.footnote1,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-            Text(
-                text = "连接 ${snapshot.connectionCount} · 绑定失败 ${snapshot.bindingFailureCount}" +
-                    " · 任务失败 ${snapshot.taskFailureCount}",
-                style = MiuixTheme.textStyles.footnote2,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-            snapshot.recentEvents.take(6).forEach { event ->
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "${RuntimeDebugTrace.formatTime(event.at)}  ${event.type}  ${event.detail}",
+                    text = "运行中：$runtimeQuery · 会议：${snapshot.activeMeetings} · 后台执行：${snapshot.backgroundRunCount} · 超时：${snapshot.timeoutCount}",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+                Text(
+                    text = "Agent 累计：工具 ${snapshot.agentToolCallCount} 次（失败 ${snapshot.agentFailedToolCount}）· 输入 ${snapshot.agentInputTokens} · 输出 ${snapshot.agentOutputTokens} tokens",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+                Text(
+                    text = "连接 ${snapshot.connectionCount} · 绑定失败 ${snapshot.bindingFailureCount} · 任务失败 ${snapshot.taskFailureCount}",
                     style = MiuixTheme.textStyles.footnote2,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier.padding(top = 3.dp),
                 )
+                if (snapshot.recentEvents.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        snapshot.recentEvents.take(8).forEach { event ->
+                            Text(
+                                text = "${RuntimeDebugTrace.formatTime(event.at)}  ${event.type}  ${event.detail}",
+                                style = MiuixTheme.textStyles.footnote2,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                ) {
+                    TextButton(text = "刷新状态", onClick = ::refreshRuntime)
+                    TextButton(
+                        text = stringResource(R.string.action_close),
+                        onClick = { showDetailDialog = false },
+                        colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary(),
+                    )
+                }
             }
-            TextButton(text = "刷新运行状态", onClick = ::refreshRuntime)
         }
     }
 }
@@ -1314,8 +1338,7 @@ private data class ToolToggleSpec(
     val key: String,
     val icon: ImageVector,
     val accent: Color,
-    val activeSummary: String? = null,
-    val disabledSummary: String? = null,
+    val missingPrerequisite: Boolean = false,
 )
 
 @Composable
@@ -1370,8 +1393,16 @@ private fun ToolAccessSwitch(
     }
     SwitchPreference(
         title = item.title,
-        summary = if (checked) item.activeSummary else item.disabledSummary,
         checked = checked,
+        endActions = {
+            if (checked && item.missingPrerequisite) {
+                Text(
+                    text = stringResource(R.string.status_needs_attention),
+                    fontSize = MiuixTheme.textStyles.body2.fontSize,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                )
+            }
+        },
         enabled = prefs != null && !saving,
         onCheckedChange = { toggle() },
         startAction = { SettingsIcon(item.icon, tint = item.accent, enabled = prefs != null) },

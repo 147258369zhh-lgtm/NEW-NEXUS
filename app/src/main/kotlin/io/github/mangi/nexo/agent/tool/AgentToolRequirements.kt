@@ -39,6 +39,7 @@ internal object AgentToolRequirements {
             "schedule_create", "schedule_list", "schedule_pause", "schedule_delete",
             "automation_manage",
             "nexo_control",
+            "plugin",
             "connector_call",
             "learning_feedback",
         )
@@ -123,7 +124,9 @@ internal object AgentToolRequirements {
 
     val toolNames: Set<String> get() = definitions.keys
 
-    fun find(name: String): LocalToolRequirement? = definitions[PersonalSearchTools.canonical(name)]
+    fun find(name: String): LocalToolRequirement? =
+        definitions[PersonalSearchTools.canonical(name)]
+            ?: if (name.startsWith("plugin__")) LocalToolRequirement(RootRequirement.NONE) else null
 
     fun rootRequirement(name: String): RootRequirement =
         requireNotNull(find(name)) { "Missing tool requirements: $name" }.rootRequirement

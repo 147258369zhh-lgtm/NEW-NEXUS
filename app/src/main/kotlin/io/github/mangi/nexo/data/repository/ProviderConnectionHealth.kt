@@ -202,7 +202,7 @@ internal object ProviderConnectionProbe {
                 if (current == null || !RemoteModelCatalog(emptyList(), provider, null).matches(current) ||
                     !accountIsCurrent(provider, result.getOrNull()?.accountBinding ?: account)) return@withLock
                 result.fold(
-                    { ProviderConnectionHealthStore.recordCatalogSuccess(context, provider.id) },
+                    { catalog -> if (!catalog.publishedPresets) ProviderConnectionHealthStore.recordCatalogSuccess(context, provider.id) },
                     { ProviderConnectionHealthStore.recordCatalogFailure(context, provider.id, connectionHealthFailure(it)) },
                 )
             }

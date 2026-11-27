@@ -2,12 +2,17 @@ package io.github.mangi.nexo.agent.mcp
 
 import io.github.mangi.nexo.agent.model.AgentHttpClient
 import io.github.mangi.nexo.data.model.McpProtocolMode
+import io.github.mangi.nexo.data.model.McpAuthorizationType
+import io.github.mangi.nexo.data.model.McpCredential
 import io.github.mangi.nexo.data.model.McpServerSetting
 import io.github.mangi.nexo.data.model.McpToolDefinition
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.Dns
+import java.net.Proxy
+import java.net.UnknownHostException
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -19,9 +24,10 @@ import org.json.JSONObject
 
 internal class McpHttpClient(
     private val server: McpServerSetting,
-    private val bearerToken: String?,
+    bearerToken: String?,
     private val elicitation: ((JSONObject) -> JSONObject)? = null,
     private val recovery: McpRecoveryContext? = null,
+    credential: McpCredential? = null,
 ) : McpClient {
     data class Discovery(
         val protocolVersion: String,
@@ -69,7 +75,12 @@ internal class McpHttpClient(
         val sessionId: String?,
     )
 
-    private val endpoint = validateMcpEndpoint(server.url)
+    private val authorization = McpHttpAuthorization.create(server, bearerToken, credential)
+    private val publicCredentialEndpoint = server.authorizationType == McpAuthorizationType.OAUTH ||
+        ((server.authorizationType == McpAuthorizationType.BEARER || server.authorizationType == McpAuthorizationType.HEADERS) &&
+            McpConnectorAuthorization.isTencentMeetingEndpoint(server))
+    private val protected = publicCredentialEndpoint || McpAuthorizationType.requiresProtectedEndpoint(server.authorizationType)
+    private val httpClient get() = if (publicCredentialEndpoint) publicCredentialHttpClient else toolHttpClient
     private val requestIds = AtomicLong(1)
     private val toolHeadersByName = mutableMapOf<String, McpToolHeaders>()
     private val lifecycleLock = Any()
@@ -519,7 +530,6 @@ internal class McpHttpClient(
             .put("method", method)
             .put("params", decoratedParams)
         val httpRequest = Request.Builder()
-            .url(endpoint)
             .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
             .header("Accept", "application/json, text/event-stream")
             .header(HEADER_PROTOCOL_VERSION, protocolVersion)
@@ -556,7 +566,6 @@ internal class McpHttpClient(
             .put("method", method)
             .put("params", JSONObject())
         val httpRequest = Request.Builder()
-            .url(endpoint)
             .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
             .header("Accept", "application/json, text/event-stream")
             .header(HEADER_PROTOCOL_VERSION, protocolVersion)
@@ -573,7 +582,7 @@ internal class McpHttpClient(
         expectedId: Long?,
         maxResponseBytes: Long = MAX_RESPONSE_BYTES,
     ): WireResponse {
-        val call = toolHttpClient.newCall(request)
+        val call = httpClient.newCall(request)
         synchronized(lifecycleLock) {
             check(!closed) { "MCP 客户端已关闭" }
             check(activeCall == null) { "MCP 客户端正在执行其他请求" }
@@ -591,7 +600,7 @@ internal class McpHttpClient(
                 if (!response.isSuccessful) {
                     throw McpHttpStatusException(
                         code = response.code,
-                        safeMessage = response.safeErrorSummary(),
+                        safeMessage = if (protected) "" else response.safeErrorSummary(),
                         jsonRpcCode = json?.optJSONObject("error")?.optInt("code"),
                     )
                 }
@@ -602,11 +611,13 @@ internal class McpHttpClient(
                 json.optJSONObject("error")?.let { error ->
                     throw McpJsonRpcException(
                         code = error.optInt("code"),
-                        safeMessage = error.optString("message").take(MAX_ERROR_CHARS),
+                        safeMessage = if (protected) "" else error.optString("message").take(MAX_ERROR_CHARS),
                     )
                 }
                 return WireResponse(json, sessionId)
             }
+        } catch (failure: Exception) {
+            throw safeTransportFailure(failure)
         } finally {
             synchronized(lifecycleLock) {
                 if (activeCall === call) activeCall = null
@@ -616,13 +627,12 @@ internal class McpHttpClient(
 
     private fun releaseLegacySession(sessionId: String, protocolVersion: String) {
         val request = Request.Builder()
-            .url(endpoint)
             .delete()
             .header(HEADER_PROTOCOL_VERSION, protocolVersion)
             .header(HEADER_SESSION_ID, sessionId)
             .applyAuthorization()
             .build()
-        toolHttpClient.newCall(request).enqueue(
+        httpClient.newCall(request).enqueue(
             object : Callback {
                 override fun onFailure(call: Call, e: IOException) = Unit
 
@@ -633,10 +643,17 @@ internal class McpHttpClient(
         )
     }
 
-    private fun Request.Builder.applyAuthorization(): Request.Builder = apply {
-        bearerToken?.trim()?.takeIf { it.isNotBlank() }?.let { token ->
-            header("Authorization", "Bearer $token")
-        }
+    private fun Request.Builder.applyAuthorization(): Request.Builder = authorization.applyTo(this)
+
+    private fun safeTransportFailure(failure: Exception): Exception = if (!protected) failure else when (failure) {
+        is McpHttpStatusException, is McpJsonRpcException,
+        is kotlinx.coroutines.CancellationException, is io.github.mangi.nexo.agent.runtime.AgentRunCancelledException,
+        is io.github.mangi.nexo.agent.runtime.AgentRunPauseException -> failure
+        is java.net.SocketTimeoutException -> java.net.SocketTimeoutException("MCP 连接超时")
+        is java.net.UnknownHostException -> java.net.UnknownHostException("MCP 域名无法解析")
+        is java.net.ConnectException -> java.net.ConnectException("无法连接 MCP 服务")
+        is IOException -> IOException("MCP 网络请求失败")
+        else -> IllegalStateException("MCP 响应无效或请求失败")
     }
 
     private fun unwrapResult(response: JSONObject): JSONObject =
@@ -705,10 +722,10 @@ internal class McpHttpClient(
 
     /** A legacy server request is answered on the same authenticated HTTP session. */
     private fun sendServerReply(reply: JSONObject, sessionId: String?, version: String) {
-        val outgoing = Request.Builder().url(endpoint).post(reply.toString().toRequestBody(JSON_MEDIA_TYPE))
+        val outgoing = Request.Builder().post(reply.toString().toRequestBody(JSON_MEDIA_TYPE))
             .header("Accept", "application/json, text/event-stream").header(HEADER_PROTOCOL_VERSION, version)
             .apply { sessionId?.let { header(HEADER_SESSION_ID, it) } }.applyAuthorization().build()
-        val call = toolHttpClient.newCall(outgoing)
+        val call = httpClient.newCall(outgoing)
         synchronized(lifecycleLock) { check(!closed); reverseCalls += call }
         try { call.execute().use { check(it.isSuccessful) { "MCP_ELICITATION_REPLY_FAILED" } } }
         finally { synchronized(lifecycleLock) { reverseCalls.remove(call) } }
@@ -739,6 +756,21 @@ internal class McpHttpClient(
             AgentHttpClient.client.newBuilder().retryOnConnectionFailure(false)
                 .followRedirects(false).followSslRedirects(false)
                 .callTimeout(10, java.util.concurrent.TimeUnit.MINUTES).readTimeout(120, java.util.concurrent.TimeUnit.SECONDS).build()
+        }
+        val publicCredentialHttpClient by lazy {
+            toolHttpClient.newBuilder().proxy(Proxy.NO_PROXY)
+                .dns(Dns { host -> Dns.SYSTEM.lookup(host).also { addresses ->
+                    if (addresses.isEmpty() || addresses.any { !isPublicOAuthAddress(it) }) {
+                        throw UnknownHostException("MCP OAuth destination is not public")
+                    }
+                } })
+                .addNetworkInterceptor { chain ->
+                    val address = chain.connection()?.route()?.socketAddress?.address
+                    if (!chain.request().url.isHttps || address == null || !isPublicOAuthAddress(address)) {
+                        throw UnknownHostException("MCP OAuth destination is not public")
+                    }
+                    chain.proceed(chain.request())
+                }.build()
         }
         val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         const val CLIENT_VERSION = "1"

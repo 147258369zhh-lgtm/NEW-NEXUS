@@ -248,7 +248,6 @@ internal object ProviderRepository {
                 model.inputModalities.map(String::lowercase) == listOf(Model.TEXT_MODALITY)
             val repaired = model.copy(
                 contextWindow = model.contextWindow ?: catalogWindow,
-                contextWindowOverride = model.contextWindowOverride ?: catalogWindow,
                 inputModalities = if (useCatalogCapabilities) preset.inputModalities else model.inputModalities,
                 outputModalities = if (model.source == ModelSource.CATALOG &&
                     model.outputModalities.map(String::lowercase) == listOf(Model.TEXT_MODALITY)

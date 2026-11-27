@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="linux_toolbox_profile_archive_utilities">ZIP / Zstandard 压缩归档</string>
+    <string name="linux_toolbox_profile_webp_tools">WebP 图片转换</string>
+    <string name="linux_toolbox_profile_pandoc">Pandoc 文档转换（Debian）</string>
+    <string name="linux_toolbox_profile_structured_data">CSV / JSON / SQLite 数据整理</string>
+    <string name="linux_toolbox_profile_excel_workbooks">Excel 表格（XLSX）</string>
+    <string name="linux_toolbox_profile_ocr_chi_tra">OCR 扩展：繁体中文</string>
+</resources>

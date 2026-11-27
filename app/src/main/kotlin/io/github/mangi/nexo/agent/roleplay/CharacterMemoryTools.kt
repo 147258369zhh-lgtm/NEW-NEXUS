@@ -112,7 +112,7 @@ internal class CharacterMemoryTools(
                     "Atomically update the current story conversation's persistent memory with fictional events, relationships, and scene continuity. Keep '# 核心记忆' concise and update stale facts instead of duplicating them. Never put story facts in real-world MEMORY.md or treat fictional actions as completed device operations. Use the revision from character_memory_get or the run-start character memory."
                 })
                 if (!read) function.getJSONObject("parameters").getJSONObject("properties")
-                    .getJSONObject("revision").put("description", "Exact SHA-256 revision from character_memory_get or the run-start character memory.")
+                    .optJSONObject("revision")?.put("description", "Exact SHA-256 revision from character_memory_get or the run-start character memory.")
                 if (!read) function.getJSONObject("parameters").getJSONObject("properties")
                 .optJSONObject("layer")?.put("description", "Optional story memory layer: core, task, long_term, working, other.")
             tools.put(schema)

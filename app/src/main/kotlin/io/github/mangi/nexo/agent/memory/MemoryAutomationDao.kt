@@ -34,11 +34,13 @@ internal abstract class MemoryAutomationDao {
         GROUP BY m.id ORDER BY count(*) DESC, m.updatedAt DESC, m.id LIMIT 100""")
     abstract suspend fun searchLibrary(terms: List<String>, scope: String, layer: String, filter: Int, now: Long): List<MemoryEntry>
 
-    @Query("SELECT * FROM memory_entries WHERE scope = :scope AND status = 'active' AND (layer = 'core' OR (scope = 'global' AND layer = 'long_term')) AND (expiresAt IS NULL OR expiresAt > :now) ORDER BY updatedAt DESC, id LIMIT :limit")
+    @Query("SELECT * FROM memory_entries WHERE scope = :scope AND status = 'active' AND (layer IN ('core','working','project') OR (scope = 'global' AND layer = 'long_term')) AND (expiresAt IS NULL OR expiresAt > :now) ORDER BY updatedAt DESC, id LIMIT :limit")
     abstract suspend fun activeResident(scope: String, now: Long, limit: Int): List<MemoryEntry>
 
     @Query("SELECT * FROM memory_entries WHERE status <> 'forgotten' ORDER BY updatedAt DESC LIMIT 1000")
     abstract fun observeEntries(): Flow<List<MemoryEntry>>
+    @Query("SELECT * FROM memory_entries WHERE status = 'active' ORDER BY updatedAt DESC, id")
+    abstract fun observeActiveEntries(): Flow<List<MemoryEntry>>
     @Query("SELECT * FROM memory_entries ORDER BY updatedAt DESC")
     abstract suspend fun entries(): List<MemoryEntry>
     @Query("SELECT * FROM memory_entries WHERE scope = :scope ORDER BY updatedAt DESC")
@@ -69,6 +71,8 @@ internal abstract class MemoryAutomationDao {
     }
     @Query("DELETE FROM memory_entries")
     abstract suspend fun clearEntries()
+    @Query("SELECT * FROM memory_jobs WHERE source = 'run_feedback' AND status = 'done' ORDER BY updatedAt DESC LIMIT 40")
+    abstract suspend fun recentWorkspaceFeedback(): List<MemoryJob>
     @Query("SELECT * FROM memory_jobs ORDER BY createdAt DESC LIMIT 40")
     abstract fun observeJobs(): Flow<List<MemoryJob>>
     @Query("SELECT * FROM memory_jobs WHERE status = 'queued' ORDER BY createdAt LIMIT 1")

@@ -13,11 +13,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import io.github.mangi.nexo.R
 import io.github.mangi.nexo.ui.components.NexoSettingsTabs
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.agent.memory.*
+import io.github.mangi.nexo.agent.skill.SkillEvolution
 import io.github.mangi.nexo.agent.control.NexoSettingsControlPlane
 import io.github.zhh_lgtm.nexo.application.api.SettingsActorKind
 import kotlinx.coroutines.CancellationException
@@ -38,12 +41,153 @@ import io.github.mangi.nexo.ui.components.NexoSettingsDropdownPreference as Over
 import top.yukonga.miuix.kmp.preference.*
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+/** Compact settings for the memory workspace; the learning screen still uses its own maintenance panel. */
 @Composable
-internal fun MemoryAutomationSettingsPanel() {
-    val panel = rememberMemoryAutomationSettingsPanel()
-    Column {
-        panel.tabs()
-        panel.content()
+internal fun MemoryAutomationSettingsPanel(
+    memoryEnabled: Boolean? = null,
+    onMemoryEnabledChange: ((Boolean) -> Unit)? = null,
+) {
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    val codec = remember { Json { encodeDefaults = true } }
+    var settings by remember(context) { mutableStateOf(MemoryAutomationSettingsStore.read(context)) }
+    var skillEnabled by remember(context) { mutableStateOf(SkillEvolution.enabled(context)) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(context) {
+        MemoryAutomationSettingsStore.observe(context).collect { settings = it }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { skillEnabled = SkillEvolution.enabled(context) }
+
+    fun persist(errorMessage: String, write: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { write() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = errorMessage
+            } finally {
+                settings = MemoryAutomationSettingsStore.read(context)
+                skillEnabled = SkillEvolution.enabled(context)
+                busy = false
+            }
+        }
+    }
+
+    fun updateSettings(next: MemoryAutomationSettings) {
+        persist("记忆提取设置未能应用，请重试。") {
+            NexoSettingsControlPlane.get(context).applyJson(
+                "settings.memory.automation",
+                JSONObject().put("value", JSONObject(codec.encodeToString(next))),
+                SettingsActorKind.LOCAL_USER,
+                "memory_policy",
+            )
+        }
+    }
+
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp), insideMargin = PaddingValues(0.dp)) {
+            if (memoryEnabled != null) {
+                SwitchPreference(
+                    title = stringResource(R.string.ui_enable_memory_4b69b7),
+                    summary = "在对话中自动检索并注入分层长期记忆与工作笔记",
+                    checked = memoryEnabled,
+                    enabled = onMemoryEnabledChange != null,
+                    onCheckedChange = { onMemoryEnabledChange?.invoke(it) },
+                )
+            }
+            SwitchPreference(
+                title = "主动记忆提取",
+                summary = "回合结束后在后台自动沉淀用户偏好、项目决策与经验",
+                checked = settings.extractMemory,
+                enabled = !busy,
+                onCheckedChange = { enabled ->
+                    if (settings.extractMemory != enabled) {
+                        updateSettings(settings.copy(extractMemory = enabled))
+                    }
+                },
+            )
+            SwitchPreference(
+                title = "Skill 自进化",
+                summary = "从真实工具回执中提炼并升级可复用的操作技能",
+                checked = skillEnabled,
+                enabled = !busy,
+                onCheckedChange = { enabled ->
+                    persist("Skill 自进化设置未能应用，请重试。") {
+                        SkillEvolution.setEnabled(context, enabled)
+                    }
+                },
+            )
+        }
+
+        MemoryPolicyGroup(
+            title = "提取类型",
+            icon = Icons.Rounded.Memory,
+            tone = NexoIconTone.MEMORY,
+            status = if (settings.extractMemory) "自动提取" else "已暂停",
+            statusTone = if (settings.extractMemory) NexoStatusTone.Positive else NexoStatusTone.Neutral,
+        ) {
+            SwitchPreference(
+                title = "偏好与习惯",
+                summary = "长期稳定的沟通风格与个人偏好",
+                checked = settings.capturePreferences,
+                enabled = !busy && settings.extractMemory,
+                onCheckedChange = { updateSettings(settings.copy(capturePreferences = it)) },
+            )
+            SwitchPreference(
+                title = "事实与会话决定",
+                summary = "项目架构约定、关键事实与明确决定",
+                checked = settings.captureDecisions,
+                enabled = !busy && settings.extractMemory,
+                onCheckedChange = { updateSettings(settings.copy(captureDecisions = it)) },
+            )
+            SwitchPreference(
+                title = "从真实回执积累经验",
+                summary = "排障路径、工具验证与可复用操作步骤",
+                checked = settings.captureProcedures,
+                enabled = !busy && settings.extractMemory,
+                onCheckedChange = { updateSettings(settings.copy(captureProcedures = it)) },
+            )
+        }
+
+        MemoryPolicyGroup(
+            title = "空闲整理与预算",
+            icon = Icons.Rounded.Schedule,
+            tone = NexoIconTone.AUTOMATION,
+            status = if (settings.idleEnabled) "每日 ${settings.dailyLimit} 次" else "仅手动",
+            statusTone = if (settings.idleEnabled) NexoStatusTone.Positive else NexoStatusTone.Neutral,
+        ) {
+            SwitchPreference(
+                title = "空闲时自动整理",
+                summary = "设备空闲时自动归并重复记忆并清理过期便签",
+                checked = settings.idleEnabled,
+                enabled = !busy,
+                onCheckedChange = { updateSettings(settings.copy(idleEnabled = it)) },
+            )
+            NumberChoice("每日请求上限", listOf(1, 3, 6, 12, 20), settings.dailyLimit, "次") {
+                updateSettings(settings.copy(dailyLimit = it))
+            }
+            NumberChoice("局部记忆有效期", listOf(7, 14, 30, 90, 180), settings.retentionDays, "天") {
+                updateSettings(settings.copy(retentionDays = it))
+            }
+        }
+
+        error?.let {
+            Text(
+                text = it,
+                modifier = Modifier.padding(horizontal = 20.dp),
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.error,
+            )
+        }
     }
 }
 
@@ -114,6 +258,8 @@ internal fun rememberMemoryAutomationSettingsPanel(): MemoryAutomationSettingsPa
                 onCheckedChange = { update(settings.copy(capturePreferences = it)) })
             SwitchPreference(title = "事实与会话决定", checked = settings.captureDecisions,
                 onCheckedChange = { update(settings.copy(captureDecisions = it)) })
+            SwitchPreference(title = "从真实回执积累经验", checked = settings.captureProcedures,
+                onCheckedChange = { update(settings.copy(captureProcedures = it)) })
         }
         if (section == 1) MemoryPolicyGroup(
             title = "空闲整理",

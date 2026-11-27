@@ -30,7 +30,7 @@ internal class AgentContextSession(
     private var consumedUserTurns = (systemCount until messages.length()).sumOf {
         val message = messages.getJSONObject(it)
         message.optInt("_nexo_compacted_users") +
-            if (message.optString("role") == "user" && !message.optBoolean(PROMPT_INJECTION_MARKER)) 1 else 0
+            if (AgentConversationCodec.isActualUserInput(message)) 1 else 0
     }
     private var committedSnapshot: AgentContextSnapshot? = null
 

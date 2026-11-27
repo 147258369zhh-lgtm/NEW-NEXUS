@@ -220,17 +220,14 @@ class RunBudgetGuard(
 }
 
 object AgentRunBudgets {
-    fun default(): RunBudget = RunBudget(
-        softRounds = 48,
-        hardRounds = 64,
-        softDurationMs = 45L * 60_000L,
-        hardDurationMs = 60L * 60_000L,
-        softToolCalls = 96,
-        hardToolCalls = 128,
-    )
+    fun default(): RunBudget = RunBudget()
 
-    // Goal setup must not truncate the tool budget of a goal created within this same run.
-    fun forInteractiveGoal(): RunBudget = default().copy(softToolCalls = 100, hardToolCalls = 300)
+    // Goal continuations retain an explicit separate budget.
+    fun forInteractiveGoal(): RunBudget = RunBudget(
+        softRounds = 48, hardRounds = 64,
+        softDurationMs = 45L * 60_000L, hardDurationMs = 60L * 60_000L,
+        softToolCalls = 100, hardToolCalls = 300,
+    )
 
     fun forSource(source: String?): RunBudget = when (source?.lowercase()) {
         "plugin_action" -> RunBudget(hardRounds = 1, hardDurationMs = 150_000, hardToolCalls = 65)
@@ -272,11 +269,7 @@ object AgentRunBudgets {
     }
 
     fun forSubagent(maxToolCalls: Int?): RunBudget = RunBudget(
-        softRounds = 16,
-        hardRounds = 32,
-        softDurationMs = 15L * 60_000L,
-        hardDurationMs = 30L * 60_000L,
         softToolCalls = maxToolCalls?.let { (it * 3 / 4).coerceAtLeast(1) },
-        hardToolCalls = maxToolCalls ?: 64,
+        hardToolCalls = maxToolCalls,
     )
 }

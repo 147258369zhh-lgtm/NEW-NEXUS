@@ -13,7 +13,7 @@ internal object AlpineEnvironmentPaths {
     const val SSH_TOOLS_MARKER = ".nexo-ssh-tools-ready"
     const val KIMI_TOOLS_MARKER = ".nexo-kimi-tools-ready"
     const val TOOLSET_REVISION = 1
-    const val APK_ANALYSIS_REVISION = 1
+    const val APK_ANALYSIS_REVISION = 3
     const val PYTHON_TOOLS_REVISION = 1
     // revision 2：Debian 规格补装 libatomic1，已就绪环境需重走安装补齐依赖。
     const val NODE_TOOLS_REVISION = 2

@@ -14,18 +14,21 @@ internal enum class ProviderConnectionProfile(
     val baseUrl: String,
     val endpointMode: String,
     val sourceType: String,
+    val displayName: String,
 ) {
     OPENAI_CODEX(
         ProviderAuthModes.OPENAI_CHATGPT,
         "https://chatgpt.com/backend-api/codex",
         OpenAiEndpointMode.RESPONSES,
         ProviderSourceTypes.OPENAI,
+        "Codex · ChatGPT",
     ),
     XAI_GROK(
         ProviderAuthModes.XAI_GROK,
         "https://cli-chat-proxy.grok.com/v1",
         OpenAiEndpointMode.CHAT_COMPLETIONS,
         ProviderSourceTypes.XAI,
+        "Grok",
     );
 
     val providerType: String get() = ProviderTypes.OPENAI_COMPATIBLE
@@ -46,6 +49,8 @@ internal enum class ProviderConnectionProfile(
     }
 
     companion object {
+        val connectable: List<ProviderConnectionProfile> = listOf(OPENAI_CODEX, XAI_GROK)
+
         fun forAuthMode(authMode: String): ProviderConnectionProfile? = when (authMode) {
             ProviderAuthModes.API_KEY -> null
             ProviderAuthModes.OPENAI_CHATGPT -> OPENAI_CODEX

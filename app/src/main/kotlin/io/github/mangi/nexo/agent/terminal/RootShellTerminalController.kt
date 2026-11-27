@@ -72,6 +72,13 @@ internal class RootShellTerminalController(
             mergeStderr = args.optBoolean("merge_stderr", false),
             sessionId = args.optString("session_id").ifBlank { null },
         )
+        "ffmpeg_info" -> {
+            require(args.length() == 1) { "ffmpeg_info accepts no additional arguments" }
+            execInTerminal(
+                command = "/usr/bin/ffmpeg -version", cwd = null, timeoutMs = 8_000,
+                identity = "", environment = SELECTED_LINUX_WIRE_NAME, mergeStderr = true, sessionId = null,
+            )
+        }
         "close" -> closeTerminal(args.optString("session_id"))
         else -> errorJson("UNSUPPORTED_TERMINAL_ACTION", "terminal action 仅支持 exec/open/close")
     }

@@ -2,6 +2,7 @@ package io.github.mangi.nexo.data.repository
 
 import io.github.mangi.nexo.data.datastore.SettingsDataStore
 import io.github.mangi.nexo.data.model.Model
+import io.github.mangi.nexo.data.model.ModelSource
 import io.github.mangi.nexo.data.model.ProviderAuthModes
 import io.github.mangi.nexo.data.model.ProviderSetting
 import io.github.mangi.nexo.data.model.ProviderAuthException
@@ -13,6 +14,16 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 internal object ModelRepository {
+    /** Curated published presets are opt-in for separately added compatible accounts. */
+    suspend fun addBailianMediaPresets(providerId: String): Int = withContext(Dispatchers.IO) {
+        ProviderRepository.mutationMutex.withLock {
+            val provider = requireNotNull(ProviderRepository.providerById(providerId)) { "服务商已不存在" }
+            val presets = io.github.mangi.nexo.data.provider.OfficialModelCatalog.missingBailianMediaModels(provider)
+            if (presets.isNotEmpty()) ProviderRepository.replaceModels(providerId, provider.models + presets)
+            presets.size
+        }
+    }
+
     /** Automatic discovery only adds previously unknown models; existing user settings stay intact. */
     suspend fun addDiscoveredCatalog(catalog: RemoteModelCatalog): Int = withContext(Dispatchers.IO) {
         ProviderRepository.mutationMutex.withLock {
@@ -22,8 +33,8 @@ internal object ModelRepository {
             val additions = catalog.models.asSequence().filter { it.modelId.isNotBlank() }
                 .filter { existing.add(it.modelId.normalizedModelId()) }.take(500)
                 .mapIndexed { index, model -> model.withNewChatDefaults().copy(id = model.id.ifBlank(::newId), isBuiltIn = false,
-                    source = io.github.mangi.nexo.data.model.ModelSource.REMOTE,
-                    contextWindowOverride = model.contextWindow, sortOrder = provider.models.size + index) }.toList()
+                    source = if (catalog.publishedPresets) ModelSource.CATALOG else ModelSource.REMOTE,
+                    contextWindowOverride = null, sortOrder = provider.models.size + index) }.toList()
             if (additions.isNotEmpty()) ProviderRepository.replaceModels(provider.id, provider.models + additions)
             additions.size
         }
@@ -155,7 +166,7 @@ internal object ModelRepository {
             } else {
                 require(binding == null) { "API Key 模型目录不能携带账号绑定" }
             }
-            applyRemoteModels(provider, catalog.models, adoptedModelIds)
+            applyRemoteModels(provider, catalog.models, adoptedModelIds, publishedPresets = catalog.publishedPresets)
         }
         if (result.applied) ProviderRepository.repairSelection()
         result
@@ -165,12 +176,14 @@ internal object ModelRepository {
         provider: ProviderSetting,
         fetched: List<Model>,
         adoptedModelIds: Set<String>,
+        publishedPresets: Boolean = false,
     ): RemoteModelSyncResult {
         val merged = reconcileRemoteModels(
             existing = provider.models.sortedBy { it.sortOrder },
             fetched = fetched.map { it.copy(id = it.id.ifBlank(::newId)) },
             adoptedModelIds = adoptedModelIds,
             authMode = provider.authMode,
+            publishedPresets = publishedPresets,
         )
         if (merged.result.applied) ProviderRepository.replaceModels(provider.id, merged.models)
         return merged.result

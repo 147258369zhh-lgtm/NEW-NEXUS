@@ -216,6 +216,10 @@ internal fun ProviderSetting.withApiKey(apiKey: String): ProviderSetting =
 /** Usable credentials are a transport property, not a display heuristic. */
 internal fun ProviderSetting.hasUsableConnection(): Boolean {
     if (!isEnabled) return false
+    if (usesMagpieGateway) return true
+    if (usesEmbeddedMagpie) return authMode == ProviderAuthModes.API_KEY &&
+        EmbeddedMagpieConnection.validEndpoint(baseUrl) && EmbeddedMagpieConnection.validKey(apiKey.trim()) &&
+        customHeaders.isEmpty() && customBody.isEmpty()
     if (ProviderAuthModes.isOAuth(authMode)) return true
     return apiKey.isNotBlank() || ProviderEndpoint.isLocalOrPrivate(baseUrl)
 }
@@ -228,6 +232,8 @@ internal fun String.isDedicatedOpenAiImageModel(): Boolean {
 }
 
 internal fun Model.isChatModel(): Boolean = !modelId.isDedicatedOpenAiImageModel() &&
+    DedicatedMediaKind.fromId(modelId) == null &&
+    (inputModalities.isEmpty() || inputModalities.any { it.equals(Model.TEXT_MODALITY, ignoreCase = true) }) &&
     (outputModalities.isEmpty() || outputModalities.any { it.equals(Model.TEXT_MODALITY, ignoreCase = true) })
 
 /** 服务商具备传输凭据且与模型都启用时可用；绑定、回退与发送共用这一判定。 */
@@ -239,11 +245,11 @@ internal fun List<ProviderSetting>.enabledModel(
     for (provider in this) {
         if (providerId != null && provider.id != providerId) continue
         if (!provider.hasUsableConnection()) continue
-        provider.models.firstOrNull { it.id == modelId && it.isEnabled && it.isChatModel() }?.let { return ProviderModel(provider, it) }
+        provider.models.firstOrNull { it.id == modelId && provider.chatSelectionIssue(it) == null }?.let { return ProviderModel(provider, it) }
     }
     return null
 }
 
 internal fun ProviderSetting.selectedOrFirstModel(modelId: String?): Model? =
-    models.firstOrNull { it.id == modelId && it.isEnabled && it.isChatModel() }
-        ?: models.filter { it.isEnabled && it.isChatModel() }.minByOrNull { it.sortOrder }
+    models.firstOrNull { it.id == modelId && it.isEnabled && it.isChatModel() && isMagpieModelCompatible(it) }
+        ?: models.filter { it.isEnabled && it.isChatModel() && isMagpieModelCompatible(it) }.minByOrNull { it.sortOrder }

@@ -178,6 +178,9 @@ class SkillLocalZipDependencyImportTest {
             assertTrue(imported.toString(), imported is SkillInstallResult.Success)
             assertTrue(File(context.filesDir, "skills/base/SKILL.md").isFile)
             assertTrue(File(context.filesDir, "skills/root-skill/SKILL.md").isFile)
+            val provenance = SkillRuntime.createProvenanceStore(context).readAll()
+            assertEquals("local_zip", provenance["root-skill"]?.sourceType)
+            assertEquals("test-catalog", provenance["base"]?.sourceId)
             assertEquals(setOf("root-skill"), SkillRuntime.createIndexService(context).dependentsOf("base"))
 
             market.saveSources(emptyList())

@@ -1,0 +1,5 @@
+<resources>
+    <string name="bailian_media_add_presets">Add Bailian media presets</string>
+    <string name="bailian_media_add_presets_summary">Adds published image and video models without a second key. Availability depends on your account.</string>
+    <string name="bailian_media_presets_added">Added %1$d media model presets</string>
+</resources>

@@ -127,26 +127,36 @@ internal fun ProjectsScreen(
     MiuixScaffoldPage(
         title = pageTitle ?: stringResource(R.string.projects_title),
         onBack = onBack,
-        aboveContent = aboveContent,
-    ) {
-        item(key = "project-management") {
-            Card(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("项目", style = MiuixTheme.textStyles.body1, modifier = Modifier.weight(1f))
-                        NexoCompactAction(stringResource(R.string.projects_new), onClick = {
-                            name = ""; selectedRoot = null; error = null; showCreate = true
-                        }, icon = Icons.Rounded.FolderOpen)
-                    }
-                    NexoSegmentedTabs(
-                        tabs = listOf("使用中 ${projects.count { it.archivedAt == null }}", "全部 ${projects.size}"),
-                        selectedTabIndex = if (showArchived) 1 else 0,
-                        onTabSelected = { showArchived = it == 1 },
-                    )
-                }
+        aboveContent = {
+            Column(Modifier.fillMaxWidth()) {
+                aboveContent()
+                io.github.mangi.nexo.ui.components.NexoSettingsTabs(
+                    tabs = listOf("使用中 ${projects.count { it.archivedAt == null }}", "全部 ${projects.size}"),
+                    selectedTab = if (showArchived) 1 else 0,
+                    onTabSelected = { showArchived = it == 1 },
+                )
             }
-        }
+        },
+        actions = {
+            io.github.mangi.nexo.ui.components.NexoGlassIconButton(
+                onClick = {
+                    name = ""
+                    selectedRoot = null
+                    error = null
+                    showCreate = true
+                },
+                size = 38.dp,
+                modifier = Modifier.padding(end = 6.dp),
+            ) {
+                io.github.mangi.nexo.ui.components.NexoSculptedIcon(
+                    icon = androidx.compose.material.icons.Icons.Rounded.FolderOpen,
+                    contentDescription = stringResource(R.string.projects_new),
+                    tint = MiuixTheme.colorScheme.onSurface,
+                    size = 19.dp,
+                )
+            }
+        },
+    ) {
         if (onOpenIndependentWorkspace != null) item(key = "workspace-home") {
             WorkspaceHomePanel(onOpenFiles = onOpenIndependentWorkspace)
         }
@@ -184,8 +194,23 @@ internal fun ProjectsScreen(
                 }
                 if (shouldShowProjectsEmptyState(projectsLoad, showArchived)) {
                     item(key = "projects-empty") {
-                        Text(stringResource(R.string.projects_empty), modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                            style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        io.github.mangi.nexo.ui.components.ListEmptyState(
+                            title = stringResource(R.string.projects_empty),
+                            summary = stringResource(R.string.projects_new_summary),
+                            icon = Icons.Rounded.FolderOpen,
+                            action = {
+                                TextButton(
+                                    text = stringResource(R.string.projects_new),
+                                    onClick = {
+                                        name = ""
+                                        selectedRoot = null
+                                        error = null
+                                        showCreate = true
+                                    },
+                                    colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary(),
+                                )
+                            },
+                        )
                     }
                 }
             }

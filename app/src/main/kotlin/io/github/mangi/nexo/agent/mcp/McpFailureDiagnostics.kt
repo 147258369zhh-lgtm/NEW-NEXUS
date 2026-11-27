@@ -21,9 +21,11 @@ internal object McpFailureDiagnostics {
                 "MCP stdio 已启动，但握手失败：$detail"
             server.transportType == McpTransportType.STDIO && failure is IOException ->
                 "MCP stdio 进程未就绪：$detail"
+            failure is McpOAuthException && failure.reason == McpOAuthError.REAUTHORIZATION_REQUIRED -> "MCP OAuth 需要重新授权。"
             failure is McpToolCatalogLimitException -> "MCP 工具目录未完整刷新：$detail。请缩小服务暴露的工具目录。"
             failure is McpHttpStatusException -> when (failure.code) {
-                401, 403 -> "MCP HTTP ${failure.code}：认证失败，请检查 Bearer Token。"
+                401, 403 -> "MCP HTTP ${failure.code}：认证失败，请检查此连接的凭据。"
+                in 300..399 -> "MCP HTTP ${failure.code}：不跟随重定向，请填写最终端点。"
                 404 -> "MCP HTTP 404：端点路径不正确，或服务尚未启动。"
                 408, 504 -> "MCP HTTP ${failure.code}：服务器响应超时，请稍后重试。"
                 in 500..599 -> "MCP HTTP ${failure.code}：服务器内部错误，请查看服务日志。"

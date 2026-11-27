@@ -8,6 +8,7 @@ import io.github.mangi.nexo.agent.runtime.AgentRunCancelledException
 import io.github.mangi.nexo.agent.runtime.AgentRunController
 import io.github.mangi.nexo.data.model.ProviderAuthModes
 import io.github.mangi.nexo.data.model.ProviderSetting
+import io.github.mangi.nexo.data.repository.SoftwareAccountConnection
 import io.github.mangi.nexo.data.repository.ModelRepository
 import io.github.mangi.nexo.data.repository.RemoteModelFetcher
 import io.github.mangi.nexo.data.repository.ProviderCredentialRepository
@@ -16,6 +17,7 @@ import io.github.mangi.nexo.data.repository.RuntimeConfigRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,7 +28,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal enum class ProviderLoginPhase { Idle, Loading, Saving, Authorizing, SyncingModels, Disconnecting }
+internal enum class ProviderLoginPhase { Idle, Loading, Saving, Authorizing, SyncingModels, AwaitingProbe, Probing, Disconnecting }
 
 internal data class ProviderLoginState(
     val authMode: String = ProviderAuthModes.API_KEY,
@@ -34,6 +36,7 @@ internal data class ProviderLoginState(
     val prompt: ProviderLoginPrompt? = null,
     val phase: ProviderLoginPhase = ProviderLoginPhase.Idle,
     val message: String? = null,
+    val probeCandidates: List<SoftwareAccountConnection.TestCandidate> = emptyList(),
 ) {
     val isBusy: Boolean get() = phase != ProviderLoginPhase.Idle
 }
@@ -51,6 +54,7 @@ internal class ProviderLoginStore(
     private var operation: Job? = null
     private var controller: AgentRunController? = null
     private var generation = 0L
+    private var probeSelection: CompletableDeferred<String>? = null
 
     fun load(authMode: String, interrupted: Boolean = false) {
         if (mutableState.value.isBusy) return
@@ -74,19 +78,59 @@ internal class ProviderLoginStore(
             activeController.throwIfCancelled()
             mutableState.value = mutableState.value.copy(phase = ProviderLoginPhase.Authorizing)
             val account = withContext(ioDispatcher) {
-                operations.login(providerId, provider.authMode, activeController) { prompt ->
-                    scope.launch {
-                        if (generation == attempt && !activeController.isCancelled &&
-                            mutableState.value.phase == ProviderLoginPhase.Authorizing
-                        ) {
-                            mutableState.value = mutableState.value.copy(prompt = prompt)
-                        }
-                    }
-                }
+                operations.login(providerId, provider.authMode, activeController, promptReceiver(activeController, attempt))
             }
             mutableState.value = mutableState.value.copy(account = account, prompt = null, phase = ProviderLoginPhase.SyncingModels)
             val count = withContext(ioDispatcher) { operations.syncModels(providerId, provider.authMode) }
             mutableState.value = mutableState.value.copy(message = "已登录，已同步 $count 个远端模型")
+        }
+    }
+
+    /** Software connections have no provider row until the authenticated catalog is usable. */
+    fun connectNew(provider: ProviderSetting) {
+        if (mutableState.value.isBusy || provider.id != providerId || !ProviderAuthModes.isOAuth(provider.authMode)) return
+        runOperation(provider.authMode, ProviderLoginPhase.Authorizing) { activeController, attempt ->
+            val result = withContext(ioDispatcher) {
+                operations.connectNew(provider, activeController, promptReceiver(activeController, attempt)) { models ->
+                    withContext(scope.coroutineContext.minusKey(Job)) {
+                        activeController.throwIfCancelled()
+                        val choice = CompletableDeferred<String>()
+                        probeSelection = choice
+                        mutableState.value = mutableState.value.copy(
+                            phase = ProviderLoginPhase.AwaitingProbe, prompt = null, probeCandidates = models,
+                        )
+                        try {
+                            choice.await().also {
+                                mutableState.value = mutableState.value.copy(
+                                    phase = ProviderLoginPhase.Probing, probeCandidates = emptyList(),
+                                )
+                            }
+                        } finally {
+                            probeSelection = null
+                        }
+                    }
+                }
+            }
+            mutableState.value = mutableState.value.copy(
+                account = result.account,
+                prompt = null,
+                message = "已接入：目录有 ${result.modelCount} 个模型，已启用实际试跑的模型",
+            )
+        }
+    }
+
+    fun verifyModel(modelId: String) {
+        val current = state.value
+        if (current.phase == ProviderLoginPhase.AwaitingProbe && current.probeCandidates.any { it.id == modelId }) {
+            probeSelection?.complete(modelId)
+        }
+    }
+
+    private fun promptReceiver(controller: AgentRunController, attempt: Long): (ProviderLoginPrompt) -> Unit = { prompt ->
+        scope.launch {
+            if (generation == attempt && !controller.isCancelled && mutableState.value.phase == ProviderLoginPhase.Authorizing) {
+                mutableState.value = mutableState.value.copy(prompt = prompt)
+            }
         }
     }
 
@@ -122,7 +166,7 @@ internal class ProviderLoginStore(
         val attempt = ++generation
         val activeController = AgentRunController()
         controller = activeController
-        mutableState.value = mutableState.value.copy(authMode = authMode, phase = phase, prompt = null, message = null)
+        mutableState.value = mutableState.value.copy(authMode = authMode, phase = phase, prompt = null, message = null, probeCandidates = emptyList())
         operation = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 action(activeController, attempt)
@@ -147,7 +191,7 @@ internal class ProviderLoginStore(
                 activeController.cancel()
                 if (generation == attempt) {
                     controller = null
-                    mutableState.value = mutableState.value.copy(phase = ProviderLoginPhase.Idle, prompt = null)
+                    mutableState.value = mutableState.value.copy(phase = ProviderLoginPhase.Idle, prompt = null, probeCandidates = emptyList())
                 }
             }
         }
@@ -155,6 +199,11 @@ internal class ProviderLoginStore(
 }
 
 internal interface ProviderLoginOperations {
+    suspend fun connectNew(provider: ProviderSetting, controller: AgentRunController,
+        onPrompt: (ProviderLoginPrompt) -> Unit,
+        chooseTestModel: suspend (List<SoftwareAccountConnection.TestCandidate>) -> String,
+    ): SoftwareAccountConnection.Result =
+        error("当前调用不支持新增软件账号")
     suspend fun save(provider: ProviderSetting)
     fun account(providerId: String, authMode: String): ProviderAccountSummary?
     fun login(
@@ -168,6 +217,12 @@ internal interface ProviderLoginOperations {
 }
 
 private object RepositoryProviderLoginOperations : ProviderLoginOperations {
+    override suspend fun connectNew(provider: ProviderSetting, controller: AgentRunController,
+        onPrompt: (ProviderLoginPrompt) -> Unit,
+        chooseTestModel: suspend (List<SoftwareAccountConnection.TestCandidate>) -> String,
+    ): SoftwareAccountConnection.Result =
+        SoftwareAccountConnection.connect(provider, controller, onPrompt, chooseTestModel)
+
     override suspend fun save(provider: ProviderSetting) {
         io.github.mangi.nexo.data.repository.ProviderSettingsService(io.github.mangi.nexo.data.datastore.SettingsDataStore.applicationContext()).save(provider)
         RuntimeConfigRepository.syncToRemotePreferences(NexoApp.serviceInstance)

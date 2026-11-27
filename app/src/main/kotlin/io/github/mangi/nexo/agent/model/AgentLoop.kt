@@ -870,6 +870,7 @@ internal class AgentLoop(
                 artifactName = artifacts.firstOrNull()?.name,
                 artifacts = artifacts,
                 workflowReference = workflow,
+                verifiedGuiDisplay = traceFormatter.verifiedGuiDisplay(toolCall.name, result),
             )
         onEvent(finished)
         runController.workflowPolicy?.takeIf { it.runId == runController.executionIdentity?.runId?.value }

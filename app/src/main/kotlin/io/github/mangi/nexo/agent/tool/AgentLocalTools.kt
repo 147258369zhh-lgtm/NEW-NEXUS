@@ -60,13 +60,9 @@ import io.github.mangi.nexo.agent.terminal.SharedFolderMounts
 import io.github.mangi.nexo.config.Prefs
 import io.github.mangi.nexo.core.AgentLogger
 import io.github.mangi.nexo.core.HookSupport
-import io.github.mangi.nexo.data.repository.AgentMemoryException
-import io.github.mangi.nexo.data.repository.AgentMemoryMutation
 import io.github.mangi.nexo.data.repository.AgentMemoryRepository
-import io.github.mangi.nexo.data.repository.AgentMemoryWriteResult
+import io.github.mangi.nexo.agent.memory.StructuredMemoryTools
 import io.github.zhh_lgtm.nexo.memory.AgentMemoryScope
-import io.github.zhh_lgtm.nexo.memory.LayeredMemoryDocument
-import io.github.zhh_lgtm.nexo.memory.MemoryLayer
 import io.github.mangi.nexo.agent.terminal.LinuxEnvironmentSettingsRepository
 import io.github.mangi.nexo.data.repository.WebToolsSettingsRepository
 import io.github.mangi.nexo.fork.tasks.AgentScheduleKind
@@ -113,6 +109,9 @@ internal class AgentLocalTools(
     },
     private val memoryWritable: Boolean = true,
     private val memoryScope: AgentMemoryScope = AgentMemoryScope.GLOBAL,
+    private val allowGlobalMemoryScope: Boolean = true,
+    private val memoryWriteSource: String = "agent",
+    private val memoryWriteEvidence: String = "",
     private val projectMemoryScope: AgentMemoryScope? = null,
     private val runMemoryScope: AgentMemoryScope? = null,
     private val workflowScopeId: String? = null,
@@ -166,6 +165,7 @@ internal class AgentLocalTools(
         logger,
         screenshotExcludedPackages,
         rootAvailable,
+        context = context,
     )
     private val rootCommandExecutor = BoundedRootCommandExecutor(logger, rootAvailable = rootAvailable)
     private val structuredDeviceTools = AgentStructuredDeviceTools(
@@ -288,9 +288,20 @@ internal class AgentLocalTools(
             val args = JSONObject(toolCall.argumentsJson.ifBlank { "{}" })
             preflightPermissionError(toolCall.name, args)?.let { return@runCatching it }
             requireAccessibleDisplayIfActive()
-            if (guiGeneration != null && (publishedObservation.get().generation != guiGeneration ||
-                    publishedObservation.get().disconnectCount != accessibilityDisconnectCount() ||
-                    CanvasRoutingPolicy.isVirtualDisplay(activeDisplayId) && publishedObservation.get().manualInputGeneration != currentDisplaySnapshot().manualInputGeneration)) {
+            val virtual = if (guiGeneration != null && CanvasRoutingPolicy.isVirtualDisplay(activeDisplayId)) {
+                currentDisplaySnapshot()
+            } else null
+            if (virtual?.userControlling == true && toolCall.name != "release_gui") {
+                publishedObservation.set(PublishedObservation())
+                return@runCatching textResult(errorResult(
+                    "DISPLAY_USER_CONTROLLING", "用户正在操作虚拟屏，归还后请先重新观察。",
+                ))
+            }
+            val published = publishedObservation.get()
+            if (guiGeneration != null && (published.generation != guiGeneration ||
+                    published.disconnectCount != accessibilityDisconnectCount() ||
+                    virtual != null && (published.manualInputGeneration != virtual.manualInputGeneration ||
+                        published.displayWidth != virtual.width || published.displayHeight != virtual.height))) {
                 publishedObservation.set(PublishedObservation())
                 if (AgentToolRequirements.requiresFreshObservation(toolCall.name)) {
                     return@runCatching textResult(errorResult(
@@ -340,6 +351,11 @@ internal class AgentLocalTools(
                 "observe_screen" -> observeScreen(args, guiGeneration)
                 "release_gui" -> {
                     publishedObservation.set(PublishedObservation())
+                    VirtualDisplayController.releaseLease(activeDisplayLease)
+                    ownedDisplayLeases.values.forEach(VirtualDisplayController::releaseLease)
+                    ownedDisplayLeases.clear()
+                    activeDisplayLease = null
+                    deviceController.updateDisplayLease(null)
                     guiControl?.release()
                     textResult(JSONObject().put("ok", true).put("tool", "release_gui").toString())
                 }
@@ -433,6 +449,7 @@ internal class AgentLocalTools(
                 }
                 "automation_manage" -> textResult(io.github.mangi.nexo.fork.tasks.AgentAutomationTools.execute(context, args, automationWritesAllowed()))
                 "nexo_control" -> textResult(io.github.mangi.nexo.agent.control.NexoAppControlTool.execute(context, args))
+                "plugin" -> textResult(kotlinx.coroutines.runBlocking { io.github.mangi.nexo.agent.plugin2.Plugin2AgentTool.execute(context, args) })
                 "connector_call" -> textResult(io.github.mangi.nexo.agent.connector.ConnectorTool.execute(context, args).toString())
                 "schedule_list" -> textResult(scheduleList())
                 "schedule_pause" -> textResult(schedulePause(args))
@@ -723,114 +740,21 @@ internal class AgentLocalTools(
         )
     }
 
-    private fun memoryGet(args: JSONObject): String = try {
-        val targetScope = resolveMemoryScope(args.optString("scope"))
-        val result = AgentMemoryRepository.read(
-            scope = targetScope,
-            query = args.optString("query").takeIf(String::isNotBlank),
-            startLine = args.optInt("start_line", 1),
-            maxChars = args.optInt("max_chars", 12_000),
-        )
-        JSONObject()
-            .put("ok", true)
-            .put("scope", targetScope.key)
-            .put("revision", result.snapshot.revision)
-            .put("bytes", result.snapshot.byteSize)
-            .put("line_count", result.snapshot.lineCount)
-            .put("start_line", result.startLine ?: JSONObject.NULL)
-            .put("end_line", result.endLine ?: JSONObject.NULL)
-            .put("matched_lines", result.matchedLines)
-            .put("has_more", result.hasMore)
-            .put("content", result.content)
-            .toString()
-    } catch (failure: AgentMemoryException) {
-        errorResult(failure.code, failure.message ?: "记忆读取失败")
+    private fun memoryGet(args: JSONObject): String = runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+        StructuredMemoryTools(context).read(resolveMemoryScope(args.optString("scope")), args).toString()
     }
 
-    private fun memoryWrite(args: JSONObject): String = try {
-        val revision = args.getString("revision")
-        val mode = args.getString("mode")
-        val layer = args.optString("layer").trim().takeIf { it.isNotBlank() }
-        val requestedScope = args.optString("scope").trim()
-        val targetScope = if (requestedScope.isNotEmpty() || mode != "append") {
-            resolveMemoryScope(requestedScope)
-        } else {
-            // Preserve legacy append defaults without overriding an explicit target scope.
-            when (layer?.lowercase(Locale.ROOT)) {
-                "project" -> projectMemoryScope ?: throw InvalidToolArgumentException("当前运行没有可用项目记忆作用域")
-                "task", "working" -> runMemoryScope ?: memoryScope
-                else -> resolveMemoryScope(requestedScope)
-            }
-        }
-        val mutation = when (mode) {
-            "replace_range" -> AgentMemoryMutation.ReplaceRange(
-                revision = revision,
-                startLine = args.getInt("start_line"),
-                endLine = args.getInt("end_line"),
-                content = args.requiredText("content"),
-            )
-            "append" -> {
-                val content = args.requiredText("content")
-                if (layer == null) {
-                    AgentMemoryMutation.Append(revision = revision, content = content)
-                } else {
-                    val target = layerMemoryLayer(layer)
-                    val current = AgentMemoryRepository.snapshot(targetScope)
-                    val parsed = LayeredMemoryDocument.fromLegacy(current.content)
-                    val existing = parsed.sections[target].orEmpty().trim()
-                    val merged = listOf(existing, content.trim()).filter { it.isNotBlank() }.joinToString("\n\n")
-                    val next = parsed.copy(sections = parsed.sections + (target to merged)).render()
-                    if (current.lineCount == 0) {
-                        AgentMemoryMutation.Append(revision = revision, content = next)
-                    } else {
-                        AgentMemoryMutation.ReplaceRange(
-                            revision = revision,
-                            startLine = 1,
-                            endLine = current.lineCount,
-                            content = next,
-                        )
-                    }
-                }
-            }
-            "clear" -> AgentMemoryMutation.Clear(revision)
-            else -> error("不支持的记忆写入模式")
-        }
-        when (val result = AgentMemoryRepository.mutate(targetScope, mutation)) {
-            is AgentMemoryWriteResult.Success -> JSONObject()
-                .put("ok", true)
-                .put("scope", targetScope.key)
-                .put("revision", result.snapshot.revision)
-                .put("bytes", result.snapshot.byteSize)
-                .put("line_count", result.snapshot.lineCount)
-                .toString()
-            is AgentMemoryWriteResult.Conflict -> JSONObject()
-                .put("ok", false)
-                .put("scope", targetScope.key)
-                .put("code", "MEMORY_CONFLICT")
-                .put("message", "记忆已发生变化，请先调用 memory_get 获取最新内容")
-                .put("revision", result.snapshot.revision)
-                .put("bytes", result.snapshot.byteSize)
-                .put("line_count", result.snapshot.lineCount)
-                .toString()
-        }
-    } catch (failure: AgentMemoryException) {
-        errorResult(failure.code, failure.message ?: "记忆写入失败")
-    }
-
-    private fun layerMemoryLayer(value: String): MemoryLayer = when (value.lowercase(Locale.ROOT)) {
-        "core" -> MemoryLayer.CORE
-        "project" -> MemoryLayer.PROJECT
-        "task" -> MemoryLayer.TASK
-        "long_term", "long-term" -> MemoryLayer.LONG_TERM
-        "working" -> MemoryLayer.WORKING
-        "other" -> MemoryLayer.OTHER
-        else -> throw InvalidToolArgumentException("未知记忆层：$value")
+    private fun memoryWrite(args: JSONObject): String = runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+        val layer = args.optString("layer").trim().lowercase(Locale.ROOT)
+        val scope = args.optString("scope").trim().ifEmpty { if (layer == "project") "project" else "current" }
+        StructuredMemoryTools(context).write(resolveMemoryScope(scope), args, memoryWriteSource, memoryWriteEvidence).toString()
     }
 
     private fun resolveMemoryScope(value: String): AgentMemoryScope {
         return when (value.trim().lowercase(Locale.ROOT)) {
-            "" -> runMemoryScope ?: memoryScope
-            "global" -> memoryScope
+            "" -> runMemoryScope ?: resolveMemoryScope("global")
+            "global" -> memoryScope.takeIf { allowGlobalMemoryScope }
+                ?: throw InvalidToolArgumentException("当前运行不能访问个人记忆")
             "project" -> projectMemoryScope ?: throw InvalidToolArgumentException("当前运行没有可用项目记忆作用域")
             "current" -> runMemoryScope?.takeIf { it != AgentMemoryScope.GLOBAL }
                 ?: throw InvalidToolArgumentException("当前运行没有可用的局部记忆作用域")
@@ -985,15 +909,19 @@ internal class AgentLocalTools(
         val disconnectCount = accessibilityDisconnectCount()
         val options = AgentScreenObservationContract.resolve(args)
         val displayId = currentActiveDisplayId()
-        if (CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
+        val displayBefore = if (CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
             val snapshot = VirtualDisplayController.refreshLaunchObservation(activeDisplayLease)
                 ?: throw DisplayRoutingException()
+            if (snapshot.userControlling) return textResult(errorResult(
+                "DISPLAY_USER_CONTROLLING", "用户正在操作虚拟屏，归还后请先重新观察。",
+            ))
             if (snapshot.readiness !in setOf(VirtualDisplayReadiness.READY, VirtualDisplayReadiness.VIEW_ONLY)) {
                 return textResult(JSONObject(errorResult(snapshot.failureReason ?: "DISPLAY_NOT_READY",
                     "虚拟屏尚未准备好；请依据 readiness 和故障码等待或处理，再重新观察，不要盲目重启。"))
                     .apply { putVirtualReadiness(snapshot) }.toString())
             }
-        }
+            snapshot
+        } else null
         val observation = screenObservationProvider?.invoke(options)
             ?: deviceController.observe(
                 includeScreenshot = options.includeScreenshot,
@@ -1004,13 +932,24 @@ internal class AgentLocalTools(
         if (disconnectCount != accessibilityDisconnectCount()) {
             return textResult(errorResult("ACCESSIBILITY_OBSERVATION_INTERRUPTED", "观察期间无障碍连接发生变化，请重新观察。"))
         }
+        if (displayBefore != null) {
+            val current = currentDisplaySnapshot()
+            if (current.lease != displayBefore.lease || current.userControlling ||
+                current.manualInputGeneration != displayBefore.manualInputGeneration ||
+                current.width != displayBefore.width || current.height != displayBefore.height) {
+                publishedObservation.set(PublishedObservation())
+                return textResult(errorResult("DISPLAY_OBSERVATION_INTERRUPTED", "观察期间虚拟屏发生变化，请重新观察。"))
+            }
+        }
         publishedObservation.set(
             PublishedObservation(
                 disconnectCount = disconnectCount,
                 elements = observation.elementObservation,
                 coordinateSpace = observation.coordinateSpace,
                 generation = generation.takeIf { JSONObject(observation.content).optBoolean("ok") },
-                manualInputGeneration = currentDisplaySnapshot().manualInputGeneration,
+                manualInputGeneration = displayBefore?.manualInputGeneration ?: -1,
+                displayWidth = displayBefore?.width,
+                displayHeight = displayBefore?.height,
             ),
         )
         observation.elementObservation?.let { observationPlanner.record(observationSignature(it), changed = true) }
@@ -1035,7 +974,14 @@ internal class AgentLocalTools(
     private fun afterAction(raw: String): AgentModelClient.ToolResult {
         if (closed.get()) throw AgentRunCancelledException()
         val result = runCatching { JSONObject(raw) }.getOrNull()
-        if (result == null || !result.optBoolean("ok")) return textResult(raw)
+        if (result == null) return textResult(raw)
+        if (!result.optBoolean("ok")) {
+            if (result.optString("tool") == "tap_element" && result.optString("code") == "STALE_CONTENT") {
+                result.put("source_display_id", activeDisplayId)
+                return textResult(result.toString())
+            }
+            return textResult(raw)
+        }
         val before = publishedObservation.get().elements
         val disconnectCount = accessibilityDisconnectCount()
         val actionLease = activeDisplayLease
@@ -1048,14 +994,31 @@ internal class AgentLocalTools(
             actionLease?.let { result.put("source_session_id", it.sessionId).put("source_display_id", it.displayId) }
             return textResult(result.toString())
         }
+        val displayBefore = actionLease?.let { currentDisplaySnapshot() }
+        if (displayBefore?.userControlling == true) {
+            publishedObservation.set(PublishedObservation())
+            result.put("after_observation_error", "DISPLAY_USER_CONTROLLING")
+            return textResult(result.toString())
+        }
+        fun observeAction() = screenObservationProvider?.invoke(AFTER_ACTION_OPTIONS)
+            ?: deviceController.observe(includeScreenshot = false, includeUiTree = true,
+                maxNodes = AFTER_ACTION_OPTIONS.maxNodes, displayId = displayId)
         val after = runCatching {
-            screenObservationProvider?.invoke(AFTER_ACTION_OPTIONS)
-                ?: deviceController.observe(
-                    includeScreenshot = false,
-                    includeUiTree = true,
-                    maxNodes = AFTER_ACTION_OPTIONS.maxNodes,
-                    displayId = displayId,
-                )
+            var latest = observeAction()
+            if (actionLease != null && screenObservationProvider == null) {
+                for (attempt in 0 until 3) {
+                    if (closed.get() || !VirtualDisplayController.validate(actionLease) ||
+                        disconnectCount != accessibilityDisconnectCount()) break
+                    Thread.sleep(120)
+                    val next = observeAction()
+                    val previous = latest.elementObservation
+                    val current = next.elementObservation
+                    latest = next
+                    if (previous != null && current != null && observationSignature(previous) == observationSignature(current) &&
+                        before?.let(::observationSignature) != observationSignature(current)) break
+                }
+            }
+            latest
         }.getOrElse { throwable ->
             logger.debug { "Agent local tool after-action observation failed: type=${throwable.javaClass.simpleName}" }
             return textResult(raw)
@@ -1071,13 +1034,26 @@ internal class AgentLocalTools(
             result.put("after_observation_error", "DISPLAY_SESSION_CHANGED")
             return textResult(result.toString())
         }
+        if (displayBefore != null) {
+            val current = currentDisplaySnapshot()
+            if (current.userControlling || current.manualInputGeneration != displayBefore.manualInputGeneration ||
+                current.width != displayBefore.width || current.height != displayBefore.height) {
+                publishedObservation.set(PublishedObservation())
+                result.put("after_observation_error", "DISPLAY_OBSERVATION_INTERRUPTED")
+                return textResult(result.toString())
+            }
+        }
         val elements = after.elementObservation ?: return textResult(raw)
         // 新快照取代动作前的快照：旧 index 在界面变化后本就不可靠，继续保留只会让模型误用。
         publishedObservation.set(publishedObservation.get().copy(elements = elements))
         val previousSignature = before?.let(::observationSignature)
         val nextSignature = observationSignature(elements)
         observationPlanner.record(nextSignature, changed = previousSignature != nextSignature)
-        result.put("after", AgentAfterActionSummary.build(before, elements))
+        val summary = AgentAfterActionSummary.build(before, elements, after.screenSize)
+        if (before != null && previousSignature != nextSignature && actionLease != null) {
+            deviceController.recordVerifiedInput(actionLease)
+        }
+        result.put("after", summary.put("display_id", displayId))
         if (observationPlanner.shouldBreakLoop()) {
             result.put("observation_loop", true)
                 .put("observation_loop_note", "连续动作没有产生可见变化；请停止重复动作，换目标或请求用户确认")
@@ -1421,7 +1397,7 @@ internal class AgentLocalTools(
             requested = requested,
             keepVirtual = virtualSessionRequested || CanvasRoutingPolicy.isVirtualDisplay(activeDisplayId),
             targetPackage = targetPackage,
-            foregroundPackage = AgentAccessibilityService.current()?.currentPackageName(Display.DEFAULT_DISPLAY),
+            foregroundPackage = io.github.mangi.nexo.agent.accessibility.AgentAccessibilityBridge.client(context)?.currentPackageName(Display.DEFAULT_DISPLAY),
             ownPackage = requireContext().packageName,
         )
     }
@@ -2304,6 +2280,8 @@ internal class AgentLocalTools(
         val generation: Long? = null,
         val disconnectCount: Int = -1,
         val manualInputGeneration: Long = -1,
+        val displayWidth: Int? = null,
+        val displayHeight: Int? = null,
     )
 
     private data class GitHubInspectionSnapshot(

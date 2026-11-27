@@ -49,6 +49,15 @@ class AgentAfterActionSummaryTest {
         assertFalse(nodes.getJSONObject(1).has("checked"))
     }
 
+    @Test fun screenshotlessObservationDoesNotAdvertiseOutOfRangeCoordinates() {
+        val nodes = listOf(node(0, "inside"), node(1, "shifted").copy(bounds = Rect(1085, 0, 1185, 50)))
+        val summary = AgentAfterActionSummary.build(null, observation("o2", "app.a", nodes), 1085 to 2388)
+            .getJSONArray("ui_nodes")
+        assertTrue(summary.getJSONObject(0).has("center"))
+        assertFalse(summary.getJSONObject(1).has("center"))
+        assertEquals(1, summary.getJSONObject(1).getInt("index"))
+    }
+
     private fun observation(id: String, pkg: String, nodes: List<UiNode>) = ElementObservation(
         id = id, source = ElementSource.ACCESSIBILITY, packageName = pkg, windowId = 1,
         nodes = nodes, maxNodes = 30, truncated = false,

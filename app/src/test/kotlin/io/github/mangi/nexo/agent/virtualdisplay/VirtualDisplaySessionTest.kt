@@ -399,6 +399,26 @@ class VirtualDisplaySessionTest {
         }
     }
 
+    @Test fun userTakeoverRejectsAgentInputAndAdvancesObservationGeneration() {
+        val controller = VirtualDisplaySessionController()
+        val state = snapshots(controller)
+        try {
+            state.value = session("takeover").copy(ownerRunId = "run-a", userControlling = false, manualInputGeneration = 0)
+            val lease = controller.claimLease("run-a")!!
+            val initialGeneration = state.value.manualInputGeneration
+            assertTrue(controller.setUserControlling(true, lease))
+            assertNotEquals(initialGeneration, state.value.manualInputGeneration)
+            assertFalse(controller.dispatchIfLeaseCurrent(lease) { fail("Agent input during user takeover") })
+            val manualGeneration = state.value.manualInputGeneration
+            assertTrue(controller.setUserControlling(false, lease))
+            assertNotEquals(manualGeneration, state.value.manualInputGeneration)
+            assertTrue(controller.dispatchIfLeaseCurrent(lease) {})
+        } finally {
+            state.value = VirtualDisplaySnapshot.Inactive
+            controller.shutdownExecutors()
+        }
+    }
+
     @Test fun gestureDispatchIsFencedAgainstLeaseTransferAndRejectsQueuedStaleLease() {
         val snapshots = snapshots(); val old = snapshots.value
         val pool = Executors.newFixedThreadPool(2)
@@ -406,7 +426,7 @@ class VirtualDisplaySessionTest {
         val release = CountDownLatch(1)
         val transferStarted = CountDownLatch(1)
         try {
-            snapshots.value = session("dispatch").copy(ownerRunId = "run-a")
+            snapshots.value = session("dispatch").copy(ownerRunId = "run-a", userControlling = false)
             val leaseA = VirtualDisplayController.claimLease("run-a")!!
             val dispatch = pool.submit<Boolean> {
                 VirtualDisplayController.dispatchIfLeaseCurrent(leaseA) {

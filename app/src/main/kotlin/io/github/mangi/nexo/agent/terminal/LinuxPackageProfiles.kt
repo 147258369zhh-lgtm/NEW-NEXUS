@@ -132,7 +132,7 @@ internal object LinuxPackageProfiles {
             LinuxDistribution.DEBIAN to LinuxPackageSpec(setupScript = KIMI_INSTALL_SCRIPT),
         ),
     )
-    val ALL: List<LinuxPackageProfile> by lazy { listOf(PYTHON, NODE, SSH, KIMI) + LinuxCapabilityCatalog.ALL }
+    val ALL: List<LinuxPackageProfile> by lazy { listOf(PYTHON, NODE, SSH) + LinuxCapabilityCatalog.ALL }
 }
 
 internal fun linuxPackageProfileReady(rootfs: File, profile: LinuxPackageProfile): Boolean =

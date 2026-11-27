@@ -323,6 +323,38 @@ class AgentRunMetricsStoreTest {
         assertNotNull(stored.totalMs)
     }
 
+    @Test fun modelPerformanceReadsTerminalAttemptsButNotSyntheticCompactionStarts() = runBlocking(Dispatchers.IO) {
+        val config = io.github.mangi.nexo.agent.model.AgentModelClient.ModelConfig(
+            baseUrl = "https://fixture.invalid", apiKey = "fixture", model = "m", providerId = "p", systemPrompt = "fixture")
+        val run = AgentRuntimeWire.RunRequest(runId = "model-performance", prompt = "prompt", images = emptyList(), config = config)
+        var clock = 0L
+        val recorder = AgentRunTelemetry(run, monotonicClock = { clock })
+        val compaction = requireNotNull(recorder.scope.child("compaction", config))
+        compaction.accept(AgentEvent.ProviderRequestStarted(1))
+        compaction.finish(false)
+        recorder.accept(AgentEvent.ProviderRequestStarted(1))
+        clock = 20
+        recorder.accept(AgentEvent.ProviderResponseStarted(1, 503))
+        recorder.accept(AgentEvent.ModelRetryScheduled(1, 1, 3, 2_000, "server_5xx"))
+        clock = 2_020
+        recorder.accept(AgentEvent.ProviderRequestStarted(2))
+        AgentRunMetricsStore.save(context, recorder.snapshot())
+        val query = RunMetricsActions.queries(context).modelRequestSamples()
+        assertEquals(listOf(AgentMetricStatus.FAILED), query.first().map { it.status })
+
+        clock = 2_100
+        recorder.accept(AgentEvent.AssistantBlockDelta(2, AgentEvent.AssistantBlockKind.TEXT, 0, 1, "a"))
+        clock = 2_220
+        recorder.accept(AgentEvent.AssistantReceived(2, 1, "a", emptyList()))
+        AgentRunMetricsStore.save(context, recorder.finish(true))
+        val samples = query.first().sortedBy { it.attempt }
+        assertEquals(listOf(1, 2), samples.map { it.attempt })
+        assertEquals("server_5xx", samples.first().failureCode)
+        assertNull(samples.first().firstTextMs)
+        assertEquals(80L, samples.last().firstTextMs)
+        assertEquals(200L, samples.last().totalMs)
+    }
+
     @Test fun detailFlowIncludesThePersistedRequestLedger() = runBlocking(Dispatchers.IO) {
         val request = AgentRuntimeWire.RunRequest(runId = "request-flow", prompt = "prompt", images = emptyList(),
             config = io.github.mangi.nexo.agent.model.AgentModelClient.ModelConfig(

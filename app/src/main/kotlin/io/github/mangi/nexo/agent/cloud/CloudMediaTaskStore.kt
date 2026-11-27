@@ -1,5 +1,6 @@
 package io.github.mangi.nexo.agent.cloud
 
+import android.content.Context
 import android.util.AtomicFile
 import java.io.File
 import java.security.MessageDigest
@@ -11,8 +12,8 @@ import org.json.JSONObject
 /** Persisted before returning task IDs, scoped to the trusted subject and project, never model claims. */
 internal class CloudMediaTaskStore(private val context: CloudToolContext) {
     private val identity = context.controller.executionIdentity ?: throw CloudApiException("run_context_required")
-    val scope = "${context.scopeKey}\u0000${identity.projectId.orEmpty()}"
-    private val directory = File(context.androidContext.noBackupFilesDir, "cloud-media-tasks-v1/${digest(scope)}")
+    val scope = recordScope(context.scopeKey, identity.projectId)
+    private val directory = directory(context.androidContext, scope)
 
     init { check(directory.isDirectory || directory.mkdirs()) { "媒体任务记录无法保存" } }
 
@@ -52,13 +53,7 @@ internal class CloudMediaTaskStore(private val context: CloudToolContext) {
         catch (failure: Exception) { target.failWrite(stream); throw failure }
     }
 
-    fun list(): JSONArray = JSONArray().apply {
-        directory.listFiles { _, name -> name.endsWith(".json") }.orEmpty()
-            .sortedByDescending(File::lastModified).take(200).forEach { file ->
-                val record = runCatching { JSONObject(AtomicFile(file).readFully().toString(Charsets.UTF_8)) }.getOrNull()
-                if (record != null && record.optString("scope") == scope) put(summary(record))
-            }
-    }
+    fun list(): JSONArray = JSONArray(readSummaries(context.androidContext, scope))
 
     suspend fun <T> locked(taskId: String, block: suspend () -> T): T {
         val mutex = locks.getOrPut("$scope\u0000$taskId") { Mutex() }
@@ -67,18 +62,48 @@ internal class CloudMediaTaskStore(private val context: CloudToolContext) {
     }
 
     private fun file(taskId: String): AtomicFile {
-        require(taskId.matches(Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,127}"))) { "task_id 无效" }
+        require(validTaskId(taskId)) { "task_id 无效" }
         return AtomicFile(File(directory, "${digest(taskId)}.json"))
     }
 
     companion object {
+        private val taskIdPattern = Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
         private val locks = ConcurrentHashMap<String, Mutex>()
+
+        fun validTaskId(value: String): Boolean = taskIdPattern.matches(value)
+
+        fun subjectScopeKey(subjectType: String, subjectId: String, projectId: String?): String =
+            "$subjectType:$subjectId:project:${projectId.orEmpty()}"
+
+        fun subjectSummaries(context: Context, subjectType: String, subjectId: String, projectId: String?): List<JSONObject> =
+            readSummaries(context, recordScope(subjectScopeKey(subjectType, subjectId, projectId), projectId))
+
+        private fun recordScope(scopeKey: String, projectId: String?): String = "$scopeKey\u0000${projectId.orEmpty()}"
+
+        private fun directory(context: Context, scope: String): File =
+            File(context.noBackupFilesDir, "cloud-media-tasks-v1/${digest(scope)}")
+
+        private fun readSummaries(context: Context, scope: String): List<JSONObject> =
+            directory(context, scope).listFiles { _, name -> name.endsWith(".json") }.orEmpty()
+                .sortedByDescending(File::lastModified).asSequence().take(200).mapNotNull { file ->
+                    // An incomplete or corrupt record must not hide other tasks or expose its raw content.
+                    runCatching {
+                        if (file.length() !in 1L..256L * 1024L) return@runCatching null
+                        val item = JSONObject(AtomicFile(file).readFully().toString(Charsets.UTF_8))
+                        val id = item.getString("task_id")
+                        if (item.optString("scope") != scope || !validTaskId(id) ||
+                            file.name != "${digest(id)}.json" || item.optString("kind") !in setOf("image", "video")) null
+                        else summary(item)
+                    }.getOrNull()
+                }.toList()
 
         fun summary(record: JSONObject): JSONObject = JSONObject().put("task_id", record.getString("task_id"))
             .put("kind", record.getString("kind")).put("model", record.getString("model"))
             .put("task_status", record.optString("task_status", "PENDING"))
             .put("created_at", record.getLong("created_at")).put("expires_at", record.getLong("expires_at"))
             .put("files_saved", record.optJSONArray("files")?.length() ?: 0)
+            .put("all_outputs_saved", record.optJSONArray("files")?.length()?.let { it > 0 &&
+                it == record.optJSONArray("result_urls")?.length() } == true)
 
         private fun digest(value: String): String = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it.toInt() and 255) }

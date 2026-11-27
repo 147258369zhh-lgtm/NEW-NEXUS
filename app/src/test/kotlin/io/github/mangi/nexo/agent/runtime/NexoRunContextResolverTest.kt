@@ -22,6 +22,27 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class NexoRunContextResolverTest {
+    @Test fun ownerResourceChoicesStaySeparateFromGoalAndProfileConstraints() {
+        val prefsApi = io.github.mangi.nexo.config.Prefs
+        prefsApi.initLocal(context)
+        val prefs = checkNotNull(prefsApi.localAgentPreferences())
+        val resolver = NexoRunContextResolver(context)
+        fun budget(request: AgentRuntimeWire.RunRequest) = NexoRunMapper.fromLegacy(request, context = resolver.resolve(request)).request.budget
+        assertNull(budget(legacy(mode = "CHAT")).hardRounds)
+        prefs.edit().putBoolean(io.github.mangi.nexo.config.Prefs.Keys.AGENT_MAIN_RESOURCE_LIMIT, true)
+            .putBoolean(io.github.mangi.nexo.config.Prefs.Keys.AGENT_CHILD_RESOURCE_LIMIT, true)
+            .commit()
+        assertEquals(64, budget(legacy(mode = "CHAT")).hardRounds)
+        val child = AgentRunResourceSettings.childBudget(RunBudget(hardToolCalls = 8))
+        assertEquals(8, child.hardToolCalls)
+        assertEquals(32, child.hardRounds)
+        val automation = legacy().let { it.copy(handoff = AgentRuntimeWire.EntryHandoff(it.runId, "scheduled_task", "fixture")) }
+        assertEquals(80, budget(automation).hardRounds)
+        prefs.edit().putBoolean(io.github.mangi.nexo.config.Prefs.Keys.AGENT_BACKGROUND_RESOURCE_LIMIT, false).commit()
+        assertNull(budget(automation).hardRounds)
+        assertEquals(64, budget(legacy()).hardRounds)
+    }
+
     @Test fun corruptGoalCannotSilentlyExpandTheBudgetOrStartANewRun() {
         val workflow = GoalPlanNotepadStore.get(context)
         assertTrue(workflow.goalManage("context-chat", JSONObject().put("action", "create").put("objective", "fixture")).getBoolean("ok"))

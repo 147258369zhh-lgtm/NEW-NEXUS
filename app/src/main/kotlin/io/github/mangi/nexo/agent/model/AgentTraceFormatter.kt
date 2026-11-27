@@ -346,6 +346,25 @@ internal class AgentTraceFormatter {
         }
     }
 
+    /** Only host-generated GUI results are accepted; no page content or model text is evidence. */
+    fun verifiedGuiDisplay(toolName: String, result: AgentModelClient.ToolResult): Int? {
+        val json = parseResultJson(result) ?: return null
+        if (json.optString("tool") != toolName) return null
+        return when (toolName) {
+            "tap_element" -> if (!json.optBoolean("ok") && json.optString("executor") == "accessibility" &&
+                json.optString("code") == "STALE_CONTENT") json.optInt("source_display_id", -1) else -1
+            "observe_screen" -> if (json.optBoolean("ok") && json.optString("observation_source") == "accessibility" &&
+                (json.optJSONArray("ui_nodes")?.length() ?: 0) > 0) json.optInt("display_id", -1) else -1
+            "tap" -> if (json.optBoolean("ok") && !json.has("after_observation_error")) {
+                val after = json.optJSONObject("after")
+                if (after?.optBoolean("screen_changed") == true && after.optBoolean("has_prior_observation") &&
+                    (after.optBoolean("window_changed") || after.optBoolean("package_changed")))
+                    after.optInt("display_id", -1) else -1
+            } else -1
+            else -> -1
+        }.takeIf { it >= 0 }
+    }
+
     private fun parseResultJson(result: AgentModelClient.ToolResult): JSONObject? =
         runCatching { JSONObject(result.content) }.getOrNull()
 

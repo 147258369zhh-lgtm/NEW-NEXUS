@@ -4,6 +4,9 @@ import io.github.mangi.nexo.application.metrics.RunMetricsActions
 import io.github.mangi.nexo.application.conversation.RoleplayConversationReducer
 import io.github.mangi.nexo.application.conversation.ConversationBranchDraft
 import io.github.mangi.nexo.application.conversation.ConversationSaveQueue
+import io.github.mangi.nexo.agent.cloud.OnlineImageGeneration
+import io.github.mangi.nexo.agent.runtime.RuntimeDirectMediaActions
+import org.json.JSONObject
 import io.github.mangi.nexo.application.conversation.AgentConversationStore
 import io.github.mangi.nexo.agent.model.AgentContextSnapshot
 import io.github.mangi.nexo.agent.model.AgentContextRestore
@@ -31,6 +34,7 @@ import io.github.mangi.nexo.agent.model.AgentFileReference
 import io.github.mangi.nexo.agent.model.AgentFileReferenceKind
 import io.github.mangi.nexo.agent.model.AgentFileReferencePolicy
 import io.github.mangi.nexo.agent.model.AgentFileReferencePromptCodec
+import io.github.mangi.nexo.agent.model.AutomaticTitleGenerator
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.agent.model.ContextBudgetPolicy
 import io.github.mangi.nexo.agent.model.ModelCandidateRouteRequest
@@ -134,6 +138,10 @@ internal class AgentAppState(
     private val runStore = AgentRunStore(scope) { runId, event -> applyRunEvent(runId, event) }
     private val pendingConversationDeletes = mutableSetOf<String>()
     private val pendingGoalEdits = mutableSetOf<String>()
+    // Never infer ownership from title text: an imported or manually entered title can equal a fallback.
+    private val autoTitleFallbacks = mutableMapOf<String, String>()
+    private val autoTitleJobs = mutableMapOf<String, Job>()
+    private val autoTitleGenerator = AutomaticTitleGenerator()
     private val saveQueue = ConversationSaveQueue(appContext, scope, initialConversations)
     private val runtimeRecoveryInProgress = AtomicBoolean(false)
     private val defaultThinkingEnabled = agentBooleanForUi(Prefs.Keys.AGENT_THINKING_ENABLED)
@@ -349,6 +357,17 @@ internal class AgentAppState(
         currentReasoningCapabilities = effective?.let { (provider, model) ->
             RuntimeConfigRepository.reasoningCapabilities(provider, model)
         }
+        effective?.let { (provider, model) ->
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    io.github.mangi.nexo.agent.model.LocalModelStartupCoordinator.warmSelectedOnSwitch(
+                        appContext,
+                        provider.id,
+                        model.id,
+                    )
+                }
+            }
+        }
         if (!homeState.isConversationLoaded) return
         val resolved = homeState.withCurrentReasoningCapabilities()
         val conversationId = selectedConversationId
@@ -485,6 +504,9 @@ internal class AgentAppState(
             AgentConversationStore.loadForUi(appContext)
         }
         withContext(Dispatchers.Main.immediate) {
+            autoTitleJobs.values.toList().forEach(Job::cancel)
+            autoTitleJobs.clear()
+            autoTitleFallbacks.clear()
             pendingBranchDrafts = emptyMap()
             conversationSelectionVersion += 1
             cancelHistoryPageLoad()
@@ -520,28 +542,26 @@ internal class AgentAppState(
         val checkpoints = withContext(Dispatchers.IO) {
             AgentRunCheckpointStore.list(appContext)
         }
-        val initialCompletedQuery = client.queryCompletedRuns(AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE)
-        if (initialCompletedQuery is AgentRuntimeClient.CompletedRunsQuery.Unavailable) {
+        fun readChatResults() = listOf(AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE, RuntimeDirectMediaActions.SOURCE)
+            .map(client::queryCompletedRuns)
+        fun List<AgentRuntimeClient.CompletedRunsQuery>.knownRuns() =
+            filterIsInstance<AgentRuntimeClient.CompletedRunsQuery.Known>().flatMap { it.runs }
+        val initialCompletedQuery = readChatResults()
+        if (AgentRuntimeClient.CompletedRunsQuery.Unavailable in initialCompletedQuery) {
             AndroidAgentLogger.warnThrottled("agent_ui_drain_results_failed") {
                 "Agent UI pending result recovery failed"
             }
         }
-        val initialCompletedRuns =
-            (initialCompletedQuery as? AgentRuntimeClient.CompletedRunsQuery.Known)
-                ?.runs
-                .orEmpty()
+        val initialCompletedRuns = initialCompletedQuery.knownRuns()
         val activeRunQuery = client.queryActiveRuns()
         val terminalRaceQuery = if (
             activeRunQuery is AgentRuntimeClient.ActiveRunsQuery.Known
         ) {
-            client.queryCompletedRuns(AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE)
+            readChatResults()
         } else {
             initialCompletedQuery
         }
-        val terminalRaceCompletedRuns =
-            (terminalRaceQuery as? AgentRuntimeClient.CompletedRunsQuery.Known)
-                ?.runs
-                .orEmpty()
+        val terminalRaceCompletedRuns = terminalRaceQuery.knownRuns()
         val completedRuns = (initialCompletedRuns + terminalRaceCompletedRuns)
             .associateBy { completed ->
                 completed.result.runId.ifBlank { completed.handoff.id }
@@ -549,7 +569,7 @@ internal class AgentAppState(
             .values
             .toList()
         val activeStateKnown = activeRunQuery is AgentRuntimeClient.ActiveRunsQuery.Known
-        val terminalStateKnown = terminalRaceQuery is AgentRuntimeClient.CompletedRunsQuery.Known
+        val terminalStateKnown = terminalRaceQuery.all { it is AgentRuntimeClient.CompletedRunsQuery.Known }
         val activeRunIds = (activeRunQuery as? AgentRuntimeClient.ActiveRunsQuery.Known)?.runIds.orEmpty()
         val locallyObservedRunIds = withContext(Dispatchers.Main) { runStore.observedRunIds }
         val plan = AgentRunRecoveryCoordinator.plan(
@@ -567,9 +587,9 @@ internal class AgentAppState(
         val preparingRuns = (activeRunQuery as? AgentRuntimeClient.ActiveRunsQuery.Known)?.runs.orEmpty()
             .filter { it.handoffSource == AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE && it.runId !in knownRunIds }
         val recoveringConversationIds = buildSet {
-            plan.completed.forEach { add(AgentUiHandoffPayload.from(it.result.handoff.payload).conversationId) }
-            plan.interrupted.forEach { add(AgentUiHandoffPayload.from(it.handoff.payload).conversationId) }
-            plan.reattach.forEach { add(AgentUiHandoffPayload.from(it.handoff.payload).conversationId) }
+            plan.completed.forEach { AgentRunRecoveryCoordinator.owner(it.result.handoff)?.let { owner -> add(owner.conversationId) } }
+            plan.interrupted.forEach { AgentRunRecoveryCoordinator.owner(it.handoff)?.let { owner -> add(owner.conversationId) } }
+            plan.reattach.forEach { AgentRunRecoveryCoordinator.owner(it.handoff)?.let { owner -> add(owner.conversationId) } }
             preparingRuns.forEach { add(it.conversationId) }
         }
         withLoadedConversations(recoveringConversationIds) {
@@ -598,7 +618,7 @@ internal class AgentAppState(
                 plan.completed.forEach { recoveryPlan ->
                     val completedRun = recoveryPlan.result
                     val runId = completedRun.result.runId.ifBlank { completedRun.handoff.id }
-                    val payload = AgentUiHandoffPayload.from(completedRun.handoff.payload)
+                    val payload = AgentRunRecoveryCoordinator.owner(completedRun.handoff) ?: return@forEach
                     val conversationId = payload.conversationId
                     val state = conversationsById[conversationId]
                     if (state == null) {
@@ -658,14 +678,14 @@ internal class AgentAppState(
                     withContext(Dispatchers.Main) {
                         plan.completed.forEach { completed ->
                             val runId = completed.result.result.runId.ifBlank { completed.result.handoff.id }
-                            val id = AgentUiHandoffPayload.from(completed.result.handoff.payload).conversationId
+                            val id = AgentRunRecoveryCoordinator.owner(completed.result.handoff)?.conversationId ?: return@forEach
                             if (id in pendingConversationDeletes && runStore.activeRunId(id) == null) {
                                 if (runId in acknowledged) deleteSettledConversation(id)
                                 else abortPendingConversationDelete(id)
                             }
                         }
                         plan.interrupted.forEach { checkpoint ->
-                            val id = AgentUiHandoffPayload.from(checkpoint.handoff.payload).conversationId
+                            val id = AgentRunRecoveryCoordinator.owner(checkpoint.handoff)?.conversationId ?: return@forEach
                             if (id in pendingConversationDeletes && runStore.activeRunId(id) == null) {
                                 deleteSettledConversation(id)
                             }
@@ -676,9 +696,9 @@ internal class AgentAppState(
 
             plan.reattach.forEach { checkpoint ->
                 withContext(Dispatchers.Main) {
-                    startReattachedRun(checkpoint.runId,
-                        AgentUiHandoffPayload.from(checkpoint.handoff.payload).conversationId,
-                        checkpoint.operation, checkpoint.rewriteTargetMessageId)
+                    AgentRunRecoveryCoordinator.owner(checkpoint.handoff)?.let { owner ->
+                        startReattachedRun(checkpoint.runId, owner.conversationId, checkpoint.operation, checkpoint.rewriteTargetMessageId)
+                    }
                 }
             }
             preparingRuns.forEach { run ->
@@ -694,9 +714,7 @@ internal class AgentAppState(
     ): Boolean {
         val runId = checkpoint.runId
         if (runId.isBlank()) return false
-        val conversationId = AgentUiHandoffPayload
-            .from(checkpoint.handoff.payload)
-            .conversationId
+        val conversationId = AgentRunRecoveryCoordinator.owner(checkpoint.handoff)?.conversationId ?: return false
         val existing = conversationsById[conversationId] ?: return false
         if (AgentRuntimeHistoryReducer.wasApplied(existing, runId)) return false
         if (checkpoint.operation == AgentRuntimeWire.OP_REWRITE_REPLY) {
@@ -717,7 +735,9 @@ internal class AgentAppState(
             val finalizedText = runMessageProjector.finalizeText(runId, finalizedThinking)
             if (interrupted) {
                 val interruptedTools = runMessageProjector.interruptRunningTools(
-                    reason = appContext.getString(R.string.system_notice_interrupted),
+                    reason = if (checkpoint.operation == AgentRuntimeWire.OP_DIRECT_MEDIA && checkpoint.events.any { it is AgentEvent.ToolStarted })
+                        "媒体请求结果未确认，请先核对作品或原请求，不要重新提交。"
+                    else appContext.getString(R.string.system_notice_interrupted),
                     messages = runMessageProjector.finishContextCompaction(runId, finalizedText, "上下文压缩已中断"),
                 )
                 val noticeId = "interrupted-$runId"
@@ -1336,6 +1356,7 @@ internal class AgentAppState(
     private fun deleteSettledConversation(conversationId: String) {
         pendingBranchDrafts = pendingBranchDrafts - conversationId
         pendingConversationDeletes.remove(conversationId)
+        invalidateAutoTitle(conversationId)
         BrowserSessionRegistry.requestRemove(conversationId)
         val wasSelected = selectedConversationId == conversationId
         conversationsById = conversationsById.removing(conversationId)
@@ -1391,6 +1412,7 @@ internal class AgentAppState(
     fun renameConversation(conversationId: String, title: String) {
         val trimmed = title.trim()
         if (trimmed.isBlank()) return
+        invalidateAutoTitle(conversationId)
         conversationTitles = conversationTitles + (conversationId to trimmed)
         conversationUpdatedAt = conversationUpdatedAt.putting(conversationId, System.currentTimeMillis())
         refreshConversationSummaries()
@@ -1550,6 +1572,77 @@ internal class AgentAppState(
 
     fun interruptAndSendCurrentMessage(submittedText: String? = null): Boolean =
         submitOrQueueCurrentMessage(submittedText = submittedText, immediateInterrupt = true)
+
+    /** One-shot media command; the chat model and workflow binding are not changed. */
+    fun sendDirectMedia(submittedText: String, action: RuntimeDirectMediaActions.Action): Boolean {
+        val state = homeState
+        val prompt = submittedText.trim()
+        val originalId = selectedConversationId
+        val query = action is RuntimeDirectMediaActions.Action.Status
+        if (!state.isConversationLoaded || state.isStreaming || state.isCompacting || state.messageEdit != null ||
+            originalId in pendingConversationDeletes || originalId?.isReadOnlyExternalArchiveConversation() == true) return false
+        if (query && originalId == null || !query && (state.pendingImages.isNotEmpty() ||
+                state.pendingFileReferences.isNotEmpty() || prompt.isBlank())) return false
+        if (action is RuntimeDirectMediaActions.Action.Image &&
+            OnlineImageGeneration.boundCandidate(providers, edit = action.artifactId != null, binding = action.selection) == null) {
+            Toast.makeText(appContext, "所选图片模型已不可用，请重新选择。", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        if (originalId == null && (action is RuntimeDirectMediaActions.Action.Image && action.artifactId != null ||
+                action is RuntimeDirectMediaActions.Action.Video && action.artifactId != null)) return false
+        val conversationId = originalId ?: newConversationId()
+        val request = try {
+            RuntimeDirectMediaActions.request(action, prompt, ConversationSubject.chat(conversationId))
+        } catch (_: IllegalArgumentException) {
+            Toast.makeText(appContext, "媒体请求超出可提交范围。", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        if (originalId == null) {
+            if (!io.github.mangi.nexo.agent.prompt.PromptInjectionStore.bindNewConversationDefault(conversationId)) {
+                Toast.makeText(appContext, "无法保存新会话的默认提示词。", Toast.LENGTH_SHORT).show()
+                return false
+            }
+            selectedConversationId = conversationId
+            attachmentDraftCoordinator.markLoaded(ConversationSubject.chat(conversationId))
+        }
+        val previousTitle = conversationTitles[conversationId]
+        if (previousTitle.isNullOrBlank()) {
+            conversationTitles = conversationTitles + (conversationId to
+                uniqueConversationTitle(defaultConversationTitle(prompt, emptyList()), conversationId))
+        }
+        conversationPaneState = conversationPaneState.copy(selectedConversationId = conversationId)
+        val userMessage = UserMessageUi(id = "user-${request.runId}", content =
+            if (query) action.label else "${action.label}：$prompt")
+        val accepted = launchConversationRun(
+            conversationId = conversationId,
+            runId = request.runId,
+            prompt = request.prompt,
+            images = emptyList(),
+            history = state.history,
+            userHistoryMessage = if (query) null else AgentModelClient.buildUserHistoryMessage(text = userMessage.content, images = emptyList())
+                .copy(messageId = userMessage.id),
+            messages = state.messages + userMessage,
+            state = if (query) state else state.copy(input = ""),
+            reasoningEffort = ReasoningEffort.OFF,
+            operation = request.operation,
+            directMediaRequest = request,
+        )
+        if (originalId == null) {
+            if (accepted) {
+                attachmentDraftCoordinator.clear(ConversationSubject.chat(null))
+            } else {
+                selectedConversationId = null
+                conversationTitles = conversationTitles - conversationId
+                conversationPaneState = conversationPaneState.copy(selectedConversationId = null)
+                attachmentDraftCoordinator.forgetLoaded(ConversationSubject.chat(conversationId))
+                if (!io.github.mangi.nexo.agent.prompt.PromptInjectionStore.unbind(
+                        io.github.mangi.nexo.agent.prompt.PromptTarget.conversation(conversationId))) {
+                    AndroidAgentLogger.warn("Direct media prompt binding rollback failed")
+                }
+            }
+        }
+        return accepted
+    }
 
     /** Continues an interrupted chat from its recovered question and checkpoint history. */
     suspend fun resumeRecoveredRunInput(request: RunInputRequest, answer: String, retryPendingDispatch: Boolean = false): Boolean {
@@ -1741,6 +1834,7 @@ internal class AgentAppState(
             selectedSkillIds = homeState.selectedSkillIds,
         )
         if (!accepted && wasNew) {
+            invalidateAutoTitle(conversationId)
             selectedConversationId = null
             conversationTitles = conversationTitles - conversationId
             attachmentDraftCoordinator.forgetLoaded(ConversationSubject.chat(conversationId))
@@ -1819,15 +1913,12 @@ internal class AgentAppState(
         ).copy(messageId = userMessage.id)
 
         val currentTitle = conversationTitles[conversationId]
-        val oldAutoTitle = editBoundary
-            ?.takeIf { it.userMessageIndex == 0 }
-            ?.userMessage
-            ?.content
-            ?.defaultConversationTitleFromMessage()
+        val ownedFallback = autoTitleFallbacks[conversationId]
+        if (editBoundary != null) autoTitleJobs.remove(conversationId)?.cancel()
         val nextAutoTitle = uniqueConversationTitle(defaultConversationTitle(prompt, fileReferences), conversationId)
         val title = if (
             editBoundary?.userMessageIndex == 0 &&
-            (currentTitle == oldAutoTitle || currentTitle.isNullOrBlank())
+            (currentTitle.isNullOrBlank() || (ownedFallback != null && currentTitle == ownedFallback))
         ) {
             nextAutoTitle
         } else {
@@ -1835,6 +1926,12 @@ internal class AgentAppState(
         }
 
         conversationTitles = conversationTitles + (conversationId to title)
+        if (!state.hasEarlierMessages && state.roleplay == null && state.workflowMode == WorkflowMode.CHAT &&
+            ((ownedFallback != null && currentTitle == ownedFallback) ||
+                (currentTitle.isNullOrBlank() && state.messages.isEmpty()))
+        ) {
+            autoTitleFallbacks[conversationId] = title
+        }
         if (selectedConversationId == conversationId) {
             conversationPaneState = conversationPaneState.copy(selectedConversationId = conversationId)
         }
@@ -1963,6 +2060,7 @@ internal class AgentAppState(
         }
         if (revisionBoundary(messageId) == null) return
         val removed = AgentConversationRevisionReducer.deleteFromTurn(homeState, messageId) ?: return
+        invalidateAutoTitle(conversationId)
         val removedIds = homeState.messages.mapTo(mutableSetOf()) { it.id }.apply {
             removeAll(removed.messages.map { it.id }.toSet())
         }
@@ -2012,6 +2110,7 @@ internal class AgentAppState(
             return
         }
         val boundary = revisionBoundary(messageId) ?: return
+        if (boundary.userMessageIndex == 0) autoTitleJobs.remove(conversationId)?.cancel()
         val images = boundary.userMessage.images.mapIndexed { index, dataUrl ->
             PendingImageUi(
                 id = "regenerate-${boundary.userMessage.id}-$index",
@@ -2066,13 +2165,19 @@ internal class AgentAppState(
         rewriteTargetMessageId: String? = null,
         compactionSelection: IntRange? = null,
         selectedSkillIds: List<String> = state.selectedSkillIds,
+        directMediaRequest: AgentRuntimeWire.RunRequest? = null,
     ): Boolean {
+        require((operation == AgentRuntimeWire.OP_DIRECT_MEDIA) == (directMediaRequest != null))
         if (conversationId in pendingConversationDeletes || conversationId in pendingGoalEdits ||
             !runStore.register(runId, conversationId)) return false
         val submissionController = io.github.mangi.nexo.agent.runtime.AgentRunController()
         runStore.registerLocalCancellation(runId, submissionController::cancel)
         // Resolve the run separately so a temporary fallback does not overwrite the conversation binding.
         val runModelId = state.effectiveModelId
+        val titleFallback = autoTitleFallbacks[conversationId]?.takeIf {
+            operation == AgentRuntimeWire.OP_CHAT && userHistoryMessage != null && state.roleplay == null &&
+                state.workflowMode == WorkflowMode.CHAT && !conversationId.isReadOnlyExternalArchiveConversation()
+        }
         val runReasoningEffort = providers.enabledModel(runModelId)?.let { (provider, model) ->
             RuntimeConfigRepository.reasoningCapabilities(provider, model)?.normalize(reasoningEffort)
         } ?: ReasoningEffort.OFF
@@ -2106,6 +2211,25 @@ internal class AgentAppState(
                             error = appContext.getString(R.string.conversation_persistence_failed),
                         )
                     )
+                }
+                return@launch
+            }
+            if (directMediaRequest != null) {
+                if (!ConversationBranchSetupCoordinator.ensure(appContext, conversationId)) {
+                    withContext(Dispatchers.Main) {
+                        applyRunResult(runId, AgentRuntimeWire.RunResult(runId, false, "",
+                            appContext.getString(R.string.branch_setup_required), operation = operation))
+                    }
+                    return@launch
+                }
+                val result = runInterruptible {
+                    submissionController.throwIfStopped()
+                    runtimeRequested = true
+                    AgentExecutionPort.run(appContext, directMediaRequest,
+                        onEvent = { event -> enqueueRunEvent(runId, event) }, controller = submissionController)
+                }
+                withContext(Dispatchers.Main) {
+                    applyRunResult(runId, result, acknowledgeRuntimeResult = true)
                 }
                 return@launch
             }
@@ -2264,13 +2388,17 @@ internal class AgentAppState(
                 ),
                 compactionSelection = compactionSelection,
             )
+            val providerFallback = AtomicBoolean(false)
             val runtimeResult = runInterruptible {
                 submissionController.throwIfStopped()
                 runtimeRequested = true
                 AgentExecutionPort.run(
                     context = appContext,
                     request = request,
-                    onEvent = { event -> enqueueRunEvent(runId, event) },
+                    onEvent = { event ->
+                        if (AutomaticTitleGenerator.isModelFallback(event)) providerFallback.set(true)
+                        enqueueRunEvent(runId, event)
+                    },
                     controller = submissionController,
                 )
             }
@@ -2292,7 +2420,11 @@ internal class AgentAppState(
                 runtimeResult
             }
             withContext(Dispatchers.Main) {
-                applyRunResult(runId, result, acknowledgeRuntimeResult = true)
+                applyRunResult(runId, result, acknowledgeRuntimeResult = true,
+                    autoTitle = titleFallback?.let {
+                        ChatTitleInput(it, AgentFileReferencePromptCodec.parse(prompt).request,
+                            routedConfig.takeUnless { providerFallback.get() })
+                    })
             }
             } catch (cancelled: CancellationException) {
                 // ViewModel disposal must not acknowledge or replay an uncertain Runtime result.
@@ -2363,7 +2495,7 @@ internal class AgentAppState(
         .defaultConversationTitle()
 
     /** 自动标题重名时补序号；手动重命名仍保持用户输入的原文。 */
-    private fun uniqueConversationTitle(candidate: String, conversationId: String): String {
+    private fun uniqueConversationTitle(candidate: String, conversationId: String, maxChars: Int = MAX_TITLE_CHARS): String {
         val base = candidate.trim().ifBlank { appContext.getString(R.string.conversation_unnamed) }
         val existing = conversationTitles
             .filterKeys { it != conversationId }
@@ -2373,16 +2505,12 @@ internal class AgentAppState(
         var index = 2
         while (true) {
             val suffix = " ($index)"
-            val stem = base.take((MAX_TITLE_CHARS - suffix.length).coerceAtLeast(1)).trimEnd()
+            val stem = base.take((maxChars - suffix.length).coerceAtLeast(1))
+                .trimEnd { it.isWhitespace() || it.isHighSurrogate() }
             val next = stem + suffix
             if (next !in existing) return next
             index++
         }
-    }
-
-    private fun String.defaultConversationTitleFromMessage(): String {
-        val parsed = AgentFileReferencePromptCodec.parse(this)
-        return defaultConversationTitle(parsed.request, parsed.references)
     }
 
     private fun showCompactedRevisionNotice() {
@@ -2826,10 +2954,47 @@ internal class AgentAppState(
         }
     }
 
+    private data class ChatTitleInput(val expected: String, val prompt: String, val config: AgentModelClient.ModelConfig?)
+
+    private fun invalidateAutoTitle(conversationId: String) {
+        autoTitleFallbacks.remove(conversationId)
+        autoTitleJobs.remove(conversationId)?.cancel()
+    }
+
+    private fun scheduleAutoTitle(conversationId: String, input: ChatTitleInput, reply: String) {
+        if (autoTitleFallbacks[conversationId] != input.expected || conversationTitles[conversationId] != input.expected) return
+        autoTitleFallbacks.remove(conversationId) // One attempt, even if the model gives no valid title.
+        val config = input.config ?: return
+        if (input.prompt.isBlank()) return
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val generated = autoTitleGenerator.generate(config, input.prompt, reply) ?: return@launch
+                if (conversationId !in conversationsById || conversationId in pendingConversationDeletes ||
+                    io.github.mangi.nexo.data.repository.NexoBackupOperations.dataOperationActive ||
+                    conversationTitles[conversationId] != input.expected
+                ) return@launch
+                val title = uniqueConversationTitle(generated, conversationId, AutomaticTitleGenerator.MAX_TITLE_CHARS)
+                if (title == input.expected) return@launch
+                conversationTitles = conversationTitles + (conversationId to title)
+                refreshConversationSummaries()
+                if (!persistConversations().await() && conversationTitles[conversationId] == title) {
+                    conversationTitles = conversationTitles + (conversationId to input.expected)
+                    refreshConversationSummaries()
+                    persistConversations()
+                }
+            } finally {
+                if (autoTitleJobs[conversationId] === coroutineContext[Job]) autoTitleJobs.remove(conversationId)
+            }
+        }
+        autoTitleJobs[conversationId] = job
+        job.start()
+    }
+
     private fun applyRunResult(
         runId: String,
         result: AgentRuntimeWire.RunResult,
         acknowledgeRuntimeResult: Boolean = false,
+        autoTitle: ChatTitleInput? = null,
     ) {
         flushPendingRunDelta(runId)
         val completedConversationId = conversationIdForRun(runId) ?: return
@@ -2867,18 +3032,20 @@ internal class AgentAppState(
                     )
                 }
             else -> {
+                val userContent = AgentPendingResultRecovery.resultDisplayContent(result)
                 val notice = when {
-                    result.ok && result.content.isNotBlank() -> null
+                    result.ok && userContent.isNotBlank() -> null
                     result.ok -> SystemNoticeCode.EmptyResult
                     result.error == LEGACY_STOPPED_ERROR || result.error == SYNTHETIC_STATUS_STOPPED ->
                         SystemNoticeCode.Stopped
                     else -> SystemNoticeCode.RuntimeFailed
                 }
                 updateMessages(runId) { messages ->
-                    AgentRunMessageProjector.applyResult(
-                        runId, messages, result.content, notice,
-                        detail = result.error.takeIf { notice == SystemNoticeCode.RuntimeFailed },
-                    )
+                    AgentRunMessageProjector.applyDirectMediaArtifacts(runId, result,
+                        AgentRunMessageProjector.applyResult(
+                            runId, messages, userContent, notice,
+                            detail = result.error.takeIf { notice == SystemNoticeCode.RuntimeFailed },
+                        ))
                 }
             }
         }
@@ -2888,7 +3055,7 @@ internal class AgentAppState(
         runMessageProjector.clearRun(runId)
         refreshConversationSummaries()
         persistRunResult(runId, completedConversationId, result, acknowledgeRuntimeResult,
-            explicitlyStoppedByUser, resumeQueue = true)
+            explicitlyStoppedByUser, resumeQueue = true, autoTitle = autoTitle)
     }
 
     private fun persistRunResult(
@@ -2898,6 +3065,7 @@ internal class AgentAppState(
         acknowledgeRuntimeResult: Boolean,
         explicitlyStoppedByUser: Boolean,
         resumeQueue: Boolean,
+        autoTitle: ChatTitleInput? = null,
     ) {
         var acknowledged = !acknowledgeRuntimeResult
         val saved = persistConversations(
@@ -2927,6 +3095,11 @@ internal class AgentAppState(
             }
             if (!resultSaved || !resumeQueue || conversationId in pendingGoalEdits ||
                 runStore.activeRunId(conversationId) != null) return@launch
+            if (autoTitle != null && result.operation == AgentRuntimeWire.OP_CHAT && result.ok && result.pause == null &&
+                result.content.isNotBlank() && !explicitlyStoppedByUser && !stoppedDuringSettlement
+            ) {
+                scheduleAutoTitle(conversationId, autoTitle, result.content)
+            }
             val finishedState = conversationsById[conversationId]
             if (finishedState != null && finishedState.queuedMessages.isNotEmpty()) {
                 if (finishedState.queuedMessages.any { it.id == unconfirmedQueueId }) return@launch

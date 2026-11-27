@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.SearchOff
+import androidx.compose.material.icons.rounded.Settings as SettingsIcon
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.Visibility
@@ -56,6 +57,8 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.R
+import io.github.mangi.nexo.ui.archiveRecordsContent
+import io.github.mangi.nexo.ui.archiveSettingsContent
 import io.github.mangi.nexo.agent.terminal.FileToolException
 import io.github.mangi.nexo.fork.files.WorkspaceSearchResult
 import io.github.mangi.nexo.ui.app.WorkspaceEntry
@@ -95,6 +98,24 @@ import io.github.mangi.nexo.ui.components.NexoSettingsSwitchPreference as Switch
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import io.github.mangi.nexo.ui.components.NexoWindowDialog as WindowDialog
 
+private class ArchiveWorkspaceNavigation(
+    val openConversation: (String) -> Unit,
+    val openMeeting: (String) -> Unit,
+    val startInArchive: Boolean,
+)
+
+@Composable
+internal fun FilesAndArchiveScreen(
+    onBack: () -> Unit,
+    onOpenConversation: (String) -> Unit,
+    onOpenMeeting: (String) -> Unit,
+    startInArchive: Boolean = false,
+) = WorkspaceScreenContent(
+    onBack = onBack,
+    pageTitle = "文件与文件夹",
+    archiveNavigation = ArchiveWorkspaceNavigation(onOpenConversation, onOpenMeeting, startInArchive),
+)
+
 @Composable
 internal fun WorkspaceScreen(
     onBack: () -> Unit,
@@ -102,6 +123,16 @@ internal fun WorkspaceScreen(
     pageTitle: String? = null,
     aboveContent: @Composable () -> Unit = {},
     projectId: String? = null,
+) = WorkspaceScreenContent(onBack, initialPath, pageTitle, aboveContent, projectId)
+
+@Composable
+private fun WorkspaceScreenContent(
+    onBack: () -> Unit,
+    initialPath: String = "",
+    pageTitle: String? = null,
+    aboveContent: @Composable () -> Unit = {},
+    projectId: String? = null,
+    archiveNavigation: ArchiveWorkspaceNavigation? = null,
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -109,10 +140,20 @@ internal fun WorkspaceScreen(
     val artifactStore = remember(context.applicationContext) { NexoArtifactLedger(context) }
     val scope = rememberCoroutineScope()
     val showFileTabs = initialPath.isEmpty()
-    var fileTab by rememberSaveable { mutableIntStateOf(0) }
-    val browsingFiles = !showFileTabs || fileTab == 1
-    val archiveListState = rememberLazyListState()
+    val combined = archiveNavigation != null
+    val startInArchive = archiveNavigation?.startInArchive == true
+    var fileTab by rememberSaveable { mutableIntStateOf(if (startInArchive) 1 else 0) }
+    var showingSettings by rememberSaveable { mutableStateOf(false) }
+    var archiveVisited by rememberSaveable { mutableStateOf(startInArchive) }
+    val filesSelected = if (combined) fileTab == 0 else !showFileTabs || fileTab == 1
+    val browsingFiles = filesSelected && !showingSettings
+    val settingsListState = rememberLazyListState()
     val workspaceListState = rememberLazyListState()
+    val archiveListState = rememberLazyListState()
+    val archivedRecords = if (archiveNavigation != null && archiveVisited) {
+        archiveRecordsContent(archiveNavigation.openConversation, archiveNavigation.openMeeting)
+    } else null
+    val conversationArchiveSettings = if (combined) archiveSettingsContent() else null
     var path by rememberSaveable(initialPath) { mutableStateOf(initialPath) }
     var pendingExport by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingFolderExport by rememberSaveable { mutableStateOf<String?>(null) }
@@ -238,8 +279,8 @@ internal fun WorkspaceScreen(
         }
     }
 
-    LaunchedEffect(browsingFiles, path, revision) {
-        if (!browsingFiles) return@LaunchedEffect
+    LaunchedEffect(filesSelected, path, revision) {
+        if (!filesSelected) return@LaunchedEffect
         entries = null
         listingFailed = false
         try {
@@ -253,8 +294,8 @@ internal fun WorkspaceScreen(
         }
     }
 
-    LaunchedEffect(browsingFiles, revision, initialPath, projectId) {
-        if (!browsingFiles) return@LaunchedEffect
+    LaunchedEffect(filesSelected, revision, initialPath, projectId) {
+        if (!filesSelected) return@LaunchedEffect
         try {
             artifacts = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { artifactStore.list().filter {
                 it.location == "workspace" && (projectId == null || it.projectId == projectId) &&
@@ -264,8 +305,8 @@ internal fun WorkspaceScreen(
         catch (error: Exception) { reportError(error) }
     }
 
-    LaunchedEffect(browsingFiles, path, searchText, searchSubfolders, searchContents, revision) {
-        if (!browsingFiles || !deepSearch || searchState == WorkspaceSearchState.Cancelled) return@LaunchedEffect
+    LaunchedEffect(filesSelected, path, searchText, searchSubfolders, searchContents, revision) {
+        if (!filesSelected || !deepSearch || searchState == WorkspaceSearchState.Cancelled) return@LaunchedEffect
         searchJob = currentCoroutineContext().job
         try {
             delay(300)
@@ -300,24 +341,42 @@ internal fun WorkspaceScreen(
     }
 
     fun navigateBack() {
+        if (showingSettings) {
+            showingSettings = false
+            message = null
+            return
+        }
         if (!browsingFiles || path.isBlank() || path == initialPath) onBack()
         else {
             searchText = ""
             path = path.substringBeforeLast('/', "").takeIf { initialPath.isEmpty() || it == initialPath || it.startsWith("$initialPath/") } ?: initialPath
         }
     }
-    EntryBackHandler(enabled = browsingFiles && path.isNotBlank() && path != initialPath) { navigateBack() }
+    EntryBackHandler(enabled = showingSettings || (browsingFiles && path.isNotBlank() && path != initialPath)) {
+        navigateBack()
+    }
     MiuixScaffoldPage(
-        title = pageTitle ?: if (initialPath.isNotEmpty()) "文件" else stringResource(R.string.capability_workspace),
+        title = if (showingSettings) stringResource(R.string.action_settings)
+        else pageTitle ?: if (initialPath.isNotEmpty()) "文件" else stringResource(R.string.capability_workspace),
         onBack = ::navigateBack,
-        listState = if (browsingFiles) workspaceListState else archiveListState,
+        listState = when {
+            browsingFiles -> workspaceListState
+            combined && !showingSettings -> archiveListState
+            else -> settingsListState
+        },
         aboveContent = {
             aboveContent()
-            if (showFileTabs) {
+            if (showFileTabs && !showingSettings) {
                 NexoSettingsTabs(
-                    tabs = listOf("文件管理", "工作区文件"),
+                    tabs = if (combined) listOf("文件夹", "归档") else listOf("文件管理", "工作区文件"),
                     selectedTab = fileTab,
-                    onTabSelected = { tab -> if (tab != fileTab) { fileTab = tab; message = null } },
+                    onTabSelected = { tab ->
+                        if (tab != fileTab) {
+                            if (combined && tab == 1) archiveVisited = true
+                            fileTab = tab
+                            message = null
+                        }
+                    },
                 )
             }
         },
@@ -327,8 +386,22 @@ internal fun WorkspaceScreen(
                 NexoCompactAction(stringResource(R.string.capability_workspace_sort), onClick = { showSort = true }, icon = Icons.Rounded.Sort,
                     modifier = Modifier.padding(start = 6.dp, end = 12.dp))
             }
+            if (combined && !showingSettings) {
+                IconButton(onClick = { showingSettings = true; message = null }, modifier = Modifier.padding(end = 12.dp)) {
+                    Icon(
+                        Icons.Rounded.SettingsIcon,
+                        contentDescription = stringResource(R.string.action_settings),
+                        modifier = Modifier.size(24.dp),
+                        tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                    )
+                }
+            }
         },
     ) {
+        if (combined && !filesSelected && !showingSettings) {
+            archivedRecords?.invoke(this)
+            return@MiuixScaffoldPage
+        }
         if (!browsingFiles) item(key = "workspace-home") {
             WorkspaceConfigurationCard(
                 settings = archiveSettings,
@@ -378,7 +451,10 @@ internal fun WorkspaceScreen(
                 }
             }
         }
-        if (!browsingFiles) return@MiuixScaffoldPage
+        if (!browsingFiles) {
+            if (showingSettings) conversationArchiveSettings?.invoke(this)
+            return@MiuixScaffoldPage
+        }
         if (showFileTabs) item(key = "location") {
             SmallTitle("当前位置")
             Card(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {

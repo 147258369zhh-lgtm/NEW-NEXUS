@@ -74,6 +74,13 @@ internal interface MeetingDao {
     @Query("SELECT * FROM meeting_messages WHERE id = :messageId")
     suspend fun message(messageId: String): MeetingMessageEntity?
 
+    @Query("SELECT * FROM meeting_messages WHERE room_id = :roomId AND sort_index > :userSortIndex " +
+        "AND sort_index < COALESCE((SELECT MIN(sort_index) FROM meeting_messages " +
+        "WHERE room_id = :roomId AND sort_index > :userSortIndex AND author_type = 'user'), 2147483647) " +
+        "AND author_type IN ('host', 'agent') AND TRIM(content) <> '' " +
+        "ORDER BY sort_index DESC LIMIT 1")
+    suspend fun lastTitleReply(roomId: String, userSortIndex: Int): MeetingMessageEntity?
+
     @Query("SELECT * FROM meeting_events WHERE room_id = :roomId AND type = :type ORDER BY id DESC LIMIT 1")
     suspend fun latestEvent(roomId: String, type: String): MeetingEventEntity?
 
@@ -148,6 +155,9 @@ internal interface MeetingDao {
 
     @Update
     suspend fun updateRoom(room: MeetingRoomEntity)
+
+    @Query("UPDATE meeting_rooms SET status = :status, updated_at = :now WHERE id = :roomId")
+    suspend fun updateRoomStatus(roomId: String, status: String, now: Long): Int
 
     @Update
     suspend fun updateTask(task: MeetingTaskEntity)

@@ -6,6 +6,7 @@ import io.github.zhh_lgtm.nexo.metrics.AgentRunMetrics
 import io.github.zhh_lgtm.nexo.metrics.AgentTokenPrice
 import io.github.zhh_lgtm.nexo.metrics.DatedRunMetrics
 import io.github.zhh_lgtm.nexo.metrics.MeteredModel
+import io.github.zhh_lgtm.nexo.metrics.ModelRequestSample
 import android.content.Context
 import androidx.annotation.VisibleForTesting
 import androidx.room.*
@@ -125,6 +126,16 @@ internal interface AgentMetricsDao {
         "COUNT(totalMs) AS durationSamples, COALESCE(SUM(totalMs),0) AS durationSumMs " +
         "FROM metric_requests GROUP BY recordId, providerId, modelId")
     fun requestTimingSummariesFlow(): Flow<List<AgentRequestTimingSummary>>
+    // Compaction writes a synthetic start before provider admission; it isn't an HTTP/inference attempt.
+    @Query("""
+        SELECT r.recordId, r.providerId, r.modelId, r.name, r.startedAt, r.status,
+               r.attempt, r.firstTextMs, r.totalMs, r.failureCode, r.httpCode
+        FROM metric_requests AS r
+        WHERE r.status IN ('succeeded', 'failed') AND r.providerId != '' AND r.modelId != ''
+          AND NOT EXISTS (SELECT 1 FROM metric_children AS c
+              WHERE c.recordId = r.recordId AND c.scopeId = r.scopeId AND c.kind = 'compaction')
+    """)
+    fun modelRequestSamplesFlow(): Flow<List<ModelRequestSample>>
     @Query("SELECT recordId, providerId, modelId, COUNT(responseMs) AS responseSamples, COALESCE(SUM(responseMs),0) AS responseSumMs, " +
         "COUNT(firstTextMs) AS firstTextSamples, COALESCE(SUM(firstTextMs),0) AS firstTextSumMs, " +
         "COUNT(totalMs) AS durationSamples, COALESCE(SUM(totalMs),0) AS durationSumMs " +
@@ -165,11 +176,17 @@ internal interface AgentMetricsDao {
     @Query("SELECT * FROM metric_runs WHERE status = 'running' AND ownerSession != :owner") fun abandonedRuns(owner: String): List<AgentRunMetricsRecord>
     @Query("SELECT value FROM metric_meta WHERE `key` = :key") fun meta(key: String): String?
     @Insert(onConflict = OnConflictStrategy.REPLACE) fun putMeta(meta: AgentMetricMetaEntity)
+    @Insert fun insertPhase(sample: RuntimePhaseSample)
+    @Query("SELECT * FROM metric_runtime_phases WHERE completedAt >= :start AND completedAt < :end ORDER BY id DESC")
+    fun phasesFlow(start: Long, end: Long): Flow<List<RuntimePhaseSample>>
+    @Query("DELETE FROM metric_runtime_phases WHERE id NOT IN (SELECT id FROM metric_runtime_phases ORDER BY id DESC LIMIT :limit)")
+    fun prunePhases(limit: Int)
+    @Query("DELETE FROM metric_runtime_phases") fun clearPhases()
     @Query("DELETE FROM metric_runs WHERE status != 'running'") fun clearCompleted()
     @Query("DELETE FROM metric_runs WHERE status != 'running' AND recordId NOT IN (SELECT recordId FROM metric_runs WHERE status != 'running' ORDER BY updatedAt DESC, recordId ASC LIMIT :limit)") fun prune(limit: Int)
 }
 
-@Database(entities = [AgentRunMetricsRecord::class, AgentMetricTraceEntity::class, AgentMetricModelEntity::class, AgentMetricMetaEntity::class, AgentTokenPriceEntity::class, AgentMetricChildEntity::class, AgentMetricRequestEntity::class], version = 4, exportSchema = true)
+@Database(entities = [AgentRunMetricsRecord::class, AgentMetricTraceEntity::class, AgentMetricModelEntity::class, AgentMetricMetaEntity::class, AgentTokenPriceEntity::class, AgentMetricChildEntity::class, AgentMetricRequestEntity::class, RuntimePhaseSample::class], version = 5, exportSchema = true)
 internal abstract class AgentMetricsDatabase : RoomDatabase() {
     abstract fun dao(): AgentMetricsDao
 
@@ -239,10 +256,15 @@ internal abstract class AgentMetricsDatabase : RoomDatabase() {
                 }
             }
         }
+        internal val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS metric_runtime_phases (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, phase TEXT NOT NULL, completedAt INTEGER NOT NULL, elapsedMs INTEGER NOT NULL, outcome TEXT NOT NULL)")
+            }
+        }
         @Volatile private var instance: AgentMetricsDatabase? = null
         fun get(context: Context): AgentMetricsDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, AgentMetricsDatabase::class.java, NAME)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).enableMultiInstanceInvalidation().build().also { instance = it }
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).enableMultiInstanceInvalidation().build().also { instance = it }
         }
         @VisibleForTesting internal fun closeForTests() = synchronized(this) { instance?.close(); instance = null }
     }
