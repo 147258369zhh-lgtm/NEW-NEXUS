@@ -20,7 +20,17 @@ class LinuxPackageProfileStatusTest {
     @Test fun partialOrFailedProbeCannotClaimSuccess() {
         assertFalse(LinuxPackageProfileStatus.fromProbe(73, "NEXO_VERSION=node: v25.1.0").ready)
         assertFalse(LinuxPackageProfileStatus.fromProbe(0, "").ready)
-        val result = LinuxPackageProfileStatus.fromProbe(0, "noise\nNEXA_VERSION=go: go1.25.1\nNEXO_VERSION=rustc: 1.90.0")
+        val legacy = LinuxPackageProfileStatus.fromProbe(0, "NEXA_VERSION=go: go1.25.1")
+        for (old in listOf("NEXA_STAGE=INSTALLING", "nexa_error=failed", "\u001b[31mNEXA_VERSION=1\u001b[0m")) {
+            for (mixed in listOf("$old\nNEXO_VERSION=tool: 2", "NEXO_VERSION=tool: 2\n$old")) {
+                val status = LinuxPackageProfileStatus.fromProbe(0, mixed)
+                assertFalse(status.ready)
+                assertNull(status.installedVersion)
+            }
+        }
+        assertFalse(legacy.ready)
+        assertNull(legacy.installedVersion)
+        val result = LinuxPackageProfileStatus.fromProbe(0, "noise\nNEXO_VERSION=go: go1.25.1\nNEXO_VERSION=rustc: 1.90.0")
         assertTrue(result.ready)
         assertEquals("go: go1.25.1; rustc: 1.90.0", result.installedVersion)
     }
@@ -34,12 +44,26 @@ class LinuxPackageProfileStatusTest {
                 .replace("mktemp /tmp/nexo-profile.XXXXXX", "mktemp ./nexo-profile.XXXXXX")
             val scriptFile = File(directory, "probe.sh")
             // A file avoids Windows ProcessBuilder's quoting of the multiline sh -c argument.
+            val mockBin = File(directory, "bin").apply { mkdirs() }
+            mapOf(
+                "node" to "#!/bin/sh\nif [ \"\${'$'}{1:-}\" = \"--version\" ]; then printf 'v26.13.1\\n'; fi\n",
+                "npm" to "#!/bin/sh\nprintf '11.20.0\\n'\n",
+                "python3" to "#!/bin/sh\nexit 0\n",
+                "make" to "#!/bin/sh\nexit 0\n",
+                "pkg-config" to "#!/bin/sh\nexit 0\n",
+                "g++" to "#!/bin/sh\nprintf 'g++ (Debian) 14.2.0\\n'\n",
+            ).forEach { (cmd, body) ->
+                File(mockBin, cmd).apply { writeText(body); setExecutable(true, false) }
+            }
             scriptFile.writeText("""
                 cd "${'$'}NEXO_PROFILE_TEST_DIRECTORY" || exit 91
+                export PATH="${'$'}PWD/bin:${'$'}PATH"
+                node() { if [ "${'$'}{1:-}" = "--version" ]; then printf 'v26.13.1\n'; fi; }
+                npm() { printf '11.20.0\n'; }
+                python3() { return 0; }
+                make() { return 0; }
                 printf 'NEXO_TEST_SHELL=%s\n' "${'$'}(command -v sh)"
                 printf 'NEXO_TEST_CWD=%s\n' "${'$'}PWD"
-                node() { printf 'v26.13.1\n'; }
-                npm() { printf '11.20.0\n'; }
                 $script
             """.trimIndent())
             val builder = ProcessBuilder("sh", scriptFile.name).directory(directory).redirectErrorStream(true)
@@ -57,7 +81,7 @@ class LinuxPackageProfileStatusTest {
             val cached = LinuxPackageProfileStatus.read(marker, profile.revision)
             assertTrue(live.ready)
             assertTrue("Marker was not ready:\n$markerText\nShell output:\n$output", cached.ready)
-            assertEquals("node: v26.13.1 ; npm: 11.20.0 ", live.installedVersion)
+            assertEquals("node: v26.13.1 ; npm: 11.20.0 ; g++: g++ (Debian) 14.2.0 ", live.installedVersion)
             assertEquals(live.installedVersion, cached.installedVersion)
         } finally { directory.deleteRecursively() }
     }

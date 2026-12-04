@@ -10,6 +10,24 @@ import org.junit.Test
 
 class AgentConversationCodecTest {
     @Test
+    fun pluginSourcesSurviveRuntimeAndDurableHistoryRoundTrips() {
+        val original = AgentModelClient.ConversationMessage(
+            role = "user", content = "fixture", messageId = "user-plugin", sourcePluginIds = setOf("fixture.plugin"),
+            sourcePluginRequestIds = setOf("00000000-0000-4000-8000-000000000001"),
+        )
+        val captured = AgentConversationCodec.durableMessage(AgentConversationCodec.toJsonObject(original))
+        val restored = AgentConversationCodec.decodeTranscript(
+            AgentConversationCodec.encodeTranscriptForStorage(listOf(captured)),
+        ).single()
+        assertEquals(original, restored)
+        val legacy = AgentConversationCodec.decodeTranscript("""[{"role":"user","content":"fixture"}]""").single()
+        assertTrue(legacy.sourcePluginIds.isEmpty())
+        val projected = OpenAiRequestMessages.forChatCompletions(JSONArray().put(AgentConversationCodec.toJsonObject(original)))
+        assertFalse(projected.getJSONObject(0).has(AgentConversationCodec.PLUGIN_SOURCES))
+        assertFalse(projected.getJSONObject(0).has(AgentConversationCodec.PLUGIN_SOURCE_REQUESTS))
+    }
+
+    @Test
     fun toolRoundTripPreservesReasoningContentForCompatibleProviders() {
         val assistant = JSONObject()
             .put("role", "assistant")

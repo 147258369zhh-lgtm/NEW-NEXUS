@@ -5,16 +5,17 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import java.time.LocalDate
 
 @kotlinx.serialization.Serializable
 internal data class MemoryAutomationSettings(
     val extractMemory: Boolean = true,
     val idleEnabled: Boolean = true,
-    val chargingOnly: Boolean = true,
-    val screenOffOnly: Boolean = true,
-    val unmeteredOnly: Boolean = true,
+    val chargingOnly: Boolean = false,
+    val screenOffOnly: Boolean = false,
+    val unmeteredOnly: Boolean = false,
     val intervalMinutes: Int = 60,
-    val quietMinutes: Int = 10,
+    val quietMinutes: Int = 1,
     val dailyLimit: Int = 6,
     val batchSize: Int = 2,
     val retentionDays: Int = 30,
@@ -23,12 +24,32 @@ internal data class MemoryAutomationSettings(
     val captureProcedures: Boolean = true,
 )
 
+internal data class MemoryAutomationDiagnostics(
+    val status: String = "尚未整理",
+    val lastRunAt: Long = 0L,
+    val lastError: String = "",
+    val todayExtracted: Int = 0,
+    val todaySkipped: Int = 0,
+    val todayFailed: Int = 0,
+)
+
 internal object MemoryAutomationSettingsStore {
+    private val diagnosticKeys = setOf(
+        "status",
+        "last_activity",
+        "last_run_at",
+        "last_error",
+        "diag_date",
+        "diag_extracted",
+        "diag_skipped",
+        "diag_failed",
+    )
+
     private fun prefs(context: Context) = context.applicationContext.getSharedPreferences("nexo_memory_automation", Context.MODE_PRIVATE)
     fun read(context: Context): MemoryAutomationSettings = prefs(context).let { p ->
         MemoryAutomationSettings(p.getBoolean("extract", true), p.getBoolean("idle", true),
-            p.getBoolean("charging", true), p.getBoolean("screen_off", true), p.getBoolean("wifi", true),
-            p.getInt("interval", 60).coerceIn(15, 1440), p.getInt("quiet", 10).coerceIn(1, 120),
+            p.getBoolean("charging", false), p.getBoolean("screen_off", false), p.getBoolean("wifi", false),
+            p.getInt("interval", 60).coerceIn(15, 1440), p.getInt("quiet", 1).coerceIn(1, 120),
             p.getInt("daily", 6).coerceIn(1, 50), p.getInt("batch", 2).coerceIn(1, 10),
             p.getInt("retention", 30).coerceIn(1, 365), p.getBoolean("preferences", true),
             p.getBoolean("decisions", true), p.getBoolean("procedures", true))
@@ -47,7 +68,7 @@ internal object MemoryAutomationSettingsStore {
     fun observe(context: Context) = callbackFlow {
         val p = prefs(context)
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key !in setOf("status", "last_activity")) trySend(read(context))
+            if (key !in diagnosticKeys) trySend(read(context))
         }
         p.registerOnSharedPreferenceChangeListener(listener)
         trySend(read(context))
@@ -64,6 +85,55 @@ internal object MemoryAutomationSettingsStore {
         }
         p.registerOnSharedPreferenceChangeListener(listener)
         trySend(status(context))
+        awaitClose { p.unregisterOnSharedPreferenceChangeListener(listener) }
+    }.distinctUntilChanged()
+
+    fun readDiagnostics(context: Context, today: String = LocalDate.now().toString()): MemoryAutomationDiagnostics {
+        val p = prefs(context)
+        val storedDate = p.getString("diag_date", "").orEmpty()
+        val sameDay = storedDate == today
+        return MemoryAutomationDiagnostics(
+            status = p.getString("status", "尚未整理").orEmpty(),
+            lastRunAt = p.getLong("last_run_at", 0L),
+            lastError = p.getString("last_error", "").orEmpty(),
+            todayExtracted = if (sameDay) p.getInt("diag_extracted", 0) else 0,
+            todaySkipped = if (sameDay) p.getInt("diag_skipped", 0) else 0,
+            todayFailed = if (sameDay) p.getInt("diag_failed", 0) else 0,
+        )
+    }
+
+    fun recordRunOutcome(
+        context: Context,
+        extractedDelta: Int = 0,
+        skippedDelta: Int = 0,
+        failedDelta: Int = 0,
+        lastError: String? = null,
+        now: Long = System.currentTimeMillis(),
+        today: String = LocalDate.now().toString(),
+    ) {
+        val p = prefs(context)
+        val current = readDiagnostics(context, today)
+        p.edit()
+            .putLong("last_run_at", now)
+            .putString("diag_date", today)
+            .putInt("diag_extracted", (current.todayExtracted + extractedDelta).coerceAtLeast(0))
+            .putInt("diag_skipped", (current.todaySkipped + skippedDelta).coerceAtLeast(0))
+            .putInt("diag_failed", (current.todayFailed + failedDelta).coerceAtLeast(0))
+            .apply {
+                if (lastError != null) putString("last_error", lastError.take(180))
+            }
+            .apply()
+    }
+
+    fun observeDiagnostics(context: Context) = callbackFlow {
+        val p = prefs(context)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key in setOf("status", "last_run_at", "last_error", "diag_date", "diag_extracted", "diag_skipped", "diag_failed")) {
+                trySend(readDiagnostics(context))
+            }
+        }
+        p.registerOnSharedPreferenceChangeListener(listener)
+        trySend(readDiagnostics(context))
         awaitClose { p.unregisterOnSharedPreferenceChangeListener(listener) }
     }.distinctUntilChanged()
 }

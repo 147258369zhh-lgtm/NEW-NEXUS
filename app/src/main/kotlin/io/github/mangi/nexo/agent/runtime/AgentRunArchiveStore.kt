@@ -112,7 +112,7 @@ internal object AgentRunArchiveStore {
             ArchivedRun(
                 handoff = AgentRuntimeWire.EntryHandoff(
                     id = run.handoffId,
-                    source = run.handoffSource,
+                    source = AgentConversationIdentity.sourceFromStoredArchive(run.handoffSource),
                     payload = run.handoffPayload,
                     dismissEntrySurfaceOnForegroundOperation = run.dismissEntrySurface,
                 ),

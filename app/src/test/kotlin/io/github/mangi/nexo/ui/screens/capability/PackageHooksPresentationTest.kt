@@ -33,9 +33,9 @@ class PackageHooksPresentationTest {
             }
         }
         val record = store.install(store.stage(Uri.fromFile(archive)))
-        val hook = JSONObject().put("kind", "SystemPromptComposeHook").put("id", "system").put("function", JSONObject().put("nexus_callback", "SystemPromptComposeHook/system/function"))
+        val hook = JSONObject().put("kind", "SystemPromptComposeHook").put("id", "system").put("function", JSONObject().put("nexo_callback", "SystemPromptComposeHook/system/function"))
         val menu = JSONObject().put("kind", "ChatMessageMenuItem").put("id", "note").put("title", "保存回复笔记")
-            .put("function", JSONObject().put("nexus_callback", "ChatMessageMenuItem/note/function"))
+            .put("function", JSONObject().put("nexo_callback", "ChatMessageMenuItem/note/function"))
         store.saveRegistration(record, JSONArray().put(hook).put(menu))
         store.configure(record.id, enabled = true)
         return store.list().single()
@@ -85,7 +85,7 @@ class PackageHooksPresentationTest {
         val context = RuntimeEnvironment.getApplication()
         val store = CapabilityPackageStore(context)
         val registration = JSONObject().put("kind", "InputMenuTogglePlugin").put("id", "planning")
-            .put("function", JSONObject().put("nexus_callback", "InputMenuTogglePlugin/planning/function"))
+            .put("function", JSONObject().put("nexo_callback", "InputMenuTogglePlugin/planning/function"))
         store.saveRegistration(record, JSONArray(record.registrations).put(registration))
         store.configure(record.id, enabledExtensions = setOf("InputMenuTogglePlugin"))
         var checked = false

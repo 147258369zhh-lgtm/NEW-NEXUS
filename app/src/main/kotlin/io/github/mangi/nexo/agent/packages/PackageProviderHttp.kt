@@ -1,6 +1,7 @@
 package io.github.mangi.nexo.agent.packages
 
 import io.github.mangi.nexo.agent.model.*
+import io.github.mangi.nexo.agent.model.ModelHttpTransport
 import io.github.mangi.nexo.agent.runtime.AgentRunController
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -25,6 +26,7 @@ internal class PackageProviderHttp(private val config: AgentModelClient.ModelCon
     private var characters = 0
     private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
     private val received = StringBuilder()
+    private val endpointClient = ModelHttpTransport.forEndpoint(client, config.baseUrl)
     private var sse = false
     private var terminal = false
     var usage: AgentTokenUsage? = null
@@ -64,7 +66,7 @@ internal class PackageProviderHttp(private val config: AgentModelClient.ModelCon
         }
         controller.throwIfStopped()
         sent = true; started()
-        call = client.newBuilder().followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build().newCall(builder.build())
+        call = endpointClient.newBuilder().followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build().newCall(builder.build())
         binding = controller.register { close() }
         controller.throwIfCancelled()
         val responseValue = requireNotNull(call).execute(); response = responseValue

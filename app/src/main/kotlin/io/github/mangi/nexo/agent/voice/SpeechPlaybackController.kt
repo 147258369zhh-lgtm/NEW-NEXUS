@@ -1,5 +1,6 @@
 package io.github.mangi.nexo.agent.voice
 
+import io.github.zhh_lgtm.nexo.voice.SpeechSegmentFade
 import io.github.mangi.nexo.agent.runtime.RuntimePhase
 import io.github.mangi.nexo.agent.runtime.RuntimePhaseMetrics
 import io.github.mangi.nexo.agent.runtime.RuntimePhaseOutcome
@@ -17,7 +18,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -28,6 +28,7 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.coroutineScope
 
 internal data class SpeechPlaybackState(val messageId: String? = null, val loading: Boolean = false, val error: String? = null)
 
@@ -52,13 +53,13 @@ internal class SpeechPlaybackController(
     private var playbackActive = false
     private var cleanupGeneration = 0L
 
-    fun speak(messageId: String, text: String, settings: SpeechSettings? = null, credentials: SpeechCredentials? = null) {
+    fun speak(messageId: String, text: String, settings: SpeechSettings? = null, credentials: SpeechCredentials? = null, runId: String? = null) {
         stop()
         val session = generation
         mutableState.value = SpeechPlaybackState(messageId, loading = true)
         job = scope.launch(Dispatchers.Main.immediate) {
-            val playbackTiming = RuntimePhaseMetrics.Timer(context, RuntimePhase.VOICE_PLAYBACK)
-            val firstAudio = RuntimePhaseMetrics.Timer(context, RuntimePhase.VOICE_FIRST_AUDIO)
+            val playbackTiming = RuntimePhaseMetrics.Timer(context, RuntimePhase.VOICE_PLAYBACK, runId)
+            val firstAudio = RuntimePhaseMetrics.Timer(context, RuntimePhase.VOICE_FIRST_AUDIO, runId)
             try {
                 lease = SpeechAudioLease(context, interruptOnScreenOff, duplexAudioGroup) { stop() }.also { it.acquire(playback = false) }
                 val config = settings ?: SpeechSettingsRepository.settings()

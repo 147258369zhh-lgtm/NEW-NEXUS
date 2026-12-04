@@ -6,34 +6,10 @@ import java.util.concurrent.TimeUnit
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ToolBatchConcurrencyTest {
-    @Test
-    fun onlyDistinctReadKeysShareOneParallelRunAndWritesBreakTheRun() {
-        val slots: (String) -> ToolBatchSlot = { name ->
-            when (name) {
-                "read_file" -> ToolBatchSlot(readOnly = true, concurrencyKey = "filesystem")
-                "web_search" -> ToolBatchSlot(readOnly = true, concurrencyKey = "network")
-                "write_file" -> ToolBatchSlot(readOnly = false, concurrencyKey = null)
-                else -> ToolBatchSlot.SERIAL
-            }
-        }
-        val mixed = listOf(call("a", "read_file"), call("b", "web_search"), call("c", "read_file"))
-        assertEquals(0..1, ToolBatchScheduler.parallelReadRun(mixed, 0, { true }, slots))
-        assertNull("A repeated resource key must stay serial", ToolBatchScheduler.parallelReadRun(mixed, 2, { true }, slots))
-
-        val sameKey = listOf(call("a", "read_file"), call("b", "read_file"))
-        assertNull(ToolBatchScheduler.parallelReadRun(sameKey, 0, { true }, slots))
-
-        val writeBarrier = listOf(call("a", "read_file"), call("b", "write_file"), call("c", "web_search"))
-        assertNull("A write must not be bridged by the parallel run", ToolBatchScheduler.parallelReadRun(writeBarrier, 0, { true }, slots))
-
-        assertNull("Unpublished tools never run in parallel", ToolBatchScheduler.parallelReadRun(mixed, 0, { false }, slots))
-    }
-
     @Test(timeout = 10_000)
     fun distinctReadToolsActuallyOverlapAndResultsKeepTheModelOrder() {
         val bothStarted = CountDownLatch(2)
@@ -145,8 +121,6 @@ class ToolBatchConcurrencyTest {
             "function",
             JSONObject().put("name", name).put("arguments", arguments),
         )
-
-    private fun call(id: String, name: String) = AgentModelClient.ToolCall(id, name, "{}")
 
     private class ScriptedProvider(
         private val responses: List<(ProviderRequest, io.github.mangi.nexo.agent.runtime.AgentRunController) -> JSONObject>,

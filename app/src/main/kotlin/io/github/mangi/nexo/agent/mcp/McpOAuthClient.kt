@@ -46,7 +46,7 @@ internal class McpOAuthProvider internal constructor(
     internal val requiresIssuerInCallback: Boolean,
 )
 
-/** Keep the attempt in memory. Do not log the URL or persist the verifier/state. */
+/** Never log the URL or verifier. Only the encrypted, short-lived Android handoff may persist them. */
 internal class McpOAuthAttempt internal constructor(
     val authorizationUrl: HttpUrl,
     internal val provider: McpOAuthProvider,
@@ -251,10 +251,15 @@ internal class McpOAuthClient(
             .add("redirect_uri", binding.redirectUri).add("code_verifier", attempt.verifier), attempt.scopes)
     }
 
-    /** Validate a delivered callback before assigning it the one in-flight exchange slot. */
-    internal fun callbackCode(attempt: McpOAuthAttempt, callbackUri: String): String? {
+    internal fun remainingLifetime(attempt: McpOAuthAttempt): Long {
         val age = clock() - attempt.startedAtMillis
         oauthCheck(age in 0..MCP_OAUTH_ATTEMPT_AGE_MILLIS, McpOAuthError.EXPIRED_ATTEMPT)
+        return MCP_OAUTH_ATTEMPT_AGE_MILLIS - age
+    }
+
+    /** Validate a delivered callback before assigning it the one in-flight exchange slot. */
+    internal fun callbackCode(attempt: McpOAuthAttempt, callbackUri: String): String? {
+        remainingLifetime(attempt)
         val binding = attempt.provider.binding
         oauthCheck(callbackUri.length <= MAX_CALLBACK_LENGTH && callbackUri.substringBefore('?') == binding.redirectUri,
             McpOAuthError.INVALID_CALLBACK)

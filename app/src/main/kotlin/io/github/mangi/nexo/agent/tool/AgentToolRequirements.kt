@@ -77,6 +77,11 @@ internal object AgentToolRequirements {
             "wait_for_text", "wait_for_package",
         ).forEach { name -> put(name, getValue(name).copy(accessibility = true)) }
         listOf(
+            "observe_screen", "tap", "tap_area", "tap_element", "long_press",
+            "long_press_element", "swipe", "scroll", "scroll_element", "input_text",
+            "press_key", "open_system_panel", "wait_for_text", "wait_for_package",
+        ).forEach { name -> put(name, getValue(name).copy(wirelessAdbFallback = true)) }
+        listOf(
             "observe_screen", "launch_app", "present_to_user", "open_uri", "open_system_panel",
             "wait", "wait_for_text", "wait_for_package", "set_clipboard", "get_clipboard",
         ).forEach { name -> put(name, getValue(name).copy(gui = true)) }
@@ -133,7 +138,14 @@ internal object AgentToolRequirements {
 
     fun requiresAccessibility(name: String): Boolean = find(name)?.accessibility == true
 
+    fun supportsWirelessAdbFallback(name: String): Boolean = find(name)?.wirelessAdbFallback == true
+
     fun requiresGuiControl(name: String?): Boolean = name?.let(::find)?.gui == true
+
+    fun requiresGuiControl(name: String?, arguments: JSONObject): Boolean =
+        requiresGuiControl(name) || name == "cloud_document" &&
+            arguments.optString("operation") == "ocr" &&
+            arguments.optString("input_source") == "current_screen"
 
     fun requiresFreshObservation(name: String): Boolean = find(name)?.freshObservation == true
 

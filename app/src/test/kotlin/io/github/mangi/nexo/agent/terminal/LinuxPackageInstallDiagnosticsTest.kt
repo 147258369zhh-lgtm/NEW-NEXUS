@@ -28,7 +28,11 @@ class LinuxPackageInstallDiagnosticsTest {
     @Test fun apkCommitProgressIsNotMisrepresentedAsNetworkByteCounts() {
         val parser = LinuxPackageProgressParser("pdf_fonts")
         assertEquals(PackageProfileInstallStage.DOWNLOADING, parser.parse("NEXO_STAGE=DOWNLOADING")!!.stage)
-        assertEquals(PackageProfileInstallStage.DOWNLOADING, parser.parse("NEXA_STAGE=DOWNLOADING")!!.stage) // old log input
+        val legacy = parser.parse("NEXA_STAGE=DOWNLOADING")!!
+        assertEquals(PackageProfileInstallStage.DOWNLOADING, legacy.stage)
+        assertTrue(legacy.detail.orEmpty().contains("旧版 Linux 安装输出协议不受支持"))
+        val output = "NEXO_VERSION=go: go1.25.1\nNEXA_STAGE=DOWNLOADING"
+        assertEquals(legacy.detail, linuxPackageFailureReason(InstallerCommandResult(0, output)))
         val progress = parser.parse("250/1000")!!
         assertEquals(PackageProfileInstallStage.INSTALLING, progress.stage)
         assertEquals(25, progress.percent)

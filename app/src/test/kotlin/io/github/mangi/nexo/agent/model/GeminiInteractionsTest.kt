@@ -74,14 +74,17 @@ class GeminiInteractionsTest {
         val oldAssistant = JSONObject("""{"role":"assistant","content":"旧答复","tool_calls":[{"id":"old","type":"function","function":{"name":"lookup","arguments":"{}"}}]}""")
         val oldResult = JSONObject("""{"role":"tool","tool_call_id":"old","content":"旧结果"}""")
         val current = AgentConversationCodec.userTextMessage("新问题").also(GeminiEphemeralState::markRunStart)
-        val input = GeminiInteractionHistory.input(JSONArray().put(AgentConversationCodec.userTextMessage("旧问题"))
-            .put(oldAssistant).put(oldResult).put(current))
+        val messages = JSONArray().put(AgentConversationCodec.userTextMessage("旧问题"))
+            .put(oldAssistant).put(oldResult).put(current)
+        val input = GeminiInteractionsRequest.build(config(), messages, JSONArray()).getJSONArray("input")
         assertEquals(2, input.length())
         assertTrue(input.getJSONObject(0).getJSONArray("content").getJSONObject(0).getString("text").contains("历史对话文本记录"))
         assertEquals("新问题", input.getJSONObject(1).getJSONArray("content").getJSONObject(0).getString("text"))
         assertFalse((0 until input.length()).any { input.getJSONObject(it).getString("type") == "function_call" })
 
-        val compacted = GeminiInteractionHistory.input(JSONArray().put(current).put(oldAssistant).put(oldResult))
+        val compacted = GeminiInteractionsRequest.build(
+            config(), JSONArray().put(current).put(oldAssistant).put(oldResult), JSONArray(),
+        ).getJSONArray("input")
         assertEquals("user_input", compacted.getJSONObject(1).getString("type"))
         assertTrue(compacted.getJSONObject(1).getJSONArray("content").getJSONObject(0).getString("text").contains("旧结果"))
     }
@@ -257,7 +260,7 @@ class GeminiInteractionsTest {
         GeminiEphemeralState.copyAssistantState(first, copied)
         val secondEvents = mutableListOf<ProviderEvent>()
         val second = GeminiInteractionsStream(secondEvents::add, GeminiEphemeralState.pendingSuggestions(copied))
-            .read(ByteArrayInputStream(textResponse("最终答案").toByteArray()), AgentRunController())
+            .read(ByteArrayInputStream(textResponse("最终答案").toByteArray()), AgentRunController()::throwIfCancelled)
         assertEquals(0, secondEvents.filterIsInstance<ProviderEvent.SearchSuggestions>().single().index)
         assertEquals(0, GeminiEphemeralState.pendingSuggestions(second).length())
     }
@@ -315,7 +318,7 @@ class GeminiInteractionsTest {
             override fun close() { closed = true; super.close() }
         }
         try {
-            GeminiInteractionsStream(onEvent = { controller.cancel() }).read(stream, controller)
+            GeminiInteractionsStream(onEvent = { controller.cancel() }).read(stream, controller::throwIfCancelled)
             fail("取消必须传播")
         } catch (_: AgentRunCancelledException) {
             assertTrue(closed)
@@ -373,7 +376,7 @@ class GeminiInteractionsTest {
     )
 
     private fun read(stream: String, events: MutableList<ProviderEvent> = mutableListOf()): JSONObject =
-        GeminiInteractionsStream(events::add).read(ByteArrayInputStream(stream.toByteArray()), AgentRunController())
+        GeminiInteractionsStream(events::add).read(ByteArrayInputStream(stream.toByteArray()), AgentRunController()::throwIfCancelled)
 
     private fun assertFailure(code: String, stream: String, events: MutableList<ProviderEvent> = mutableListOf()): AgentModelFailure {
         try {

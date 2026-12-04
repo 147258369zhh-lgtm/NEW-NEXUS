@@ -10,15 +10,11 @@ data class MigrationValidation(
     val totalBytes: Long,
 )
 
-enum class MigrationPurpose { IMPORT_LEGACY, RESTORE_NEXO }
-
 object NexoMigrationValidator {
-    fun validate(manifest: NexoMigrationManifest, purpose: MigrationPurpose = MigrationPurpose.IMPORT_LEGACY): MigrationValidation {
+    fun validate(manifest: NexoMigrationManifest): MigrationValidation {
         val issues = buildList {
             if (manifest.schemaVersion != 1) add("UNSUPPORTED_MIGRATION_SCHEMA")
-            if (purpose == MigrationPurpose.IMPORT_LEGACY && manifest.sourceApplicationId == NexoProduct.APPLICATION_ID) add("SOURCE_AND_TARGET_IDENTICAL")
-            if (purpose == MigrationPurpose.RESTORE_NEXO && manifest.sourceApplicationId != NexoProduct.APPLICATION_ID) add("BACKUP_SOURCE_MISMATCH")
-            if (manifest.sourceApplicationId !in setOf(NexoProduct.APPLICATION_ID, "fuck.andes", "io.github.mangi.eta", "io.github.zhh_lgtm.nexus")) add("UNKNOWN_SOURCE_APPLICATION")
+            if (manifest.sourceApplicationId != NexoProduct.APPLICATION_ID) add("BACKUP_SOURCE_MISMATCH")
             if (manifest.sourceDatabaseVersions.any { (name, version) -> name.isBlank() || version < 1 }) add("INVALID_SOURCE_DATABASE_VERSION")
             if (manifest.entries.isEmpty()) add("MIGRATION_EMPTY")
             if (manifest.entries.any { it.category == MigrationCategory.CREDENTIALS } && !manifest.encrypted) {

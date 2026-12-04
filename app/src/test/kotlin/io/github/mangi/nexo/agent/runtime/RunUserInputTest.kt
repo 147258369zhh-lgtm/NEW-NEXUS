@@ -157,9 +157,9 @@ class RunUserInputTest {
             recorder.bindController(controller); recorder.start()
             assertThrows(IllegalStateException::class.java) {
                 store.append(run.runId, ExecutionFact("orphan", RunEventType.USER_INPUT_RESOLVED, 1,
-                    itemId = ItemId("missing"), success = true, payloadRef = "nexus-workflow://private/input/ref"))
+                    itemId = ItemId("missing"), success = true, payloadRef = "nexo-workflow://private/input/ref"))
             }
-            controller.recordUserInput(RunInputChange("pending", RunInputPhase.REQUESTED, "nexus-workflow://private/input/ref"))
+            controller.recordUserInput(RunInputChange("pending", RunInputPhase.REQUESTED, "nexo-workflow://private/input/ref"))
             assertThrows(IllegalStateException::class.java) {
                 store.append(run.runId, ExecutionFact("terminal", RunEventType.RUN_SUCCEEDED, 2, state = RunState.SUCCEEDED))
             }
@@ -298,6 +298,49 @@ class RunUserInputTest {
             assertEquals(actorId, recovered.actorId)
             RecoveredRunInputStore(context).use { it.prepare(context, recovered, "Summary") }
             assertTrue(RunUserInput.finishRecovered(context, requestId, RunInputPhase.ANSWERED))
+        }
+    }
+
+    @Test fun claimedContinuationReadsLateRestrictionOnlyFromItsOriginalRun() {
+        val first = request("local-task-" + UUID.randomUUID())
+        fun input(runId: String): RunInputRequest {
+            val id = UUID.randomUUID().toString()
+            return RunInputRequest(runId, RunSource.CHAT, UserInputPart(id, id, "仅本机处理？", listOf("仅本机处理"), true),
+                recovered = true)
+        }
+        val original = input(first.runId.value)
+        val other = input("independent-" + UUID.randomUUID())
+        RecoveredRunInputStore(context).use { store ->
+            val initial = store.prepare(context, original, "Markdown")
+            assertFalse(initial.onDeviceOnly)
+            store.requireLocalProcessing(first.runId.value)
+            val retried = requireNotNull(store.retryPending(context, original.part.requestId, first.runId.value))
+            assertTrue(retried.onDeviceOnly)
+            assertTrue(store.claimExecution(context, original.part.requestId, retried.runId).onDeviceOnly)
+            assertFalse(store.prepare(context, other, "仅本机处理").onDeviceOnly)
+            assertTrue(store.prepare(context, input(other.runId), "请仅本机处理这份数据").onDeviceOnly)
+        }
+    }
+
+    @Test fun degradedResumeKeepsOriginalTaskWhenCurrentChatHasMovedOn() {
+        val run = request("old-task-" + UUID.randomUUID())
+        val id = "question-" + UUID.randomUUID()
+        val original = AgentModelClient.ConversationMessage("user", "Summarize the March invoices without editing them")
+        val later = AgentModelClient.ConversationMessage("user", "Translate the email")
+        val ref = WorkflowRevisionStore(context).save(run.runId.value, "input", JSONObject()
+            .put("request_id", id).put("run_id", run.runId.value)
+            .put("continuation_messages", AgentConversationCodec.encodeTranscriptForStorage(listOf(original))))
+        val input = RunInputRequest(run.runId.value, RunSource.CHAT,
+            UserInputPart(id, id, "Which format?", emptyList(), true), recovered = true, payloadRef = ref)
+        RecoveredRunInputStore(context).use { store ->
+            val prepared = store.prepare(context, input, "Markdown", listOf(later))
+            val retry = requireNotNull(store.retryPending(context, id, run.runId.value))
+            assertEquals(prepared.messages, retry.messages)
+            assertFalse(retry.exact)
+            assertTrue("*" in retry.uncertainTools)
+            assertEquals(original.content, retry.messages.first().content)
+            assertTrue(retry.messages.none { it.content == later.content })
+            assertTrue(retry.messages.last().content.contains("Markdown"))
         }
     }
 

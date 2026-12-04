@@ -118,6 +118,26 @@ class NexoExecutionStoreTest {
         assertEquals(RunState.FAILED, store.items(request.runId).single { it.kind == ItemKind.APPROVAL }.state)
     }
 
+    @Test fun versionSixMigrationIndexesUserInputRecoveryWithoutChangingTheTimeline() {
+        start()
+        store.append(request.runId, ExecutionFact("input:first", RunEventType.USER_INPUT_REQUIRED, 4,
+            itemId = ItemId("first"), state = RunState.WAITING_USER,
+            payloadRef = "nexo-input://fixture/first"))
+        val events = store.timeline(request.runId)
+        val inputs = store.unresolvedUserInputs()
+        assertEquals("first", inputs.single().itemId)
+        store.writableDatabase.execSQL("DROP INDEX execution_pending_input_order")
+        store.writableDatabase.version = 6
+        store.close()
+        store = NexoExecutionStore(context)
+
+        assertEquals(events, store.timeline(request.runId))
+        assertEquals(inputs, store.unresolvedUserInputs())
+        store.readableDatabase.rawQuery("""SELECT name FROM sqlite_master
+            WHERE type='index' AND name='execution_pending_input_order'""", null).use { assertTrue(it.moveToFirst()) }
+        assertEquals(NexoExecutionStore.VERSION, store.readableDatabase.version)
+    }
+
     @Test fun processRestartInterruptsAbandonedApprovalsWithoutApprovingOrReplayingThem() {
         start()
         val approval = ExecutionFact("approve:begin", RunEventType.APPROVAL_REQUIRED, 4,
@@ -340,7 +360,7 @@ class NexoExecutionStoreTest {
         assertEquals(checkpoint, store.checkpoint(request.runId))
         assertEquals(ItemKind.ASSISTANT_MESSAGE, store.items(request.runId).single().kind)
         assertEquals(NexoExecutionStore.VERSION, store.readableDatabase.version)
-        val ref = "nexus-workflow://scope/plan/plan-1/2#0123456789"
+        val ref = "nexo-workflow://scope/plan/plan-1/2#0123456789"
         store.append(request.runId, ExecutionFact("plan:begin", RunEventType.WORKFLOW_UPDATE_STARTED, 6,
             itemId = ItemId("plan-item"), toolName = "plan_manage"))
         val written = store.append(request.runId, ExecutionFact("plan", RunEventType.PLAN_UPDATED, 6,
@@ -348,6 +368,40 @@ class NexoExecutionStoreTest {
         store.close(); store = NexoExecutionStore(context)
         assertEquals(written, store.timeline(request.runId).last())
         assertEquals(ref, store.items(request.runId).single { it.kind == ItemKind.PLAN_REVISION }.payloadRef)
+    }
+
+    @Test fun versionSevenMigratesStoredWorkflowReferencesWithoutDroppingEventsOrItems() {
+        start()
+        val itemId = ItemId("plan-item")
+        store.append(request.runId, ExecutionFact("plan:begin", RunEventType.WORKFLOW_UPDATE_STARTED, 4,
+            itemId = itemId, toolName = "plan_manage"))
+        store.append(request.runId, ExecutionFact("plan", RunEventType.PLAN_UPDATED, 5,
+            itemId = itemId, toolName = "plan_manage", success = true,
+            payloadRef = "nexo-workflow://" + "a".repeat(64) + "/plan/" + "b".repeat(64)))
+        val db = store.writableDatabase
+        val eventCount = db.rawQuery("SELECT COUNT(*) FROM execution_events", null).use { it.moveToFirst(); it.getInt(0) }
+        val itemCount = db.rawQuery("SELECT COUNT(*) FROM execution_items", null).use { it.moveToFirst(); it.getInt(0) }
+        db.execSQL("UPDATE execution_events SET payload_ref = REPLACE(payload_ref, 'nexo-workflow://', 'nexus-workflow://') WHERE payload_ref LIKE 'nexo-workflow://%'")
+        db.execSQL("UPDATE execution_items SET payload_ref = REPLACE(payload_ref, 'nexo-workflow://', 'nexus-workflow://') WHERE payload_ref LIKE 'nexo-workflow://%'")
+        db.version = 7
+        store.close()
+        store = NexoExecutionStore(context)
+
+        val migratedEvents = store.writableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM execution_events WHERE payload_ref LIKE 'nexo-workflow://%'", null,
+        ).use { it.moveToFirst(); it.getInt(0) }
+        val oldEvents = store.writableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM execution_events WHERE payload_ref LIKE 'nexus-workflow://%'", null,
+        ).use { it.moveToFirst(); it.getInt(0) }
+        val migratedItems = store.writableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM execution_items WHERE payload_ref LIKE 'nexo-workflow://%'", null,
+        ).use { it.moveToFirst(); it.getInt(0) }
+        assertEquals(eventCount, store.writableDatabase.rawQuery("SELECT COUNT(*) FROM execution_events", null).use { it.moveToFirst(); it.getInt(0) })
+        assertEquals(itemCount, store.writableDatabase.rawQuery("SELECT COUNT(*) FROM execution_items", null).use { it.moveToFirst(); it.getInt(0) })
+        assertTrue(migratedEvents > 0)
+        assertEquals(0, oldEvents)
+        assertTrue(migratedItems > 0)
+        assertEquals(8, store.writableDatabase.version)
     }
 
     @Test fun unfinishedWorkflowMutationCannotBecomeASuccessfulRunAfterReopen() {
@@ -361,7 +415,7 @@ class NexoExecutionStoreTest {
         }
         assertThrows(IllegalArgumentException::class.java) {
             store.append(request.runId, fact.copy(key = "wrong", type = RunEventType.PLAN_UPDATED,
-                toolName = "plan_manage", success = true, payloadRef = "nexus-workflow://scope/plan/1"))
+                toolName = "plan_manage", success = true, payloadRef = "nexo-workflow://scope/plan/1"))
         }
         store.append(request.runId, ExecutionFact("terminal", RunEventType.RUN_INTERRUPTED, 6, state = RunState.INTERRUPTED))
         assertEquals(RunState.INTERRUPTED, store.items(request.runId).single().state)
@@ -393,7 +447,7 @@ class NexoExecutionStoreTest {
             itemId = ItemId("goal-item"), toolName = "goal_manage")
         store.append(request.runId, begin)
         store.append(request.runId, begin.copy(key = "goal:end", type = RunEventType.GOAL_UPDATED, success = true,
-            payloadRef = "nexus-workflow://scope/goal/fixture"))
+            payloadRef = "nexo-workflow://scope/goal/fixture"))
         val timeline = store.timeline(request.runId)
         val db = store.writableDatabase
         removeVersionFourColumns(db); db.version = 3
@@ -411,7 +465,7 @@ class NexoExecutionStoreTest {
         store.append(request.runId, begin)
         val limit = RunBudget(hardRounds = 1, hardToolCalls = 1)
         val fact = begin.copy(key = "goal:finish", type = RunEventType.GOAL_UPDATED, createdAt = 5,
-            success = true, payloadRef = "nexus-workflow://scope/goal/fixture", budgetLimit = limit, goalId = GoalId("goal-1"))
+            success = true, payloadRef = "nexo-workflow://scope/goal/fixture", budgetLimit = limit, goalId = GoalId("goal-1"))
         val committed = store.append(request.runId, fact)
         val snapshot = store.find(request.runId)!!
         assertEquals(request, snapshot.admittedRequest)

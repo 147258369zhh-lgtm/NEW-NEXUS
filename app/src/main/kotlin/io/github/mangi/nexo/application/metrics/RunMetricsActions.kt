@@ -17,6 +17,7 @@ import io.github.zhh_lgtm.nexo.metrics.RunMetricsPrices
 import io.github.zhh_lgtm.nexo.metrics.RunMetricsIngest
 import io.github.zhh_lgtm.nexo.metrics.RunMetricsQueries
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.emitAll
 import io.github.mangi.nexo.agent.runtime.summarizeRuntimePhases
@@ -25,6 +26,12 @@ import kotlinx.coroutines.flow.map
 /** Android composition boundary for run metrics. Room and SAF remain host adapters. */
 internal object RunMetricsActions {
     fun queries(context: Context): RunMetricsQueries = RoomQueries(context.applicationContext)
+
+    fun conversationExistsFlow(context: Context, conversationId: String): kotlinx.coroutines.flow.Flow<Boolean> =
+        io.github.mangi.nexo.data.db.NexoDatabase.get(context.applicationContext).conversationDao()
+            .conversationExistsFlow(conversationId)
+            .catch { emit(false) }
+            .flowOn(Dispatchers.IO)
 
     fun ingest(context: Context): RunMetricsIngest {
         val application = context.applicationContext

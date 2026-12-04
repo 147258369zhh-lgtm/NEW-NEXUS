@@ -34,14 +34,14 @@ class AgentConversationPersistenceTest {
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
         NexoDatabase.closeForTests()
-        context.deleteDatabase("eta.db")
+        context.deleteDatabase("nexo.db")
     }
 
     @Test
     fun saveQueueDrainsBeforeRestoreAndAcknowledgesOnlyCommittedSnapshots() = runBlocking {
         val initial = snapshot(emptyMap())
         val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
-        val queue = io.github.mangi.nexo.application.conversation.ConversationSaveQueue(context, scope, initial)
+        val queue = ConversationSaveQueue(context, scope, initial)
         try {
             val first = snapshot(mapOf("original" to state("original")))
             val persistedBeforeReceipt = java.util.concurrent.atomic.AtomicBoolean(false)

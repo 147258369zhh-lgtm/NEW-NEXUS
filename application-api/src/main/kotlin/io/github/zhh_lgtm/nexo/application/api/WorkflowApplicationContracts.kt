@@ -6,6 +6,7 @@ import io.github.zhh_lgtm.nexo.kernel.api.NotepadRevision
 import io.github.zhh_lgtm.nexo.kernel.api.PlanDocument
 
 enum class WorkflowMode {
+    SIMPLE,
     CHAT,
     PLAN,
     GOAL,

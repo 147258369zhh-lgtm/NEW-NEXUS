@@ -12,7 +12,8 @@ internal class AgentRunMetricsCollector {
     private val requests = mutableMapOf<Int, Int>()
     private val retries = mutableMapOf<Int, Int>()
     private val compactions = mutableMapOf<Int, MutableSet<String>>()
-    private val approvalPhases = linkedMapOf<String, RunApprovalPhase>()
+    private data class Approval(val model: Int, val phase: RunApprovalPhase)
+    private val approvals = linkedMapOf<String, Approval>()
     private val initialImages = mutableMapOf<Int, Long>()
     private var currentModel = 0
 
@@ -41,7 +42,12 @@ internal class AgentRunMetricsCollector {
             is AgentEvent.ContextCompaction -> if (event.phase == AgentEvent.ContextCompaction.PHASE_COMPLETED) {
                 compactions.getOrPut(currentModel) { mutableSetOf() } += event.operationId
             }
-            is AgentEvent.ApprovalChanged -> approvalPhases[event.approvalId] = event.phase
+            is AgentEvent.ApprovalChanged -> {
+                val existing = approvals[event.approvalId]
+                if (existing == null || existing.phase == RunApprovalPhase.REQUESTED) {
+                    approvals[event.approvalId] = Approval(existing?.model ?: currentModel, event.phase)
+                }
+            }
             is AgentEvent.UsageReceived -> {
                 ensureRound(event.round)
                 usage[event.round] = (usage[event.round] ?: AgentTokenUsage()).mergeCumulative(event.usage)
@@ -67,6 +73,7 @@ internal class AgentRunMetricsCollector {
         fun sum(field: (AgentTokenUsage) -> Int?): Long? = selectedUsage.mapNotNull(field)
             .takeIf { it.isNotEmpty() }?.sumOf(Int::toLong)
         val outcomes = tools.values.filter { it.round in selectedRounds }.map { it.success }
+        val approvalPhases = approvals.values.filter { modelIndex == null || it.model == modelIndex }.map { it.phase }
         return AgentRunMetrics(
             rounds = selectedRounds.size,
             toolCalls = outcomes.size,
@@ -84,11 +91,11 @@ internal class AgentRunMetricsCollector {
             retries = retries.filterKeys { modelIndex == null || it == modelIndex }.values.sum(),
             completedCompactions = compactions.filterKeys { modelIndex == null || it == modelIndex }.values.sumOf { it.size },
             approvalRequests = approvalPhases.size,
-            approvalsApproved = approvalPhases.values.count { it == RunApprovalPhase.APPROVED },
-            approvalsRejected = approvalPhases.values.count { it == RunApprovalPhase.REJECTED },
-            approvalsTimedOut = approvalPhases.values.count { it == RunApprovalPhase.TIMED_OUT },
-            approvalsCancelled = approvalPhases.values.count { it == RunApprovalPhase.CANCELLED },
-            approvalsFailed = approvalPhases.values.count { it == RunApprovalPhase.FAILED },
+            approvalsApproved = approvalPhases.count { it == RunApprovalPhase.APPROVED },
+            approvalsRejected = approvalPhases.count { it == RunApprovalPhase.REJECTED },
+            approvalsTimedOut = approvalPhases.count { it == RunApprovalPhase.TIMED_OUT },
+            approvalsCancelled = approvalPhases.count { it == RunApprovalPhase.CANCELLED },
+            approvalsFailed = approvalPhases.count { it == RunApprovalPhase.FAILED },
             uncachedInputTokens = billingSum { it.uncachedInput }, cacheReadTokens = billingSum { it.cacheRead },
             cacheWriteTokens = billingSum { it.cacheWrite }, billableOutputTokens = billingSum { it.output },
             billingReportedRounds = billing.count { it.complete },

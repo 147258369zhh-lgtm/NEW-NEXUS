@@ -73,6 +73,28 @@ class ProjectWorkspaceTest {
         assertEquals(listOf("valid-listing"), copies.map { it.runId })
     }
 
+    @Test fun localOnlyReadsExistingPayrollCopyWithoutContactingDocumentProvider() {
+        provider.seed("payroll.csv", "provider-only")
+        val workspace = workspace()
+        val parent = AgentRunController()
+        val child = AgentRunController(parent)
+        AgentLocalTools(context, Logger, terminalToolsEnabled = { true }, rootAvailable = { false }, projectWorkspace = workspace).use { tools ->
+            fun call(name: String, path: String) = RuntimeInvocationScope.withController(child) {
+                JSONObject(tools.execute(AgentModelClient.ToolCall("fixture", name, JSONObject().put("path", path).toString())).content)
+            }
+            parent.requireOnDeviceProcessing()
+            val before = provider.readCalls
+            assertFalse(call("read_file", "payroll.csv").getBoolean("ok"))
+            assertFalse(call("read_file", treeUri.toString()).getBoolean("ok"))
+            val payroll = File(workspace.binding.hostPath, "payroll.csv")
+            payroll.parentFile!!.mkdirs()
+            payroll.writeText("name,salary\nA,200")
+            assertEquals(payroll.readText(), call("read_file", payroll.name).getString("content"))
+            assertEquals("TOOL_NOT_ALLOWED_BY_RUNTIME_POLICY", call("project_workspace_publish", payroll.name).getString("code"))
+            assertEquals(before, provider.readCalls)
+        }
+    }
+
     @Test fun actualAgentFileToolsOperateOnTheBoundCopyAndPublishOnlySelectedVerifiedFiles() {
         provider.seed("docs/source.txt", "original")
         val workspace = workspace()
@@ -274,6 +296,7 @@ class ProjectWorkspaceTest {
 class ProjectTestDocumentsProvider : DocumentsProvider() {
     private lateinit var directory: File
     var writeOpens = 0
+    var readCalls = 0
     var failFinalRename: String? = null
     var failBackupRestore = false
     var failBackupRestoreName: String? = null
@@ -306,10 +329,11 @@ class ProjectTestDocumentsProvider : DocumentsProvider() {
     }
     override fun deleteDocument(documentId: String) { check(file(documentId).delete()) }
     override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor {
-        if (mode != "r") writeOpens++
+        if (mode == "r") readCalls++ else writeOpens++
         return ParcelFileDescriptor.open(file(documentId), ParcelFileDescriptor.parseMode(mode))
     }
     private fun rows(files: List<File>, projection: Array<out String>?): Cursor {
+        readCalls++
         val columns = requireNotNull(projection)
         return MatrixCursor(columns).apply { files.forEach { file -> addRow(columns.map { column -> when (column) {
             DocumentsContract.Document.COLUMN_DOCUMENT_ID -> id(file)

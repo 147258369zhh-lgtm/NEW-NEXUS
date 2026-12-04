@@ -9,6 +9,7 @@ import android.database.sqlite.SQLiteDatabase
 import io.github.mangi.nexo.data.datastore.SettingsDataStore
 import io.github.mangi.nexo.data.db.NexoDatabase
 import io.github.mangi.nexo.data.model.ConversationSubject
+import io.github.mangi.nexo.data.model.OpenAiCompatibleProviderSetting
 import io.github.mangi.nexo.agent.runtime.AgentMetricsDatabase
 import io.github.mangi.nexo.agent.runtime.AgentRunMetricsStore
 import io.github.mangi.nexo.agent.runtime.AgentRunTelemetry
@@ -48,6 +49,7 @@ import java.io.File
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import java.util.zip.ZipEntry
+import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import org.junit.After
@@ -419,7 +421,7 @@ class NexoFullBackupArchiveTest {
         resetPortableSecretFixtures()
         SettingsDataStore.init(context)
         runBlocking { SettingsDataStore.setSelection(null, null) }
-        ProviderRepository.init(context)
+        ProviderRepository.init(context, testProviderApiKeyCipher())
         AgentMemoryRepository.init(context)
     }
 
@@ -471,7 +473,7 @@ class NexoFullBackupArchiveTest {
             io.github.zhh_lgtm.nexo.kernel.api.RunSource.CHAT, io.github.zhh_lgtm.nexo.kernel.api.RunMode.CHAT,
             io.github.zhh_lgtm.nexo.kernel.api.HostId("native-android"))
         NexoExecutionStore.get(context).create(request, 1)
-        val reference = "nexus-workflow://scope/plan/plan-1/1#0123456789"
+        val reference = "nexo-workflow://scope/plan/plan-1/1#0123456789"
         NexoExecutionStore.get(context).append(request.runId, io.github.zhh_lgtm.nexo.application.api.ExecutionFact(
             "plan:begin", io.github.zhh_lgtm.nexo.kernel.api.RunEventType.WORKFLOW_UPDATE_STARTED, 2,
             itemId = io.github.zhh_lgtm.nexo.kernel.api.ItemId("backup-plan"), toolName = "plan_manage"))
@@ -1139,25 +1141,22 @@ class NexoFullBackupArchiveTest {
         }
     }
 
-    @Test fun legacyArchiveCanBeInspectedButNeverStagedOrApplied() = runBlocking {
+    @Test fun unsupportedArchiveFormatIsRejectedBeforeAnyRestoreIsStaged() = runBlocking {
         val stream = ByteArrayOutputStream()
         NexoFullBackupArchive.export(context, stream, includeLocalModelFiles = true)
         val bytes = stream.toByteArray()
-        val old = changeManifest(bytes, renameLogical = true) { manifest ->
-            val entries = manifest.entries.map { if (it.path == "nexo-backup.json") it.copy(path = "eta-backup.json") else it }
-            val sections = manifest.sections.map { section ->
-                val digest = java.security.MessageDigest.getInstance("SHA-256")
-                entries.filter { it.section == section.name }.sortedBy { it.path }.forEach {
-                    digest.update(it.path.toByteArray()); digest.update(0); digest.update(it.sha256.toByteArray()); digest.update(10)
-                }
-                section.copy(sha256 = digest.digest().joinToString("") { "%02x".format(it) })
-            }
-            manifest.copy(format = "eta-full-backup", schemaVersion = 9, sourceApplicationId = "io.github.zhh_lgtm.nexus", entries = entries, sections = sections)
+        val retired = changeManifest(bytes, renameEntry = "nexo-backup.json" to "retired-backup.json") { manifest ->
+            manifest.copy(format = "retired-full-backup", schemaVersion = 9)
         }
-        val info = NexoFullBackupArchive.inspect(context, old.inputStream())
-        assertTrue(info.legacySource && info.inspectionOnly)
-        assertTrue(runCatching { NexoFullBackupArchive.import(context, old.inputStream()) }.exceptionOrNull() is NexoBackupException)
+        val sentinel = File(context.filesDir, "existing-user-data").apply { writeText("keep") }
+        val inspectionFailure = runCatching { NexoFullBackupArchive.inspect(context, retired.inputStream()) }.exceptionOrNull()
+        assertTrue(inspectionFailure is NexoBackupException)
+        assertTrue(inspectionFailure?.message.orEmpty().contains("不受支持"))
+        val importFailure = runCatching { NexoFullBackupArchive.import(context, retired.inputStream()) }.exceptionOrNull()
+        assertTrue(importFailure is NexoBackupException)
+        assertTrue(importFailure?.message.orEmpty().contains("现有数据"))
         assertFalse(NexoFullBackupArchive.hasPendingRestore(context))
+        assertEquals("keep", sentinel.readText())
 
         // Changing just the source ID does not change any entry/section hash: startup must still reject it.
         NexoFullBackupArchive.import(context, bytes.inputStream())
@@ -1165,10 +1164,34 @@ class NexoFullBackupArchiveTest {
         val json = NexoBackupJsonStreams.json
         val staged = json.decodeFromString<NexoFullBackupManifest>(file.readText())
         file.writeText(json.encodeToString(staged.copy(sourceApplicationId = "io.github.zhh_lgtm.nexus")))
-        val sentinel = File(context.filesDir, "after-staging").apply { writeText("intact") }
         assertFalse(NexoFullBackupArchive.applyPendingRestore(context))
         assertFalse(NexoFullBackupArchive.hasPendingRestore(context))
-        assertEquals("intact", sentinel.readText())
+        assertEquals("keep", sentinel.readText())
+    }
+
+    @Test fun retiredSourceAndCredentialPathAreRejectedInPreviewAndRestore() = runBlocking {
+        val archive = ByteArrayOutputStream().also { NexoFullBackupArchive.export(context, it, includeLocalModelFiles = true) }.toByteArray()
+        val sentinel = File(context.filesDir, "restore-source-sentinel").apply { writeText("keep") }
+        val retiredSources = listOf("fuck.andes", "io.github.mangi.eta", "io.github.zhh_lgtm.nexus")
+        val wrongSources = retiredSources.map { id -> changeManifest(archive) { it.copy(sourceApplicationId = id) } } +
+            listOf(changeManifest(archive) { it.copy(schemaVersion = 3, migrationSchemaVersion = null,
+                sourceApplicationId = retiredSources.first()) })
+        val mixed = changeManifest(archive, renameEntry =
+            "data/no_backup/nexo-portable-secrets.json" to "data/no_backup/eta-portable-secrets.json") { it }
+
+        suspend fun assertRejected(bytes: ByteArray, diagnostic: String) {
+            val preview = runCatching { NexoFullBackupArchive.inspect(context, bytes.inputStream()) }.exceptionOrNull()
+            val restore = runCatching { NexoFullBackupArchive.import(context, bytes.inputStream()) }.exceptionOrNull()
+            for (failure in listOf(preview, restore)) {
+                assertTrue(failure.toString(), failure is NexoBackupException)
+                assertTrue(failure?.message, failure?.message.orEmpty().contains(diagnostic))
+            }
+            assertFalse(NexoFullBackupArchive.hasPendingRestore(context))
+            assertEquals("keep", sentinel.readText())
+        }
+        wrongSources.forEach { assertRejected(it, "不支持此备份的来源应用") }
+        assertRejected(mixed, "不支持旧版备份的凭据条目")
+        assertFalse(NexoFullBackupArchive.inspect(context, archive.inputStream()).inspectionOnly)
     }
 
     @Test fun currentFullSnapshotRoundTripsThroughDocumentStreamsAndDigestCheck() = runBlocking {
@@ -1199,17 +1222,22 @@ class NexoFullBackupArchiveTest {
         assertEquals("saved", proof.readText())
     }
 
-    @Test fun historicalEncryptedPortableJsonStillRequiresValidation() = runBlocking {
-        fun historical(json: String): ByteArray = ByteArrayOutputStream().also { output ->
+    @Test fun retiredEncryptedBackupFormatIsRejectedWithoutChangingUserData() = runBlocking {
+        val json = """{"format":"nexo-backup","schemaVersion":1,"exportedAt":0}"""
+        val bytes = ByteArrayOutputStream().also { output ->
             NexoBackupEncryptedOutputStream(output, "p").use { it.write(json.toByteArray()) }
-        }.toByteArray().also { "ETABAK1\u0000".toByteArray(Charsets.US_ASCII).copyInto(it) }
-        val json = """{"format":"eta-backup","schemaVersion":1,"exportedAt":0}"""
-        val preview = NexoFullBackupArchive.inspect(context, historical(json).inputStream(), "p")
-        assertTrue(preview.legacySource && preview.encrypted && !preview.inspectionOnly && !preview.fullArchive)
-        assertFalse(NexoFullBackupArchive.import(context, historical(json).inputStream(), "p").restartRequired)
-        assertTrue(runCatching {
-            NexoFullBackupArchive.import(context, historical(json.replace("eta-backup", "unknown")).inputStream(), "p")
-        }.exceptionOrNull() is NexoBackupException)
+        }.toByteArray()
+        byteArrayOf(0x45, 0x54, 0x41, 0x42, 0x41, 0x4b, 0x31, 0x00).copyInto(bytes)
+        val sentinel = File(context.filesDir, "encrypted-backup-sentinel").apply { writeText("keep") }
+
+        val inspectionFailure = runCatching { NexoFullBackupArchive.inspect(context, bytes.inputStream(), "p") }.exceptionOrNull()
+        assertTrue(inspectionFailure is NexoBackupException)
+        assertTrue(inspectionFailure?.message.orEmpty().contains("不受支持"))
+        val importFailure = runCatching { NexoFullBackupArchive.import(context, bytes.inputStream(), "p") }.exceptionOrNull()
+        assertTrue(importFailure is NexoBackupException)
+        assertTrue(importFailure?.message.orEmpty().contains("现有数据"))
+        assertFalse(NexoFullBackupArchive.hasPendingRestore(context))
+        assertEquals("keep", sentinel.readText())
     }
 
     @Test fun encryptedFullArchiveMustAuthenticateTheEndBeforeStaging() = runBlocking {
@@ -1221,16 +1249,31 @@ class NexoFullBackupArchiveTest {
         }
     }
 
-    private fun changeManifest(bytes: ByteArray, renameLogical: Boolean = false, change: (NexoFullBackupManifest) -> NexoFullBackupManifest): ByteArray {
+    private fun changeManifest(
+        bytes: ByteArray,
+        renameEntry: Pair<String, String>? = null,
+        change: (NexoFullBackupManifest) -> NexoFullBackupManifest,
+    ): ByteArray {
         val result = ByteArrayOutputStream()
         ZipOutputStream(result).use { output ->
             ZipInputStream(ByteArrayInputStream(bytes)).use { input ->
                 while (true) {
                     val entry = input.nextEntry ?: break
-                    output.putNextEntry(ZipEntry(if (renameLogical && entry.name == "nexo-backup.json") "eta-backup.json" else entry.name))
+                    output.putNextEntry(ZipEntry(if (entry.name == renameEntry?.first) renameEntry.second else entry.name))
                     if (entry.name == "manifest.json") {
                         val manifest = NexoBackupJsonStreams.json.decodeFromString<NexoFullBackupManifest>(input.readBytes().toString(Charsets.UTF_8))
-                        output.write(NexoBackupJsonStreams.json.encodeToString(change(manifest)).toByteArray(Charsets.UTF_8))
+                        val rewritten = if (renameEntry == null) manifest else {
+                            val entries = manifest.entries.map { if (it.path == renameEntry.first) it.copy(path = renameEntry.second) else it }
+                            val sections = manifest.sections.map { section ->
+                                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                                entries.filter { it.section == section.name }.sortedBy { it.path }.forEach {
+                                    digest.update(it.path.toByteArray()); digest.update(0); digest.update(it.sha256.toByteArray()); digest.update(10)
+                                }
+                                section.copy(sha256 = digest.digest().joinToString("") { "%02x".format(it) })
+                            }
+                            manifest.copy(entries = entries, sections = sections)
+                        }
+                        output.write(NexoBackupJsonStreams.json.encodeToString(change(rewritten)).toByteArray(Charsets.UTF_8))
                     } else input.copyTo(output)
                     output.closeEntry()
                 }
@@ -1240,8 +1283,8 @@ class NexoFullBackupArchiveTest {
     }
 
     @Test
-    fun importEntryPointStillAcceptsLegacyJsonBackups() = runBlocking {
-        val legacy = NexoBackupDocument(format = "eta-backup", exportedAt = 0)
+    fun importEntryPointAcceptsNexoPortableJsonBackups() = runBlocking {
+        val legacy = NexoBackupDocument(format = NexoBackupDocument.FORMAT, schemaVersion = 1, exportedAt = 0)
         val summary = NexoFullBackupArchive.import(
             context,
             ByteArrayInputStream(
@@ -1326,6 +1369,151 @@ class NexoFullBackupArchiveTest {
         )
         assertTrue(File(control, "staged/manifest.json").isFile)
         assertTrue(File(control, "pre-restore.nexo-backup").isFile)
+    }
+
+    @Test
+    fun fullArchiveStagesOnlyDestinationCiphertextForProviderKeys() = runBlocking {
+        val id = "full-backup-provider"
+        val key = "portable-provider-credential-fixture"
+        val password = "full-archive fixture password"
+        val sourceCipher = ProviderApiKeyCipher { SecretKeySpec(ByteArray(32) { 1 }, "AES") }
+        val targetCipher = ProviderApiKeyCipher { SecretKeySpec(ByteArray(32) { 2 }, "AES") }
+        ProviderRepository.addProvider(OpenAiCompatibleProviderSetting(
+            id = id, name = "Full backup provider", baseUrl = "https://example.invalid/v1",
+        ))
+        val dao = NexoDatabase.get(context).providerDao()
+        val sourceCiphertext = sourceCipher.encrypt(id, key)
+        assertEquals(1, dao.setApiKeyCiphertext(id, sourceCiphertext))
+        assertTrue(NexoFullBackupArchive.requiresEncryption(context))
+        assertTrue(runCatching { NexoFullBackupArchive.export(context, ByteArrayOutputStream()) }.exceptionOrNull() is NexoBackupException)
+        val archive = ByteArrayOutputStream()
+        NexoFullBackupArchive.export(context, archive, password = password, providerKeyCipher = sourceCipher)
+        assertFalse(archive.toString(Charsets.ISO_8859_1.name()).contains(key))
+        NexoBackupEncryptedInputStream(ByteArrayInputStream(archive.toByteArray()), password).use { decrypted ->
+            ZipInputStream(decrypted).use { zip ->
+                var logical: String? = null
+                var portable: NexoPortableSecrets? = null
+                while (true) {
+                    when (zip.nextEntry?.name ?: break) {
+                        "nexo-backup.json" -> logical = zip.readBytes().toString(Charsets.UTF_8)
+                        "data/no_backup/nexo-portable-secrets.json" -> portable = NexoBackupJsonStreams.json
+                            .decodeFromString<NexoPortableSecrets>(zip.readBytes().toString(Charsets.UTF_8))
+                    }
+                    zip.closeEntry()
+                }
+                assertFalse(requireNotNull(logical).contains(key))
+                assertEquals(mapOf(id to key), requireNotNull(portable).providerApiKeys)
+            }
+        }
+
+        assertEquals(1, dao.setApiKeyCiphertext(id, ""))
+        assertTrue(NexoFullBackupArchive.import(
+            context, ByteArrayInputStream(archive.toByteArray()), password, providerKeyCipher = targetCipher,
+        ).restartRequired)
+        val stage = File(context.dataDir, "nexo_restore_control/staged/data/no_backup/nexo-portable-secrets.json")
+        val stagedText = stage.readText()
+        assertFalse(stagedText.contains(key))
+        val staged = NexoBackupJsonStreams.json.decodeFromString<NexoPortableSecrets>(stagedText)
+        assertTrue(staged.providerApiKeys.isEmpty())
+        assertEquals(key, targetCipher.decrypt(id, requireNotNull(staged.restoredProviderApiKeyCiphertexts[id])))
+        assertEquals("", requireNotNull(dao.providerById(id)).provider.apiKeyCiphertext)
+
+        closeDatabases()
+        assertTrue(NexoFullBackupArchive.applyPendingRestore(context))
+        NexoFullBackupArchive.restorePortableSecretsAfterStartup(context)
+        val restored = requireNotNull(NexoDatabase.get(context).providerDao().providerById(id)).provider
+        assertEquals(key, targetCipher.decrypt(id, restored.apiKeyCiphertext))
+        assertTrue(runCatching { sourceCipher.decrypt(id, restored.apiKeyCiphertext) }.isFailure)
+        assertFalse(File(context.noBackupFilesDir, "nexo-portable-secrets.json").exists())
+    }
+
+    @Test
+    fun interruptedStagePreservesSafetyCopyAndCanBeRetried() = runBlocking {
+        val marker = File(context.filesDir, "stage-retry-marker").apply { writeText("archived") }
+        val archive = ByteArrayOutputStream().also { NexoFullBackupArchive.export(context, it) }.toByteArray()
+        marker.writeText("live")
+        val control = File(context.dataDir, "nexo_restore_control").apply { mkdirs() }
+        val safety = File(control, "pre-restore.nexo-backup").apply { writeText("previous safety copy") }
+        val interruption = kotlinx.coroutines.CancellationException("fixture: before pending")
+        val failure = runCatching {
+            NexoFullBackupArchive.import(context, archive.inputStream(), onPhase = { phase ->
+                if (phase == "stage_restore") {
+                    assertFalse(NexoFullBackupArchive.hasPendingRestore(context))
+                    assertEquals("archived", File(control, "staged/data/files/stage-retry-marker").readText())
+                    throw interruption
+                }
+            })
+        }.exceptionOrNull()
+        assertTrue(failure is kotlinx.coroutines.CancellationException)
+        assertEquals(interruption.message, failure?.message)
+        assertEquals("previous safety copy", safety.readText())
+        assertFalse(File(control, "staged").exists())
+        assertFalse(File(control, "pre-restore.tmp").exists())
+        assertFalse(NexoFullBackupArchive.applyPendingRestore(context))
+        assertEquals("live", marker.readText())
+
+        assertTrue(NexoFullBackupArchive.import(context, archive.inputStream()).restartRequired)
+        closeDatabases()
+        assertTrue(NexoFullBackupArchive.applyPendingRestore(context))
+        assertEquals("archived", marker.readText())
+    }
+
+    @Test
+    fun secondImportPreservesFirstPendingArchiveAndSafetyCopy() = runBlocking {
+        val marker = File(context.filesDir, "pending-archive-marker").apply { writeText("first") }
+        val first = ByteArrayOutputStream().also { NexoFullBackupArchive.export(context, it) }.toByteArray()
+        marker.writeText("second")
+        val second = ByteArrayOutputStream().also { NexoFullBackupArchive.export(context, it) }.toByteArray()
+        marker.writeText("live")
+        assertTrue(NexoFullBackupArchive.import(context, first.inputStream()).restartRequired)
+        val safety = File(context.dataDir, "nexo_restore_control/pre-restore.nexo-backup")
+        val before = safety.readBytes()
+        assertTrue(runCatching { NexoFullBackupArchive.import(context, second.inputStream()) }.exceptionOrNull() is NexoBackupException)
+        assertTrue(before.contentEquals(safety.readBytes()))
+        assertEquals("live", marker.readText())
+        closeDatabases()
+        assertTrue(NexoFullBackupArchive.applyPendingRestore(context))
+        assertEquals("first", marker.readText())
+    }
+
+    @Test
+    fun failedJournalRenameKeepsLegacyPendingStateAndCanRetry() = runBlocking {
+        val marker = File(context.filesDir, "journal-retry-marker").apply { writeText("archived") }
+        val archive = ByteArrayOutputStream().also { NexoFullBackupArchive.export(context, it) }.toByteArray()
+        marker.writeText("live")
+        assertTrue(NexoFullBackupArchive.import(context, archive.inputStream()).restartRequired)
+        closeDatabases()
+        val control = File(context.dataDir, "nexo_restore_control")
+        val state = File(control, "state")
+        val backup = File(control, "state.bak")
+        java.nio.file.Files.move(state.toPath(), backup.toPath())
+        state.writeText("applying") // Interrupted legacy write: .bak holds the committed state.
+        val journal = File(control, "rollback-roots.json").apply { check(mkdir()) }
+        val obstruction = File(journal, "occupied").apply { writeText("fixture") }
+
+        val failure = runCatching { NexoFullBackupArchive.applyPendingRestore(context) }.exceptionOrNull()
+        assertTrue(failure is java.io.IOException)
+        assertEquals("pending", backup.readText())
+        assertTrue(File(control, "staged/manifest.json").isFile)
+        assertEquals("live", marker.readText())
+
+        check(obstruction.delete() && journal.delete())
+        assertTrue(NexoFullBackupArchive.applyPendingRestore(context))
+        assertEquals("archived", marker.readText())
+        assertFalse(NexoFullBackupArchive.hasPendingRestore(context))
+        assertFalse(backup.exists())
+    }
+
+    @Test
+    fun missingPendingStageClearsMarkerWithoutChangingLiveFiles() {
+        val marker = File(context.filesDir, "missing-stage-marker").apply { writeText("live") }
+        val control = File(context.dataDir, "nexo_restore_control").apply { mkdirs() }
+        File(control, "state").writeText("pending")
+        assertTrue(NexoFullBackupArchive.hasPendingRestore(context))
+        assertFalse(NexoFullBackupArchive.applyPendingRestore(context))
+        assertFalse(NexoFullBackupArchive.hasPendingRestore(context))
+        assertEquals("live", marker.readText())
+        assertEquals("备份校验未通过，现有数据已保留", NexoFullBackupArchive.restoreResult(context))
     }
 
     @Test

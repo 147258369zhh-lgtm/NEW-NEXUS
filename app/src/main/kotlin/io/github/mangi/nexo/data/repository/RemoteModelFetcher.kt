@@ -10,6 +10,7 @@ import io.github.mangi.nexo.data.model.ProviderCredentialBinding
 import io.github.mangi.nexo.agent.cloud.OnlineImageGeneration
 import io.github.mangi.nexo.agent.cloud.OnlineMusicGeneration
 import io.github.mangi.nexo.agent.model.AgentHttpClient
+import io.github.mangi.nexo.agent.model.ModelHttpTransport
 import io.github.mangi.nexo.agent.model.AgentModelFailure
 import io.github.mangi.nexo.agent.model.AuthorizedProviderHttp
 import io.github.mangi.nexo.agent.model.ProviderRequestHeaders
@@ -58,7 +59,7 @@ internal object RemoteModelFetcher {
         fetchCatalog(provider).map(RemoteModelCatalog::models)
 
     suspend fun fetchCatalog(provider: ProviderSetting): Result<RemoteModelCatalog> =
-        fetchCatalog(provider, AgentHttpClient.client, StoredCredentials)
+        fetchCatalog(provider, ModelHttpTransport.httpsOnly(AgentHttpClient.client.newBuilder()).build(), StoredCredentials)
 
     internal suspend fun fetchCatalog(
         provider: ProviderSetting,
@@ -70,6 +71,11 @@ internal object RemoteModelFetcher {
             continuation.invokeOnCancellation { controller.cancel() }
             try {
                 controller.throwIfCancelled()
+                if (provider.id.startsWith("plugin2_")) {
+                    io.github.mangi.nexo.agent.plugin2.Plugin2Store.requireApprovedProvider(
+                        io.github.mangi.nexo.data.datastore.SettingsDataStore.applicationContext(), provider.id, provider.baseUrl,
+                    )
+                }
                 if (io.github.mangi.nexo.agent.packages.PackageAiRegistry.isPackageProvider(provider.id)) {
                     val models = io.github.mangi.nexo.agent.packages.PackageAiCatalog(context = io.github.mangi.nexo.data.datastore.SettingsDataStore.applicationContext()).list(provider, controller)
                     continuation.resume(Result.success(RemoteModelCatalog(models, provider, null)))
@@ -181,6 +187,7 @@ internal object RemoteModelFetcher {
         val session = io.github.mangi.nexo.agent.model.EmbeddedMagpieDaemon.ensureRunning()
         val httpClient = io.github.mangi.nexo.agent.model.EmbeddedMagpieDaemon.modelHttpClient(
             io.github.mangi.nexo.agent.model.ProviderRequestPurpose.CHAT,
+            session,
         )
         val request = Request.Builder()
             .url(session.modelsUrl)
@@ -227,7 +234,8 @@ internal object RemoteModelFetcher {
             )
             .get()
             .build()
-        val body = executeJson(request, provider, controller, client, credentials)
+        val endpointClient = if (profile == null) ModelHttpTransport.forEndpoint(client, baseUrl) else client
+        val body = executeJson(request, provider, controller, endpointClient, credentials)
         return when (profile) {
             ProviderConnectionProfile.OPENAI_CODEX -> parseCodexModels(body)
             ProviderConnectionProfile.XAI_GROK -> parseGrokModels(body) { count ->

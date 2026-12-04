@@ -1,5 +1,7 @@
 package io.github.mangi.nexo.agent.runtime
 
+import io.github.zhh_lgtm.nexo.kernel.api.RunArtifactReference
+
 import android.content.Context
 import io.github.mangi.nexo.agent.cloud.CloudMediaTaskStore
 import io.github.mangi.nexo.agent.cloud.CloudRequestLedger
@@ -256,9 +258,9 @@ internal object RuntimeDirectMediaActions {
         val stored = CloudRequestLedger(context, "runtime-direct-media-v1").execute(command.requestId, command.operation, fingerprint) {
             val result = dispatch()
             val receipt = safeReceipt(command, result)
-            receipt.put("artifacts", AgentArtifactReference.encode(result.artifacts))
+            receipt.put("artifacts", AgentArtifactReferenceCodec.encode(result.artifacts))
         }
-        val artifacts = AgentArtifactReference.decode(stored.optJSONArray("artifacts"))
+        val artifacts = AgentArtifactReferenceCodec.decode(stored.optJSONArray("artifacts"))
         stored.remove("artifacts")
         return AgentModelClient.ToolResult(stored.toString(), artifacts = artifacts)
     }
@@ -295,9 +297,9 @@ internal object RuntimeDirectMediaActions {
         }
     }
 
-    fun resultArtifacts(result: AgentRuntimeWire.RunResult): List<AgentArtifactReference> =
+    fun resultArtifacts(result: AgentRuntimeWire.RunResult): List<RunArtifactReference> =
         if (result.operation == AgentRuntimeWire.OP_DIRECT_MEDIA) runCatching {
-            AgentArtifactReference.decode(JSONObject(result.content).optJSONArray("artifacts"))
+            AgentArtifactReferenceCodec.decode(JSONObject(result.content).optJSONArray("artifacts"))
         }.getOrDefault(emptyList()) else emptyList()
 
     fun displayResult(result: AgentRuntimeWire.RunResult): String {
@@ -349,7 +351,7 @@ internal object RuntimeDirectMediaActions {
         val effectUnknown = receipt.optBoolean("outcome_unknown")
         val taskId = receipt.optString("task_id").takeIf(::validTaskId)
         val artifacts = result.artifacts.distinctBy { it.id }.take(8)
-        receipt.put("artifacts", AgentArtifactReference.encode(artifacts))
+        receipt.put("artifacts", AgentArtifactReferenceCodec.encode(artifacts))
         event(AgentEvent.ToolFinished(call.round, call.id, call.name, "ok=$ok", result.images.size,
             result.images.sumOf { it.bytes }, success = ok, artifactId = artifacts.firstOrNull()?.id,
             artifactName = artifacts.firstOrNull()?.name, effectUnknown = effectUnknown, artifacts = artifacts, failureCode = code,

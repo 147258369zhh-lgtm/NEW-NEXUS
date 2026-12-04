@@ -9,7 +9,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -59,9 +58,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.R
-import io.github.mangi.nexo.agent.overlay.toolDisplayName
 import io.github.mangi.nexo.ui.markdown.StreamingMarkdownState
 import io.github.mangi.nexo.ui.model.AgentChatMessageUi
 import io.github.mangi.nexo.ui.model.ThinkingMessageUi
@@ -71,6 +68,8 @@ import io.github.mangi.nexo.ui.model.ToolSummaryMessageUi
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.unit.dp
 
 /**
  * 把连续的思考与工具调用收束为一条可展开的工作过程：折叠时只是一行摘要，展开后是

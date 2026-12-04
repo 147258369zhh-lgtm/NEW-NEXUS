@@ -5,13 +5,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.application.capability.ConfiguredCapabilities
 import io.github.mangi.nexo.agent.voice.LocalSpeechKind
-import io.github.mangi.nexo.agent.voice.localSpeechKind
 import io.github.mangi.nexo.data.model.SpeechSettings
 import io.github.mangi.nexo.data.repository.*
 import io.github.mangi.nexo.ui.components.NexoSettingsDropdownPreference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import io.github.mangi.nexo.agent.voice.localSpeechKind
 
 @Composable
 internal fun ConfiguredSpeechPreference(settings: SpeechSettings, synthesis: Boolean, title: String,

@@ -15,6 +15,24 @@ import org.junit.Test
 
 class AgentConversationRevisionReducerTest {
     @Test
+    fun regenerationUsesPluginOriginFromTheMatchingUserMessageInTheJournal() {
+        val first = AgentModelClient.ConversationMessage(
+            "user", "same text", messageId = "plugin-turn", sourcePluginIds = setOf("fixture.plugin"),
+        )
+        val second = first.copy(messageId = "manual-turn", sourcePluginIds = emptySet())
+        val state = AgentChatUiState(
+            messages = listOf(UserMessageUi("plugin-turn", "same text"), AgentMessageUi("plugin-answer", "ok"),
+                UserMessageUi("manual-turn", "same text"), AgentMessageUi("manual-answer", "ok")),
+            history = listOf(second),
+            journal = listOf(first, AgentModelClient.ConversationMessage("assistant", "ok"), second),
+            input = "", isStreaming = false, thinkingEnabled = false,
+        )
+        assertEquals(setOf("fixture.plugin"),
+            AgentConversationRevisionReducer.boundary(state, "plugin-answer")!!.sourcePluginIds)
+        assertTrue(AgentConversationRevisionReducer.boundary(state, "manual-answer")!!.sourcePluginIds.isEmpty())
+    }
+
+    @Test
     fun editingUserTurnCoveredBySummaryDropsStaleSummary() {
         val summary = AgentModelClient.ConversationMessage("assistant", "旧操作结果", contextSummary = true,
             compactedUserTurns = 1, summaryThroughUserTurn = 2)

@@ -101,6 +101,7 @@ internal data class AgentMetricDetail(
     @Relation(parentColumn = "recordId", entityColumn = "recordId") val models: List<AgentMetricModelEntity>,
     @Relation(parentColumn = "recordId", entityColumn = "recordId") val children: List<AgentMetricChildEntity> = emptyList(),
     @Relation(parentColumn = "recordId", entityColumn = "recordId") val requests: List<AgentMetricRequestEntity> = emptyList(),
+    @Relation(parentColumn = "recordId", entityColumn = "runId") val phases: List<RuntimePhaseSample> = emptyList(),
 )
 
 internal data class AgentMetricOverview(
@@ -186,7 +187,7 @@ internal interface AgentMetricsDao {
     @Query("DELETE FROM metric_runs WHERE status != 'running' AND recordId NOT IN (SELECT recordId FROM metric_runs WHERE status != 'running' ORDER BY updatedAt DESC, recordId ASC LIMIT :limit)") fun prune(limit: Int)
 }
 
-@Database(entities = [AgentRunMetricsRecord::class, AgentMetricTraceEntity::class, AgentMetricModelEntity::class, AgentMetricMetaEntity::class, AgentTokenPriceEntity::class, AgentMetricChildEntity::class, AgentMetricRequestEntity::class, RuntimePhaseSample::class], version = 5, exportSchema = true)
+@Database(entities = [AgentRunMetricsRecord::class, AgentMetricTraceEntity::class, AgentMetricModelEntity::class, AgentMetricMetaEntity::class, AgentTokenPriceEntity::class, AgentMetricChildEntity::class, AgentMetricRequestEntity::class, RuntimePhaseSample::class], version = 6, exportSchema = true)
 internal abstract class AgentMetricsDatabase : RoomDatabase() {
     abstract fun dao(): AgentMetricsDao
 
@@ -261,11 +262,21 @@ internal abstract class AgentMetricsDatabase : RoomDatabase() {
                 db.execSQL("CREATE TABLE IF NOT EXISTS metric_runtime_phases (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, phase TEXT NOT NULL, completedAt INTEGER NOT NULL, elapsedMs INTEGER NOT NULL, outcome TEXT NOT NULL)")
             }
         }
+        internal val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE metric_runtime_phases ADD COLUMN runId TEXT")
+                db.execSQL("CREATE INDEX index_metric_runtime_phases_runId ON metric_runtime_phases(runId)")
+            }
+        }
         @Volatile private var instance: AgentMetricsDatabase? = null
         fun get(context: Context): AgentMetricsDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, AgentMetricsDatabase::class.java, NAME)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).enableMultiInstanceInvalidation().build().also { instance = it }
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).enableMultiInstanceInvalidation().build().also { instance = it }
         }
-        @VisibleForTesting internal fun closeForTests() = synchronized(this) { instance?.close(); instance = null }
+        @VisibleForTesting
+        internal fun closeForTests(terminatedApplication: Context? = null) =
+            AgentMetricsWriters.drainAndClose(terminatedApplication) {
+                synchronized(this) { instance?.close(); instance = null }
+            }
     }
 }

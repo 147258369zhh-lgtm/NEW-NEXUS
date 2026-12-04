@@ -29,7 +29,7 @@ class SkillZipReplacementBackupTest {
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
         NexoDatabase.closeForTests()
-        context.deleteDatabase("eta.db")
+        context.deleteDatabase("nexo.db")
         SkillRuntime.resetForTests()
         File(context.filesDir, "capability-center").deleteRecursively()
         File(context.filesDir, "skills").deleteRecursively()

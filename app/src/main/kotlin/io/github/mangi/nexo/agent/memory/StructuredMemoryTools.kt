@@ -24,7 +24,9 @@ internal class StructuredMemoryTools(private val context: Context) {
         for (i in offset until minOf(rows.size, offset + 30)) {
             val entry = rows[i]
             val item = JSONObject().put("id", entry.id).put("topic", entry.topic).put("content", entry.content)
-                .put("layer", entry.layer).put("updated_at", entry.updatedAt)
+                .put("layer", entry.layer).put("tier", entry.resolvedTier().wire).put("domain", entry.resolvedDomain().wire)
+                .put("importance", entry.importance).put("access_count", entry.accessCount)
+                .put("source_ref", entry.effectiveSourceRef()).put("updated_at", entry.updatedAt)
             val size = item.toString().length
             if (chars + size > budget && selected.length() > 0) break
             selected.put(item)
@@ -75,7 +77,8 @@ internal class StructuredMemoryTools(private val context: Context) {
             repository.writeActive(scope, layer, topic, content, quote, source, origin,
                 if (scope.type in setOf(AgentMemoryScopeType.GLOBAL, AgentMemoryScopeType.PROJECT)) null
                 else MemoryAutomationPolicy.layerExpiry(layer, scope, settings.retentionDays, System.currentTimeMillis()),
-                args.optString("replaces_id").trim().takeIf(String::isNotEmpty))
+                args.optString("replaces_id").trim().takeIf(String::isNotEmpty),
+                preserveExistingRetention = origin == MemoryWriteOrigin.USER && requestedLayer.isEmpty())
         } ?: return failure("MEMORY_NOT_SAVED", "未写入：依据不足、版本已变、或内容不符合写入规则")
         return JSONObject().put("ok", true).put("id", result.id).put("scope", result.scope)
             .put("layer", result.layer).put("status", result.status).put("active", true)

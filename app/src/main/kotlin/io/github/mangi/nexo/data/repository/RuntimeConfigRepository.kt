@@ -125,6 +125,19 @@ internal object RuntimeConfigRepository {
 
     suspend fun modelRoleSettings(): ModelRoleSettings = SettingsDataStore.modelRoleSettings()
 
+    suspend fun promptOptimizationRuntimeConfig(settings: ModelRoleSettings): AgentModelClient.ModelConfig? {
+        if (settings.promptOptimizationModelId == null) return null
+        ProviderRepository.ensureBuiltInsMerged()
+        return resolvePromptOptimizationConfig(settings, ProviderRepository.allProviders())
+    }
+
+    internal fun resolvePromptOptimizationConfig(
+        settings: ModelRoleSettings,
+        providers: List<ProviderSetting>,
+    ): AgentModelClient.ModelConfig? =
+        providers.enabledModel(settings.promptOptimizationModelId, settings.promptOptimizationProviderId)
+            ?.let { buildRuntimeConfig(it.provider, it.model) }
+
     suspend fun setModelRoleSettings(settings: ModelRoleSettings) {
         io.github.mangi.nexo.agent.control.NexoSettingsControlPlane.get(SettingsDataStore.applicationContext()).applyJson(
             "settings.model_roles",
@@ -139,6 +152,10 @@ internal object RuntimeConfigRepository {
                 .put("learningModelId", settings.learningModelId ?: org.json.JSONObject.NULL)
                 .put("transcriptProviderId", settings.transcriptProviderId ?: org.json.JSONObject.NULL)
                 .put("transcriptModelId", settings.transcriptModelId ?: org.json.JSONObject.NULL)
+                .put("promptOptimizationProviderId", settings.promptOptimizationProviderId ?: org.json.JSONObject.NULL)
+                .put("promptOptimizationModelId", settings.promptOptimizationModelId ?: org.json.JSONObject.NULL)
+                .put("longMessageOptimizationEnabled", settings.longMessageOptimizationEnabled)
+                .put("longMessageOptimizationThreshold", settings.longMessageOptimizationThreshold)
                 .put("notebookProviderId", settings.notebookProviderId ?: org.json.JSONObject.NULL)
                 .put("notebookModelId", settings.notebookModelId ?: org.json.JSONObject.NULL)
                 .put("appManagerProviderId", settings.appManagerProviderId ?: org.json.JSONObject.NULL)
@@ -180,7 +197,8 @@ internal object RuntimeConfigRepository {
     suspend fun entryTextRuntimeConfig(role: EntryTextModelRole): AgentModelClient.ModelConfig? {
         val binding = modelRoleSettings().entryBinding(role) ?: return currentRuntimeConfig()
         ProviderRepository.ensureBuiltInsMerged()
-        val selected = resolveEntryTextModel(role, binding, ProviderRepository.allProviders())
+        val selectable = ProviderRepository.allProviders().filter(ProviderSetting::hasUsableConnection)
+        val selected = resolveEntryTextModel(role, binding, selectable)
         return selected?.let { buildRuntimeConfig(it.provider, it.model) } ?: currentRuntimeConfig()
     }
 
@@ -197,7 +215,7 @@ internal object RuntimeConfigRepository {
         scopedBinding: ModelRoleBinding? = null,
     ): AgentModelClient.ModelConfig {
         ProviderRepository.ensureBuiltInsMerged()
-        val providers = ProviderRepository.allProviders()
+        val providers = ProviderRepository.allProviders().filter(ProviderSetting::hasUsableConnection)
         val settings = modelRoleSettings()
         val resolved = when {
             scopedBinding != null -> providers.enabledModel(scopedBinding.modelId, scopedBinding.providerId)
@@ -901,6 +919,39 @@ internal object RuntimeConfigRepository {
         return buildRuntimeConfig(provider, model)
     }
 
+    suspend fun oemRuntimeConfigFor(
+        providerId: String,
+        authMode: String,
+        modelName: String,
+    ): AgentModelClient.ModelConfig? {
+        if (providerId.isBlank() || modelName.isBlank()) return null
+        if (authMode != ProviderAuthModes.API_KEY && !ProviderAuthModes.isOAuth(authMode)) return null
+        val provider = ProviderRepository.providerById(providerId)
+            ?.takeIf { it.authMode == authMode && it.hasUsableConnection() } ?: return null
+        val model = provider.models.singleOrNull {
+            it.isEnabled && it.isChatModel() && it.modelId.trim() == modelName
+        } ?: return null
+        val inGlobalModelOrder = modelCandidateSettings().candidates.any {
+            it.enabled && it.providerId == provider.id && it.modelId == model.id
+        }
+        return buildRuntimeConfig(provider, model).copy(fromGlobalModelOrder = inGlobalModelOrder)
+    }
+
+    @Synchronized
+    internal fun scrubLegacyHookSnapshot(prefs: SharedPreferences): Boolean = runCatching {
+        val key = Prefs.Keys.AGENT_RUNTIME_CONFIG_JSON
+        if (!prefs.contains(key)) return@runCatching true
+        val raw = runCatching { prefs.getString(key, null) }.getOrNull()
+            ?: return@runCatching clearRuntimeConfig(prefs)
+        val parsed = runCatching { json.decodeFromString<AgentModelClient.ModelConfig>(raw) }.getOrNull()
+        val sanitized = parsed?.let(::runtimeConfigJson)
+        when {
+            sanitized == null -> clearRuntimeConfig(prefs)
+            sanitized == raw -> true
+            else -> prefs.edit().putString(key, sanitized).commit()
+        }
+    }.getOrDefault(false)
+
     suspend fun syncToRemotePreferences(service: XposedService?): Boolean {
         val prefs = Prefs.remotePreferencesForUi(service) ?: return false
         val config = currentRuntimeConfig() ?: return clearRuntimeConfig(prefs)
@@ -923,7 +974,7 @@ internal object RuntimeConfigRepository {
     }
 
     fun runtimeConfigJson(config: AgentModelClient.ModelConfig): String =
-        json.encodeToString(if (config.authMode == ProviderAuthModes.API_KEY) config else config.copy(apiKey = ""))
+        json.encodeToString(config.forHookSnapshot())
 
     fun buildRuntimeConfig(provider: ProviderSetting, model: Model): AgentModelClient.ModelConfig {
         val systemPrompt = provider.systemPrompt.orEmpty().trim()
@@ -951,6 +1002,7 @@ internal object RuntimeConfigRepository {
             geminiEndpointMode = (provider as? GeminiProviderSetting)?.geminiEndpointMode.orEmpty(),
             hostedWebSearchEnabled = provider.hostedWebSearchEnabled,
             supportsTools = model.supportsTools,
+            supportsStructuredOutput = model.structuredOutput == true,
             supportsImageInput = model.supportsVision,
             thinkingEnabled = reasoningCapabilities != null,
             reasoningEffort = reasoningCapabilities?.let { ReasoningEffort.DEFAULT }
@@ -990,6 +1042,7 @@ internal object RuntimeConfigRepository {
         is AnthropicProviderSetting, is GeminiProviderSetting -> ""
     }
 
+    @Synchronized
     private fun writeRuntimeConfig(
         prefs: SharedPreferences,
         config: AgentModelClient.ModelConfig,
@@ -1000,6 +1053,7 @@ internal object RuntimeConfigRepository {
                 .commit()
         }.getOrDefault(false)
 
+    @Synchronized
     private fun clearRuntimeConfig(prefs: SharedPreferences): Boolean =
         runCatching {
             prefs.edit()

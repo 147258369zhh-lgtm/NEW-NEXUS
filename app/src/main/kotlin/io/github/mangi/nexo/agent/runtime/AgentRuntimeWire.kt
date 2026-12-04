@@ -120,6 +120,7 @@ internal object AgentRuntimeWire {
     private const val KEY_RUN_ID = "run_id"
     private const val KEY_COMPACTION_START = "compaction_start"
     private const val KEY_COMPACTION_END = "compaction_end"
+    private const val KEY_COMPACTION_RANGES = "compaction_ranges"
     private const val KEY_PROMPT = "prompt"
     private const val KEY_ASSISTANT_SCREEN_CONTEXT = "assistant_screen_context"
     private const val KEY_MODEL_SESSION_ID = "model_session_id"
@@ -139,6 +140,7 @@ internal object AgentRuntimeWire {
     private const val KEY_OPENAI_ENDPOINT_MODE = "openai_endpoint_mode"
     private const val KEY_SUPPORTS_SEARCH_SUGGESTIONS = "supports_search_suggestions"
     private const val KEY_SUPPORTS_TOOLS = "supports_tools"
+    private const val KEY_SUPPORTS_STRUCTURED_OUTPUT = "supports_structured_output"
     private const val KEY_SUPPORTS_IMAGE_INPUT = "supports_image_input"
     private const val KEY_HOSTED_WEB_SEARCH_ENABLED = "hosted_web_search_enabled"
     private const val KEY_QUIET_PROGRESS = "quiet_progress"
@@ -216,6 +218,7 @@ internal object AgentRuntimeWire {
         val assistantScreenContext: String = "",
         val toolPolicy: AgentToolPolicy = AgentToolPolicy.UNRESTRICTED,
         val compactionSelection: IntRange? = null,
+        val compactionSelections: List<IntRange> = emptyList(),
         val promptScope: PromptRunScope = PromptRunScope(),
         val a2aLocalApproval: A2ALocalApprovalGrant? = null,
         /** Independently supplied execution facts; never parsed from remote A2A metadata. */
@@ -229,6 +232,10 @@ internal object AgentRuntimeWire {
         val quietProgress: Boolean = false,
         /** Private command input, not part of the persisted result handoff. */
         val directMediaArguments: String? = null,
+        /** Already loaded into a scheduled workflow step's input; used only for quality accounting. */
+        val preloadedWorkflowSkill: PreloadedWorkflowSkill? = null,
+        /** Origin-computed restriction for this task. Never copied from remote metadata. */
+        val onDeviceOnly: Boolean = false,
     ) {
         // 旧入口沿用会话 handoff；无持久会话的入口以首个 run 为会话起点。
         val effectiveModelSessionId: String
@@ -238,6 +245,8 @@ internal object AgentRuntimeWire {
                     ?.takeIf { it.isNotBlank() } ?: runId
             }
     }
+
+    data class PreloadedWorkflowSkill(val id: String, val tools: List<String>)
 
     /** Internal IPC only. Never populated from remote A2A metadata. */
     data class A2ALocalApprovalGrant(
@@ -332,6 +341,7 @@ internal object AgentRuntimeWire {
          * Carries a bounded, non-secret summary; never the private local transcript.
          */
         val pause: RunPause? = null,
+        val onDeviceOnly: Boolean? = null,
     )
 
     /**
@@ -444,6 +454,14 @@ internal object AgentRuntimeWire {
             putString("direct_media_arguments", it)
         }
         request.compactionSelection?.let { putInt(KEY_COMPACTION_START, it.first); putInt(KEY_COMPACTION_END, it.last) }
+        if (request.compactionSelections.isNotEmpty()) {
+            val flat = IntArray(request.compactionSelections.size * 2)
+            request.compactionSelections.forEachIndexed { idx, r ->
+                flat[idx * 2] = r.first
+                flat[idx * 2 + 1] = r.last
+            }
+            putIntArray(KEY_COMPACTION_RANGES, flat)
+        }
         request.rewriteTargetMessageId?.let { putString("rewrite_target_message_id", it) }
         request.config.contextWindow?.let { putInt(KEY_CONTEXT_WINDOW, it) }
         putBoolean(KEY_AUTO_COMPACTION_ENABLED, request.config.autoCompactionEnabled)
@@ -454,6 +472,7 @@ internal object AgentRuntimeWire {
         putString(KEY_GEMINI_ENDPOINT_MODE, request.config.geminiEndpointMode)
         putBoolean(KEY_SUPPORTS_SEARCH_SUGGESTIONS, request.config.supportsSearchSuggestions)
         putBoolean(KEY_SUPPORTS_TOOLS, request.config.supportsTools)
+        putBoolean(KEY_SUPPORTS_STRUCTURED_OUTPUT, request.config.supportsStructuredOutput)
         putBoolean(KEY_SUPPORTS_IMAGE_INPUT, request.config.supportsImageInput)
         putBoolean(KEY_TERMINAL_TOOLS, request.config.terminalTools)
         putBoolean(KEY_BROWSER_TOOLS, request.config.browserTools)
@@ -476,6 +495,11 @@ internal object AgentRuntimeWire {
         putString(KEY_PROMPT_SCOPE_JSON, request.promptScope.toJson().toString())
         request.handoff?.let { putBundle(KEY_HANDOFF, toBundle(it)) }
         if (request.quietProgress) putBoolean(KEY_QUIET_PROGRESS, true)
+        if (request.onDeviceOnly) putBoolean("on_device_only", true)
+        request.preloadedWorkflowSkill?.let {
+            putString("preloaded_workflow_skill", it.id)
+            putStringArrayList("preloaded_workflow_skill_tools", ArrayList(it.tools))
+        }
         request.a2aLocalApproval?.let { grant ->
             putBundle("a2a_local_approval", Bundle().apply {
                 putString("task_id", grant.taskId); putString("message_id", grant.messageId)
@@ -551,10 +575,10 @@ internal object AgentRuntimeWire {
 
     /** 拒绝或解析失败的请求不会进入 [IncomingRunRequest]，需显式释放其中的描述符。 */
     fun closeImageDescriptors(bundle: Bundle?) {
-        bundle?.let(AgentWireText::close)
+        if (bundle != null) AgentWireText.close(bundle)
         runCatching {
             bundle?.getParcelableArrayList(KEY_IMAGES, Bundle::class.java).orEmpty().forEach { image ->
-                image.getParcelable(KEY_IMAGE_FD, ParcelFileDescriptor::class.java)?.close()
+                runCatching { image.getParcelable(KEY_IMAGE_FD, ParcelFileDescriptor::class.java)?.close() }
             }
         }
     }
@@ -594,6 +618,15 @@ internal object AgentRuntimeWire {
             compactionSelection = if (bundle.containsKey(KEY_COMPACTION_START) && bundle.containsKey(KEY_COMPACTION_END)) {
                 bundle.getInt(KEY_COMPACTION_START)..bundle.getInt(KEY_COMPACTION_END)
             } else null,
+            compactionSelections = bundle.getIntArray(KEY_COMPACTION_RANGES)?.let { flat ->
+                buildList {
+                    var i = 0
+                    while (i + 1 < flat.size) {
+                        add(flat[i]..flat[i + 1])
+                        i += 2
+                    }
+                }
+            }.orEmpty(),
             rewriteTargetMessageId = bundle.getString("rewrite_target_message_id")?.also {
                 require(it.isNotBlank() && it.length <= 256) { "Invalid rewrite target" }
             },
@@ -627,6 +660,7 @@ internal object AgentRuntimeWire {
                 // Missing capability fields come from older IPC payloads. Keep them closed,
                 // matching the model database projection and avoiding unsupported provider fields.
                 supportsTools = bundle.getBoolean(KEY_SUPPORTS_TOOLS, false),
+                supportsStructuredOutput = bundle.getBoolean(KEY_SUPPORTS_STRUCTURED_OUTPUT, false),
                 supportsImageInput = bundle.getBoolean(KEY_SUPPORTS_IMAGE_INPUT, false),
                 terminalTools = bundle.getBoolean(KEY_TERMINAL_TOOLS),
                 browserTools = if (bundle.containsKey(KEY_BROWSER_TOOLS)) {
@@ -692,6 +726,10 @@ internal object AgentRuntimeWire {
             } else null,
             a2aSettledCalls = bundle.getStringArrayList("a2a_settled_calls").orEmpty().toList(),
             quietProgress = bundle.getBoolean(KEY_QUIET_PROGRESS, false),
+            onDeviceOnly = bundle.getBoolean("on_device_only", false),
+            preloadedWorkflowSkill = bundle.getString("preloaded_workflow_skill")?.let {
+                PreloadedWorkflowSkill(it, bundle.getStringArrayList("preloaded_workflow_skill_tools").orEmpty())
+            },
             directMediaArguments = bundle.getString("direct_media_arguments")?.also {
                 require(bundle.getString("operation") == OP_DIRECT_MEDIA && it.length <= RuntimeDirectMediaActions.MAX_ARGUMENT_CHARS)
             },
@@ -737,6 +775,7 @@ internal object AgentRuntimeWire {
         }
         putString(KEY_RUN_ID, runId)
         putBoolean(KEY_OK, ok)
+        onDeviceOnly?.let { putBoolean("on_device_only", it) }
         putString(
             KEY_CONTENT,
             content.boundedText(
@@ -775,6 +814,7 @@ internal object AgentRuntimeWire {
             rewriteTargetMessageId = bundle.getString("rewrite_target_message_id"),
             runId = bundle.getString(KEY_RUN_ID).orEmpty(),
             ok = bundle.getBoolean(KEY_OK),
+            onDeviceOnly = if (bundle.containsKey("on_device_only")) bundle.getBoolean("on_device_only") else null,
             content = bundle.getString(KEY_CONTENT).orEmpty(),
             error = bundle.getString(KEY_ERROR),
             failureCode = bundle.getString("failure_code"),
@@ -1013,7 +1053,7 @@ internal object AgentRuntimeWire {
                 putInt("content_chars", event.contentChars)
                 putString("reasoning_content", event.reasoningContent)
                 putStringArrayList("tool_names", ArrayList(event.toolNames))
-                if (event.artifacts.isNotEmpty()) putString("artifacts", AgentArtifactReference.encode(event.artifacts).toString())
+                if (event.artifacts.isNotEmpty()) putString("artifacts", AgentArtifactReferenceCodec.encode(event.artifacts).toString())
             }
 
             is AgentEvent.UsageReceived -> {
@@ -1051,7 +1091,7 @@ internal object AgentRuntimeWire {
                 event.command?.let { putString("command", it.boundedText(MAX_DRAIN_CONTENT_CHARS)) }
                 event.artifactId?.let { putString("artifact_id", it) }
                 event.artifactName?.let { putString("artifact_name", it) }
-                if (event.artifacts.isNotEmpty()) putString("artifacts", AgentArtifactReference.encode(event.artifacts).toString())
+                if (event.artifacts.isNotEmpty()) putString("artifacts", AgentArtifactReferenceCodec.encode(event.artifacts).toString())
                 event.workflowReference?.let { putString("workflow_reference", it) }
             }
 
@@ -1215,7 +1255,7 @@ internal object AgentRuntimeWire {
             contentChars = bundle.getInt("content_chars"),
             reasoningContent = bundle.getString("reasoning_content").orEmpty(),
             toolNames = bundle.getStringArrayList("tool_names").orEmpty(),
-            artifacts = AgentArtifactReference.decode(bundle.getString("artifacts")),
+            artifacts = AgentArtifactReferenceCodec.decode(bundle.getString("artifacts")),
         )
 
         "usage_received" -> AgentEvent.UsageReceived(
@@ -1250,9 +1290,9 @@ internal object AgentRuntimeWire {
             command = bundle.getString("command"),
             artifactId = bundle.getString("artifact_id")?.takeIf { it.matches(Regex("[A-Za-z0-9][A-Za-z0-9._:-]{0,255}")) },
             artifactName = bundle.getString("artifact_name")?.take(255),
-            artifacts = AgentArtifactReference.decode(bundle.getString("artifacts")),
+            artifacts = AgentArtifactReferenceCodec.decode(bundle.getString("artifacts")),
             workflowReference = bundle.getString("workflow_reference")?.takeIf {
-                it.matches(Regex("(?:nexo|nexus)-workflow://[a-f0-9]{64}/(?:plan|goal|notepad)/[a-f0-9]{64}"))
+                it.matches(Regex("nexo-workflow://[a-f0-9]{64}/(?:plan|goal|notepad)/[a-f0-9]{64}"))
             },
         )
 
@@ -1330,6 +1370,9 @@ internal object AgentRuntimeWire {
             metrics.backendDetail?.let { putString("local_runtime_backend_detail", it) }
             metrics.loadMs?.let { putLong("local_runtime_load_ms", it) }
             metrics.firstTokenMs?.let { putLong("local_runtime_first_token_ms", it) }
+            metrics.observedFirstTokenMs?.let { putLong("local_runtime_observed_first_token_ms", it) }
+            metrics.engineFirstTokenMs?.let { putLong("local_runtime_engine_first_token_ms", it) }
+            metrics.decodeRateSource?.let { putString("local_runtime_decode_rate_source", it) }
             metrics.promptTokens?.let { putInt("local_runtime_prompt_tokens", it) }
             metrics.generatedTokens?.let { putInt("local_runtime_generated_tokens", it) }
             metrics.tokensPerSecond?.let { putDouble("local_runtime_tps", it) }
@@ -1374,6 +1417,9 @@ internal object AgentRuntimeWire {
             backendDetail = getString("local_runtime_backend_detail"),
             loadMs = optionalLong("local_runtime_load_ms"),
             firstTokenMs = optionalLong("local_runtime_first_token_ms"),
+            observedFirstTokenMs = optionalLong("local_runtime_observed_first_token_ms"),
+            engineFirstTokenMs = optionalLong("local_runtime_engine_first_token_ms"),
+            decodeRateSource = getString("local_runtime_decode_rate_source"),
             promptTokens = optionalInt("local_runtime_prompt_tokens"),
             generatedTokens = optionalInt("local_runtime_generated_tokens"),
             tokensPerSecond = optionalDouble("local_runtime_tps"),

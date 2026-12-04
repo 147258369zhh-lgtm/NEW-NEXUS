@@ -15,7 +15,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.R
 import io.github.mangi.nexo.ui.app.LocalNexoDesignTokens
-import io.github.mangi.nexo.ui.model.ConversationHistoryLoadState
+import io.github.zhh_lgtm.nexo.ui.chat.ConversationHistoryLoadState
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import io.github.mangi.nexo.ui.components.NexoTextButton as TextButton

@@ -9,6 +9,7 @@ data class AgentFileReference(
     val displayName: String,
     val absolutePath: String,
     val kind: FileReferenceKind,
+    val sourceUri: String? = null,
 )
 
 data class PendingImageDraft(

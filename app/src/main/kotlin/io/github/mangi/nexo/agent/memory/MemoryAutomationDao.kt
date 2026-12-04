@@ -99,4 +99,46 @@ internal abstract class MemoryAutomationDao {
     abstract suspend fun queueSize(): Int
     @Query("SELECT count(*) FROM memory_jobs WHERE status IN ('queued', 'running')")
     abstract fun observeQueueSize(): Flow<Int>
+
+    @Query("UPDATE memory_entries SET accessCount = accessCount + 1, lastAccessedAt = :accessedAt WHERE id IN (:ids)")
+    abstract suspend fun incrementAccess(ids: List<String>, accessedAt: Long)
+
+    @Query("UPDATE memory_entries SET status = :status, validTo = :validTo, updatedAt = :updatedAt WHERE id = :id")
+    abstract suspend fun markInvalidated(id: String, validTo: Long, updatedAt: Long, status: String = "archived")
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun upsertEntities(entities: List<MemoryEntityNode>)
+
+    @Query("SELECT * FROM memory_entities")
+    abstract suspend fun allEntities(): List<MemoryEntityNode>
+
+    @Query("SELECT * FROM memory_entities WHERE canonicalName IN (:names)")
+    abstract suspend fun entitiesByCanonicalNames(names: List<String>): List<MemoryEntityNode>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun insertEdges(edges: List<MemoryEntityEdge>)
+
+    @Query("DELETE FROM memory_edges WHERE entryId = :entryId")
+    abstract suspend fun deleteEdgesForEntry(entryId: String)
+
+    @Query("SELECT * FROM memory_edges WHERE validTo IS NULL")
+    abstract suspend fun allActiveEdges(): List<MemoryEntityEdge>
+
+    @Query("SELECT * FROM memory_edges WHERE entryId = :entryId")
+    abstract suspend fun edgesForEntry(entryId: String): List<MemoryEntityEdge>
+
+    @Query("SELECT * FROM memory_edges WHERE (sourceEntityId IN (:entityIds) OR targetEntityId IN (:entityIds)) AND validTo IS NULL")
+    abstract suspend fun edgesByEntityIds(entityIds: List<String>): List<MemoryEntityEdge>
+
+    @Query("SELECT id FROM memory_entries WHERE status = 'active' AND id NOT IN (SELECT DISTINCT entryId FROM memory_edges) LIMIT :limit")
+    abstract suspend fun entryIdsWithoutEdges(limit: Int = 200): List<String>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun upsertEmbedding(row: MemoryEmbeddingRow)
+
+    @Query("SELECT * FROM memory_embeddings WHERE entryId IN (:entryIds)")
+    abstract suspend fun embeddingsForEntries(entryIds: List<String>): List<MemoryEmbeddingRow>
+
+    @Query("DELETE FROM memory_embeddings WHERE entryId = :entryId")
+    abstract suspend fun deleteEmbedding(entryId: String)
 }

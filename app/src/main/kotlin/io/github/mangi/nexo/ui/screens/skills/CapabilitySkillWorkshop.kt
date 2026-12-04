@@ -29,7 +29,9 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
@@ -38,7 +40,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,10 +95,12 @@ import io.github.mangi.nexo.ui.navigation.EntryBackHandler
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -154,12 +160,12 @@ internal data class WorkshopSkill(
     }
 }
 
-internal data class WorkshopLearnedEdit(val skillId: String, val updatedAt: Long, val body: String)
-
 internal class CapabilitySkillWorkshopState(
     val context: Context,
     val scope: CoroutineScope,
     val store: AgentSkillsStore,
+    selected: MutableState<String?>,
+    private val drafts: WorkshopDraftStore,
     val onFind: () -> Unit,
     val onUpdates: () -> Unit,
     val onSources: () -> Unit,
@@ -168,8 +174,9 @@ internal class CapabilitySkillWorkshopState(
 ) {
     var rows by mutableStateOf<List<WorkshopSkill>?>(null)
     var loadFailed by mutableStateOf(false)
-    var selectedId by mutableStateOf<String?>(null)
-    var learnedEdit by mutableStateOf<WorkshopLearnedEdit?>(null)
+    var selectedId by selected
+    var draft by mutableStateOf<WorkshopDraft?>(null)
+        private set
     var exportChooser by mutableStateOf(false)
     var exporting by mutableStateOf(false)
     var managingRecipe by mutableStateOf(false)
@@ -190,10 +197,46 @@ internal class CapabilitySkillWorkshopState(
     fun closePage() {
         if (busy) return
         when {
-            learnedEdit != null -> learnedEdit = null
-            store.skillsState.editor != null -> store.closeEditor()
+            draft != null -> finishEditing()
             exportChooser -> exportChooser = false
-            else -> selectedId = null
+            else -> {
+                drafts.clear()
+                selectedId = null
+            }
+        }
+    }
+
+    fun edit(value: WorkshopDraft) {
+        val opening = draft == null
+        drafts.write(value)
+        draft = value
+        if (opening && value.base.recipeUpdatedAt == null) store.openEditor(value.base.skillId)
+    }
+
+    fun restoreEditor(base: WorkshopEditBase?) {
+        if (draft != null) return
+        draft = drafts.restore(base)?.also {
+            if (it.base.recipeUpdatedAt == null) store.openEditor(it.base.skillId)
+        }
+    }
+
+    private fun finishEditing() {
+        drafts.clear()
+        draft = null
+        store.closeEditor()
+    }
+
+    fun saveInstalled(value: WorkshopDraft) {
+        val editor = store.skillsState.editor ?: return
+        if (busy || editor.id != value.base.skillId || editor.revision != value.base.revision) return
+        store.saveEditor(editor.id, value.name ?: return, value.body, editor.revision)
+        scope.launch {
+            val settled = snapshotFlow { store.skillsState }.first { it.busySkillId == null }
+            // The store closes the editor only after the revision-checked write succeeds.
+            if (settled.editor == null && draft === value) {
+                finishEditing()
+                refreshGeneration++
+            }
         }
     }
 
@@ -203,7 +246,7 @@ internal class CapabilitySkillWorkshopState(
         scope.launch {
             try {
                 val result = action()
-                if (closeEditor) learnedEdit = null
+                if (closeEditor) finishEditing()
                 notice = successTitle to result
                 refresh()
             } catch (cancelled: CancellationException) {
@@ -228,6 +271,8 @@ internal fun rememberCapabilitySkillWorkshop(
     val resolver = LocalContext.current.contentResolver
     val scope = rememberCoroutineScope()
     val store = remember(context, scope) { AgentSkillsStore(context, scope) }
+    val selected = rememberSaveable { mutableStateOf<String?>(null) }
+    val draftSession = rememberSaveable { UUID.randomUUID().toString() }
     var exportId by rememberSaveable { mutableStateOf<String?>(null) }
     val find by rememberUpdatedState(onFind)
     val updates by rememberUpdatedState(onUpdates)
@@ -269,7 +314,9 @@ internal fun rememberCapabilitySkillWorkshop(
     }
     val state = remember(context, scope, store, importPicker, exportPicker) {
         CapabilitySkillWorkshopState(
-            context, scope, store, { find() }, { updates() }, { sources() },
+            context, scope, store, selected,
+            WorkshopDraftStore(context.getSharedPreferences("skill_workshop_drafts", Context.MODE_PRIVATE), draftSession),
+            { find() }, { updates() }, { sources() },
             onImport = { importPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) },
             onChooseExport = { id ->
                 exportId = id
@@ -576,23 +623,29 @@ internal fun CapabilitySkillWorkshopPage(state: CapabilitySkillWorkshopState) {
     key(skill.id) { WorkshopDetail(state, skill) }
 }
 
-private data class WorkshopDocument(val body: String, val history: List<SkillRecipeVersion> = emptyList())
+private data class WorkshopDocument(
+    val body: String,
+    val base: WorkshopEditBase?,
+    val name: String? = null,
+    val history: List<SkillRecipeVersion> = emptyList(),
+)
 
 @Composable
 private fun WorkshopDetail(state: CapabilitySkillWorkshopState, skill: WorkshopSkill) {
-    var document by remember(skill.id, skill.revision, skill.recipe?.version, state.refreshGeneration) {
+    var document by remember(skill.id, skill.revision, skill.recipe?.updatedAt, state.refreshGeneration) {
         mutableStateOf<Result<WorkshopDocument>?>(null)
     }
-    LaunchedEffect(skill.id, skill.revision, skill.recipe?.version, state.refreshGeneration) {
+    LaunchedEffect(skill.id, skill.revision, skill.recipe?.updatedAt, skill.canEdit, state.refreshGeneration) {
         document = try {
             Result.success(withContext(Dispatchers.IO) {
                 if (skill.recipe != null) {
                     val versions = SkillEvolution.publishedVersions(state.context, skill.id)
                     val current = versions.firstOrNull { it.version == skill.recipe.version } ?: error("Published version unavailable")
-                    WorkshopDocument(current.body, versions.filter { it.version < current.version })
+                    WorkshopDocument(current.body, skill.revision?.let { WorkshopEditBase(skill.id, it, skill.recipe.updatedAt) },
+                        history = versions.filter { it.version < current.version })
                 } else {
                     val current = SkillRuntime.createIndexService(state.context).readForEdit(skill.id)
-                    WorkshopDocument(current.body)
+                    WorkshopDocument(current.body, WorkshopEditBase(skill.id, current.revision, null), name = current.name)
                 }
             })
         } catch (cancelled: CancellationException) {
@@ -600,26 +653,23 @@ private fun WorkshopDetail(state: CapabilitySkillWorkshopState, skill: WorkshopS
         } catch (failure: Exception) {
             Result.failure(failure)
         }
+        document?.getOrNull()?.let { state.restoreEditor(it.base.takeIf { skill.canEdit }) }
     }
     val editor = state.store.skillsState.editor?.takeIf { it.id == skill.id }
     val loaded = document?.getOrNull()
-    val snapshot = state.learnedEdit?.takeIf { it.skillId == skill.id }
-    val editKey = editor?.revision ?: snapshot?.updatedAt?.toString()
-    val initialName = editor?.name
-    val initialBody = editor?.body ?: snapshot?.body
-    val editing = editKey != null && initialBody != null
-    var name by rememberSaveable(skill.id, editKey) { mutableStateOf(initialName.orEmpty()) }
-    var draft by remember(skill.id, editKey) { mutableStateOf(initialBody.orEmpty()) }
-    val stale = snapshot != null && skill.recipe?.updatedAt != snapshot.updatedAt
-    val canSave = editing && !state.busy && !stale && !state.loadFailed && skill.canEdit &&
-        (initialName == null || name.isNotBlank()) && draft.isNotBlank() &&
-        (name != initialName.orEmpty() || draft != initialBody)
+    val draft = state.draft?.takeIf { it.base.skillId == skill.id }
+    val editing = draft != null
+    val stale = draft != null && (skill.revision != draft.base.revision || skill.recipe?.updatedAt != draft.base.recipeUpdatedAt ||
+        (editor != null && editor.revision != draft.base.revision))
+    val canSave = draft != null && loaded != null && draft.base == loaded.base && !state.busy &&
+        !stale && !state.loadFailed && skill.canEdit && (draft.name == null || editor != null && draft.name.isNotBlank()) &&
+        draft.body.isNotBlank() && (draft.name != loaded.name || draft.body != loaded.body)
     val save: () -> Unit = {
-        val editedBody = draft
-        if (canSave) {
-            if (editor != null) state.store.saveEditor(editor.id, name, editedBody, editor.revision)
-            else if (snapshot != null) state.changeRecipe("Skill 已保存", closeEditor = true) {
-                SkillEvolution.editPublishedBody(state.context, skill.id, snapshot.updatedAt, editedBody)
+        if (canSave && draft != null) {
+            val stamp = draft.base.recipeUpdatedAt
+            if (stamp == null) state.saveInstalled(draft)
+            else state.changeRecipe("Skill 已保存", closeEditor = true) {
+                SkillEvolution.editPublishedBody(state.context, skill.id, stamp, draft.body)
             }
         }
     }
@@ -654,8 +704,7 @@ private fun WorkshopDetail(state: CapabilitySkillWorkshopState, skill: WorkshopS
     var confirmUninstall by remember { mutableStateOf(false) }
     val edit: () -> Unit = {
         showChinese = false
-        if (skill.recipe != null) loaded?.let { state.learnedEdit = WorkshopLearnedEdit(skill.id, skill.recipe.updatedAt, it.body) }
-        else state.store.openEditor(skill.id)
+        loaded?.base?.let { state.edit(WorkshopDraft(it, loaded.name, loaded.body)) }
     }
     MiuixScaffoldPage(
         title = "Skill 详情",
@@ -746,13 +795,18 @@ private fun WorkshopDetail(state: CapabilitySkillWorkshopState, skill: WorkshopS
                 }
             }
             when {
-                editing -> NexoSettingsGroup {
+                draft != null -> NexoSettingsGroup {
                     Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (stale) Text("版本已变化，请重新打开编辑", style = MiuixTheme.textStyles.body2)
-                        if (initialName != null) NexoTextField(name, { name = it.take(100) }, label = "显示名",
-                            singleLine = true, enabled = !state.busy, modifier = Modifier.fillMaxWidth())
-                        NexoTextField(draft, { draft = it }, label = "Skill 正文", minLines = 14,
-                            textStyle = MiuixTheme.textStyles.body2, enabled = !state.busy, modifier = Modifier.fillMaxWidth())
+                        // Text fields may save their own editing buffer in the LazyColumn's registry.
+                        CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
+                            if (draft.name != null) NexoTextField(draft.name, { name ->
+                                state.draft?.let { state.edit(it.copy(name = name.take(100))) }
+                            }, label = "显示名", singleLine = true, enabled = !state.busy, modifier = Modifier.fillMaxWidth())
+                            NexoTextField(draft.body, { body -> state.draft?.let { state.edit(it.copy(body = body)) } },
+                                label = "Skill 正文", minLines = 14, textStyle = MiuixTheme.textStyles.body2,
+                                enabled = !state.busy, modifier = Modifier.fillMaxWidth())
+                        }
                     }
                 }
                 loaded != null -> NexoSettingsGroup {

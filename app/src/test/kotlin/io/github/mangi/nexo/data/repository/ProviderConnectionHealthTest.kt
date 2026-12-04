@@ -3,6 +3,8 @@ package io.github.mangi.nexo.data.repository
 import android.content.Context
 import io.github.mangi.nexo.agent.model.AgentModelFailure
 import io.github.mangi.nexo.data.model.Model
+import io.github.mangi.nexo.data.model.ModelSource
+import io.github.mangi.nexo.data.model.CustomProviderSetting
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -46,5 +48,27 @@ class ProviderConnectionHealthTest {
     fun healthDiagnosticDoesNotEchoUpstreamErrorText() {
         val error = AgentModelFailure("HTTP_401", false, "Bearer example-secret https://example.com?key=secret")
         assertEquals("鉴权失败（HTTP 401）", connectionHealthFailure(error))
+    }
+
+    @Test
+    fun batchTargetsOnlyEnabledRemoteTextModels() {
+        val remote = CustomProviderSetting(
+            id = "remote", name = "Remote", baseUrl = "https://api.example.test/v1", apiKey = "key",
+            models = listOf(
+                Model(id = "chat", modelId = "chat-model", displayName = "Chat"),
+                Model(id = "disabled", modelId = "disabled-model", displayName = "Disabled", isEnabled = false),
+                Model(id = "local-source", modelId = "local-model", displayName = "Local", source = ModelSource.LOCAL),
+                Model(id = "image", modelId = "gpt-image-1", displayName = "Image"),
+            ),
+        )
+        val localService = CustomProviderSetting(
+            id = "local-service", name = "Local service", baseUrl = "http://127.0.0.1:11434/v1",
+            models = listOf(Model(id = "loopback", modelId = "llama", displayName = "Loopback")),
+        )
+        val disabledProvider = remote.copy(id = "disabled-provider", isEnabled = false)
+
+        val targets = providerModelProbeTargets(listOf(remote, localService, disabledProvider))
+
+        assertEquals(listOf("remote" to "chat"), targets.map { it.provider.id to it.model.id })
     }
 }

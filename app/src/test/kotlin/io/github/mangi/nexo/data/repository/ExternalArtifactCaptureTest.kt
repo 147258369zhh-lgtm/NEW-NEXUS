@@ -28,6 +28,49 @@ class ExternalArtifactCaptureTest {
     private val context get() = RuntimeEnvironment.getApplication()
     private fun owner() = AgentRunController().apply { bindExecutionIdentity(RunRequest(RunId("external-artifact-run"), RunSource.CHAT,
         RunMode.CHAT, HostId("native-android"), projectId = "project-original")) }
+
+    @Test fun duplicateAttachmentKeepsTheOriginalDocumentAndUserEdits() {
+        val call = AgentModelClient.ToolCall("received-file", "mcp_read_resource", "{}")
+        fun capture(text: String) = RuntimeInvocationScope.withController(owner()) {
+            RunArtifactCapture.externalResult(context, call, AgentModelClient.ToolResult("{\"ok\":true}", files = listOf(
+                AgentModelClient.ToolFile("sort.csv", "text/csv", text.toByteArray()))), "conversation", "chat")
+        }
+        val first = capture("a,1")
+        val original = first.artifacts.single()
+        val file = File(JSONObject(first.content).getJSONArray("artifacts").getJSONObject(0).getString("path"))
+        assertEquals(original, capture("a,1").artifacts.single())
+        file.writeText("b,2")
+        val late = capture("a,1")
+        assertEquals("b,2", file.readText())
+        assertTrue(late.artifacts.isEmpty())
+        assertEquals("content_conflict", JSONObject(late.content).getString("artifact_registration"))
+        assertEquals(original.id, NexoArtifactLedger(context).forSubject("conversation", "chat").single().id)
+        assertTrue(file.delete())
+        assertTrue(capture("a,1").artifacts.isEmpty())
+        assertFalse(file.exists())
+    }
+
+    @Test fun concurrentDifferentAttachmentsCannotReplaceEachOther() {
+        val call = AgentModelClient.ToolCall("parallel", "mcp_read_resource", "{}")
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(2)
+        val gate = java.util.concurrent.CyclicBarrier(2)
+        try {
+            val attempts = listOf("first", "other").map { text -> pool.submit<Pair<String, AgentModelClient.ToolResult>> {
+                val owner = owner()
+                gate.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                text to RuntimeInvocationScope.withController(owner) {
+                    RunArtifactCapture.externalResult(context, call, AgentModelClient.ToolResult("{\"ok\":true}",
+                        files = listOf(AgentModelClient.ToolFile("same.csv", "text/csv", text.toByteArray()))), "conversation", "chat")
+                }
+            } }.map { it.get(20, java.util.concurrent.TimeUnit.SECONDS) }
+            val winner = attempts.single { it.second.artifacts.size == 1 }
+            val lost = attempts.single { it.second.artifacts.isEmpty() }
+            assertEquals("content_conflict", JSONObject(lost.second.content).getString("artifact_registration"))
+            val file = File(JSONObject(winner.second.content).getJSONArray("artifacts").getJSONObject(0).getString("path"))
+            assertEquals(winner.first, file.readText())
+            assertEquals(1, NexoArtifactLedger(context).forSubject("conversation", "chat").size)
+        } finally { pool.shutdownNow() }
+    }
     @Test fun actualApiBinaryResponseKeepsItsBytesAndTheExistingHostRecordsAndSharesTheFile() {
         val bytes = byteArrayOf(0x25, 0x50, 0x44, 0x46, 0, -1, 12)
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
@@ -65,14 +108,29 @@ class ExternalArtifactCaptureTest {
         } finally { server.stop(0) }
     }
     @Test fun realMcpEmbeddedResourceBecomesALocalFileButAnUnfetchedRemoteLinkDoesNot() {
+        McpServerRepository.init(context)
         val bytes = "MCP report body".toByteArray()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             createContext("/mcp") { exchange ->
-                val result = JSONObject().put("jsonrpc", "2.0").put("id", 1).put("result", JSONObject().put("resultType", "complete")
-                    .put("content", JSONArray().put(JSONObject().put("type", "resource").put("resource", JSONObject().put("uri", "memory://reports/report.txt")
-                        .put("mimeType", "text/plain").put("blob", Base64.getEncoder().encodeToString(bytes))))
-                        .put(JSONObject().put("type", "resource_link").put("uri", "https://example.invalid/unfetched.txt").put("name", "Link")))).toString().toByteArray()
-                exchange.responseHeaders.add("Content-Type", "application/json"); exchange.sendResponseHeaders(200, result.size.toLong()); exchange.responseBody.use { it.write(result) }
+                val request = JSONObject(exchange.requestBody.bufferedReader(Charsets.UTF_8).use { it.readText() })
+                val reply = JSONObject().put("jsonrpc", "2.0").put("id", request.get("id"))
+                when {
+                    request.optString("method") != "tools/call" ->
+                        reply.put("error", JSONObject().put("code", -32601).put("message", "Unknown method"))
+                    request.optJSONObject("params")?.optString("name") != "report" ->
+                        reply.put("error", JSONObject().put("code", -32602).put("message", "Unknown tool"))
+                    else -> {
+                        val resource = JSONObject().put("uri", "memory://reports/report.txt")
+                            .put("mimeType", "text/plain").put("blob", Base64.getEncoder().encodeToString(bytes))
+                        val content = JSONArray().put(JSONObject().put("type", "resource").put("resource", resource))
+                            .put(JSONObject().put("type", "resource_link").put("uri", "https://example.invalid/unfetched.txt").put("name", "Link"))
+                        reply.put("result", JSONObject().put("resultType", "complete").put("content", content))
+                    }
+                }
+                val body = reply.toString().toByteArray(Charsets.UTF_8)
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(200, body.size.toLong())
+                exchange.responseBody.use { it.write(body) }
             }; start()
         }
         try {
@@ -83,7 +141,7 @@ class ExternalArtifactCaptureTest {
                 val result = RuntimeInvocationScope.withController(owner()) {
                     RunArtifactCapture.externalResult(context, call, executor.execute(call), "meeting", "meeting-original")
                 }
-                assertTrue(JSONObject(result.content).getBoolean("ok"))
+                assertTrue(result.content, JSONObject(result.content).getBoolean("ok"))
                 val record = NexoArtifactLedger(context).forSubject("meeting", "meeting-original").single()
                 assertArrayEquals(bytes, File(TerminalPrivateStorage.workspace(context.filesDir), record.path).readBytes())
                 assertEquals(1, NexoArtifactLedger(context).list().size)

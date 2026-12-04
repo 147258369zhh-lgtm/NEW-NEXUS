@@ -18,6 +18,13 @@ class AgentSensitiveTranscriptTest {
         assertTrue(AgentSensitiveToolPolicy.isSensitive("search_personal_orders"))
         assertTrue(AgentSensitiveToolPolicy.isSensitive("search_bills"))
         assertTrue(AgentSensitiveToolPolicy.isSensitive("mcp_server_search_deadbeef"))
+        assertTrue(AgentSensitiveToolPolicy.isSensitive("read_note"))
+        assertFalse(AgentSensitiveToolPolicy.isSensitive("get_flashlight"))
+        assertFalse(AgentSensitiveToolPolicy.isSensitive("set_flashlight"))
+        assertFalse(AgentSensitiveToolPolicy.isSensitive("get_display_state"))
+        assertFalse(AgentSensitiveToolPolicy.isSensitive("set_brightness"))
+        assertFalse(AgentSensitiveToolPolicy.isSensitive("get_current_context"))
+        assertTrue(AgentSensitiveToolPolicy.isSensitive("get_current_context", """{"include_location":true}"""))
     }
 
     @Test

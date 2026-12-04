@@ -138,7 +138,7 @@ class CommunityCatalogRepositoryTest {
         NexoDatabase.closeForTests()
         context.deleteDatabase("nexo.db")
         SettingsDataStore.init(context)
-        ProviderRepository.init(context)
+        ProviderRepository.init(context, testProviderApiKeyCipher())
         SettingsDataStore.setSelection(null, null)
         SettingsDataStore.setOfficialModelCatalogRevision(0)
         ProviderRepository.ensureBuiltInsMerged()

@@ -60,7 +60,8 @@ for ($trial = 1; $trial -le $Trials; $trial++) {
         if ($starts.Count -eq 1 -and $starts[0] -match '^\d+,"?cold"?,([0-9]+(?:\.[0-9]+)?),([0-9]+(?:\.[0-9]+)?)$') {
             $firstMs = [double]::Parse($Matches[1], $invariant)
             $readyMs = [double]::Parse($Matches[2], $invariant)
-            if ($firstMs -gt 0 -and $readyMs -ge $firstMs) {
+        # The app reports readiness independently of the system's first presented frame.
+        if ($firstMs -gt 0 -and $readyMs -gt 0) {
                 $samples.Add([pscustomobject]@{ Trial = $trial; FirstFrameMs = $firstMs; FullyDrawnSignalMs = $readyMs })
             }
         }

@@ -2,15 +2,18 @@ package io.github.mangi.nexo.agent.plugin2
 
 import android.content.Context
 import android.net.Uri
+import android.os.FileObserver
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import io.github.mangi.nexo.data.model.OpenAiCompatibleProviderSetting
 import io.github.mangi.nexo.data.model.ProviderSourceTypes
 import io.github.mangi.nexo.data.repository.ProviderRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -18,6 +21,9 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.StandardCopyOption
 import java.security.KeyStore
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -42,15 +48,17 @@ internal data class Plugin2Record(
     val manifest: Plugin2Manifest,
 ) {
     fun isOperational(safeMode: Boolean): Boolean =
-        !safeMode && enabled && trippedReason == null
+        !safeMode && enabled && approved && trippedReason == null
 
     fun resolveInstallFile(relativePath: String): File {
         val root = File(installDir).canonicalFile
         val target = File(root, relativePath).canonicalFile
-        require(target.path.startsWith(root.path)) { "非法插件文件路径：$relativePath" }
+        require(target.toPath().startsWith(root.toPath())) { "非法插件文件路径：$relativePath" }
         return target
     }
 }
+
+internal data class Plugin2InventorySnapshot(val records: List<Plugin2Record>, val safeMode: Boolean)
 
 internal data class Plugin2SlotEntry(
     val plugin: Plugin2Record,
@@ -66,6 +74,19 @@ internal data class Plugin2ScreenEntry(
     val plugin: Plugin2Record,
     val screen: Plugin2ScreenRef,
 )
+
+internal data class Plugin2SettingsTakeover(
+    val appContext: Context,
+    private val candidate: Plugin2ScreenEntry?,
+    private val slotEntries: Map<String, List<Plugin2SlotEntry>>,
+    private val safeMode: Boolean,
+) {
+    val entry: Plugin2ScreenEntry? get() = candidate.takeUnless { safeMode }
+
+    fun activeSlots(slot: String): List<Plugin2SlotEntry> = if (safeMode) emptyList() else slotEntries[slot].orEmpty()
+
+    fun withSafeMode(enabled: Boolean) = copy(safeMode = enabled)
+}
 
 internal data class Plugin2ToolEntry(
     val qualifiedName: String,
@@ -89,18 +110,19 @@ internal class Plugin2Store(context: Context) {
     private val statePrefs by lazy {
         appContext.getSharedPreferences("nexo_plugin2_state", Context.MODE_PRIVATE)
     }
+    private val approvals = File(appContext.noBackupFilesDir, APPROVALS_DIRECTORY)
     private val prefStore = Plugin2PreferenceStore(appContext)
     private val secretStore = Plugin2SecretStore(appContext)
-
-    @Volatile
-    private var cachedRecords: List<Plugin2Record>? = null
 
     fun revisionFlow(): StateFlow<Int> = sharedRevision.asStateFlow()
 
     fun isSafeMode(): Boolean = statePrefs.getBoolean(KEY_SAFE_MODE, false)
 
     fun setSafeMode(enabled: Boolean) {
-        statePrefs.edit().putBoolean(KEY_SAFE_MODE, enabled).apply()
+        synchronized(LOCK) {
+            statePrefs.edit().putBoolean(KEY_SAFE_MODE, enabled).apply()
+            cachedSettingsTakeover(appContext)?.let { settingsTakeover.value = it.withSafeMode(enabled) }
+        }
         notifyChanged()
     }
 
@@ -125,9 +147,7 @@ internal class Plugin2Store(context: Context) {
 
     fun secrets(): Plugin2SecretStore = secretStore
 
-    fun listRecords(): List<Plugin2Record> = synchronized(LOCK) {
-        cachedRecords ?: loadRegistryLocked().also { cachedRecords = it }
-    }
+    fun listRecords(): List<Plugin2Record> = synchronized(LOCK) { loadRegistryLocked() }
 
     fun findRecord(pluginId: String): Plugin2Record? =
         listRecords().firstOrNull { it.id == pluginId }
@@ -150,13 +170,34 @@ internal class Plugin2Store(context: Context) {
             p.manifest.contributes.commands.map { Plugin2CommandEntry(p, it) }
         }
 
-    fun activeScreen(target: String): Plugin2ScreenEntry? =
-        listOperational().firstNotNullOfOrNull { p ->
+    fun activeScreen(target: String): Plugin2ScreenEntry? = firstScreen(listOperational(), target)
+
+    private fun firstScreen(records: List<Plugin2Record>, target: String): Plugin2ScreenEntry? =
+        records.firstNotNullOfOrNull { p ->
             p.manifest.contributes.screens.firstOrNull { it.target == target }?.let { Plugin2ScreenEntry(p, it) }
         }
 
+    private fun settingsTakeoverFor(records: List<Plugin2Record>): Plugin2SettingsTakeover {
+        val eligible = records.filter { it.isOperational(safeMode = false) }
+        val settingsSlots = eligible.asSequence().flatMap { plugin ->
+            plugin.manifest.contributes.uiEntries.asSequence()
+                .filter { it.slot.startsWith("settings.") }
+                .map { Plugin2SlotEntry(plugin, it) }
+        }.groupBy { it.entry.slot }
+        return Plugin2SettingsTakeover(
+            appContext,
+            firstScreen(eligible, Plugin2ScreenTargets.SETTINGS),
+            settingsSlots,
+            isSafeMode(),
+        )
+    }
+
+    private fun publishSettingsTakeoverIfLoaded(records: List<Plugin2Record>) {
+        if (cachedSettingsTakeover(appContext) != null) settingsTakeover.value = settingsTakeoverFor(records)
+    }
+
     fun activeTools(): List<Plugin2ToolEntry> =
-        listOperational().flatMap { p ->
+        listOperational().filter { p -> p.manifest.runtime?.type == Plugin2RuntimeTypes.QUICKJS }.flatMap { p ->
             p.manifest.contributes.tools.mapNotNull { tool ->
                 runCatching {
                     val schemaText = p.resolveInstallFile(tool.inputSchema).readText(Charsets.UTF_8)
@@ -179,95 +220,201 @@ internal class Plugin2Store(context: Context) {
         val dir = File(snapshotsRoot, safeFolderName(pluginId))
         if (!dir.isDirectory) return emptyList()
         return dir.listFiles()?.filter { it.isFile && it.extension == "zip" }
+            ?.sortedWith(compareByDescending<File> { Files.getLastModifiedTime(it.toPath()) }.thenBy { it.name })
             ?.map { it.nameWithoutExtension }
-            ?.sortedDescending()
             ?: emptyList()
     }
 
     suspend fun installFromDirectory(
         sourceDir: File,
         sourceKind: String = "dev",
-        approvePrivileged: Boolean = true,
-    ): Plugin2Record {
+    ): Plugin2Record = installChecked(sourceDir, sourceKind).first
+
+    suspend fun installVerifiedDevelopment(sourceDir: File, expectedDigest: ByteArray,
+        checkActive: () -> Unit): Plugin2Record =
+        installChecked(sourceDir, "dev", expectedDigest = expectedDigest, checkActive = checkActive).first
+
+    suspend fun installGitHubProject(project: GitHubPluginProject, checkActive: () -> Unit): Pair<Plugin2Record, Boolean> =
+        installChecked(project.directory, "github", upstream = project.sourceUrl, expectedDigest = project.digest,
+            checkActive = checkActive)
+
+    private suspend fun installChecked(
+        sourceDir: File, sourceKind: String,
+        restoring: Plugin2Record? = null, snapshotVersion: String? = null, upstream: String? = null,
+        expectedDigest: ByteArray? = null, checkActive: () -> Unit = {}, archiveSource: String? = null,
+    ): Pair<Plugin2Record, Boolean> {
         val report = Plugin2Validator.validateDirectory(sourceDir)
         require(report.ok && report.manifest != null) {
             "插件校验失败：\n" + report.errors.joinToString("\n")
         }
-        val manifest = report.manifest
+        val expected = report.manifest
+        if (restoring != null) require(expected.id == restoring.id && expected.version == snapshotVersion) { "快照声明与所选插件版本不符" }
+        val canonicalSource = sourceDir.canonicalFile
         val now = System.currentTimeMillis()
-        val record = synchronized(LOCK) {
+        val (record, previous) = synchronized(LOCK) {
             val current = loadRegistryLocked().toMutableList()
-            val prev = current.firstOrNull { it.id == manifest.id }
-            if (prev != null && prev.version != manifest.version) {
-                saveSnapshotLocked(prev)
+            val prev = current.firstOrNull { it.id == expected.id }
+            checkActive()
+            if (restoring != null) check(prev == restoring) { "插件安装状态已变更，请重新选择版本" }
+            if (restoring == null && sourceKind == "dev" && prev?.sourceKind == "dev" &&
+                File(prev.sourcePath).canonicalFile != canonicalSource) {
+                throw io.github.mangi.nexo.agent.tool.ToolPreconditionException(
+                    "PLUGIN2_DEV_SOURCE_CONFLICT",
+                    "插件 ${expected.id} 已绑定开发目录 ${prev.sourcePath}，请在原目录更新或为当前目录使用新 ID。",
+                )
             }
-            val destDir = File(installedRoot, "${safeFolderName(manifest.id)}/${manifest.version}")
-            if (destDir.exists()) destDir.deleteRecursively()
-            destDir.mkdirs()
-            copyDirectory(sourceDir, destDir)
-
-            val updated = Plugin2Record(
-                id = manifest.id,
-                version = manifest.version,
-                enabled = prev?.enabled ?: true,
-                approved = approvePrivileged || (prev?.approved == true) || !manifest.requiresApprovalForUiOrPrivileged(),
-                sourceKind = sourceKind,
-                sourcePath = sourceDir.canonicalPath,
-                installDir = destDir.canonicalPath,
-                installedAt = prev?.installedAt ?: now,
-                updatedAt = now,
-                consecutiveFailures = 0,
-                trippedReason = null,
-                manifest = manifest,
-            )
-            current.removeAll { it.id == manifest.id }
-            current.add(0, updated)
-            persistRegistryLocked(current)
-            updated
+            if (upstream != null && restoring == null && prev != null) {
+                if (prev.sourceKind == "github" && prev.sourcePath == upstream && prev.manifest == expected &&
+                    File(prev.installDir).isDirectory) return prev to false
+                require(prev.sourceKind == "github" && githubProjectLocation(prev.sourcePath) == githubProjectLocation(upstream)) {
+                    "该编号已由其他来源安装"
+                }
+            }
+            val parent = File(installedRoot, safeFolderName(expected.id)).canonicalFile
+            require(!parent.toPath().startsWith(canonicalSource.toPath())) { "源目录包含安装目录" }
+            Files.createDirectories(parent.toPath())
+            val candidate = Files.createTempDirectory(parent.toPath(), "install-").toFile()
+            val updated = try {
+                copyDirectory(sourceDir, candidate)
+                val copied = Plugin2Validator.validateDirectory(candidate)
+                val manifest = copied.manifest
+                require(copied.ok && manifest != null) { "插件副本校验失败：\n" + copied.errors.joinToString("\n") }
+                require(manifest == expected) { "复制时插件声明已变更" }
+                if (expectedDigest != null) require(expectedDigest.contentEquals(GitHubPluginProject.digest(candidate))) {
+                    "已检查的插件文件发生变化"
+                }
+                val sourcePath = upstream ?: restoring?.sourcePath ?: archiveSource ?: sourceDir.canonicalPath
+                val next = Plugin2Record(
+                    id = manifest.id, version = manifest.version,
+                    enabled = prev?.enabled ?: true,
+                    approved = !manifest.requiresApprovalForUiOrPrivileged() || (
+                        prev?.approved == true && prev.manifest.requiresApprovalForUiOrPrivileged() &&
+                            prev.sourceKind == sourceKind &&
+                            (restoring != null || prev.sourcePath == sourcePath ||
+                                (upstream != null && githubProjectLocation(prev.sourcePath) == githubProjectLocation(upstream))) &&
+                            prev.manifest.coversApprovalScopeOf(manifest)
+                        ),
+                    sourceKind = sourceKind, sourcePath = sourcePath, installDir = candidate.path,
+                    installedAt = prev?.installedAt ?: now, updatedAt = now, manifest = manifest,
+                )
+                if (prev != null && prev.version != manifest.version) saveSnapshotLocked(prev)
+                checkActive()
+                current.removeAll { it.id == next.id }
+                current.add(0, next)
+                val newKey = scopedApprovalFile(next)
+                val oldKey = prev?.let(::scopedApprovalFile)
+                val oldLegacyKey = prev?.let { legacyApprovalFile(approvals, it.id, it.installDir) }
+                val created = if (next.approved && manifest.requiresApprovalForUiOrPrivileged()) {
+                    createApproval(newKey)
+                } else {
+                    Files.deleteIfExists(newKey.toPath())
+                    false
+                }
+                try {
+                    persistRegistryLocked(current)
+                } catch (failure: Throwable) {
+                    if (created) Files.deleteIfExists(newKey.toPath())
+                    throw failure
+                }
+                if (oldKey != null && oldKey != newKey) oldKey.delete()
+                oldLegacyKey?.delete()
+                next
+            } catch (failure: Throwable) {
+                candidate.deleteRecursively()
+                throw failure
+            }
+            // Old installs may still use installed/<id>/<version>. Only reclaim our own superseded copy.
+            prev?.let { File(it.installDir) }?.takeIf { it.parentFile == parent && it.path != updated.sourcePath }
+                ?.deleteRecursively()
+            updated to prev
         }
-        if (record.isOperational(isSafeMode())) {
+        val active = record.isOperational(isSafeMode())
+        if (previous != null) {
+            val retained = record.manifest.contributes.providers.map { it.id }.toSet()
+            val obsolete = previous.manifest.contributes.providers.filter { !active || it.id !in retained }
+            syncProviders(previous, enable = false, providers = obsolete)
+        }
+        if (active) {
             syncProviders(record, enable = true)
         }
         notifyChanged()
-        return record
+        return record to true
     }
 
-    suspend fun installFromZipUri(uri: Uri, approvePrivileged: Boolean = true): Plugin2Record {
-        val tmpDir = File(rootDir, "tmp_extract_${System.currentTimeMillis()}").apply { mkdirs() }
+    suspend fun installFromZipUri(uri: Uri): Plugin2Record {
+        val tmpDir = Files.createTempDirectory(rootDir.toPath(), "tmp_extract_").toFile()
         return try {
             appContext.contentResolver.openInputStream(uri)?.use { stream ->
                 unzipSafely(stream, tmpDir)
             } ?: error("无法读取选择的压缩包")
             val candidate = locateManifestRoot(tmpDir)
-                ?: error("压缩包内未找到 plugin.json")
-            installFromDirectory(candidate, sourceKind = "zip", approvePrivileged = approvePrivileged)
+                ?: error("压缩包内未找到 plugin.json 或 manifest.json")
+            NexusAppPackager.normalizeManifestRoot(candidate)
+            installChecked(candidate, sourceKind = "zip", archiveSource = uri.toString()).first
         } finally {
             tmpDir.deleteRecursively()
         }
     }
 
-    suspend fun reload(pluginId: String): Plugin2Record {
+    suspend fun installFromZipFile(zipFile: File, sourceKind: String = "nexusapp"): Plugin2Record {
+        val tmpDir = Files.createTempDirectory(rootDir.toPath(), "tmp_extract_").toFile()
+        return try {
+            FileInputStream(zipFile).use { stream ->
+                unzipSafely(stream, tmpDir)
+            }
+            val candidate = locateManifestRoot(tmpDir)
+                ?: error("压缩包内未找到 plugin.json 或 manifest.json")
+            NexusAppPackager.normalizeManifestRoot(candidate)
+            installChecked(candidate, sourceKind = sourceKind, archiveSource = zipFile.canonicalPath).first
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    suspend fun reload(pluginId: String, expectedDigest: ByteArray? = null, checkActive: () -> Unit = {}): Plugin2Record {
         val existing = findRecord(pluginId) ?: error("未安装插件：$pluginId")
         val src = File(existing.sourcePath)
         require(src.isDirectory && File(src, "plugin.json").isFile) {
             "找不到原始开发目录：${existing.sourcePath}（仅 dev/ 目录支持热重载）"
         }
-        return installFromDirectory(src, sourceKind = existing.sourceKind, approvePrivileged = existing.approved)
+        return installChecked(src, existing.sourceKind, expectedDigest = expectedDigest, checkActive = checkActive).first
     }
 
     suspend fun rollback(pluginId: String, targetVersion: String? = null): Plugin2Record {
+        val existing = findRecord(pluginId) ?: error("未安装插件：$pluginId")
         val versions = listSnapshots(pluginId)
-        val chosen = targetVersion ?: versions.firstOrNull()
+        val chosen = targetVersion ?: versions.firstOrNull { it != existing.version }
             ?: error("插件 $pluginId 没有可回滚的历史版本快照")
+        require(chosen in versions) { "快照不存在：$chosen" }
         val zip = File(snapshotsRoot, "${safeFolderName(pluginId)}/$chosen.zip")
         require(zip.isFile) { "快照不存在：$chosen" }
-        val tmpDir = File(rootDir, "tmp_rollback_${System.currentTimeMillis()}").apply { mkdirs() }
+        val tmpDir = Files.createTempDirectory(rootDir.toPath(), "tmp_rollback_").toFile()
         return try {
             FileInputStream(zip).use { unzipSafely(it, tmpDir) }
-            installFromDirectory(tmpDir, sourceKind = findRecord(pluginId)?.sourceKind ?: "dev", approvePrivileged = true)
+            val upstream = if (existing.sourceKind == "github") java.util.zip.ZipFile(zip).use { archive ->
+                requireNotNull(archive.comment) { "快照缺少上游提交记录" }
+            } else null
+            installChecked(tmpDir, existing.sourceKind, restoring = existing, snapshotVersion = chosen,
+                upstream = upstream).first
         } finally {
             tmpDir.deleteRecursively()
         }
+    }
+
+    /** Call only after a user confirms the capability scope of this exact installed copy. */
+    suspend fun recordPrivilegedApproval(expected: Plugin2Record, granted: Boolean): Plugin2Record {
+        val updated = synchronized(LOCK) {
+            val records = loadRegistryLocked()
+            val current = records.firstOrNull { it.id == expected.id } ?: error("插件未安装")
+            check(current.installDir == expected.installDir && current.manifest == expected.manifest) { "插件已更新" }
+            saveApproval(current, granted)
+            val next = current.copy(approved = granted || !current.manifest.requiresApprovalForUiOrPrivileged())
+            publishSettingsTakeoverIfLoaded(records.map { if (it.id == next.id) next else it })
+            next
+        }
+        syncProviders(updated, enable = updated.isOperational(isSafeMode()))
+        notifyChanged()
+        return updated
     }
 
     suspend fun setEnabled(pluginId: String, enabled: Boolean): Plugin2Record {
@@ -294,6 +441,7 @@ internal class Plugin2Store(context: Context) {
         val removed = synchronized(LOCK) {
             val current = loadRegistryLocked().toMutableList()
             val prev = current.firstOrNull { it.id == pluginId }
+            prev?.let { saveApproval(it, false) }
             current.removeAll { it.id == pluginId }
             persistRegistryLocked(current)
             File(installedRoot, safeFolderName(pluginId)).deleteRecursively()
@@ -340,8 +488,10 @@ internal class Plugin2Store(context: Context) {
         notifyChanged()
     }
 
-    private suspend fun syncProviders(record: Plugin2Record, enable: Boolean) {
-        record.manifest.contributes.providers.forEach { p ->
+    private suspend fun syncProviders(record: Plugin2Record, enable: Boolean,
+        providers: List<Plugin2ProviderRef> = record.manifest.contributes.providers,
+    ) {
+        providers.forEach { p ->
             val storageId = providerStorageId(record.id, p.id)
             runCatching {
                 val existing = ProviderRepository.providerById(storageId)
@@ -376,32 +526,16 @@ internal class Plugin2Store(context: Context) {
                     val installDir = obj.getString("installDir")
                     val manifestFile = File(installDir, "plugin.json")
                     if (!manifestFile.isFile) continue
-                    val manifest = runCatching {
-                        Plugin2ManifestParser.parse(manifestFile.readText(Charsets.UTF_8))
+                    val record = runCatching {
+                        decodeRecord(obj, installDir, manifestFile.readText(Charsets.UTF_8), approvals)
                     }.getOrNull() ?: continue
-                    add(
-                        Plugin2Record(
-                            id = obj.getString("id"),
-                            version = obj.getString("version"),
-                            enabled = obj.optBoolean("enabled", true),
-                            approved = obj.optBoolean("approved", true),
-                            sourceKind = obj.optString("sourceKind", "dev"),
-                            sourcePath = obj.optString("sourcePath", installDir),
-                            installDir = installDir,
-                            installedAt = obj.optLong("installedAt", 0L),
-                            updatedAt = obj.optLong("updatedAt", 0L),
-                            consecutiveFailures = obj.optInt("consecutiveFailures", 0),
-                            trippedReason = obj.optString("trippedReason").takeIf { it.isNotBlank() },
-                            manifest = manifest,
-                        ),
-                    )
+                    add(record)
                 }
             }
         }.getOrElse { emptyList() }
     }
 
     private fun persistRegistryLocked(records: List<Plugin2Record>) {
-        cachedRecords = records
         val arr = JSONArray()
         records.forEach { r ->
             arr.put(
@@ -409,7 +543,6 @@ internal class Plugin2Store(context: Context) {
                     .put("id", r.id)
                     .put("version", r.version)
                     .put("enabled", r.enabled)
-                    .put("approved", r.approved)
                     .put("sourceKind", r.sourceKind)
                     .put("sourcePath", r.sourcePath)
                     .put("installDir", r.installDir)
@@ -419,7 +552,17 @@ internal class Plugin2Store(context: Context) {
                     .put("trippedReason", r.trippedReason ?: ""),
             )
         }
-        registryFile.writeText(JSONObject().put("plugins", arr).toString(2), Charsets.UTF_8)
+        val pending = File.createTempFile("registry-", ".new", rootDir)
+        try {
+            FileOutputStream(pending).use { output ->
+                output.write(JSONObject().put("plugins", arr).toString(2).toByteArray(Charsets.UTF_8))
+                output.fd.sync()
+            }
+            Files.move(pending.toPath(), registryFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            pending.delete()
+        }
+        publishSettingsTakeoverIfLoaded(records)
     }
 
     private fun saveSnapshotLocked(record: Plugin2Record) {
@@ -427,7 +570,13 @@ internal class Plugin2Store(context: Context) {
         if (!dir.isDirectory) return
         val snapDir = File(snapshotsRoot, safeFolderName(record.id)).apply { mkdirs() }
         val snapZip = File(snapDir, "${record.version}.zip")
-        zipDirectory(dir, snapZip)
+        val pending = File.createTempFile("snapshot-", ".new", snapDir)
+        try {
+            zipDirectory(dir, pending, record.sourcePath.takeIf { record.sourceKind == "github" })
+            Files.move(pending.toPath(), snapZip.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            pending.delete()
+        }
         // Retain at most 5 recent snapshots per plugin
         val old = snapDir.listFiles()?.sortedByDescending { it.lastModified() }.orEmpty().drop(5)
         old.forEach { it.delete() }
@@ -437,11 +586,136 @@ internal class Plugin2Store(context: Context) {
         sharedRevision.value = sharedRevision.value + 1
     }
 
+    private fun saveApproval(record: Plugin2Record, granted: Boolean) {
+        val file = scopedApprovalFile(record)
+        if (granted) createApproval(file) else Files.deleteIfExists(file.toPath())
+        Files.deleteIfExists(legacyApprovalFile(approvals, record.id, record.installDir).toPath())
+    }
+
+    private fun scopedApprovalFile(record: Plugin2Record): File = scopedApprovalFile(
+        approvals, record.manifest, record.sourceKind, record.sourcePath,
+        JSONObject(record.resolveInstallFile("plugin.json").readText(Charsets.UTF_8)),
+    )
+
+    private fun createApproval(file: File): Boolean {
+        val path = file.toPath()
+        Files.createDirectories(path.parent)
+        return try {
+            Files.createFile(path)
+            true
+        } catch (_: java.nio.file.FileAlreadyExistsException) {
+            check(Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+            false
+        }
+    }
+
     companion object {
+        fun settingsTakeoverFlow(): StateFlow<Plugin2SettingsTakeover?> = settingsTakeover.asStateFlow()
+
+        fun cachedSettingsTakeover(context: Context): Plugin2SettingsTakeover? =
+            settingsTakeover.value?.takeIf { it.appContext === context.applicationContext }
+
+        suspend fun awaitSettingsTakeover(context: Context): Plugin2SettingsTakeover {
+            cachedSettingsTakeover(context)?.let { return it }
+            return withContext(Dispatchers.IO) {
+                val app = context.applicationContext
+                synchronized(LOCK) {
+                    cachedSettingsTakeover(app)?.let { return@synchronized it }
+                    val store = Plugin2Store(app)
+                    settingsRegistryObserver?.stopWatching()
+                    val registryEvents = FileObserver.MOVED_TO or FileObserver.DELETE or FileObserver.CLOSE_WRITE
+                    settingsRegistryObserver = object : FileObserver(store.rootDir, registryEvents) {
+                        override fun onEvent(event: Int, path: String?) {
+                            if (path != store.registryFile.name) return
+                            // Runtime processes may update the registry without this process's revision signal.
+                            synchronized(LOCK) {
+                                if (settingsRegistryObserver === this) {
+                                    store.publishSettingsTakeoverIfLoaded(store.loadRegistryLocked())
+                                }
+                            }
+                        }
+                    }.apply { startWatching() }
+                    store.settingsTakeoverFor(store.loadRegistryLocked()).also { settingsTakeover.value = it }
+                }
+            }
+        }
+
+        /** Read the persisted registry directly; do not initialize the manager, cache or directories. */
+        fun inventorySnapshot(context: Context): Plugin2InventorySnapshot = synchronized(LOCK) {
+            val app = context.applicationContext
+            val root = File(app.filesDir, "plugin2")
+            val file = File(root, "registry.json")
+            val records = if (java.nio.file.Files.notExists(file.toPath())) emptyList() else {
+                val rows = JSONObject(file.readText(Charsets.UTF_8)).getJSONArray("plugins")
+                val installedRoot = File(root, "installed").canonicalFile.toPath()
+                (0 until rows.length()).map { index ->
+                    val row = rows.getJSONObject(index)
+                    val dir = row.getString("installDir")
+                    val manifestFile = File(dir, "plugin.json").canonicalFile
+                    require(manifestFile.toPath().startsWith(installedRoot)) { "Plugin2 安装目录无效" }
+                    decodeRecord(row, dir, manifestFile.readText(Charsets.UTF_8), File(app.noBackupFilesDir, APPROVALS_DIRECTORY))
+                }.also { require(it.distinctBy(Plugin2Record::id).size == it.size) { "Plugin2 索引含重复标识" } }
+            }
+            val safeMode = app.getSharedPreferences("nexo_plugin2_state", Context.MODE_PRIVATE).getBoolean(KEY_SAFE_MODE, false)
+            Plugin2InventorySnapshot(records, safeMode)
+        }
+
+        private fun decodeRecord(obj: JSONObject, installDir: String, raw: String,
+            approvals: File,
+        ): Plugin2Record {
+            val root = JSONObject(raw)
+            val manifest = Plugin2ManifestParser.parse(root)
+            require(manifest.id == obj.getString("id") && manifest.version == obj.getString("version"))
+            val kind = obj.optString("sourceKind", "dev")
+            val source = obj.optString("sourcePath", installDir)
+            val approved = !manifest.requiresApprovalForUiOrPrivileged() ||
+                Files.isRegularFile(scopedApprovalFile(approvals, manifest, kind, source, root).toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS) ||
+                Files.isRegularFile(legacyApprovalFile(approvals, manifest.id, installDir, raw).toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            return Plugin2Record(
+                id = manifest.id, version = manifest.version, enabled = obj.optBoolean("enabled", true), approved = approved,
+                sourceKind = kind, sourcePath = source, installDir = installDir,
+                installedAt = obj.optLong("installedAt", 0L), updatedAt = obj.optLong("updatedAt", 0L),
+                consecutiveFailures = obj.optInt("consecutiveFailures", 0),
+                trippedReason = obj.optString("trippedReason").takeIf(String::isNotBlank), manifest = manifest,
+            )
+        }
+
+        private fun scopedApprovalFile(directory: File, manifest: Plugin2Manifest, kind: String, source: String, root: JSONObject): File {
+            val permissions = manifest.miniApp?.permissions.orEmpty().intersect(MiniAppPermissions.EXPLICIT_CONSENT_REQUIRED)
+            val scope = JSONObject().put("permissions", JSONArray(permissions.sorted()))
+            for (key in listOf("runtime", "login")) root.opt(key)?.let { scope.put(key, it) }
+            val contributes = root.getJSONObject("contributes")
+            for (key in listOf("tools", "commands", "providers", "hooks", "screens", "uiEntries", "configPage", "styleTokens")) {
+                contributes.opt(key)?.let { scope.put(key, it) }
+            }
+            val origin = if (kind == "github") githubProjectLocation(source) else source
+            val identity = JSONArray().put(manifest.id).put(kind).put(origin).put(scope)
+            return File(directory, "v2-" + sha256(canonicalJson(identity)))
+        }
+
+        private fun canonicalJson(value: Any): String = when (value) {
+            is JSONObject -> value.keys().asSequence().sorted().joinToString(",", "{", "}") { key ->
+                JSONObject.quote(key) + ":" + canonicalJson(value.get(key))
+            }
+            is JSONArray -> (0 until value.length()).joinToString(",", "[", "]") { canonicalJson(value.get(it)) }
+            is String -> JSONObject.quote(value)
+            else -> value.toString()
+        }
+
+        private fun legacyApprovalFile(directory: File, id: String, dir: String,
+            raw: String = File(dir, "plugin.json").readText(Charsets.UTF_8),
+        ): File = File(directory, sha256("$id\u0000$dir\u0000$raw"))
+
+        private fun sha256(value: String): String =
+            java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)).toHexString()
+        internal const val APPROVALS_DIRECTORY = "plugin2-local-approvals"
+
         private const val KEY_SAFE_MODE = "safe_mode"
         private const val CIRCUIT_BREAKER_THRESHOLD = 3
         private val LOCK = Any()
         private val sharedRevision = MutableStateFlow(0)
+        private val settingsTakeover = MutableStateFlow<Plugin2SettingsTakeover?>(null)
+        private var settingsRegistryObserver: FileObserver? = null
 
         fun qualifyToolName(pluginId: String, toolId: String): String =
             "plugin__${pluginId.replace('.', '_')}__${toolId}"
@@ -449,23 +723,46 @@ internal class Plugin2Store(context: Context) {
         fun providerStorageId(pluginId: String, providerId: String): String =
             "plugin2_${pluginId.replace('.', '_')}_$providerId"
 
+        fun requireApprovedProvider(context: Context, id: String, baseUrl: String) {
+            if (!id.startsWith("plugin2_")) return
+            val inventory = inventorySnapshot(context)
+            check(inventory.records.any { record ->
+                record.isOperational(inventory.safeMode) && record.manifest.contributes.providers.any { provider ->
+                    providerStorageId(record.id, provider.id) == id &&
+                        provider.baseUrl.trim().trimEnd('/') == baseUrl.trim().trimEnd('/')
+                }
+            }) { "插件模型服务没有当前执行批准" }
+        }
+
         private fun safeFolderName(id: String): String = id.replace(Regex("[^A-Za-z0-9._-]"), "_")
 
         private fun copyDirectory(src: File, dst: File) {
-            src.walkTopDown().forEach { file ->
+            val root = src.canonicalFile.toPath()
+            src.walkTopDown().onEnter { folder ->
+                require(Files.isDirectory(folder.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+                    folder.canonicalFile.toPath().startsWith(root)) { "插件包目录不可包含链接" }
+                true
+            }.onFail { _, error -> throw error }.forEach { file ->
                 val rel = file.relativeTo(src).invariantSeparatorsPath
                 if (rel.isEmpty()) return@forEach
                 val out = File(dst, rel)
-                if (file.isDirectory) out.mkdirs()
+                if (file.isDirectory) check(out.mkdirs() || out.isDirectory) { "无法复制插件目录" }
                 else {
-                    out.parentFile?.mkdirs()
-                    file.copyTo(out, overwrite = true)
+                    require(Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+                        file.canonicalFile.toPath().startsWith(root)) { "插件包只允许普通文件" }
+                    Files.newInputStream(file.toPath(), LinkOption.NOFOLLOW_LINKS).use {
+                        Files.copy(it, out.toPath())
+                    }
                 }
             }
         }
 
-        private fun zipDirectory(src: File, outZip: File) {
+        private fun githubProjectLocation(source: String): String =
+            source.replaceFirst(Regex("/tree/[0-9a-fA-F]{40,64}(?=/|$)"), "/tree")
+
+        private fun zipDirectory(src: File, outZip: File, upstream: String?) {
             ZipOutputStream(BufferedOutputStream(FileOutputStream(outZip))).use { zos ->
+                if (upstream != null) zos.setComment(upstream)
                 src.walkTopDown().filter { it.isFile }.forEach { file ->
                     val entryName = file.relativeTo(src).invariantSeparatorsPath
                     zos.putNextEntry(ZipEntry(entryName))
@@ -508,12 +805,8 @@ internal class Plugin2Store(context: Context) {
             }
         }
 
-        private fun locateManifestRoot(extracted: File): File? {
-            if (File(extracted, "plugin.json").isFile) return extracted
-            val children = extracted.listFiles()?.filter { it.isDirectory }.orEmpty()
-            if (children.size == 1 && File(children[0], "plugin.json").isFile) return children[0]
-            return null
-        }
+        private fun locateManifestRoot(extracted: File): File? =
+            NexusAppPackager.locatePackageRoot(extracted)
     }
 }
 

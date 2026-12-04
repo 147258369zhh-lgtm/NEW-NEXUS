@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.AtomicFile
 import io.github.mangi.nexo.agent.runtime.AgentRuntimeWire
 import java.io.File
+import java.nio.file.Files
 import java.security.MessageDigest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -31,7 +32,7 @@ internal class AgentTaskResultStore(context: Context) {
 
     fun read(runtimeRunId: String, taskRunId: String? = null): AgentRuntimeWire.RunResult? = synchronized(LOCK) {
         val file = file(runtimeRunId)
-        if (!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists()) return null
+        if (Files.notExists(file.baseFile.toPath()) && Files.notExists(File(file.baseFile.path + ".bak").toPath())) return null
         val receipt = JSONObject(file.openRead().bufferedReader().use { it.readText() })
         require(taskRunId == null || receipt.getString("taskRunId") == taskRunId) { "任务结果归属不匹配" }
         return Json.decodeFromString<AgentRuntimeWire.RunResult>(receipt.getString("result"))

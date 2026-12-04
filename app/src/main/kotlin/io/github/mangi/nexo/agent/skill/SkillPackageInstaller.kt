@@ -560,6 +560,9 @@ class SkillPackageInstaller internal constructor(
         parsed[SkillParser.PROBLEMS_KEY]?.let {
             fail(SkillInstallErrorCode.INVALID_SKILL, "SKILL.md YAML 无法安全解析：$it")
         }
+        if (parsed.keys.any { it.equals("nexa-display-name", ignoreCase = true) }) {
+            fail(SkillInstallErrorCode.INVALID_SKILL, "不支持旧版 Skill 显示名字段；请使用当前格式的清单。")
+        }
         val name = parsed["name"]?.trim().orEmpty()
         val description = parsed["description"]?.trim().orEmpty()
         val metadata = parsed["metadata"]?.let(SkillParser::parseIndentedBlock) ?: emptyMap()

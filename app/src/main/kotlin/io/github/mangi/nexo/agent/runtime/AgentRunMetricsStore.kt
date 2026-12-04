@@ -14,18 +14,17 @@ import android.content.Context
 import io.github.mangi.nexo.core.AndroidAgentLogger
 import io.github.mangi.nexo.core.safeLogType
 import java.util.UUID
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import kotlinx.coroutines.flow.flow
 
 /** Room transactions serialize writers. The service/UI lifecycle never determines whether a run is counted. */
 internal object AgentRunMetricsStore {
@@ -36,40 +35,45 @@ internal object AgentRunMetricsStore {
     private const val MAX_COMPLETED = 200
     private const val MAX_RELIABILITY_SAMPLES = 20_000
     private val ownerSession = UUID.randomUUID().toString()
-    private val writer = Executors.newSingleThreadExecutor { Thread(it, "nexo-metrics-io") }
     private data class Pending(val context: Context, var snapshot: AgentRunTelemetrySnapshot?)
     private val pending = mutableMapOf<String, Pending>()
     private val writeFailure = AtomicReference<Exception?>()
 
     fun init(context: Context) {
         val app = context.applicationContext
-        writer.execute { safely {
-            val db = AgentMetricsDatabase.get(app)
-            migrateLegacy(app, db)
-            recoverInterrupted(db)
-        } }
+        AgentMetricsWriters.withRunWriter(app) { writer ->
+            writer.execute {
+                safely {
+                    val db = AgentMetricsDatabase.get(app)
+                    migrateLegacy(app, db)
+                    recoverInterrupted(db)
+                }
+            }
+        }
     }
 
     fun enqueue(context: Context, snapshot: AgentRunTelemetrySnapshot) {
         val app = context.applicationContext
-        synchronized(pending) {
-            val prior = pending[snapshot.recordId]
-            if (prior != null) {
-                val old = prior.snapshot
-                if (old == null || snapshot.revision > old.revision) prior.snapshot = snapshot
-                return
-            }
-            pending[snapshot.recordId] = Pending(app, snapshot)
-            writer.execute {
-                while (true) {
-                    val item = synchronized(pending) {
-                        val next = pending[snapshot.recordId] ?: return@execute
-                        val latest = next.snapshot
-                        if (latest == null) { pending.remove(snapshot.recordId); return@execute }
-                        next.snapshot = null
-                        next.context to latest
+        AgentMetricsWriters.withRunWriter(app) { writer ->
+            synchronized(pending) {
+                val prior = pending[snapshot.recordId]
+                if (prior != null) {
+                    val old = prior.snapshot
+                    if (old == null || snapshot.revision > old.revision) prior.snapshot = snapshot
+                    return@synchronized
+                }
+                pending[snapshot.recordId] = Pending(app, snapshot)
+                writer.execute {
+                    while (true) {
+                        val item = synchronized(pending) {
+                            val next = pending[snapshot.recordId] ?: return@execute
+                            val latest = next.snapshot
+                            if (latest == null) { pending.remove(snapshot.recordId); return@execute }
+                            next.snapshot = null
+                            next.context to latest
+                        }
+                        safely { save(item.first, item.second) }
                     }
-                    safely { save(item.first, item.second) }
                 }
             }
         }
@@ -147,18 +151,19 @@ internal object AgentRunMetricsStore {
     }.flowOn(Dispatchers.IO)
 
     suspend fun clear(context: Context) = withContext(Dispatchers.IO) {
-        writer.submit {
+        val clear = AgentMetricsWriters.withRunWriter(context.applicationContext) { writer -> writer.submit {
             val db = AgentMetricsDatabase.get(context)
             migrateLegacy(context, db)
             db.runInTransaction { db.dao().clearCompleted(); db.dao().clearPhases() }
             runCatching { AgentCnyExchangeStore.retain(context, db.dao().records().map { it.recordId }) }
-        }.get(10, TimeUnit.SECONDS)
+        } }
+        checkNotNull(clear) { "Metrics application has terminated" }.get(10, TimeUnit.SECONDS)
         Unit
     }
 
     /** Backup waits for accepted metrics checkpoints before taking the database snapshot. */
     fun flush() {
-        writer.submit {}.get(10, TimeUnit.SECONDS)
+        AgentMetricsWriters.flushRuns()
         writeFailure.getAndSet(null)?.let { throw IllegalStateException("运行统计尚未成功保存，请重试备份", it) }
     }
 

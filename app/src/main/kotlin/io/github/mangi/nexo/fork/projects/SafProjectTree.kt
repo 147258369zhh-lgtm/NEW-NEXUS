@@ -25,7 +25,8 @@ internal class SafProjectTree(
         RuntimeInvocationScope.controller?.throwIfCancelled()
         check(hasGrant(uri, write)) { "项目目录授权已失效，请重新选择目录" }
     }
-    fun children(id: String): List<ProjectDocument> = query(DocumentsContract.buildChildDocumentsUriUsingTree(uri, id))
+    fun children(id: String, requireComplete: Boolean = false): List<ProjectDocument> =
+        query(DocumentsContract.buildChildDocumentsUriUsingTree(uri, id), requireComplete)
     fun document(id: String): ProjectDocument = query(documentUri(id)).singleOrNull() ?: error("项目文件不存在或不可读取")
     fun read(id: String): InputStream {
         ensureAccess()
@@ -59,12 +60,14 @@ internal class SafProjectTree(
         return try { requireNotNull(context.contentResolver.openFileDescriptor(documentUri(id), mode, signal)) { "项目文件无法打开" } }
         finally { binding?.close() }
     }
-    private fun query(target: Uri): List<ProjectDocument> {
+    private fun query(target: Uri, requireComplete: Boolean = false): List<ProjectDocument> {
         ensureAccess()
         val signal = CancellationSignal()
         val binding = RuntimeInvocationScope.controller?.register(signal::cancel)
         try {
             return requireNotNull(context.contentResolver.query(target, COLUMNS, android.os.Bundle.EMPTY, signal)) { "无法读取项目目录" }.use { cursor ->
+                if (requireComplete) check(!cursor.extras.getBoolean(DocumentsContract.EXTRA_LOADING) &&
+                    cursor.extras.getString(DocumentsContract.EXTRA_ERROR) == null) { "项目目录尚未完整读取" }
                 buildList {
                     while (cursor.moveToNext()) {
                         RuntimeInvocationScope.controller?.throwIfCancelled()

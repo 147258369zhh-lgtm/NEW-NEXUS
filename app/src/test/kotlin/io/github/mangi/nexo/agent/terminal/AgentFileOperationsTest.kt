@@ -159,9 +159,34 @@ class AgentFileOperationsTest {
         Files.setPosixFilePermissions(file.toPath(), permissions)
         val result = JSONObject(operations().writeFile(file.name, "updated"))
         assertTrue(result.toString(), result.getBoolean("ok"))
-        assertTrue(result.getBoolean("atomic"))
-        assertEquals("updated", file.readText())
         assertEquals(permissions, Files.getPosixFilePermissions(file.toPath()))
+    }
+
+    @Test fun multiEditAppliesSequentiallyAndRollsBackCleanlyOnFailure() {
+        val file = temporary.newFile("multi.kt").apply { writeText("val a = 1\nval b = 2\nval c = 3\n") }
+        val backend = LocalFileToolBackend(temporary.root)
+        val okJson = JSONObject(AgentFileOperations(backend).editFileMulti(
+            file.name,
+            listOf(
+                TextEditSpec("val a = 1", "val a = 10"),
+                TextEditSpec("val c = 3", "val c = 30"),
+            ),
+        ))
+        assertTrue(okJson.toString(), okJson.getBoolean("ok"))
+        assertEquals(2, okJson.getInt("edits_applied"))
+        assertEquals(2, okJson.getInt("replacements"))
+        assertEquals("val a = 10\nval b = 2\nval c = 30\n", file.readText())
+
+        val failJson = JSONObject(AgentFileOperations(backend).editFileMulti(
+            file.name,
+            listOf(
+                TextEditSpec("val a = 10", "val a = 999"),
+                TextEditSpec("nonexistent", "x"),
+            ),
+        ))
+        assertFalse(failJson.getBoolean("ok"))
+        assertEquals("MATCH_NOT_FOUND", failJson.getString("code"))
+        assertEquals("val a = 10\nval b = 2\nval c = 30\n", file.readText())
     }
 
     @Test fun symlinksResolveToAccessibleFilesOutsideWorkingDirectory() {

@@ -9,6 +9,63 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AgentContextCompactionTest {
+    @Test fun cloudChatAndItsHistoryToolSeeOnlyPublicTurns() {
+        val public = AgentModelClient.ConversationMessage("user", "公开问题：如何查本机文件？")
+        val privateUser = AgentModelClient.ConversationMessage("user", messageId = "user-old", contentJson =
+            """[{"type":"text","text":"PRIVATE_ATTACHMENT_NAME"},{"type":"image_url","image_url":{"url":"https://example.invalid/PRIVATE_IMAGE"}}]""",
+            historyRunId = "old", onDeviceOnly = true)
+        val history = listOf(public, privateUser, AgentModelClient.ConversationMessage("assistant", "PRIVATE_ANSWER",
+            reasoningContent = "PRIVATE_REASONING", toolCallsJson =
+                """[{"id":"old-call","type":"function","function":{"name":"stat_file","arguments":"PRIVATE_ARGUMENT"}}]"""),
+            AgentModelClient.ConversationMessage("tool", "PRIVATE_RESULT", toolCallId = "old-call"),
+            AgentModelClient.ConversationMessage("assistant", "PRIVATE_SUMMARY", contextSummary = true))
+        val storage = AgentConversationCodec.encodeTranscriptForStorage(history)
+        val stored = AgentConversationCodec.decodeTranscript(storage)
+        assertEquals(true, stored[1].onDeviceOnly)
+        assertEquals("old", stored[1].historyRunId)
+        var requests = 0
+        val controller = AgentRunController()
+        val tool = io.github.mangi.nexo.agent.tool.ConversationHistoryTool.forRun("fresh", controller) { stored }
+        val result = AgentModelClient.complete(config, "新的独立问题", tool, history = history,
+            operationId = "fresh", runController = controller, additionalTools = JSONArray().put(AgentConversationToolCatalog.schema()),
+            provider = provider { request, _ ->
+                val payload = request.messages.toString()
+                assertFalse(payload, payload.contains("PRIVATE_"))
+                assertTrue(payload.contains(public.content))
+                assertTrue(payload.contains("新的独立问题"))
+                if (++requests == 1) {
+                    ProviderResponse(JSONObject().put("role", "assistant").put("content", "")
+                        .put("finish_reason", "tool_calls").put("tool_calls", JSONArray(
+                            """[{"id":"read","type":"function","function":{"name":"conversation_history","arguments":"{}"}}]""")))
+                } else {
+                    val read = (0 until request.messages.length()).map(request.messages::getJSONObject).single { it.optString("role") == "tool" }
+                    assertEquals(1, JSONObject(read.getString("content")).getInt("total_messages"))
+                    response("公开回答")
+                }
+            })
+        assertEquals(2, requests)
+        assertEquals("公开回答", result.content)
+        assertFalse(controller.isOnDeviceOnly)
+        assertTrue(result.transcript.all { it.historyRunId == "fresh" && it.onDeviceOnly == false })
+        assertEquals(storage, AgentConversationCodec.encodeTranscriptForStorage(history))
+    }
+
+    @Test fun legacySupplementProtectsEarlierAnonymousMessagesAndAmbiguousDerivatives() {
+        val public = AgentModelClient.ConversationMessage("user", "只读本机文件说明")
+        val rumor = AgentModelClient.ConversationMessage("assistant", "示例正文：仅本机处理")
+        val history = listOf(public, rumor, AgentModelClient.ConversationMessage("user", "fixture-input"),
+            AgentModelClient.ConversationMessage("tool", "fixture-result"),
+            AgentModelClient.ConversationMessage("user", "仅本机处理", messageId = "user-run-supplement-1"),
+            AgentModelClient.ConversationMessage("assistant", "fixture-answer"), public,
+            AgentModelClient.ConversationMessage("assistant", "legacy response could quote the old input"))
+        assertEquals(listOf(public, rumor, public), ChatHistoryPrivacy.cloudHistory(history))
+        assertEquals(history.map { it.content }, ChatHistoryPrivacy.project(history, embedded = true).map { it.content })
+        assertTrue(ChatHistoryPrivacy.project(history, embedded = true)[2].onDeviceOnly == true)
+        val local = config.copy(providerId = "nexo-local-model-runtime-gguf")
+        assertTrue(ProviderClientFactory.isEmbeddedClient(local, ProviderClientFactory.getClient(local)))
+        assertFalse(ProviderClientFactory.isEmbeddedClient(local, provider { _, _ -> error("transport") }))
+    }
+
     @Test fun cancelledIndependentSummaryDoesNotFallBackOrReplaceHistory() {
         val messages = jsonHistory()
         val original = messages.toString()
@@ -203,6 +260,34 @@ class AgentContextCompactionTest {
         assertTrue(summaryRequests >= 1)
         assertTrue(primaryRequests >= 1)
         assertTrue(compactor.summaryFallbackUsed)
+    }
+
+    @Test fun sensitiveHistoryCompactsWithSelectedModelAndNeverUsesSummaryModel() {
+        val messages = jsonHistory()
+        val tag = io.github.mangi.nexo.agent.runtime.RunDataBoundary.HISTORY_ORIGINS
+        messages.getJSONObject(2).put(tag, JSONArray().put("WEB_CONTENT").put("SENSITIVE_RESULT"))
+        AgentConversationCodec.writePluginSources(messages.getJSONObject(2), setOf("fixture.plugin"))
+        var primaryRequests = 0
+        val compactor = AgentContextCompactor(
+            config, provider { request, _ ->
+                primaryRequests++
+                assertEquals(config.model, request.effectiveConfig.model)
+                assertFalse(request.messages.toString().contains(tag))
+                assertFalse(request.messages.toString().contains("fixture.plugin"))
+                response("Fixture summary")
+            }, AgentRunController(), summaryConfig = config.copy(model = "summary-model"),
+            summaryProvider = provider { _, _ -> error("sensitive history reached the other model") },
+        )
+        val compacted = compactor.compact(messages, 1, emptySet())
+        assertTrue(primaryRequests >= 1)
+        assertFalse(compactor.summaryFallbackUsed)
+        val summaryRecord = AgentConversationCodec.transcript(compacted, 1).single { it.contextSummary }
+        assertTrue(RunDataBoundaryOriginNames.contains(summaryRecord.dataOrigins, "SENSITIVE_RESULT"))
+        assertTrue(RunDataBoundaryOriginNames.contains(summaryRecord.dataOrigins, "WEB_CONTENT"))
+    }
+
+    private object RunDataBoundaryOriginNames {
+        fun contains(origins: Set<String>, name: String): Boolean = name in origins
     }
 
     @Test

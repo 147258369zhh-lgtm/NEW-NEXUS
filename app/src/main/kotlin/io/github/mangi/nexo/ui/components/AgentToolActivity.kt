@@ -50,7 +50,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.mangi.nexo.R
 import io.github.mangi.nexo.agent.browser.BrowserSessionSnapshot
-import io.github.mangi.nexo.agent.overlay.toolDisplayName
 import io.github.mangi.nexo.agent.subagent.AgentSubagentToolCatalog
 import io.github.mangi.nexo.agent.subagent.SubagentActivitySnapshot
 import io.github.mangi.nexo.ui.model.ToolActivityMessageUi

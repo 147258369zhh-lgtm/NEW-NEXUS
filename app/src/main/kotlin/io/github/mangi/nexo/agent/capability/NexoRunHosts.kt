@@ -2,6 +2,9 @@ package io.github.mangi.nexo.agent.capability
 
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.agent.cloud.CloudToolAvailability
+import io.github.mangi.nexo.agent.runtime.AgentRunController
+import io.github.mangi.nexo.agent.runtime.RunDataBoundary
+import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
 import io.github.zhh_lgtm.nexo.application.api.*
 import io.github.zhh_lgtm.nexo.kernel.api.*
 import org.json.JSONArray
@@ -13,11 +16,20 @@ import java.util.concurrent.TimeUnit
 
 internal data class RunHostBinding(val id: HostId, val tools: List<ToolDescriptor>, val schemas: JSONArray,
     val executor: CapabilityToolProvider, val available: (String) -> Boolean = { true },
-    val maxConcurrentCalls: Int = 2, val displayName: String = id.value) {
+    val maxConcurrentCalls: Int = 2, val displayName: String = id.value,
+    val recipient: (String) -> String? = { null }) {
     init { require(maxConcurrentCalls in 1..8) }
 }
 internal data class RunLocalHostBinding(val adapter: HostAdapter, val name: String, val accepts: (String, JSONObject) -> Boolean,
     val metadata: () -> JSONObject = { JSONObject() })
+
+internal data class SensitiveEgressApproval(
+    val toolName: String,
+    val argumentsDigest: String,
+    val recipientDigest: String,
+    val origins: Set<RunDataBoundary.Origin>,
+    val expiresAt: Long,
+)
 
 /** Uses existing executors, while one registered owner supplies discovery, execution and close. */
 internal class NexoRunHosts(private val native: CapabilityDirectory, bindings: List<RunHostBinding>, private val localHosts: List<RunLocalHostBinding> = emptyList(),
@@ -41,6 +53,7 @@ internal class NexoRunHosts(private val native: CapabilityDirectory, bindings: L
     private val ownedBindings = linkedMapOf<HostId, RunHostBinding>()
     private val hostIds = mutableSetOf(HostId("native-android")).apply { addAll(localHosts.map { it.adapter.id }) }
     @Volatile private var entries: Map<String, Entry> = emptyMap()
+    private val egressApprovals = java.util.concurrent.ConcurrentHashMap<Pair<AgentRunController, String>, SensitiveEgressApproval>()
 
     init {
         adapters.register(object : HostAdapter {
@@ -98,6 +111,17 @@ internal class NexoRunHosts(private val native: CapabilityDirectory, bindings: L
     fun descriptor(id: String, arguments: JSONObject): ToolDescriptor? = entries[id]?.descriptor
         ?: localHosts.firstOrNull { it.accepts(id, arguments) }?.adapter?.listTools()?.firstOrNull { it.id == id } ?: native.describe(id)
     fun schema(id: String): JSONObject? = entries[id]?.schema?.let { JSONObject(it.toString()) }
+    fun recipientDigest(toolId: String): String? {
+        val binding = entries[toolId]?.binding ?: return null
+        if (!isAvailable(toolId)) return null
+        return runCatching { binding.recipient(toolId) }.getOrNull()?.takeIf(String::isNotBlank)?.let { recipient ->
+            RunHostIdentity.of("recipient", JSONArray(listOf(binding.id.value, recipient)).toString()).value
+        }
+    }
+
+    fun approveSensitiveEgress(controller: AgentRunController, callId: String, approval: SensitiveEgressApproval) {
+        egressApprovals[controller to callId] = approval
+    }
     fun hostId(id: String): HostId? = entries[id]?.binding?.id
     fun hostId(id: String, arguments: JSONObject): HostId = entries[id]?.binding?.id
         ?: localHosts.firstOrNull { it.accepts(id, arguments) }?.adapter?.id ?: HostId("native-android")
@@ -131,6 +155,8 @@ internal class NexoRunHosts(private val native: CapabilityDirectory, bindings: L
 
     override fun execute(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
         val entry = entries[toolCall.name] ?: return failure("HOST_TOOL_UNKNOWN")
+        val controller = RuntimeInvocationScope.controller
+        val approval = controller?.let { egressApprovals.remove(it to toolCall.id) }
         if (!isAvailable(toolCall.name)) return failure("HOST_TOOL_UNAVAILABLE")
         val arguments = runCatching { JSONObject(toolCall.argumentsJson.ifBlank { "{}" }) }.getOrNull() ?: return failure("INVALID_TOOL_ARGUMENT")
         try { io.github.mangi.nexo.agent.control.NexoControlSchema.validate(entry.schema, arguments) }
@@ -140,9 +166,26 @@ internal class NexoRunHosts(private val native: CapabilityDirectory, bindings: L
         monitor.active.incrementAndGet()
         try {
             if (!isAvailable(toolCall.name)) return failure("HOST_TOOL_UNAVAILABLE")
-            io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope.controller?.throwIfCancelled()
+            controller?.throwIfCancelled()
             beforeDispatch(toolCall)?.let { return it }
-            val result = try { entry.binding.executor.execute(toolCall) }
+            val boundary = controller?.dataBoundary
+            val needsEgressApproval = controller?.isLocalFullAccess != true && boundary?.requiredAuthorization(toolCall.name, arguments,
+                entry.descriptor.effectClass, entry.descriptor.hostKind, rootExecution = false) == RunDataBoundary.Reason.SENSITIVE_EGRESS
+            val verifyRecipient: (() -> Boolean)? = approval?.let { reviewed ->
+                {
+                    System.currentTimeMillis() < reviewed.expiresAt && boundary?.snapshot() == reviewed.origins &&
+                        recipientDigest(toolCall.name) == reviewed.recipientDigest
+                }
+            }
+            if (needsEgressApproval && approval == null) return failure("SENSITIVE_DATA_EGRESS_REQUIRES_APPROVAL")
+            if (approval != null && (approval.toolName != toolCall.name ||
+                    approval.argumentsDigest != A2AToolCallIdentity.canonicalArgumentsDigest(arguments) ||
+                    verifyRecipient?.invoke() != true)) {
+                return failure("SENSITIVE_DATA_EGRESS_REQUIRES_APPROVAL")
+            }
+            val result = try {
+                RuntimeInvocationScope.withEgressRecipientCheck(verifyRecipient) { entry.binding.executor.execute(toolCall) }
+            }
             catch (cancelled: io.github.mangi.nexo.agent.runtime.AgentRunCancelledException) { throw cancelled }
             catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (pause: io.github.mangi.nexo.agent.runtime.AgentRunPauseException) { throw pause }
@@ -200,6 +243,7 @@ internal class NexoRunHosts(private val native: CapabilityDirectory, bindings: L
     override fun close() {
         val executors = synchronized(registrationLock) {
             if (!closed.compareAndSet(false, true)) return
+            egressApprovals.clear()
             ownedBindings.values.map { it.executor }.distinct()
         }
         executors.forEach { runCatching { it.close() } }
@@ -209,6 +253,7 @@ internal class NexoRunHosts(private val native: CapabilityDirectory, bindings: L
         .put("message", when (code) {
             "HOST_BUSY" -> "等待该连接的并发空位超时，本次未执行"
             "HOST_CALL_FAILED" -> "外部调用未取得成功回执，请核对状态，不要自动重复提交"
+            "SENSITIVE_DATA_EGRESS_REQUIRES_APPROVAL" -> "当前数据或接收方需要重新授权，本次未执行"
             else -> "外部工具不可用或参数无效，本次未执行"
         }).toString(), sensitive = true)
 }

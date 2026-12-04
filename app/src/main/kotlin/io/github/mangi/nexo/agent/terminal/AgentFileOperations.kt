@@ -8,6 +8,12 @@ import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal data class TextEditSpec(
+    val oldText: String,
+    val newText: String,
+    val replaceAll: Boolean = false,
+)
+
 internal class AgentFileOperations(private val backend: FileToolBackend) {
     private val textReader = FileToolTextReader(backend)
 
@@ -21,6 +27,30 @@ internal class AgentFileOperations(private val backend: FileToolBackend) {
     }
 
     fun statFile(path: String): String = fileToolOperation("stat_file") { base("stat_file").put("file", backend.stat(backend.resolve(path)).toJson()) }
+
+    fun summarizeCsv(path: String, expectedRevision: String?, args: JSONObject): String = fileToolOperation("read_file") {
+        if (listOf("offset_bytes", "start_line", "max_bytes", "max_lines").any(args::has))
+            throw FileToolException("INVALID_ARGUMENT", "整表汇总不能与分页参数一起使用")
+        val options = args.optJSONObject("csv_summary")
+        val groupBy = options?.opt("group_by") as? String
+        val sumColumn = options?.opt("sum_column") as? String
+        if (groupBy.isNullOrBlank() || sumColumn.isNullOrBlank())
+            throw FileToolException("INVALID_ARGUMENT", "请提供 CSV 表头中的分类列 group_by 和数值列 sum_column")
+        val stat = regularFile(path, expectedRevision)
+        val chunks = sequence {
+            var offset = 0L
+            while (offset < stat.sizeBytes) {
+                backend.checkActive()
+                val chunk = textReader.read(stat, offset, minOf(16_000L, stat.sizeBytes - offset).toInt())
+                yield(chunk.text)
+                offset += chunk.bytesConsumed
+            }
+        }
+        val result = CsvFileSummary.calculate(chunks, groupBy, sumColumn)
+        verifyUnchanged(stat)
+        result.put("ok", true).put("tool", "read_file").put("mode", "csv_summary").put("path", stat.path)
+            .put("revision", stat.revision).put("size_bytes", stat.sizeBytes)
+    }
 
     fun readFile(
         path: String,
@@ -137,14 +167,25 @@ internal class AgentFileOperations(private val backend: FileToolBackend) {
         newText: String,
         replaceAll: Boolean = false,
         expectedRevision: String? = null,
+    ): String = editFileMulti(path, listOf(TextEditSpec(oldText, newText, replaceAll)), expectedRevision)
+
+    fun editFileMulti(
+        path: String,
+        edits: List<TextEditSpec>,
+        expectedRevision: String? = null,
     ): String = fileToolOperation("edit_file") {
-        if (oldText.isEmpty()) throw FileToolException("EMPTY_MATCH", "old_text 不能为空；创建文件请使用 write_file")
-        encodeBounded(oldText)
-        encodeBounded(newText)
+        if (edits.isEmpty() || edits.size > 50) {
+            throw FileToolException("INVALID_ARGUMENT", "edits 必须包含 1 到 50 项修改")
+        }
+        edits.forEach { spec ->
+            if (spec.oldText.isEmpty()) throw FileToolException("EMPTY_MATCH", "old_text 不能为空；创建文件请使用 write_file")
+            encodeBounded(spec.oldText)
+            encodeBounded(spec.newText)
+        }
         val stat = backend.stat(backend.resolve(path))
         if (stat.kind != FileToolKind.FILE) throw FileToolException("NOT_REGULAR_FILE", "目标不是普通文件")
         // 模型常复用同一次读取得到的 revision 连续编辑。revision 过期但 old_text 仍唯一匹配时，
-        // 当前内容就是安全的重试基线；写入仍同时校验此次读到的 revision 与 old_text 摘要。
+        // 当前内容就是安全的重试基线；写入仍同时校验此次读到的 revision 与原文摘要。
         val revisionRefreshed = expectedRevision != null && stat.revision != expectedRevision
         if (stat.sizeBytes > MAX_EDIT_BYTES) throw FileToolException("FILE_TOO_LARGE", "精确编辑仅支持不超过 512 KiB 的文本文件")
         val buffer = ByteArrayOutputStream(stat.sizeBytes.toInt())
@@ -156,30 +197,40 @@ internal class AgentFileOperations(private val backend: FileToolBackend) {
             offset += chunk.bytesConsumed
         }
         val originalBytes = buffer.toByteArray()
-        val original = originalBytes.toString(Charsets.UTF_8)
-        var count = 0
-        var position = 0
-        while (true) {
-            backend.checkActive()
-            val found = original.indexOf(oldText, position)
-            if (found < 0) break
-            count++
-            if (!replaceAll && count > 1) throw FileToolException("AMBIGUOUS_MATCH", "old_text 命中多处，请提供更多上下文或明确 replace_all=true")
-            position = found + oldText.length
+        var working = originalBytes.toString(Charsets.UTF_8)
+        var totalReplacements = 0
+        edits.forEach { spec ->
+            var count = 0
+            var position = 0
+            while (true) {
+                backend.checkActive()
+                val found = working.indexOf(spec.oldText, position)
+                if (found < 0) break
+                count++
+                if (!spec.replaceAll && count > 1) {
+                    throw FileToolException("AMBIGUOUS_MATCH", "old_text 命中多处，请提供更多上下文或明确 replace_all=true")
+                }
+                position = found + spec.oldText.length
+            }
+            if (count == 0) {
+                if (revisionRefreshed && totalReplacements == 0) {
+                    throw FileToolException("FILE_CHANGED", "文件已变化且 old_text 不再匹配，请重新读取后编辑")
+                }
+                throw FileToolException("MATCH_NOT_FOUND", "未找到 old_text，文件未修改；请重新读取并使用原文")
+            }
+            val estimatedChars = working.length.toLong() + count.toLong() * (spec.newText.length - spec.oldText.length)
+            if (estimatedChars > MAX_EDIT_BYTES) throw FileToolException("CONTENT_TOO_LARGE", "替换后的文本超过编辑大小限制")
+            working = working.replace(spec.oldText, spec.newText)
+            totalReplacements += count
         }
-        if (count == 0) {
-            if (revisionRefreshed) throw FileToolException("FILE_CHANGED", "文件已变化且 old_text 不再匹配，请重新读取后编辑")
-            throw FileToolException("MATCH_NOT_FOUND", "未找到 old_text，文件未修改；请重新读取并使用原文")
-        }
-        val estimatedChars = original.length.toLong() + count.toLong() * (newText.length - oldText.length)
-        if (estimatedChars > MAX_EDIT_BYTES) throw FileToolException("CONTENT_TOO_LARGE", "替换后的文本超过编辑大小限制")
-        val replacement = encodeBounded(original.replace(oldText, newText))
+        val replacement = encodeBounded(working)
         verifyUnchanged(stat)
         val sha256 = MessageDigest.getInstance("SHA-256").digest(originalBytes)
             .joinToString("") { "%02x".format(it.toInt() and 0xff) }
         val result = backend.write(stat.path, replacement, append = false, expectedRevision = stat.revision, expectedSha256 = sha256)
         base("edit_file").put("path", result.stat.path).put("revision", result.stat.revision)
-            .put("replacements", count).put("bytes_written", replacement.size).put("atomic", result.atomic)
+            .put("replacements", totalReplacements).put("edits_applied", edits.size)
+            .put("bytes_written", replacement.size).put("atomic", result.atomic)
             .also { if (revisionRefreshed) it.put("revision_refreshed", true) }
     }
 
@@ -194,7 +245,9 @@ internal class AgentFileOperations(private val backend: FileToolBackend) {
         cursor: String? = null,
         includeHidden: Boolean = false,
         caseSensitive: Boolean = true,
-    ): String = FileToolSearch(backend).grep(path, query, glob, limit, cursor, includeHidden, caseSensitive)
+        regex: Boolean = false,
+        contextLines: Int = 0,
+    ): String = FileToolSearch(backend).grep(path, query, glob, limit, cursor, includeHidden, caseSensitive, regex, contextLines)
 
     private fun regularFile(path: String, expectedRevision: String?): FileToolStat {
         val stat = backend.stat(backend.resolve(path))

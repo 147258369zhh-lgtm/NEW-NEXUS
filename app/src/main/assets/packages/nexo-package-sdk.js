@@ -67,13 +67,24 @@
         return results.map(function (row) { return {type: row.type, value: decode(row), bits: row.bits}; });
     } });
     root.__nexoResult = { done: false };
+    const hostFailures = new WeakMap();
     root.complete = function (value) {
         if (!root.__nexoResult.done) root.__nexoResult = { done: true, ok: !(value && (value.ok === false || value.success === false)), value: value === undefined ? null : value };
     };
     function invokeHost(name, args) {
         const raw = root.NativeInterface.nexoInvoke(JSON.stringify({ tool: name, arguments: args || {} }));
         const value = JSON.parse(raw);
-        if (value.ok === false) throw new Error(value.code || "PACKAGE_TOOL_FAILED");
+        if (value.ok === false) {
+            const code = typeof value.code === "string" && /^[A-Z][A-Z0-9_]{1,90}$/.test(value.code)
+                ? value.code : "PACKAGE_TOOL_FAILED";
+            const error = new Error(code);
+            const receipt = { done: true, ok: false, code, message: code };
+            if (Number.isInteger(value.exit_code)) receipt.exit_code = value.exit_code;
+            if (value.timed_out === true) receipt.timed_out = true;
+            if (value.outcome_unknown === true) receipt.outcome_unknown = true;
+            hostFailures.set(error, receipt);
+            throw error;
+        }
         return value;
     }
     root.__nexoNativeCall = invokeHost;
@@ -241,7 +252,8 @@
             if (typeof exports[name] !== "function") throw new Error("PACKAGE_EXPORT_UNAVAILABLE:" + name);
             return exports[name](args);
         }).then(root.complete, function (error) {
-            root.__nexoResult = { done: true, ok: false, code: "PACKAGE_SCRIPT_ERROR", message: String(error && error.message || error).slice(0, 500) };
+            root.__nexoResult = hostFailures.get(error) ||
+                { done: true, ok: false, code: "PACKAGE_SCRIPT_ERROR", message: String(error && error.message || error).slice(0, 500) };
         });
     };
 })(globalThis);

@@ -109,11 +109,11 @@ internal object EmbeddedMagpieDaemon {
         .connectionPool(ConnectionPool(2, 30, TimeUnit.SECONDS))
         .build()
 
-    fun modelHttpClient(purpose: ProviderRequestPurpose): OkHttpClient =
-        AgentHttpClient.modelClient(purpose).newBuilder()
-            .proxy(Proxy.NO_PROXY)
-            .followRedirects(false)
-            .followSslRedirects(false)
+    private fun controlClient(session: Session): OkHttpClient =
+        ModelHttpTransport.loopback(controlClient.newBuilder(), "127.0.0.1", session.port).build()
+
+    fun modelHttpClient(purpose: ProviderRequestPurpose, session: Session): OkHttpClient =
+        ModelHttpTransport.loopback(AgentHttpClient.modelClient(purpose).newBuilder(), "127.0.0.1", session.port)
             .retryOnConnectionFailure(false)
             .build()
 
@@ -381,7 +381,7 @@ internal object EmbeddedMagpieDaemon {
             .header("Authorization", "Bearer ${session.capability}")
             .get()
             .build()
-        controlClient.newCall(req).execute().use { it.isSuccessful }
+        controlClient(session).newCall(req).execute().use { it.isSuccessful }
     }.getOrDefault(false)
 
     private fun getJson(path: String): JSONObject {
@@ -392,7 +392,7 @@ internal object EmbeddedMagpieDaemon {
             .header("Accept", "application/json")
             .get()
             .build()
-        return executeControlJson(req)
+        return executeControlJson(session, req)
     }
 
     private fun postJson(path: String, payload: JSONObject): JSONObject {
@@ -403,11 +403,11 @@ internal object EmbeddedMagpieDaemon {
             .header("Accept", "application/json")
             .post(payload.toString().toRequestBody(jsonMedia))
             .build()
-        return executeControlJson(req)
+        return executeControlJson(session, req)
     }
 
-    private fun executeControlJson(request: Request): JSONObject {
-        controlClient.newCall(request).execute().use { response ->
+    private fun executeControlJson(session: Session, request: Request): JSONObject {
+        controlClient(session).newCall(request).execute().use { response ->
             val raw = response.body?.string().orEmpty()
             val json = runCatching { JSONObject(raw) }.getOrNull()
             if (!response.isSuccessful) {

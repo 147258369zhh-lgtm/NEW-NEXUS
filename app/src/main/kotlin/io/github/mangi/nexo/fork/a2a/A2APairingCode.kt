@@ -19,7 +19,6 @@ internal const val CURRENT_A2A_PAIRING_VERSION = 1
 /** Portable, explicitly user-triggered connection data for setting up another A2A client. */
 internal object A2APairingCode {
     private const val PREFIX = "nexo-a2a://pair?payload="
-    private const val LEGACY_PREFIX = "eta-a2a://pair?payload="
     private const val MAX_CODE_LENGTH = 12_000
     private const val MAX_URL_LENGTH = 4_096
     private const val MAX_TOKEN_LENGTH = 4_096
@@ -38,11 +37,8 @@ internal object A2APairingCode {
     fun decode(raw: String): A2APairingData {
         val code = raw.trim()
         require(code.length in 1..MAX_CODE_LENGTH) { "连接信息为空或过长" }
-        val encoded = when {
-            code.startsWith(PREFIX) -> code.removePrefix(PREFIX)
-            code.startsWith(LEGACY_PREFIX) -> code.removePrefix(LEGACY_PREFIX)
-            else -> throw IllegalArgumentException("不是 Nexo A2A 配对连接信息")
-        }
+        val encoded = code.removePrefix(PREFIX).takeIf { code.startsWith(PREFIX) }
+            ?: throw IllegalArgumentException("不是 Nexo A2A 配对连接信息")
         require(encoded.isNotBlank() && encoded.length <= MAX_CODE_LENGTH) { "连接信息载荷无效" }
         val payload = runCatching {
             val json = Base64.getUrlDecoder().decode(encoded).toString(Charsets.UTF_8)

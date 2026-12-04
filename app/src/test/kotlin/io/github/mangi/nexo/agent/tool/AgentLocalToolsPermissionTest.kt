@@ -8,8 +8,14 @@ import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.agent.model.AgentScreenObservationContract
 import io.github.mangi.nexo.agent.runtime.AgentRunController
 import io.github.mangi.nexo.agent.runtime.GuiControlCoordinator
+import io.github.mangi.nexo.agent.virtualdisplay.VirtualDisplayController
+import io.github.mangi.nexo.agent.virtualdisplay.VirtualDisplayLifecycle
+import io.github.mangi.nexo.agent.virtualdisplay.VirtualDisplaySessionController
+import io.github.mangi.nexo.agent.virtualdisplay.VirtualDisplaySnapshot
+import io.github.mangi.nexo.config.Prefs
 import io.github.mangi.nexo.core.AgentLogger
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -454,6 +460,166 @@ class AgentLocalToolsPermissionTest {
         tools.close()
     }
 
+    @Test
+    fun currentScreenOcrRequiresFreshMatchingObservationAndConsumesScreenshotOnce() {
+        val coordinator = GuiControlCoordinator()
+        val control = coordinator.openRun("screen-ocr-test", AgentRunController())
+        val image = screenOcrImage()
+        var allowCloudCall = false
+        var approvalChecks = 0
+        var observationVersion = 0
+        val tools = tools(
+            guiControl = control,
+            virtualDisplayEnabled = { false },
+            screenObservationProvider = { options ->
+                observation("screen-ocr-${++observationVersion}", options.includeScreenshot,
+                    image.takeIf { options.includeScreenshot })
+            },
+            beforeToolExecution = { name ->
+                if (name == "cloud_document") {
+                    approvalChecks++
+                    if (allowCloudCall) ToolExecutionDecision.Allow
+                    else ToolExecutionDecision.Reject("TEST_APPROVAL", "测试策略拒绝")
+                } else ToolExecutionDecision.Allow
+            },
+        )
+        fun call(name: String, arguments: String = "{}") = JSONObject(
+            tools.execute(AgentModelClient.ToolCall(name, name, arguments)).content,
+        )
+        val base = "\"operation\":\"ocr\",\"request_id\":\"screen-request-0001\",\"input_source\":\"current_screen\""
+
+        tools.use {
+            assertEquals("screen-ocr-1", call("observe_screen", """{"include_screenshot":true}""")
+                .getString("observation_id"))
+            assertEquals("OBSERVATION_ID_REQUIRED", call("cloud_document", """{$base}""").getString("code"))
+            assertEquals("STALE_OBSERVATION", call("cloud_document", """{$base,"observation_id":"old-observation"}""")
+                .getString("code"))
+            assertEquals(0, approvalChecks)
+
+            assertEquals("screen-ocr-2", call("observe_screen").getString("observation_id"))
+            assertEquals("SCREENSHOT_REQUIRED", call("cloud_document",
+                """{$base,"observation_id":"screen-ocr-2"}""").getString("code"))
+            assertEquals("screen-ocr-3", call("observe_screen", """{"include_screenshot":true}""")
+                .getString("observation_id"))
+            val matching = """{$base,"observation_id":"screen-ocr-3"}"""
+            assertEquals("TEST_APPROVAL", call("cloud_document", matching).getString("code"))
+            assertEquals(1, approvalChecks)
+
+            allowCloudCall = true
+            assertEquals("run_context_required", call("cloud_document", matching).getString("error"))
+            assertEquals("SCREENSHOT_REQUIRED", call("cloud_document", matching).getString("code"))
+        }
+    }
+
+    @Test
+    fun currentScreenOcrRequiresOriginalVirtualDisplayLeaseAndLivePolicy() {
+        val coordinator = GuiControlCoordinator()
+        val control = coordinator.openRun("test-run", AgentRunController())
+        val originalDisplay = VirtualDisplaySnapshot(
+            active = true,
+            displayId = 4,
+            sessionId = "screen-ocr-original",
+            ownerRunId = control.runId,
+            ownershipGeneration = 1L,
+            lifecycle = VirtualDisplayLifecycle.ACTIVE,
+            lastFrameAtElapsedMs = 1L,
+        )
+        val leaseField = AgentLocalTools::class.java.getDeclaredField("activeDisplayLease").apply { isAccessible = true }
+        val displayField = AgentLocalTools::class.java.getDeclaredField("activeDisplayId").apply { isAccessible = true }
+        val snapshotsField = VirtualDisplaySessionController::class.java.getDeclaredField("mutableSnapshots")
+            .apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val snapshots = snapshotsField.get(VirtualDisplayController.primaryForTest) as MutableStateFlow<VirtualDisplaySnapshot>
+        val previousSnapshot = snapshots.value
+        val image = screenOcrImage()
+        var policyEnabled = true
+        var beforeUpload: () -> Unit = {}
+        var preparationChecks = 0
+        var observationVersion = 0
+
+        try {
+            tools(
+                guiControl = control,
+                virtualDisplayEnabled = { policyEnabled },
+                screenObservationProvider = { options ->
+                    observation("vscreen-ocr-${++observationVersion}", options.includeScreenshot, image)
+                },
+                beforeToolExecution = { name ->
+                    if (name == "cloud_document") {
+                        preparationChecks++
+                        beforeUpload()
+                    }
+                    ToolExecutionDecision.Allow
+                },
+            ).use { executor ->
+                fun call(name: String, args: String) =
+                    JSONObject(executor.execute(AgentModelClient.ToolCall(name, name, args)).content)
+
+                fun prepareOcr(): String {
+                    snapshots.value = originalDisplay
+                    leaseField.set(executor, originalDisplay.lease)
+                    displayField.setInt(executor, originalDisplay.displayId)
+                    policyEnabled = true
+                    val observationId = call("observe_screen", """{"include_screenshot":true}""").getString("observation_id")
+                    return JSONObject()
+                        .put("operation", "ocr")
+                        .put("request_id", "request-$observationId")
+                        .put("input_source", "current_screen")
+                        .put("observation_id", observationId)
+                        .toString()
+                }
+
+                val allowed = prepareOcr()
+                assertEquals("run_context_required", call("cloud_document", allowed).getString("error"))
+                assertEquals("SCREENSHOT_REQUIRED", call("cloud_document", allowed).getString("code"))
+
+                val revoked = prepareOcr()
+                val checksBeforeRevocation = preparationChecks
+                policyEnabled = false
+                assertEquals("NO_OBSERVATION", call("cloud_document", revoked).getString("code"))
+                policyEnabled = true
+                assertEquals("NO_OBSERVATION", call("cloud_document", revoked).getString("code"))
+                assertEquals(checksBeforeRevocation, preparationChecks)
+
+                val invalidations = mapOf<String, () -> Unit>(
+                    "renewed ownership" to {
+                        snapshots.value = originalDisplay.copy(ownershipGeneration = 2L)
+                    },
+                    "replaced session on the same display" to {
+                        val replacement = originalDisplay.copy(sessionId = "screen-ocr-replacement")
+                        snapshots.value = replacement
+                        leaseField.set(executor, replacement.lease)
+                    },
+                    "display shutdown" to {
+                        snapshots.value = originalDisplay.copy(active = false, lifecycle = VirtualDisplayLifecycle.RELEASING)
+                    },
+                    "policy disabled" to {
+                        policyEnabled = false
+                    },
+                )
+                for ((scenario, invalidate) in invalidations) {
+                    val request = prepareOcr()
+                    val checksBeforeUpload = preparationChecks
+                    beforeUpload = invalidate
+                    assertEquals(scenario, "NO_OBSERVATION", call("cloud_document", request).getString("code"))
+                    assertEquals(scenario, checksBeforeUpload + 1, preparationChecks)
+                }
+            }
+        } finally {
+            snapshots.value = previousSnapshot
+        }
+    }
+
+    @Test
+    fun currentScreenOcrObservationPolicyRejectsExpiredAndScreenshotlessSnapshots() {
+        val policy = AgentScreenObservationPolicy
+        assertEquals(null, policy.validateCloudOcr("o1", "o1", true, 100, 100 + policy.CLOUD_OCR_MAX_AGE_MILLIS))
+        assertEquals("STALE_OBSERVATION",
+            policy.validateCloudOcr("o1", "o1", true, 100, 101 + policy.CLOUD_OCR_MAX_AGE_MILLIS))
+        assertEquals("SCREENSHOT_REQUIRED", policy.validateCloudOcr("o1", "o1", false, 100, 101))
+        assertEquals("STALE_OBSERVATION", policy.validateCloudOcr("o2", "o1", true, 100, 101))
+    }
+
     @Test fun invalidOrRevokedCallsDoNotStartAccessibilityRecoveryOrAcquireGui() {
         val coordinator = GuiControlCoordinator()
         val control = coordinator.openRun("preflight", AgentRunController())
@@ -539,6 +705,7 @@ class AgentLocalToolsPermissionTest {
         guiControl: GuiControlCoordinator.RunControl? = null,
         beforeGuiAcquisition: (String) -> ToolExecutionDecision = { ToolExecutionDecision.Allow },
         accessibilityDisconnectCount: () -> Int = { 0 },
+        virtualDisplayEnabled: () -> Boolean = { Prefs.isEnabled(Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED) },
     ): AgentLocalTools =
         AgentLocalTools(
             context = RuntimeEnvironment.getApplication() as Context,
@@ -555,7 +722,21 @@ class AgentLocalToolsPermissionTest {
             guiControl = guiControl,
             beforeGuiAcquisition = beforeGuiAcquisition,
             accessibilityDisconnectCount = accessibilityDisconnectCount,
+            virtualDisplayEnabled = virtualDisplayEnabled,
         )
+
+    private fun screenOcrImage(): AgentModelClient.ModelImage {
+        val pngHeader = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        return AgentModelClient.ModelImage(
+            reference = "data:image/png;base64,${java.util.Base64.getEncoder().encodeToString(pngHeader)}",
+            mimeType = "image/png",
+            bytes = pngHeader.size,
+            width = 1080,
+            height = 2400,
+            source = "screen",
+            preserveOriginal = true,
+        )
+    }
 
     private fun observation(
         observationId: String,

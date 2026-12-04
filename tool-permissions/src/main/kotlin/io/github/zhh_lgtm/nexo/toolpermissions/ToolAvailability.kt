@@ -6,6 +6,7 @@ interface ToolCapabilityFacts {
     val lsposedAvailable: Boolean
     val accessibilityAvailable: Boolean
     val accessibilityRecoveryAvailable: Boolean
+    val wirelessAdbAvailable: Boolean get() = false
     val notificationsAllowed: Boolean
     val usageAllowed: Boolean
     val locationAllowed: Boolean
@@ -29,7 +30,9 @@ object ToolAvailability {
         if (requirement.rootRequirement == RootRequirement.REQUIRED && !rootAvailable) return "ROOT_REQUIRED"
         if (requirement.lsposedRequirement == LsposedRequirement.REQUIRED && !lsposedAvailable) return "LSPOSED_REQUIRED"
         if (requirement.colorOs && !colorOs) return "DEVICE_UNSUPPORTED"
-        if (requirement.accessibility && !accessibilityAvailable && !accessibilityRecoveryAvailable) {
+        if (requirement.accessibility && !accessibilityAvailable && !accessibilityRecoveryAvailable &&
+            !(requirement.wirelessAdbFallback && wirelessAdbAvailable)
+        ) {
             return "ACCESSIBILITY_UNAVAILABLE"
         }
         if (!rootAvailable) {

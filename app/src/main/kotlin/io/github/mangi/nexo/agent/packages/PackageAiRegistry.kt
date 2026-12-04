@@ -16,7 +16,7 @@ internal data class PackageAiDeclaration(val record: CapabilityPackage, val row:
     val providerId get() = "package-ai-" + MessageDigest.getInstance("SHA-256").digest("${record.id}\u0000$id".toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it.toInt() and 255) }
     val title get() = row.optString("displayName").ifBlank { record.title }
-    fun callback(method: String): String? = row.optJSONObject(method)?.optJSONObject("function")?.let { source -> source.optString("nexo_callback").ifBlank { source.optString("nexus_callback") } }?.takeIf {
+    fun callback(method: String): String? = row.optJSONObject(method)?.optJSONObject("function")?.let { source -> source.optString("nexo_callback") }?.takeIf {
         it == "AiProvider/$id/$method/function"
     }
 }

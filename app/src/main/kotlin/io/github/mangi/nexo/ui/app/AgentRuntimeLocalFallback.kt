@@ -25,7 +25,10 @@ import org.json.JSONObject
 internal object AgentRuntimeLocalFallback {
     fun shouldUse(request: AgentRuntimeWire.RunRequest, result: AgentRuntimeWire.RunResult): Boolean =
         !io.github.mangi.nexo.data.repository.NexoBackupOperations.dataOperationActive && request.operation == AgentRuntimeWire.OP_CHAT &&
-            io.github.mangi.nexo.agent.runtime.NexoRunMapper.mode(request) == io.github.zhh_lgtm.nexo.kernel.api.RunMode.CHAT &&
+            io.github.mangi.nexo.agent.runtime.NexoRunMapper.mode(request) in setOf(
+                io.github.zhh_lgtm.nexo.kernel.api.RunMode.CHAT,
+                io.github.zhh_lgtm.nexo.kernel.api.RunMode.SIMPLE,
+            ) &&
             result.operation == AgentRuntimeWire.OP_CHAT &&
             result.runId == request.runId &&
             !result.ok && result.content.isEmpty() && result.reasoningContent.isEmpty() &&
@@ -48,6 +51,7 @@ internal object AgentRuntimeLocalFallback {
         priceResolver: (String, String) -> AgentTokenPrice? = { _, _ -> null },
         onEvent: (AgentEvent) -> Unit,
     ): AgentRuntimeWire.RunResult {
+        if (request.onDeviceOnly) runController.requireOnDeviceProcessing()
         if (io.github.mangi.nexo.data.repository.NexoBackupOperations.dataOperationActive) return AgentRuntimeWire.RunResult(
             request.runId, false, "", "备份或恢复正在处理，请完成后再运行任务", failureCode = "BACKUP_IN_PROGRESS")
         val safeConfig = request.config.copy(
@@ -112,6 +116,8 @@ internal object AgentRuntimeLocalFallback {
                 runController = runController,
                 skillContext = SkillContext.EMPTY,
                 memoryContext = AgentMemoryContext.DISABLED,
+                promptScope = request.promptScope,
+                simpleChat = io.github.mangi.nexo.agent.runtime.NexoRunMapper.mode(request) == io.github.zhh_lgtm.nexo.kernel.api.RunMode.SIMPLE,
                 capabilitiesProvider = { AgentToolCapabilities(rootAvailable = false) },
                 // Some discovery schemas are independent of the config toggles. Never advertise
                 // any tool during fallback, including newly added built-in or remote schemas.
@@ -159,6 +165,7 @@ internal object AgentRuntimeLocalFallback {
             AgentRuntimeWire.RunResult(
                 runId = request.runId,
                 ok = true,
+                onDeviceOnly = runController.isOnDeviceOnly,
                 content = response.content,
                 reasoningContent = response.reasoningContent,
                 transcript = response.transcript,
@@ -170,6 +177,7 @@ internal object AgentRuntimeLocalFallback {
             AgentRuntimeWire.RunResult(
                 runId = request.runId,
                 ok = false,
+                onDeviceOnly = runController.isOnDeviceOnly,
                 content = "",
                 error = "Runtime 交接失败，进程内回复也失败：${failure.message ?: failure.javaClass.simpleName}",
                 operation = request.operation,

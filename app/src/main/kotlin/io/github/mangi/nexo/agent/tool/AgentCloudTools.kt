@@ -1,5 +1,7 @@
 package io.github.mangi.nexo.agent.tool
 
+import io.github.zhh_lgtm.nexo.kernel.api.RunArtifactReference
+
 import android.content.Context
 import android.net.Uri
 import androidx.core.content.FileProvider
@@ -14,7 +16,6 @@ import io.github.mangi.nexo.agent.cloud.OnlineImageGeneration
 import io.github.mangi.nexo.agent.cloud.OnlineVideoGeneration
 import io.github.mangi.nexo.data.model.VideoModelBinding
 import io.github.mangi.nexo.agent.model.AgentModelClient
-import io.github.mangi.nexo.agent.runtime.AgentArtifactReference
 import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
 import io.github.mangi.nexo.agent.terminal.TerminalPrivateStorage
 import io.github.mangi.nexo.data.model.ImageModelBinding
@@ -23,6 +24,7 @@ import io.github.mangi.nexo.data.repository.NexoArtifactLedger
 import io.github.mangi.nexo.data.repository.NexoArtifactMedia
 import io.github.mangi.nexo.data.repository.RunArtifactCapture
 import io.github.mangi.nexo.data.repository.SubjectFilesRepository
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -36,13 +38,25 @@ import org.json.JSONObject
 internal object AgentCloudTools {
     fun execute(context: Context, call: AgentModelClient.ToolCall, args: JSONObject,
         subjectType: String?, subjectId: String?, projectWorkspace: String?,
-        pinnedImageModel: ImageModelBinding? = null, directVideo: Boolean = false): AgentModelClient.ToolResult =
+        pinnedImageModel: ImageModelBinding? = null, directVideo: Boolean = false,
+        screenImage: AgentModelClient.ModelImage? = null): AgentModelClient.ToolResult =
         runBlocking(Dispatchers.IO + RuntimeInvocationScope.coroutineContext()) {
             val controller = RuntimeInvocationScope.controller ?: throw CloudApiException("run_context_required")
             val identity = controller.executionIdentity ?: throw CloudApiException("run_identity_required")
             controller.throwIfStopped()
             val config = io.github.mangi.nexo.data.repository.CloudToolsSettingsRepository.resolveRuntimeConfig(context)
             val operation = args.optString("operation")
+            val screenOcrRequested = call.name == "cloud_document" && operation == "ocr" &&
+                args.optString("input_source") == "current_screen"
+            if (screenImage != null && !screenOcrRequested) {
+                return@runBlocking failed("screen_ocr_scope_invalid", "当前观察截图只允许用于当前屏幕 OCR")
+            }
+            if (!screenOcrRequested && (args.has("input_source") || args.has("observation_id"))) {
+                return@runBlocking failed("screen_ocr_scope_invalid", "屏幕 OCR 参数只能用于 cloud_document 的当前屏幕 OCR")
+            }
+            if (screenOcrRequested && (args.has("file") || args.optString("observation_id").isBlank())) {
+                return@runBlocking failed("screen_ocr_scope_invalid", "当前屏幕 OCR 输入或观察引用无效")
+            }
             if (pinnedImageModel != null) {
                 require(call.name == "cloud_media" && operation in setOf("image_generate", "image_edit") &&
                     args.optString("provider_id") == pinnedImageModel.providerId && args.optString("model") == pinnedImageModel.modelId)
@@ -85,6 +99,14 @@ internal object AgentCloudTools {
                     else -> "不支持的云端操作"
                 })
             }
+            val screenInput = if (screenOcrRequested) {
+                val image = screenImage ?: return@runBlocking failed(
+                    "screen_observation_unavailable", "当前运行没有可用的临时屏幕截图，请重新观察后再识别",
+                )
+                runCatching { screenOcrInput(image) }.getOrElse {
+                    return@runBlocking failed("screen_image_invalid", "屏幕截图无法安全转换为临时 OCR 输入")
+                }
+            } else null
             val definition = io.github.mangi.nexo.data.model.CloudCapabilities.definitions.firstOrNull { it.operation == operation }
                 ?: return@runBlocking failed("unknown_cloud_operation", "不支持的云端操作")
             val workspace = TerminalPrivateStorage.workspace(context.filesDir).canonicalFile
@@ -125,7 +147,7 @@ internal object AgentCloudTools {
                 val mime = NexoArtifactMedia.mimeType(record?.mediaType, label, file.path)
                 return CloudInputFile(label, mime, file.length()) { file.inputStream() }
             }
-            val artifacts = mutableListOf<AgentArtifactReference>()
+            val artifacts = mutableListOf<RunArtifactReference>()
             val folder = File(workspace, "artifacts/${hash(identity.runId.value).take(24)}/cloud").canonicalFile
             val cloudContext = CloudToolContext(context.applicationContext, controller, ::resolve, { name, mime, bytes ->
                 controller.throwIfStopped()
@@ -146,13 +168,14 @@ internal object AgentCloudTools {
                         result.toString(), subjectType, subjectId))
                     val id = registered.optString("artifact_id").takeIf(String::isNotBlank)
                         ?: throw CloudApiException("cloud_output_registration_failed", outcomeUnknown = true)
-                    artifacts += AgentArtifactReference(id, safeName, registered.optString("mime_type", mime))
+                    artifacts += RunArtifactReference(id, safeName, registered.optString("mime_type", mime))
                     registered
                 } finally { temporary.delete() }
-            }, scopeKey = CloudMediaTaskStore.subjectScopeKey(subjectType ?: "run", subjectId ?: identity.runId.value, identity.projectId))
+            }, scopeKey = CloudMediaTaskStore.subjectScopeKey(subjectType ?: "run", subjectId ?: identity.runId.value, identity.projectId),
+            )
             try {
                 val result = if (call.name == "cloud_media") CloudMediaTools.executeConfigured(cloudContext, args, config, submitVideoOnly = directVideo)
-                    else CloudDocumentTools.executeConfigured(cloudContext, args, config)
+                    else CloudDocumentTools.executeConfigured(cloudContext, args, config, screenOcrInput = screenInput)
                 // A recovered media result may refer to outputs created by a previous run.
                 fun collect(value: Any?) {
                     when (value) {
@@ -160,7 +183,7 @@ internal object AgentCloudTools {
                             val id = value.optString("artifact_id").takeIf(String::isNotBlank)
                             val record = id?.let(ledger::find)
                             if (record != null && ((record.subjectType == subjectType && record.subjectId == subjectId) || record.runId == identity.runId.value)) {
-                                artifacts += AgentArtifactReference(record.id, record.label,
+                                artifacts += RunArtifactReference(record.id, record.label,
                                     record.mediaType ?: "application/octet-stream")
                             }
                             value.keys().forEach { collect(value.opt(it)) }
@@ -179,6 +202,32 @@ internal object AgentCloudTools {
     private fun failed(code: String, message: String) = AgentModelClient.ToolResult(
         JSONObject().put("ok", false).put("code", code).put("message", message).toString(), sensitive = true)
 
+    internal fun screenOcrInput(image: AgentModelClient.ModelImage): CloudInputFile {
+        require(image.source == "screen")
+        val reference = image.reference
+        val header = reference.substringBefore(";base64,", missingDelimiterValue = "")
+        require(header.startsWith("data:image/"))
+        val mime = header.removePrefix("data:").lowercase()
+        require(mime in setOf("image/png", "image/jpeg") && image.mimeType.equals(mime, ignoreCase = true))
+        val encoded = reference.substringAfter(";base64,", missingDelimiterValue = "")
+        require(encoded.isNotBlank() && encoded.length <= MAX_SCREEN_OCR_BYTES * 2)
+        val bytes = java.util.Base64.getDecoder().decode(encoded)
+        require(bytes.isNotEmpty() && bytes.size <= MAX_SCREEN_OCR_BYTES && bytes.size == image.bytes)
+        require(when (mime) {
+            "image/png" -> bytes.size >= 8 && bytes.copyOfRange(0, 8).contentEquals(
+                byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A),
+            )
+            "image/jpeg" -> bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()
+            else -> false
+        })
+        val extension = if (mime == "image/png") "png" else "jpg"
+        return CloudInputFile("current-screen.$extension", mime, bytes.size.toLong()) {
+            ByteArrayInputStream(bytes)
+        }
+    }
+
     private fun hash(value: String) = MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
         .joinToString("") { "%02x".format(it.toInt() and 255) }
+
+    private const val MAX_SCREEN_OCR_BYTES = 12 * 1024 * 1024
 }

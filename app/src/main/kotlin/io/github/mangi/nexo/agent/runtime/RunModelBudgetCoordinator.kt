@@ -1,5 +1,6 @@
 package io.github.mangi.nexo.agent.runtime
 
+import io.github.mangi.nexo.core.AndroidAgentLogger
 import io.github.zhh_lgtm.nexo.metrics.AgentRequestUsage
 import io.github.zhh_lgtm.nexo.metrics.AgentTokenCost
 import io.github.zhh_lgtm.nexo.metrics.AgentTokenCostEstimator
@@ -130,6 +131,9 @@ internal class RunModelBudgetCoordinator(
     private fun budgetFailure(failure: Exception): AgentModelFailure {
         if (failure is AgentModelFailure) return failure
         val code = (failure as? ModelBudgetDenied)?.code ?: "MODEL_BUDGET_PERSISTENCE_FAILED"
+        AndroidAgentLogger.warn(
+            "Model budget blocked: code=$code type=${failure.javaClass.simpleName} detail=${failure.message?.take(200)}",
+        )
         val message = when (code) {
             "RUN_TOTAL_MODEL_REQUESTS_EXCEEDED" -> "本次任务及子任务已用完模型请求总额度，已停止后续请求。"
             "MODEL_COST_PRICE_REQUIRED" -> "本次任务设置了费用额度，请先为所用模型配置计费价格。"
@@ -140,7 +144,11 @@ internal class RunModelBudgetCoordinator(
             "RUN_COST_RESERVATION_EXCEEDED" -> "剩余费用额度不足以预留下一次请求，请调整预算或单次模型上下文长度。"
             "MODEL_COST_BOUND_UNSUPPORTED" -> "此连接或服务端工具的费用无法按 Token 限定，未发送本次限额请求。"
             "MODEL_COST_RESERVATION_OVERRUN" -> "服务返回的费用超过请求预留，已保存真实用量并停止后续请求，请核对模型价格和上下文长度。"
-            else -> "模型请求预算无法可靠保存或核对，本次请求未继续。"
+            "MODEL_RUN_NOT_ACTIVE" -> "当前任务已不在可请求状态（可能已进入等待或终止），本次请求未继续。"
+            "MODEL_PARENT_ALREADY_TERMINAL" -> "所属主任务已结束，子任务无法继续发起模型请求。"
+            "MODEL_RUN_NOT_FOUND" -> "未找到当前任务的执行账本记录，请重试新会话。"
+            "MODEL_COST_OVERFLOW" -> "模型费用累计超出数值上限，已停止后续请求。"
+            else -> "模型请求预算无法可靠保存或核对（$code），本次请求未继续。"
         }
         return AgentModelFailure(code, false, message, failure)
     }

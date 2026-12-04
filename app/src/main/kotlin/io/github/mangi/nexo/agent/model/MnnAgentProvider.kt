@@ -49,6 +49,7 @@ internal object MnnAgentProvider : AgentProviderClient {
                 systemPrompt = config.systemPrompt,
                 messages = messages,
                 runController = runController,
+                runId = MnnIpcRequest.runId(request.sessionId, request.requestId),
                 outputTokenCeiling = request.localOutputTokenCeiling(),
             ) { delta ->
                 bridge.accept(delta)

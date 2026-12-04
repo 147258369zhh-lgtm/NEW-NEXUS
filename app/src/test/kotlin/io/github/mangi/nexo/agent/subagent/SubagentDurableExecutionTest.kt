@@ -3,6 +3,8 @@ package io.github.mangi.nexo.agent.subagent
 import io.github.mangi.nexo.agent.model.beforeChildToolCall
 
 import android.app.Application
+import io.github.mangi.nexo.agent.approval.ApprovalAuditJournal
+import io.github.mangi.nexo.agent.approval.ApprovalLearningStore
 import io.github.mangi.nexo.agent.memory.AgentMemoryContext
 import io.github.mangi.nexo.agent.model.*
 import io.github.mangi.nexo.agent.runtime.*
@@ -29,6 +31,45 @@ import kotlinx.coroutines.flow.first
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[36],application=Application::class)
 class SubagentDurableExecutionTest {
+    @Test fun resumedChildOfCloudParentFiltersItsSessionAndTheConversationHistoryTool() {
+        Prefs.initLocal(RuntimeEnvironment.getApplication())
+        val key = "child-history-privacy"
+        val parent = AgentRunController()
+        val session = SubagentSessionStore.create(key, SubagentProfile.CODER)
+        val prior = listOf(AgentModelClient.ConversationMessage("user", "PRIVATE_CHILD", onDeviceOnly = true),
+            AgentModelClient.ConversationMessage("assistant", "PRIVATE_ANSWER"), AgentModelClient.ConversationMessage("user", "public-child"))
+        SubagentSessionStore.complete(key, session.subagentId, prior)
+        val historyTool = io.github.mangi.nexo.agent.tool.ConversationHistoryTool.forRun("parent", parent) { prior }
+        var calls = 0
+        val transport = object : AgentProviderClient by provider() {
+            override fun complete(request: ProviderRequest, runController: AgentRunController, onEvent: (ProviderEvent) -> Unit): ProviderResponse {
+                assertFalse(request.messages.toString().contains("PRIVATE_"))
+                assertTrue(request.messages.toString().contains("public-child"))
+                val out = JSONObject().put("role", "assistant")
+                if (++calls == 1) out.put("content", "").put("finish_reason", "tool_calls").put("tool_calls", JSONArray(
+                    """[{"id":"read","type":"function","function":{"name":"conversation_history","arguments":"{}"}}]"""))
+                else {
+                    val text = request.messages.getJSONObject(request.messages.length() - 1).getString("content")
+                    assertEquals(1, JSONObject(text).getInt("total_messages"))
+                    out.put("content", "public-child").put("finish_reason", "stop")
+                }
+                return ProviderResponse(out)
+            }
+        }
+        val executor = SubagentExecutor(conversationKey = key, parentController = parent,
+            configProvider = { _, _, _, _, _ -> ResolvedSubagentConfig(config, SubagentConfigSource.PRIMARY, SubagentConfigSource.PRIMARY,
+                toolsOverride = listOf(AgentConversationToolCatalog.READ_HISTORY)) },
+            capabilitiesProvider = { AgentToolCapabilities(rootAvailable = false) }, baseToolExecutor = historyTool,
+            skillContext = SkillContext.EMPTY, memoryContext = AgentMemoryContext.DISABLED,
+            mcpTools = JSONArray().put(AgentConversationToolCatalog.schema()), executionContext = null,
+            onProgress = {}, providerFactory = { transport })
+        val result = executor.execute(1, AgentModelClient.ToolCall("spawn", "subagent", JSONObject().put("resume", session.subagentId)
+            .put("description", "fixture").put("prompt", "独立问题").toString()))
+        assertEquals(result.content, "public-child", JSONObject(result.content).optString("summary"))
+        assertEquals(2, calls)
+        assertEquals(prior, session.history.take(prior.size))
+    }
+
     @Test fun childExtensionsAreOwnedByTheChildAndCannotUseItsNativeExecutorToEscapeTheProfile() {
         Prefs.initLocal(RuntimeEnvironment.getApplication())
         val parent = AgentRunController()
@@ -187,22 +228,40 @@ class SubagentDurableExecutionTest {
     }
 
     @Test fun actualChildLoopHasIndependentRunItemsCheckpointAndParentLink() {
-        Prefs.initLocal(RuntimeEnvironment.getApplication())
-        NexoExecutionStore(RuntimeEnvironment.getApplication()).use { store ->
+        val context = RuntimeEnvironment.getApplication()
+        Prefs.initLocal(context)
+        NexoExecutionStore(context).use { store ->
             val parent=RunRequest(RunId("parent"),RunSource.CHAT,RunMode.CHAT,HostId("native-android"),
                 sessionId=SessionId("session"),budget=RunBudget(hardRounds=8,hardToolCalls=5,hardDurationMs=60_000))
             val parentRecorder=NexoExecutionRecorder(store,parent)
             parentRecorder.start()
             val api=NexoRunApplicationApi(store,RuntimeRunRegistry()) {}
+            val audit = AgentToolExecutionAudit(ApprovalLearningStore(context))
+            val parentController = AgentRunController().apply { recordSourcePlugins(setOf("fixture.plugin")) }
             var executed=0
             val executor=SubagentExecutor(
-                conversationKey="durable-integration",parentController=AgentRunController(),
+                conversationKey="durable-integration",parentController=parentController,
                 configProvider={_,_,_,_,_->ResolvedSubagentConfig(config,SubagentConfigSource.PRIMARY,SubagentConfigSource.PRIMARY,maxToolCalls=3)},
                 capabilitiesProvider={AgentToolCapabilities(rootAvailable=false)},
-                baseToolExecutor=AgentModelClient.ToolExecutor { executed++;AgentModelClient.ToolResult("""{"ok":true,"text":"fixture file"}""") },
+                baseToolExecutor=AgentModelClient.ToolExecutor { call ->
+                    val child = requireNotNull(RuntimeInvocationScope.controller)
+                    audit.execute(requireNotNull(child.executionIdentity).runId.value, child, call) { dispatched ->
+                        dispatched(call, "native-android")
+                        executed++
+                        AgentModelClient.ToolResult("""{"ok":true,"text":"fixture file"}""")
+                    }
+                },
                 skillContext=SkillContext.EMPTY,memoryContext=AgentMemoryContext.DISABLED,
                 mcpTools=JSONArray(),executionContext=null,onProgress={},
                 childExecutionFactory={operation,session,budget,controller->api.openChild(parent.runId,operation,session,budget,controller)},
+                recordRejectedChildTool = { call, child ->
+                    audit.rejected(requireNotNull(child.executionIdentity).runId.value, child, call)
+                },
+                extensionsFactory = { _, native, _ ->
+                    val blocked = native.execute(AgentModelClient.ToolCall("blocked", "write_file", "{}"))
+                    assertEquals("SUBAGENT_TOOL_FORBIDDEN", JSONObject(blocked.content).optString("code"))
+                    AgentRunExtensions.NONE
+                },
                 providerFactory={provider()},
             )
             val result=executor.execute(1,AgentModelClient.ToolCall("spawn-1","subagent",JSONObject()
@@ -221,6 +280,13 @@ class SubagentDurableExecutionTest {
             assertFalse(cp.payload.contains("PRIVATE_CONFIG_KEY"))
             assertTrue(store.timeline(parent.runId).none { it.fact.toolName=="read_file" })
             assertEquals(RunState.RUNNING,store.find(parent.runId)?.state)
+            ApprovalAuditJournal.closeForRestore()
+            val receipts = ApprovalAuditJournal.get(context).records().filter { it.optString("type") == "execution_result" }
+            assertEquals(listOf("not_dispatched", "returned"), receipts.map { it.getString("outcome") })
+            assertTrue(receipts.all { it.getString("run_id") == child.request.runId.value })
+            assertTrue(receipts.all { it.getJSONArray("source_plugin_ids").getString(0) == "fixture.plugin" })
+            assertFalse(receipts[0].has("handler_host"))
+            assertEquals("native-android", receipts[1].getString("handler_host"))
         }
     }
 
@@ -272,12 +338,39 @@ class SubagentDurableExecutionTest {
         }
     }
 
-    private fun provider()=object:AgentProviderClient {
+    @Test fun childResponseBasedOnOldTaskCannotStartItsToolAfterParentCorrection() {
+        Prefs.initLocal(RuntimeEnvironment.getApplication())
+        val parent = AgentRunController()
+        var dispatched = 0
+        val executor = SubagentExecutor(
+            conversationKey = "child-steering-fixture", parentController = parent,
+            configProvider = { _, _, _, _, _ ->
+                ResolvedSubagentConfig(config, SubagentConfigSource.PRIMARY, SubagentConfigSource.PRIMARY)
+            },
+            capabilitiesProvider = { AgentToolCapabilities(rootAvailable = false) },
+            baseToolExecutor = AgentModelClient.ToolExecutor {
+                dispatched++
+                AgentModelClient.ToolResult("""{"ok":true}""")
+            },
+            skillContext = SkillContext.EMPTY, memoryContext = AgentMemoryContext.DISABLED,
+            mcpTools = JSONArray(), executionContext = null, onProgress = {},
+            providerFactory = { provider { assertTrue(parent.steer("先别读附件")) } },
+        )
+        val result = executor.execute(1, AgentModelClient.ToolCall("child-late", "subagent", JSONObject()
+            .put("subagent_type", "explore").put("prompt", "读取附件").put("description", "读取").toString()))
+        assertFalse(JSONObject(result.content).getBoolean("ok"))
+        assertEquals(0, dispatched)
+        assertEquals("先别读附件", parent.pollSteeringMessage()?.text)
+        assertFalse(parent.isCancelled)
+    }
+
+    private fun provider(beforeFirstResponse: (() -> Unit)? = null)=object:AgentProviderClient {
         override val id="controlled-fixture"
         override val capabilities=ProviderCapabilities(EndpointKind.CHAT_COMPLETIONS,true,true,false,false,false,false)
         var round=0
         override fun complete(request: ProviderRequest,runController: AgentRunController,onEvent:(ProviderEvent)->Unit):ProviderResponse {
             round++
+            if (round == 1) beforeFirstResponse?.invoke()
             onEvent(ProviderEvent.RequestStarted)
             val message=JSONObject().put("role","assistant").put("content",if(round==1) "" else "fixture analyzed")
                 .put("finish_reason",if(round==1) "tool_calls" else "stop")

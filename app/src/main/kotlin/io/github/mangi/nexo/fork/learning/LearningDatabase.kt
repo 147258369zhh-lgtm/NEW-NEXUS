@@ -7,11 +7,14 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import io.github.mangi.nexo.agent.memory.MemoryAutomationDao
+import io.github.mangi.nexo.agent.memory.MemoryEmbeddingRow
+import io.github.mangi.nexo.agent.memory.MemoryEntityEdge
+import io.github.mangi.nexo.agent.memory.MemoryEntityNode
 import io.github.mangi.nexo.agent.memory.MemoryEntry
 import io.github.mangi.nexo.agent.memory.MemoryJob
-import io.github.mangi.nexo.agent.memory.MemoryAutomationDao
 
-internal const val LEARNING_DATABASE_VERSION = 6
+internal const val LEARNING_DATABASE_VERSION = 7
 
 @Database(
     entities = [
@@ -24,6 +27,9 @@ internal const val LEARNING_DATABASE_VERSION = 6
         MemoryEntry::class,
         MemoryJob::class,
         io.github.mangi.nexo.agent.memory.MemorySearchToken::class,
+        MemoryEntityNode::class,
+        MemoryEntityEdge::class,
+        MemoryEmbeddingRow::class,
         io.github.mangi.nexo.agent.skill.SkillExperience::class,
         io.github.mangi.nexo.agent.skill.SkillRecipe::class,
         io.github.mangi.nexo.agent.skill.SkillRecipeVersion::class,
@@ -48,7 +54,14 @@ internal abstract class LearningDatabase : RoomDatabase() {
                     context.applicationContext,
                     LearningDatabase::class.java,
                     "nexo_learning.db",
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build().also { instance = it }
+                ).addMigrations(
+                    MIGRATION_1_2,
+                    MIGRATION_2_3,
+                    MIGRATION_3_4,
+                    MIGRATION_4_5,
+                    MIGRATION_5_6,
+                    MIGRATION_6_7,
+                ).build().also { instance = it }
             }
 
         @VisibleForTesting
@@ -56,6 +69,59 @@ internal abstract class LearningDatabase : RoomDatabase() {
             synchronized(this) {
                 instance?.close()
                 instance = null
+            }
+        }
+
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE memory_entries ADD COLUMN tier TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE memory_entries ADD COLUMN domain TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE memory_entries ADD COLUMN importance REAL NOT NULL DEFAULT 0.5")
+                db.execSQL("ALTER TABLE memory_entries ADD COLUMN stability REAL NOT NULL DEFAULT 0.5")
+                db.execSQL("ALTER TABLE memory_entries ADD COLUMN accessCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE memory_entries ADD COLUMN lastAccessedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE memory_entries ADD COLUMN validFrom INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE memory_entries ADD COLUMN validTo INTEGER")
+                db.execSQL("ALTER TABLE memory_entries ADD COLUMN sourceRef TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS memory_entities (" +
+                        "id TEXT NOT NULL PRIMARY KEY, " +
+                        "canonicalName TEXT NOT NULL, " +
+                        "displayName TEXT NOT NULL, " +
+                        "kind TEXT NOT NULL, " +
+                        "scope TEXT NOT NULL, " +
+                        "mentionCount INTEGER NOT NULL, " +
+                        "updatedAt INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_memory_entities_canonicalName ON memory_entities(canonicalName)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_memory_entities_scope ON memory_entities(scope)")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS memory_edges (" +
+                        "id TEXT NOT NULL PRIMARY KEY, " +
+                        "sourceEntityId TEXT NOT NULL, " +
+                        "targetEntityId TEXT NOT NULL, " +
+                        "relation TEXT NOT NULL, " +
+                        "weight REAL NOT NULL, " +
+                        "entryId TEXT NOT NULL, " +
+                        "scope TEXT NOT NULL, " +
+                        "validFrom INTEGER NOT NULL, " +
+                        "validTo INTEGER, " +
+                        "createdAt INTEGER NOT NULL, " +
+                        "FOREIGN KEY(entryId) REFERENCES memory_entries(id) ON UPDATE NO ACTION ON DELETE CASCADE)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_memory_edges_sourceEntityId ON memory_edges(sourceEntityId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_memory_edges_targetEntityId ON memory_edges(targetEntityId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_memory_edges_entryId ON memory_edges(entryId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_memory_edges_scope ON memory_edges(scope)")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS memory_embeddings (" +
+                        "entryId TEXT NOT NULL PRIMARY KEY, " +
+                        "modelId TEXT NOT NULL, " +
+                        "dimension INTEGER NOT NULL, " +
+                        "vectorBlob BLOB NOT NULL, " +
+                        "updatedAt INTEGER NOT NULL, " +
+                        "FOREIGN KEY(entryId) REFERENCES memory_entries(id) ON UPDATE NO ACTION ON DELETE CASCADE)"
+                )
             }
         }
 

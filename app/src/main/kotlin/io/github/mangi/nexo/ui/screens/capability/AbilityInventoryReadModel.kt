@@ -9,12 +9,13 @@ import io.github.mangi.nexo.agent.mcp.McpToolGovernance
 import io.github.mangi.nexo.agent.packages.CapabilityPackage
 import io.github.mangi.nexo.agent.packages.PackageExtensionKinds
 import io.github.mangi.nexo.agent.packages.PackageRunSnapshot
+import io.github.mangi.nexo.agent.plugin2.Plugin2InventorySnapshot
+import io.github.mangi.nexo.agent.plugin2.Plugin2Store
 import io.github.mangi.nexo.agent.skill.SkillIndexEntry
 import io.github.mangi.nexo.agent.skill.SkillPrerequisiteReport
 import io.github.mangi.nexo.agent.skill.SkillPrerequisiteStatus
 import io.github.mangi.nexo.agent.tool.ToolCapabilityDenial
 import io.github.mangi.nexo.data.model.McpAuthorizationType
-import io.github.mangi.nexo.data.model.McpProtocolMode
 import io.github.mangi.nexo.data.model.McpServerSetting
 import io.github.mangi.nexo.data.repository.McpCredentialStatus
 import io.github.mangi.nexo.fork.a2a.A2AAgentEntity
@@ -25,7 +26,7 @@ internal enum class InventoryGroup(val title: String) {
 }
 
 internal enum class InventoryOwner {
-    SKILL, PACKAGE, MCP, API, A2A, DSH, OTHER_CONNECTION, BUILTIN, LINUX,
+    SKILL, PACKAGE, PLUGIN2, MCP, API, A2A, DSH, OTHER_CONNECTION, BUILTIN, LINUX,
 }
 
 internal enum class InventoryStatus(val label: String) {
@@ -52,6 +53,7 @@ internal data class InventoryInputs(
     val skills: List<SkillIndexEntry>? = null,
     val skillChecks: Map<String, List<SkillPrerequisiteReport>> = emptyMap(),
     val packages: List<CapabilityPackage>? = null,
+    val plugin2: Plugin2InventorySnapshot? = null,
     val mcp: List<McpServerSetting>? = null,
     val mcpCredentials: Map<String, McpCredentialStatus> = emptyMap(),
     val mcpAcceptedNames: Map<String, Set<String>> = emptyMap(),
@@ -98,17 +100,19 @@ internal fun inventoryEntries(data: InventoryInputs, now: Long): List<InventoryE
         }
         val allowed = tools.count { data.boundary?.isAllowed(PackageRunSnapshot.toolName(extension.id, it)) == true }
         val (status, summary) = when {
+            !extension.enabled && extension.issues.isNotEmpty() -> InventoryStatus.ISSUE to "已停用，包声明含待检查项"
             !extension.enabled -> InventoryStatus.OFF to "扩展包已安装，当前未启用"
             !extension.allowedTools.containsAll(extension.workshopHostTools) -> InventoryStatus.BLOCKED to "流程所需的宿主工具尚未授权"
             extension.issues.isNotEmpty() -> InventoryStatus.ISSUE to "包声明含待检查项，详见扩展包信息"
             tools.isNotEmpty() && data.boundary != null && allowed == 0 -> InventoryStatus.BLOCKED to "声明的工具被全局工具边界关闭"
             tools.isEmpty() -> InventoryStatus.ENABLED to "已启用；没有直接注册的调用工具"
+            data.boundary == null -> InventoryStatus.CHECK to "未能读取全局工具边界"
             else -> InventoryStatus.ENABLED to "已启用 · ${tools.size} 个直接调用工具声明，运行时仍会核验"
         }
         val type = when (extension.kind) {
             "workshop" -> "Nexo 流程插件"
             "sandbox" -> "沙盒包"
-            else -> "插件"
+            else -> "旧扩展包"
         }
         add(InventoryEntry(InventoryGroup.PLUGIN, InventoryOwner.PACKAGE, extension.id, extension.title.ifBlank { extension.id },
             type, status, summary, buildString {
@@ -117,6 +121,21 @@ internal fun inventoryEntries(data: InventoryInputs, now: Long): List<InventoryE
                 if (extension.issues.isNotEmpty()) append("\n${extension.issues.take(6).joinToString("\n")}")
             }))
     }
+    data.plugin2?.let { snapshot -> snapshot.records.forEach { record ->
+        val tools = record.manifest.contributes.tools
+        val (status, summary) = when {
+            record.trippedReason != null -> InventoryStatus.BLOCKED to "连续失败，插件已熔断"
+            !record.enabled -> InventoryStatus.OFF to "已停用"
+            !record.isOperational(snapshot.safeMode) -> InventoryStatus.BLOCKED to "安全模式已挂起此插件"
+            record.consecutiveFailures > 0 -> InventoryStatus.ISSUE to "最近连续失败 ${record.consecutiveFailures} 次"
+            tools.isNotEmpty() && data.boundary == null -> InventoryStatus.CHECK to "未能读取全局工具边界"
+            tools.isNotEmpty() && tools.none { data.boundary?.isAllowed(Plugin2Store.qualifyToolName(record.id, it.id)) == true } ->
+                InventoryStatus.BLOCKED to "声明的工具被全局工具边界关闭"
+            else -> InventoryStatus.ENABLED to "配置已启用，运行时仍会核验"
+        }
+        add(InventoryEntry(InventoryGroup.PLUGIN, InventoryOwner.PLUGIN2, record.id, record.manifest.name.resolve().ifBlank { record.id },
+            "Plugin2", status, summary, listOfNotNull("版本：${record.version}", record.trippedReason).joinToString("\n")))
+    } }
     data.mcp.orEmpty().forEach { server ->
         val acceptedNames = data.mcpAcceptedNames[server.id].orEmpty()
         val selected = server.activeTools.size
@@ -127,8 +146,7 @@ internal fun inventoryEntries(data: InventoryInputs, now: Long): List<InventoryE
             server.authorizationType != McpAuthorizationType.NONE && credential == null -> InventoryStatus.CHECK to "未能检查本地凭据"
             server.authorizationType != McpAuthorizationType.NONE && credential != McpCredentialStatus.AVAILABLE -> InventoryStatus.BLOCKED to "访问凭据不可用"
             !server.lastError.isNullOrBlank() -> InventoryStatus.ISSUE to "上次目录刷新或检查失败"
-            server.toolsExpireAt?.let { it <= now } == true ||
-                server.lastProtocolVersion == McpProtocolMode.LATEST && server.toolsExpireAt == null ->
+            server.toolsExpired(now) ->
                 InventoryStatus.ISSUE to "工具目录需要刷新"
             server.lastProtocolVersion == null -> InventoryStatus.CHECK to "尚无已确认的工具目录"
             selected == 0 -> InventoryStatus.CONFIGURED to "目录已保存，未启用普通工具"

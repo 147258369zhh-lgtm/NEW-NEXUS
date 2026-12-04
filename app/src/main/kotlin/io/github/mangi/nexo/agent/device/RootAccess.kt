@@ -11,6 +11,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 
@@ -33,6 +34,8 @@ internal object RootAccess {
     private val mutableState = MutableStateFlow(RootAccessState())
     val state: StateFlow<RootAccessState> = mutableState.asStateFlow()
     val isGranted: Boolean get() = mutableState.value.isGranted
+    @Volatile var executionLifetime = RootExecutionLifetime()
+        private set
     private var preferences: SharedPreferences? = null
     private var probeJob: Job? = null
 
@@ -50,9 +53,31 @@ internal object RootAccess {
     fun request(context: Context): Job = startProbe(context, explicit = true)
 
     /** 仅由执行器确认 su 拒绝后调用；普通命令失败不代表授权被撤销。 */
-    fun markDenied() {
-        preferences?.edit()?.putBoolean(LAST_GRANTED, false)?.apply()
-        mutableState.value = mutableState.value.copy(status = RootAccessStatus.DENIED)
+    fun markDenied(lifetime: RootExecutionLifetime) {
+        updateProbe(lifetime, mutableState.value.copy(status = RootAccessStatus.DENIED), confirmedLoss = true)
+    }
+
+    private fun updateProbe(
+        lifetime: RootExecutionLifetime,
+        state: RootAccessState,
+        confirmedLoss: Boolean = false,
+    ) {
+        val revoked = synchronized(this) {
+            if (lifetime !== executionLifetime) return
+            if (state.isGranted || confirmedLoss) {
+                preferences?.edit()?.putBoolean(LAST_GRANTED, state.isGranted)?.apply()
+            }
+            if (!confirmedLoss) {
+                mutableState.value = state
+                return
+            }
+            val processes = lifetime.revoke()
+            mutableState.value = state
+            executionLifetime = RootExecutionLifetime()
+            processes
+        }
+        // Do not start another privileged command to stop a revoked transport.
+        revoked.forEach { process -> runCatching { if (process.isAlive) process.destroyForcibly() } }
     }
 
     private fun startProbe(context: Context, explicit: Boolean): Job = synchronized(this) {
@@ -61,50 +86,51 @@ internal object RootAccess {
             .getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
             .also { preferences = it }
         mutableState.value = mutableState.value.copy(isChecking = true)
+        val lifetime = executionLifetime
         scope.launch {
             try {
                 val present = suExists()
                 if (!present && !explicit) {
-                    mutableState.value = RootAccessState(RootAccessStatus.UNAVAILABLE)
+                    updateProbe(lifetime, RootAccessState(RootAccessStatus.UNAVAILABLE), confirmedLoss = true)
                     return@launch
                 }
                 val attempted = prefs.getBoolean(AUTOMATIC_REQUEST_ATTEMPTED, false)
                 val wasGranted = prefs.getBoolean(LAST_GRANTED, false)
                 if (!shouldRequestRoot(explicit, attempted, wasGranted)) {
-                    mutableState.value = mutableState.value.copy(
+                    updateProbe(lifetime, mutableState.value.copy(
                         status = if (mutableState.value.status == RootAccessStatus.UNKNOWN) {
                             RootAccessStatus.NOT_GRANTED
                         } else {
                             mutableState.value.status
                         },
                         suPresent = true,
-                    )
+                    ))
                     return@launch
                 }
                 // 先记住尝试，进程在授权弹窗期间退出也不会在下次启动再次打扰用户。
                 if (!prefs.edit().putBoolean(AUTOMATIC_REQUEST_ATTEMPTED, true).commit()) {
-                    mutableState.value = RootAccessState(RootAccessStatus.NOT_GRANTED, suPresent = true)
+                    updateProbe(lifetime, RootAccessState(RootAccessStatus.NOT_GRANTED, suPresent = true))
                     AndroidAgentLogger.warn("Root access probe outcome=preferences_unavailable")
                     return@launch
                 }
                 val result = runInterruptible {
                     BoundedRootCommandExecutor(AndroidAgentLogger, rootAvailable = { true }).use {
-                        it.execute("id -u", timeoutMillis = 30_000L, maxOutputBytes = 256)
+                        it.execute("id -u", timeoutMillis = 30_000L, maxOutputBytes = 256, lifetime = lifetime)
                     }
                 }
                 val granted = result.ok && result.stdout.trim() == "0"
-                prefs.edit().putBoolean(LAST_GRANTED, granted).apply()
-                mutableState.value = RootAccessState(
+                updateProbe(lifetime, RootAccessState(
                     status = when {
                         granted -> RootAccessStatus.GRANTED
                         result.errorCode == "ROOT_UNAVAILABLE" -> RootAccessStatus.UNAVAILABLE
                         result.timedOut -> RootAccessStatus.TIMED_OUT
-                        else -> RootAccessStatus.DENIED
+                        result.errorCode == "ROOT_REQUIRED" -> RootAccessStatus.DENIED
+                        else -> RootAccessStatus.NOT_GRANTED
                     },
                     suPresent = present || granted,
-                )
+                ), confirmedLoss = result.ok && !granted)
             } finally {
-                mutableState.value = mutableState.value.copy(isChecking = false)
+                mutableState.update { it.copy(isChecking = false) }
             }
         }.also { probeJob = it }
     }

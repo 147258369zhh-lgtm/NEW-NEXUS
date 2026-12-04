@@ -1,6 +1,7 @@
 package io.github.mangi.nexo.agent.terminal
 
 import android.content.Context
+import android.os.Build
 import io.github.mangi.nexo.core.AndroidAgentLogger
 import io.github.mangi.nexo.core.safeLogType
 import java.io.File
@@ -81,12 +82,18 @@ internal fun linuxApkAnalysisRuntimePackage(distribution: LinuxDistribution): St
     LinuxDistribution.DEBIAN -> "openjdk-21-jre-headless"
 }
 
+internal fun linuxApkAnalysisSupportPackages(distribution: LinuxDistribution): List<String> = when (distribution) {
+    LinuxDistribution.ALPINE -> listOf("openjdk25-jre-headless")
+    LinuxDistribution.DEBIAN -> listOf("openjdk-21-jre-headless", "zipalign", "apksigner")
+}
+
 private const val APK_ANALYSIS_SYSTEM_JAVA = "/usr/bin/java"
 private val APK_ANALYSIS_JAVA_CANDIDATES = listOf(APK_ANALYSIS_SYSTEM_JAVA, "/usr/local/bin/java")
 private const val APK_ANALYSIS_HOME = "/opt/nexo/apk-analysis/current"
 private val APK_ANALYSIS_COMMANDS = listOf("jadx", "apktool", "smali", "baksmali")
+private val APK_ANALYSIS_EXPORTED_COMMANDS = APK_ANALYSIS_COMMANDS + "aapt2"
 
-/** 为当前 Linux 发行版安装 Java 分析工具；APK 资源回编译仍需 ARM64 AAPT2 支持。 */
+/** 为当前 Linux 发行版安装 Java 分析工具及 ARM64 AAPT2 / zipalign / apksigner，支持 APK 解码与回编译。 */
 internal class LinuxApkAnalysisInstaller(
     private val context: Context,
     private val distribution: LinuxDistribution,
@@ -110,11 +117,12 @@ internal class LinuxApkAnalysisInstaller(
 
     suspend fun install(
         force: Boolean = false,
+        offlineOnly: Boolean = false,
         onProgress: suspend (ApkAnalysisInstallProgress) -> Unit = {},
     ): ApkAnalysisInstallResult {
         installMutex.lock()
         return try {
-            installLocked(force, onProgress)
+            installLocked(force, offlineOnly, onProgress)
         } finally {
             installMutex.unlock()
         }
@@ -122,6 +130,7 @@ internal class LinuxApkAnalysisInstaller(
 
     private suspend fun installLocked(
         force: Boolean,
+        offlineOnly: Boolean,
         onProgress: suspend (ApkAnalysisInstallProgress) -> Unit,
     ): ApkAnalysisInstallResult = withContext(Dispatchers.IO) {
         onProgress(ApkAnalysisInstallProgress(ApkAnalysisInstallStage.CHECKING))
@@ -132,7 +141,10 @@ internal class LinuxApkAnalysisInstaller(
         }
         if (!force && isReady()) {
             onProgress(ApkAnalysisInstallProgress(ApkAnalysisInstallStage.VERIFYING))
-            if (status().ready) return@withContext ApkAnalysisInstallResult.AlreadyReady
+            if (status().ready) {
+                LinuxOfflinePackageStore.recordApkAnalysisInstalled(context, distribution)
+                return@withContext ApkAnalysisInstallResult.AlreadyReady
+            }
         }
         val availableBytes = rootfs.parentFile?.usableSpace ?: context.filesDir.usableSpace
         if (availableBytes < MIN_AVAILABLE_BYTES) {
@@ -142,10 +154,30 @@ internal class LinuxApkAnalysisInstaller(
             )
         }
 
+        LinuxOfflinePackageStore.prepareStoreLayout(context)
+        val requiredArtifacts = ARTIFACTS + listOfNotNull(aapt2ArtifactForAbis())
         val downloadedArtifacts = linkedMapOf<VerifiedArtifact, File>()
-        for (artifact in ARTIFACTS) {
+        for (artifact in requiredArtifacts) {
             coroutineContext.ensureActive()
-            val target = File(AlpineEnvironmentPaths.artifactDir(context), artifact.fileName)
+            val target = LinuxOfflinePackageStore.toolFile(context, artifact)
+            if (artifactDownloader.verify(artifact, target)) {
+                onProgress(
+                    ApkAnalysisInstallProgress(
+                        stage = ApkAnalysisInstallStage.DOWNLOADING,
+                        artifactName = artifact.id,
+                        downloadedBytes = artifact.sizeBytes,
+                        totalBytes = artifact.sizeBytes,
+                    ),
+                )
+                downloadedArtifacts[artifact] = target
+                continue
+            }
+            if (offlineOnly) {
+                return@withContext ApkAnalysisInstallResult.Failed(
+                    ApkAnalysisInstallStage.DOWNLOADING,
+                    LinuxInstallFailure(LinuxInstallFailureKind.DOWNLOAD, "${artifact.id} ${artifact.version}", detail = "Offline package store missing verified archive"),
+                )
+            }
             onProgress(
                 ApkAnalysisInstallProgress(
                     stage = ApkAnalysisInstallStage.DOWNLOADING,
@@ -181,19 +213,26 @@ internal class LinuxApkAnalysisInstaller(
             }
 
             onProgress(ApkAnalysisInstallProgress(ApkAnalysisInstallStage.INSTALLING_JAVA))
-            val javaPath = findInstalledJava() ?: run {
-                installJava()?.let {
+            val javaPath = findInstalledJava()
+            val hasSigningTools = distribution != LinuxDistribution.DEBIAN ||
+                runGuest("command -v zipalign >/dev/null 2>&1 && command -v apksigner >/dev/null 2>&1").exitCode == 0
+            val effectiveJava = if (javaPath != null && hasSigningTools) {
+                javaPath
+            } else {
+                installJava(offlineOnly)?.let {
                     return@withContext ApkAnalysisInstallResult.Failed(ApkAnalysisInstallStage.INSTALLING_JAVA, it)
                 }
-                APK_ANALYSIS_SYSTEM_JAVA
+                javaPath ?: APK_ANALYSIS_SYSTEM_JAVA
             }
 
             onProgress(ApkAnalysisInstallProgress(ApkAnalysisInstallStage.ACTIVATING))
-            activateStaging(staging, javaPath, onProgress)?.let { result ->
+            activateStaging(staging, effectiveJava, onProgress)?.let { result ->
                 return@withContext result
             }
 
-            downloadedArtifacts.values.forEach(File::delete)
+            LinuxOfflinePackageStore.restoreStoreOwnership(context)
+            LinuxOfflinePackageStore.sealDebStore(context, distribution)
+            LinuxOfflinePackageStore.recordApkAnalysisInstalled(context, distribution)
             onProgress(ApkAnalysisInstallProgress(ApkAnalysisInstallStage.COMPLETE))
             ApkAnalysisInstallResult.Installed
         } finally {
@@ -217,6 +256,11 @@ internal class LinuxApkAnalysisInstaller(
         File(binDir, "apktool").writeText(APKTOOL_WRAPPER)
         File(binDir, "smali").writeText(javaJarWrapper("smali.jar"))
         File(binDir, "baksmali").writeText(javaJarWrapper("baksmali.jar"))
+        artifacts[aapt2ArtifactForAbis()]?.let { aapt2File ->
+            val dest = File(binDir, "aapt2")
+            aapt2File.copyTo(dest, overwrite = true)
+            dest.setExecutable(true, false)
+        }
         null
     } catch (cancellation: CancellationException) {
         throw cancellation
@@ -266,19 +310,19 @@ internal class LinuxApkAnalysisInstaller(
         } else null
     }
 
-    private suspend fun installJava(): LinuxInstallFailure? {
-        val runtimePackage = linuxApkAnalysisRuntimePackage(distribution)
-        // APK tools only need a JRE. Do not replace an existing independent Java development kit.
+    private suspend fun installJava(offlineOnly: Boolean = false): LinuxInstallFailure? {
+        val supportPackages = linuxApkAnalysisSupportPackages(distribution)
+        // APK tools need a JRE plus zipalign/apksigner on Debian. Do not replace an existing independent JDK.
         val runtime = LinuxPackageProfile(
             id = "apk-analysis-java",
             markerName = ".nexo-apk-analysis-java-ready",
-            revision = 1,
+            revision = 2,
             specs = mapOf(distribution to LinuxPackageSpec(
-                packages = listOf(runtimePackage),
+                packages = supportPackages,
                 checks = listOf(LinuxPackageCheck(APK_ANALYSIS_SYSTEM_JAVA, linuxApkJavaProbe())),
             )),
         )
-        return when (val result = LinuxPackageProfileInstaller(context, distribution, runtime, backend).install(repair = true)) {
+        return when (val result = LinuxPackageProfileInstaller(context, distribution, runtime, backend).install(repair = !offlineOnly, offlineOnly = offlineOnly)) {
             PackageProfileInstallResult.Installed, PackageProfileInstallResult.AlreadyReady -> null
             PackageProfileInstallResult.EnvironmentNotReady ->
                 LinuxInstallFailure(LinuxInstallFailureKind.DEPENDENCY, "Java", detail = "Environment not ready")
@@ -286,7 +330,7 @@ internal class LinuxApkAnalysisInstaller(
                 LinuxInstallFailure(LinuxInstallFailureKind.DEPENDENCY, result.profileId, detail = "Dependency missing")
             is PackageProfileInstallResult.Failed -> LinuxInstallFailure(
                 kind = linuxApkCommandFailureKind(result.exitCode, LinuxInstallFailureKind.DEPENDENCY),
-                subject = runtimePackage,
+                subject = supportPackages.joinToString("+"),
                 exitCode = result.exitCode,
                 detail = result.stage.name + (result.reason?.let { linuxPackageDiagnosticText(it) }
                     ?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""),
@@ -328,13 +372,16 @@ internal class LinuxApkAnalysisInstaller(
                 appendLine("set -e")
                 appendLine("printf %s ${shellQuote(linuxApkJavaWrapper(javaPath))} > $pendingTools/bin/java || exit 76")
                 appendLine("chmod 0755 $pendingTools/bin/* || exit 76")
-                APK_ANALYSIS_COMMANDS.forEach { name ->
+                APK_ANALYSIS_EXPORTED_COMMANDS.forEach { name ->
                     val launcher = "#!/bin/sh\nexec $APK_ANALYSIS_HOME/bin/$name \"${'$'}@\"\n"
-                    appendLine("printf %s ${shellQuote(launcher)} > $pending/$name && chmod 0755 $pending/$name || exit 76")
+                    appendLine("if [ -x $pendingTools/bin/$name ]; then printf %s ${shellQuote(launcher)} > $pending/$name && chmod 0755 $pending/$name || exit 76; fi")
+                }
+                val activeLinks = APK_ANALYSIS_EXPORTED_COMMANDS.filter {
+                    it != "aapt2" || aapt2ArtifactForAbis() != null
                 }
                 append(linuxVerifiedGuestActivation(
                     pending,
-                    listOf(pendingTools to APK_ANALYSIS_HOME) + APK_ANALYSIS_COMMANDS.map { "$pending/$it" to "/usr/local/bin/$it" },
+                    listOf(pendingTools to APK_ANALYSIS_HOME) + activeLinks.map { "$pending/$it" to "/usr/local/bin/$it" },
                     verify = "printf '%s\\n' NEXO_APK_VERIFYING\n" + probeScript() + "\n" + markerScript(marker),
                     marker = marker to "/${AlpineEnvironmentPaths.APK_ANALYSIS_MARKER}",
                 ))
@@ -345,7 +392,7 @@ internal class LinuxApkAnalysisInstaller(
                     if (line == "NEXO_APK_VERIFYING") onProgress(ApkAnalysisInstallProgress(ApkAnalysisInstallStage.VERIFYING))
                 }
             }
-            val verifying = result.output.lineSequence().any { it == "NEXO_APK_VERIFYING" } || result.exitCode in 81..86
+            val verifying = result.output.lineSequence().any { it == "NEXO_APK_VERIFYING" } || result.exitCode in 81..87
             val subject = when (result.exitCode) {
                 81 -> "Java"
                 82 -> "jadx"
@@ -353,6 +400,7 @@ internal class LinuxApkAnalysisInstaller(
                 84 -> "smali"
                 85 -> "baksmali"
                 86 -> "APK analysis readiness marker"
+                87 -> "aapt2"
                 else -> "APK analysis activation"
             }
             AndroidAgentLogger.info("APK analysis transaction distribution=${distribution.wireName} exitCode=${result.exitCode}")
@@ -444,6 +492,32 @@ internal class LinuxApkAnalysisInstaller(
             sha256 = "37ae4a41a8886e15c20b8362fa4250f96bbdb55e1a608199ad8b5dff068b588f",
             sizeBytes = 4_447_943L,
         )
+        internal val AAPT2_ARM64_ARTIFACT = githubReleaseArtifact(
+            id = "aapt2",
+            version = "1.1.0",
+            fileName = "aapt2-arm64-v8a",
+            repository = "ReVanced/aapt2",
+            tag = "v1.1.0",
+            sha256 = "7e5ae2e1f62fc24cab14072555ffd0a1a7e1ce27e82cc1008967b835b6d8df5b",
+            sizeBytes = 4_693_752L,
+        )
+        internal val AAPT2_X86_64_ARTIFACT = githubReleaseArtifact(
+            id = "aapt2",
+            version = "1.1.0",
+            fileName = "aapt2-x86_64",
+            repository = "ReVanced/aapt2",
+            tag = "v1.1.0",
+            sha256 = "46d2244c3c574979ecae452c8a32e0a25ac0184bfe29a3d805821e36401ecdcb",
+            sizeBytes = 4_993_552L,
+        )
+        internal fun aapt2ArtifactForAbis(abis: List<String> = Build.SUPPORTED_ABIS.toList()): VerifiedArtifact? =
+            abis.firstNotNullOfOrNull { abi ->
+                when (abi) {
+                    "arm64-v8a" -> AAPT2_ARM64_ARTIFACT
+                    "x86_64" -> AAPT2_X86_64_ARTIFACT
+                    else -> null
+                }
+            }
         internal val ARTIFACTS = listOf(
             JADX_ARTIFACT,
             APKTOOL_ARTIFACT,
@@ -476,8 +550,17 @@ internal class LinuxApkAnalysisInstaller(
             #!/bin/sh
             case "${'$'}{1:-}" in
               b|build)
-                echo "APKTOOL_BUILD_UNAVAILABLE: Nexo APK 分析档案暂不包含 ARM64 AAPT2，仅支持解码与检查。" >&2
-                exit 64
+                nexo_has_aapt=0
+                for nexo_arg in "${'$'}@"; do
+                  case "${'$'}nexo_arg" in
+                    -a|--aapt|--aapt=*) nexo_has_aapt=1 ;;
+                  esac
+                done
+                if [ "${'$'}nexo_has_aapt" = 0 ] && [ -x $APK_ANALYSIS_HOME/bin/aapt2 ]; then
+                  nexo_cmd="${'$'}1"
+                  shift
+                  exec $APK_ANALYSIS_HOME/bin/java -jar $APK_ANALYSIS_HOME/lib/apktool.jar "${'$'}nexo_cmd" --aapt $APK_ANALYSIS_HOME/bin/aapt2 "${'$'}@"
+                fi
                 ;;
             esac
             exec $APK_ANALYSIS_HOME/bin/java -jar $APK_ANALYSIS_HOME/lib/apktool.jar "${'$'}@"
@@ -528,4 +611,7 @@ internal fun linuxApkAnalysisProbe(bin: String, java: String, versions: Map<Stri
         appendLine("[ -n \"${'$'}nexo_version\" ] || { printf 'Unexpected %s version: %s\\n' ${shellQuote(name)} \"${'$'}nexo_output\"; exit $failure; }")
         appendLine("printf 'NEXO_VERSION=%s: %s\\n' ${shellQuote(name)} ${shellQuote(version)}")
     }
+    appendLine("nexo_aapt2_out=$(${shellQuote("$bin/aapt2")} version 2>&1) || { printf '%s\\n' \"${'$'}nexo_aapt2_out\"; exit 87; }")
+    appendLine("printf '%s\\n' \"${'$'}nexo_aapt2_out\" | grep -Fq 'aapt' || { printf 'Unexpected aapt2 version: %s\\n' \"${'$'}nexo_aapt2_out\"; exit 87; }")
+    appendLine("printf 'NEXO_VERSION=aapt2: %s\\n' \"${'$'}nexo_aapt2_out\"")
 }.trimEnd()

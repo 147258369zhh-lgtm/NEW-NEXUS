@@ -2,6 +2,7 @@ package io.github.mangi.nexo.agent.model
 
 import io.github.mangi.nexo.agent.prompt.PROMPT_INJECTION_MARKER
 import io.github.mangi.nexo.agent.runtime.AgentRunController
+import io.github.mangi.nexo.agent.runtime.RunDataBoundary
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import org.json.JSONArray
@@ -16,11 +17,41 @@ internal class AgentContextCompactor(
     private val metricsScope: io.github.mangi.nexo.agent.runtime.AgentMetricScope? = null,
     private val summaryConfig: AgentModelClient.ModelConfig = config,
     private val summaryProvider: AgentProviderClient = provider,
+    private val operationId: String = "",
 ) {
     var lastDemotedToolResults: Int = 0
         private set
     var summaryFallbackUsed: Boolean = false
         private set
+
+    fun compactMultiple(
+        messages: JSONArray,
+        systemCount: Int,
+        sensitiveIds: Set<String>,
+        selections: List<IntRange>,
+    ): JSONArray {
+        if (selections.isEmpty()) return compact(messages, systemCount, sensitiveIds, null)
+        if (selections.size == 1) return compact(messages, systemCount, sensitiveIds, selections.single())
+        val sortedAsc = selections.sortedBy { it.first }
+        for (i in 0 until sortedAsc.lastIndex) {
+            val current = sortedAsc[i]
+            val next = sortedAsc[i + 1]
+            require(current.last < next.first) { "COMPACTION_RANGES_OVERLAP" }
+        }
+        var working = messages
+        var fallback = false
+        var demoted = 0
+        // Compact from the tail backward so earlier segment indices remain exact across passes.
+        for (range in sortedAsc.asReversed()) {
+            controller.throwIfCancelled()
+            working = compact(working, systemCount, sensitiveIds, range)
+            demoted += lastDemotedToolResults
+            if (summaryFallbackUsed) fallback = true
+        }
+        lastDemotedToolResults = demoted
+        summaryFallbackUsed = fallback
+        return working
+    }
 
     fun compact(
         messages: JSONArray,
@@ -55,6 +86,8 @@ internal class AgentContextCompactor(
             history.getOrNull(latestUser)?.takeIf { latestUser < end }
         } else null
         val source = JSONArray(history.subList(start, end).filterNot { it === protectedUser })
+        val dataOrigins = RunDataBoundary().apply { recordHistory(source) }.originNames()
+        controller.dataBoundary.recordHistory(source)
         val durable = AgentConversationCodec.transcript(source, 0, sensitiveIds)
         if (durable.isEmpty()) throw failure("CONTEXT_NOT_COMPACTABLE", "没有可压缩的历史内容。")
         val normalized = durable.map { message ->
@@ -71,9 +104,12 @@ internal class AgentContextCompactor(
         val demoted = ContextBudgetPolicy.demoteOversizedToolResults(normalized)
         lastDemotedToolResults = demoted.demotedCount
         val safe = demoted.messages
+        val sensitiveSummary = RunDataBoundary.Origin.SENSITIVE_RESULT.name in dataOrigins
+        val chosenSummaryConfig = if (sensitiveSummary) config else summaryConfig
+        val chosenSummaryProvider = if (sensitiveSummary) provider else summaryProvider
         val summarizer = AgentContextSummarizer(
-            config = summaryConfig,
-            provider = summaryProvider,
+            config = chosenSummaryConfig,
+            provider = chosenSummaryProvider,
             controller = controller,
             roleplay = roleplay,
             metricsScope = metricsScope,
@@ -84,7 +120,7 @@ internal class AgentContextCompactor(
         } catch (failure: Throwable) {
             if (failure is kotlinx.coroutines.CancellationException || failure is InterruptedException) throw failure
             controller.throwIfCancelled()
-            if (sameModel(summaryConfig, config)) throw failure
+            if (sameModel(chosenSummaryConfig, config)) throw failure
             summaryFallbackUsed = true
             summarizeInChunks(
                 AgentContextSummarizer(config, provider, controller, roleplay, metricsScope),
@@ -121,8 +157,13 @@ internal class AgentContextCompactor(
                 }
             },
             contextSummary = true,
+            historyRunId = operationId,
+            onDeviceOnly = controller.isOnDeviceOnly,
             compactedUserTurns = covered,
             summaryThroughUserTurn = covered + if (protectedUser != null) 1 else 0,
+            dataOrigins = dataOrigins,
+            sourcePluginIds = durable.flatMapTo(linkedSetOf()) { it.sourcePluginIds },
+            sourcePluginRequestIds = durable.flatMapTo(linkedSetOf()) { it.sourcePluginRequestIds },
         )))
         if (!completedRequestWasSummarized) protectedUser?.let(result::put)
         history.drop(end).forEach { message ->

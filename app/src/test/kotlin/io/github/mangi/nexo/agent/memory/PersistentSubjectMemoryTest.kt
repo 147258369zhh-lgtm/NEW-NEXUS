@@ -20,6 +20,36 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class PersistentSubjectMemoryTest {
+    @Test fun namedContentCorrectionKeepsRetentionAndExplicitLayerSelectionReplacesIt() = runBlocking(Dispatchers.IO) {
+        val context = RuntimeEnvironment.getApplication()
+        LearningDatabase.closeForTests()
+        context.deleteDatabase("nexo_learning.db")
+        AgentMemoryRepository.resetForTests(context)
+        SettingsDataStore.init(context)
+        SettingsDataStore.updateSettings { it.copy(memoryEnabled = true) }
+        val access = SubjectMemory.access(conversationId = "retention")
+        try {
+            val repo = MemoryReviewRepository.open(context)
+            suspend fun capture(run: String, text: String): MemoryEntry {
+                MemoryAutomationCapture.capture(context, run, "message:$run", text, access.readable)
+                return repo.active(listOf(access.owner)).single()
+            }
+            val original = capture("save", "记住（临时）：版式 = 用深蓝色")
+            assertEquals("working", original.layer)
+            assertNotNull(original.expiresAt)
+            val corrected = capture("correct", "更正记忆：版式 = 用靛蓝色")
+            assertEquals("working", corrected.layer)
+            assertEquals(original.expiresAt, corrected.expiresAt)
+            val reclassified = capture("keep", "记住（核心）：版式 = 用靛蓝色")
+            assertEquals("core", reclassified.layer)
+            assertNull(reclassified.expiresAt)
+            assertEquals(corrected.id, reclassified.supersedes)
+            assertEquals(original.expiresAt, repo.entry(corrected.id)?.expiresAt)
+        } finally {
+            LearningDatabase.closeForTests()
+        }
+    }
+
     @Test fun humanCommandsSurviveReopenWithOwnerAndRevisionHistoryIntact() = runBlocking(Dispatchers.IO) {
         val context = RuntimeEnvironment.getApplication()
         val chat = SubjectMemory.access(conversationId = "same")

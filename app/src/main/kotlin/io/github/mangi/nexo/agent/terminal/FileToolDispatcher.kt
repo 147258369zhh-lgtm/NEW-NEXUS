@@ -52,7 +52,9 @@ internal object FileToolDispatcher {
             }
             "file_sha256" -> operations.sha256(path)
             "stat_file" -> operations.statFile(args.requiredText("path"))
-            "read_file" -> operations.readFile(
+            "read_file" -> if (args.has("csv_summary")) {
+                operations.summarizeCsv(args.requiredText("path"), revision, args)
+            } else operations.readFile(
                 path = args.requiredText("path"),
                 offsetBytes = args.optLong("offset_bytes", 0),
                 maxBytes = args.optInt("max_bytes", 16_000),
@@ -61,10 +63,33 @@ internal object FileToolDispatcher {
                 expectedRevision = revision,
             )
             "write_file" -> operations.writeFile(args.requiredText("path"), args.requiredText("content"), args.optBoolean("append", false), revision)
-            "edit_file" -> operations.editFile(args.requiredText("path"), args.requiredText("old_text"), args.requiredText("new_text"), args.optBoolean("replace_all", false), revision)
+            "edit_file" -> if (args.has("edits")) {
+                val array = args.getJSONArray("edits")
+                val edits = (0 until array.length()).map { idx ->
+                    val item = array.getJSONObject(idx)
+                    TextEditSpec(
+                        oldText = item.requiredText("old_text"),
+                        newText = item.requiredText("new_text"),
+                        replaceAll = item.optBoolean("replace_all", false),
+                    )
+                }
+                operations.editFileMulti(args.requiredText("path"), edits, revision)
+            } else {
+                operations.editFile(args.requiredText("path"), args.requiredText("old_text"), args.requiredText("new_text"), args.optBoolean("replace_all", false), revision)
+            }
             "list_directory" -> operations.listDirectory(path, args.optBoolean("show_hidden", false), args.optInt("limit", 80), args.optInt("offset", 0), revision)
             "glob_files" -> operations.globFiles(path, args.requiredText("pattern"), args.optInt("limit", 80), args.optString("cursor").takeIf(String::isNotEmpty), args.optBoolean("include_hidden", false))
-            "grep_files" -> operations.grepFiles(path, args.requiredText("query"), args.optString("glob", "**/*"), args.optInt("limit", 50), args.optString("cursor").takeIf(String::isNotEmpty), args.optBoolean("include_hidden", false), args.optBoolean("case_sensitive", true))
+            "grep_files" -> operations.grepFiles(
+                path = path,
+                query = args.requiredText("query"),
+                glob = args.optString("glob", "**/*"),
+                limit = args.optInt("limit", 50),
+                cursor = args.optString("cursor").takeIf(String::isNotEmpty),
+                includeHidden = args.optBoolean("include_hidden", false),
+                caseSensitive = args.optBoolean("case_sensitive", true),
+                regex = args.optBoolean("regex", false),
+                contextLines = args.optInt("context_lines", 0),
+            )
             else -> throw FileToolException("UNKNOWN_TOOL", "未知文件工具")
         }
     }

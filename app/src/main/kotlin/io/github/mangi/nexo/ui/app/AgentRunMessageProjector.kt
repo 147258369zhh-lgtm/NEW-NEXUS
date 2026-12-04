@@ -18,7 +18,7 @@ import io.github.mangi.nexo.ui.model.ToolActivityStatusUi
 import io.github.mangi.nexo.ui.model.UserMessageUi
 import io.github.mangi.nexo.data.repository.NexoContentParts
 import io.github.mangi.nexo.data.repository.NexoArtifactMedia
-import io.github.mangi.nexo.agent.runtime.AgentArtifactReference
+import io.github.zhh_lgtm.nexo.kernel.api.RunArtifactReference
 import io.github.mangi.nexo.agent.runtime.AgentRuntimeWire
 import io.github.mangi.nexo.agent.runtime.RuntimeDirectMediaActions
 import io.github.zhh_lgtm.nexo.kernel.api.AudioPart
@@ -38,16 +38,13 @@ internal class AgentRunMessageProjector(
 
     /** Rebuild into local immutable lists and publish once; adjacent deltas share one projection. */
     fun replay(runId: String, events: List<AgentEvent>, previous: List<AgentChatMessageUi>): ReplayProjection {
-        val replayToolStarts = events.filterIsInstance<AgentEvent.ToolStarted>().mapTo(hashSetOf()) {
-            it.round to it.toolCallId
-        }
         val replayArtifactIds = buildSet {
             events.forEach { event ->
                 val baseId: String
-                val artifacts: List<AgentArtifactReference>
+                val artifacts: List<RunArtifactReference>
                 when (event) {
                     is AgentEvent.ToolFinished -> {
-                        if (event.success != true || (event.round to event.toolCallId) !in replayToolStarts) return@forEach
+                        if (event.success != true || event.effectUnknown) return@forEach
                         baseId = "artifact-$runId-${event.round}-${event.toolCallId}"
                         artifacts = event.artifactReferences()
                     }
@@ -517,9 +514,18 @@ internal class AgentRunMessageProjector(
             else -> ToolActivityStatusUi.Success
         }
         val targetIndex = messages.indexOfLast { it is ToolActivityMessageUi && it.id == targetId }
-        if (targetIndex < 0) return messages
-
-        val updated = messages.mapIndexed { index, message ->
+        val updated = if (targetIndex < 0) {
+            messages + ToolActivityMessageUi(
+                id = targetId,
+                toolName = event.name,
+                status = status,
+                argumentsSummary = "",
+                command = event.command,
+                resultSummary = event.resultSummary,
+                imageCount = event.imageCount,
+                executionItemId = io.github.mangi.nexo.agent.runtime.NexoExecutionIds.tool(runId, event.round, event.toolCallId),
+            )
+        } else messages.mapIndexed { index, message ->
             if (index == targetIndex && message is ToolActivityMessageUi) {
                 message.copy(
                     status = status,
@@ -531,13 +537,13 @@ internal class AgentRunMessageProjector(
                 message
             }
         }
-        if (event.success != true) return updated
+        if (status != ToolActivityStatusUi.Success || event.success != true) return updated
         val artifacts = event.artifactReferences()
         return appendArtifacts("artifact-$runId-${event.round}-${event.toolCallId}", artifacts, updated)
     }
 
-    private fun AgentEvent.ToolFinished.artifactReferences(): List<AgentArtifactReference> = artifacts.ifEmpty {
-        artifactId?.let { listOf(AgentArtifactReference(it, artifactName?.takeIf(String::isNotBlank) ?: "文件")) }.orEmpty()
+    private fun AgentEvent.ToolFinished.artifactReferences(): List<RunArtifactReference> = artifacts.ifEmpty {
+        artifactId?.let { listOf(RunArtifactReference(it, artifactName?.takeIf(String::isNotBlank) ?: "文件")) }.orEmpty()
     }
 
     fun updateSubagentProgress(
@@ -765,7 +771,7 @@ internal class AgentRunMessageProjector(
             return appendArtifacts("artifact-$runId-${direct.CALL_ROUND}-${direct.CALL_ID}", direct.resultArtifacts(result), messages)
         }
 
-        private fun appendArtifacts(baseId: String, artifacts: List<AgentArtifactReference>, messages: List<AgentChatMessageUi>): List<AgentChatMessageUi> {
+        private fun appendArtifacts(baseId: String, artifacts: List<RunArtifactReference>, messages: List<AgentChatMessageUi>): List<AgentChatMessageUi> {
             if (artifacts.isEmpty()) return messages
             val additions = artifacts.distinctBy { it.id }.mapIndexedNotNull { index, artifact ->
                 // Keep the first attachment's historical message ID, including old persisted conversations.

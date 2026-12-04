@@ -24,7 +24,7 @@ object SubjectMemory {
     sealed interface Command {
         val scope: AgentMemoryScope
         data class Write(override val scope: AgentMemoryScope, val topic: String, val content: String,
-            val layer: String, val correction: Boolean) : Command
+            val layer: String, val correction: Boolean, val preserveExistingRetention: Boolean = false) : Command
         data class Forget(override val scope: AgentMemoryScope, val target: String) : Command
     }
 
@@ -70,7 +70,7 @@ object SubjectMemory {
             val topic = match.groupValues[2].trim()
             val content = match.groupValues[3].trim()
             return commandScope(match.groupValues[1], scopes, explicitScope)?.takeIf { topic.length >= 2 && safeBody(content, min = 1) && safeBody("$topic $content", min = 1) }
-                ?.let { Command.Write(it, topic, content, "core", correction = true) }
+                ?.let { Command.Write(it, topic, content, "core", correction = true, preserveExistingRetention = true) }
         }
         val chinese = rememberPattern.matchEntire(input)
         val english = if (chinese == null) englishRemember.matchEntire(input) else null

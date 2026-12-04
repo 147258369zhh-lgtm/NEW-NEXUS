@@ -31,6 +31,18 @@ class AgentModelRetryTest {
         assertEquals(source.message, result.message)
     }
     @Test
+    fun promptOptimizationDoesNotResendOnTransientFailure() {
+        val noRetry = AgentModelRetry { _, _ -> fail("The original prompt should be used after a failure") }
+        var calls = 0
+        val result = assertThrows(AgentModelFailure::class.java) {
+            complete(noRetry, provider { _, _ -> calls++; throw SocketTimeoutException() },
+                purpose = ProviderRequestPurpose.PROMPT_OPTIMIZATION)
+        }
+        assertEquals(1, calls)
+        assertEquals("MODEL_TIMEOUT", result.code)
+    }
+
+    @Test
     fun retriesAreBoundedAndBackoffIsPerModelRound() {
         val delays = mutableListOf<Long>()
         val retry = AgentModelRetry { _, delay -> delays += delay }
@@ -49,6 +61,25 @@ class AgentModelRetryTest {
         })
         assertEquals(2, result.round)
         assertEquals(listOf(2_000L), delays)
+    }
+
+    @Test
+    fun switchingToALowerRetryLimitStopsAtTheCurrentAttempt() {
+        var calls = 0
+        val delays = mutableListOf<Long>()
+        val failure = assertThrows(AgentModelFailure::class.java) {
+            complete(AgentModelRetry { _, delay -> delays += delay }, provider { _, _ ->
+                when (++calls) {
+                    1, 2 -> throw AgentModelFailure.http(503, "")
+                    3 -> throw SocketTimeoutException("timeout")
+                    else -> error("The timeout must stop this request")
+                }
+            })
+        }
+        assertEquals("MODEL_TIMEOUT", failure.code)
+        assertTrue(failure.message.orEmpty().contains("已重试 2 次"))
+        assertEquals(listOf(2_000L, 4_000L), delays)
+        assertEquals(3, calls)
     }
 
     @Test
@@ -105,11 +136,12 @@ class AgentModelRetryTest {
         provider: AgentProviderClient,
         controller: AgentRunController = AgentRunController(),
         onProviderEvent: (Int, ProviderEvent) -> Unit = { _, _ -> },
+        purpose: ProviderRequestPurpose = ProviderRequestPurpose.CHAT,
     ) = retry.complete(
         initialRound = 1,
         request = ProviderRequest(
             AgentModelClient.ModelConfig(baseUrl = "https://example.invalid", apiKey = "test-key", model = "test-model", systemPrompt = ""),
-            JSONArray(), JSONArray(),
+            JSONArray(), JSONArray(), purpose = purpose,
         ),
         provider = provider,
         controller = controller,

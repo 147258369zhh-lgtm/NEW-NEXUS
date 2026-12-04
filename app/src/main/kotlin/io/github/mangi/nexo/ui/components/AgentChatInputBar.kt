@@ -8,7 +8,6 @@ import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.role
 import io.github.mangi.nexo.agent.dsh.DshMediaController
 import io.github.mangi.nexo.agent.voice.ComposerVoiceCapture
 import io.github.mangi.nexo.agent.workflow.transcribeComposerSpeech
@@ -22,6 +21,7 @@ import io.github.mangi.nexo.ui.voice.ComposerVoiceGestureState
 import io.github.mangi.nexo.ui.voice.SpeechLifecycle
 import io.github.mangi.nexo.ui.voice.composerVoiceGesture
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -41,7 +41,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
@@ -124,7 +123,6 @@ import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.R
 import io.github.mangi.nexo.agent.permission.AgentPermissionPolicy
 import io.github.mangi.nexo.ui.app.LocalNexoDesignTokens
@@ -165,11 +163,12 @@ import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.LocalDismissState
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import io.github.mangi.nexo.ui.components.NexoWindowListPopup as WindowListPopup
+import androidx.compose.ui.semantics.role
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.unit.dp
 
-private val SendButtonVisualSize = 42.dp
-private val SendIconSize = 19.dp
-private val StopIconSize = 10.dp
 private val ThinkingIconSize = 21.dp
+private val SimpleModeAccent = Color(0xFF10B981)
 private val ChatModeAccent = Color(0xFF3C8CFF)
 private val PlanModeAccent = Color(0xFF8B6CFF)
 private val GoalModeAccent = Color(0xFF4A7DFF)
@@ -288,6 +287,7 @@ private fun AgentSessionStatusSegment(
 
 private val WorkflowMode.compactLabel: String
     get() = when (this) {
+        WorkflowMode.SIMPLE -> "简单"
         WorkflowMode.CHAT -> "对话"
         WorkflowMode.PLAN -> "计划"
         WorkflowMode.GOAL -> "目标"
@@ -295,6 +295,7 @@ private val WorkflowMode.compactLabel: String
 
 private val WorkflowMode.badgeGlyph: String
     get() = when (this) {
+        WorkflowMode.SIMPLE -> "简"
         WorkflowMode.CHAT -> "聊"
         WorkflowMode.PLAN -> "划"
         WorkflowMode.GOAL -> "标"
@@ -316,6 +317,7 @@ private val AgentPermissionMode.badgeGlyph: String
 
 private val WorkflowMode.accent: Color
     get() = when (this) {
+        WorkflowMode.SIMPLE -> SimpleModeAccent
         WorkflowMode.CHAT -> ChatModeAccent
         WorkflowMode.PLAN -> PlanModeAccent
         WorkflowMode.GOAL -> GoalModeAccent
@@ -330,6 +332,7 @@ private val AgentPermissionMode.accent: Color
 
 private val WorkflowMode.popupSummary: String
     get() = when (this) {
+        WorkflowMode.SIMPLE -> "纯聊天，不暴露或调用任何工具"
         WorkflowMode.CHAT -> "直接交流与执行"
         WorkflowMode.PLAN -> "先列清单，再按步骤执行"
         WorkflowMode.GOAL -> "按验收条件持续推进"
@@ -386,8 +389,7 @@ internal fun AgentChatInputBar(
     canCompactContext: Boolean,
     onModelSelected: (String) -> Unit,
     onDirectMedia: ((String, Action) -> Boolean)? = null,
-    onSubmit: (String) -> Boolean,
-    onInterruptAndSubmit: (String) -> Boolean = onSubmit,
+    onSubmitWithReceipt: (String, Boolean, (Boolean) -> Unit) -> Unit,
     onSteerQueuedMessage: (String) -> Unit = {},
     onRecallQueuedMessage: (String, String) -> Unit = { _, _ -> },
     onRemoveQueuedMessage: (String) -> Unit = {},
@@ -428,9 +430,10 @@ internal fun AgentChatInputBar(
         if (speechInsertion.commit(recognized) && !isEditingMessage) draftEditor.onUserEdit()
     }
     val context = LocalContext.current
+    val stopAccessibilityLabel = stringResource(R.string.chat_stop)
     val holdVoice = remember(draftEditor) { ComposerVoiceGestureState() }
     var voiceDelivery by remember(draftEditor) { mutableStateOf<Job?>(null) }
-    val submitVoice by rememberUpdatedState(onSubmit)
+    val submitVoice by rememberUpdatedState(onSubmitWithReceipt)
     val currentDraftReady by rememberUpdatedState(draftStatus != ConversationDraftStatus.LOADING && draftStatus != ConversationDraftStatus.LOAD_FAILED)
     fun cancelHeldVoice() {
         holdVoice.capture?.cancel()
@@ -472,7 +475,12 @@ internal fun AgentChatInputBar(
                     val pcm = capture.finish()
                     if (pcm.isEmpty()) { voiceMessage("没有录到声音，请按住后再说话"); return@launch }
                     val text = transcribeComposerSpeech(context, pcm)
-                    if (!currentDraftReady || !submitVoice(text)) {
+                    val accepted = if (currentDraftReady) {
+                        val receipt = CompletableDeferred<Boolean>()
+                        submitVoice(text, false) { receipt.complete(it) }
+                        receipt.await()
+                    } else false
+                    if (!accepted) {
                         // The user may already have typed a draft; keep it when sending is rejected.
                         if (currentDraftReady) {
                             val previous = draftEditor.field.text.toString()
@@ -547,7 +555,7 @@ internal fun AgentChatInputBar(
         // 的消息流、滚动和 Markdown 一起带入重组。
         val versionChanged = inputSyncVersion != syncedVersion
         if (isEditingMessage) editFieldState.setTextAndPlaceCursorAtEnd(input)
-        else if (versionChanged) draftEditor.replace(input)
+        else if (versionChanged) draftEditor.replaceFromInputSync(input)
         if (isEditingMessage || (versionChanged && input.isNotEmpty() && focusInputOnSync)) {
             focusRequester.requestFocus()
             keyboard?.show()
@@ -762,18 +770,18 @@ internal fun AgentChatInputBar(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(ComposerActionGap),
                 ) {
                         if (isEditingMessage) {
                             NexoGlassIconButton(
                                 onClick = onCancelMessageEdit,
-                                modifier = Modifier.padding(end = 4.dp),
-                                size = 36.dp,
+                                size = ComposerActionButtonSize,
                                 elevated = false,
                             ) {
                                 NexoSculptedIcon(
                                     icon = Icons.Rounded.Close,
                                     contentDescription = stringResource(R.string.ui_cancel_edit_c698df),
-                                    size = ChatInputActionIconSize,
+                                    size = ComposerActionGlyphSize,
                                     tint = MiuixTheme.colorScheme.onSurface,
                                 )
                             }
@@ -827,8 +835,7 @@ internal fun AgentChatInputBar(
                                         keyboard?.hide()
                                         showSessionControls = !showSessionControls
                                     },
-                                    modifier = Modifier.padding(end = 4.dp),
-                                    size = 36.dp,
+                                    size = ComposerActionButtonSize,
                                     selected = showSessionControls,
                                     elevated = showSessionControls,
                                     shadowElevation = if (showSessionControls) 1.dp else 0.dp,
@@ -890,10 +897,11 @@ internal fun AgentChatInputBar(
                                 dictation.cancel()
                                 val submitted = if (isEditingMessage) null else draftEditor.snapshot()
                                 val submittedText = textFieldState.text.toString()
-                                val accepted = if (interrupt) onInterruptAndSubmit(submittedText) else onSubmit(submittedText)
-                                if (accepted) {
-                                    if (submitted != null) draftEditor.clearSubmitted(submitted)
-                                    else if (textFieldState.text.toString() == submittedText) textFieldState.clearText()
+                                onSubmitWithReceipt(submittedText, interrupt) { accepted ->
+                                    if (accepted) {
+                                        if (submitted != null) draftEditor.clearSubmitted(submitted)
+                                        else if (textFieldState.text.toString() == submittedText) textFieldState.clearText()
+                                    }
                                 }
                             }
                         }
@@ -903,167 +911,39 @@ internal fun AgentChatInputBar(
                             enter = fadeIn(tween(140)) + scaleIn(tween(160), initialScale = 0.78f) + expandHorizontally(tween(160)),
                             exit = fadeOut(tween(100)) + scaleOut(tween(120), targetScale = 0.78f) + shrinkHorizontally(tween(140)),
                         ) {
-                            NexoGlassIconButton(
+                            ComposerStopButton(
                                 onClick = onStop,
-                                modifier = Modifier.padding(end = 4.dp),
-                                size = 36.dp,
-                                elevated = false,
-                            ) {
-                                NexoSculptedIcon(
-                                    icon = Icons.Rounded.Stop,
-                                    contentDescription = stringResource(R.string.chat_stop),
-                                    size = 15.dp,
-                                    tint = MiuixTheme.colorScheme.onSurface,
-                                )
-                            }
+                                contentDescription = stringResource(R.string.chat_stop),
+                            )
                         }
                         var showSubmitChoices by remember { mutableStateOf(false) }
                         LaunchedEffect(showStreamingSend) { if (!showStreamingSend) showSubmitChoices = false }
                         val showPrimaryStop = isStreaming && !showStreamingSend
-                        val sendColors = MiuixTheme.colorScheme
-                        val sendDark = sendColors.surface.luminance() < 0.42f
-                        // 当草稿由空变为可发送时触发一次 Q 弹充能跳起
-                        val sendReadyPop = remember { androidx.compose.animation.core.Animatable(1f) }
-                        var prevCanSend by remember { mutableStateOf(canSend) }
-                        LaunchedEffect(canSend) {
-                            if (canSend && !prevCanSend) {
-                                sendReadyPop.snapTo(0.82f)
-                                sendReadyPop.animateTo(1f, NexoMotion.jellyBounceSpring())
-                            }
-                            prevCanSend = canSend
-                        }
-                        val sendBrush = when {
-                            showPrimaryStop -> Brush.verticalGradient(
-                                listOf(Color(0xFF333946), Color(0xFF191C24)),
-                            )
-                            canSend -> Brush.verticalGradient(
-                                listOf(
-                                    sendColors.primary.copy(alpha = 0.96f),
-                                    sendColors.primary,
-                                ),
-                            )
-                            else -> Brush.verticalGradient(
-                                listOf(
-                                    if (sendDark) Color(0xFF282B34) else Color(0xFFEDF0F5),
-                                    if (sendDark) Color(0xFF1E2027) else Color(0xFFE2E5EC),
-                                ),
-                            )
-                        }
-                        val sendInteraction = remember { MutableInteractionSource() }
                         Box(contentAlignment = Alignment.TopEnd) {
-                            Box(
-                                modifier = Modifier
-                                    .size(ChatInputActionSize)
-                                    .nexoPressScale(
-                                        interactionSource = sendInteraction,
-                                        enabled = isStreaming || canSend,
-                                        pressedScale = 0.84f,
-                                        label = "composer-send",
-                                    )
-                                    .graphicsLayer {
-                                        val pop = sendReadyPop.value
-                                        scaleX = pop
-                                        scaleY = pop
+                            ComposerSendButton(
+                                canSend = canSend,
+                                isStreaming = isStreaming,
+                                showPrimaryStop = showPrimaryStop,
+                                sendContentDescription = when {
+                                    isEditingMessage && preserveFollowingMessages -> stringResource(R.string.chat_save_message)
+                                    showStreamingSend -> stringResource(R.string.chat_queue_send)
+                                    else -> stringResource(R.string.chat_send)
+                                },
+                                stopContentDescription = stopAccessibilityLabel,
+                                onClick = {
+                                    when {
+                                        showPrimaryStop -> onStop()
+                                        showStreamingSend -> showSubmitChoices = true
+                                        else -> submitCurrentDraft(false)
                                     }
-                                    .clip(CircleShape)
-                                    .combinedClickable(
-                                        interactionSource = sendInteraction,
-                                        indication = null,
-                                        enabled = isStreaming || canSend,
-                                        onClick = {
-                                            when {
-                                                showPrimaryStop -> onStop()
-                                                showStreamingSend -> showSubmitChoices = true
-                                                else -> submitCurrentDraft(false)
-                                            }
-                                        },
-                                        onLongClick = if (showStreamingSend) {
-                                            {
-                                                hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                showSubmitChoices = true
-                                            }
-                                        } else null,
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(SendButtonVisualSize)
-                                    .clip(CircleShape)
-                                    .dropShadow(
-                                        shape = CircleShape,
-                                        shadow = Shadow(
-                                            radius = if (canSend || showPrimaryStop) 8.dp else 3.dp,
-                                            color = if (canSend && !showPrimaryStop) MiuixTheme.colorScheme.primary else Color.Black,
-                                            alpha = if (canSend) 0.28f else if (showPrimaryStop) 0.20f else 0.05f,
-                                        ),
-                                    )
-                                    .background(sendBrush)
-                                    .border(
-                                        width = 0.80.dp,
-                                        brush = Brush.verticalGradient(
-                                            listOf(
-                                                Color.White.copy(alpha = if (canSend) 0.62f else if (sendDark) 0.26f else 0.92f),
-                                                if (canSend) Color.White.copy(alpha = 0.16f) else if (sendDark) Color.Black.copy(alpha = 0.45f) else Color(0xFF0F172A).copy(alpha = 0.12f),
-                                            ),
-                                        ),
-                                        shape = CircleShape,
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .matchParentSize()
-                                        .background(
-                                            Brush.verticalGradient(
-                                                listOf(
-                                                    Color.White.copy(alpha = if (canSend) 0.28f else 0.12f),
-                                                    Color.Transparent,
-                                                    Color.Black.copy(alpha = if (canSend) 0.08f else 0.02f),
-                                                ),
-                                            ),
-                                        ),
-                                )
-                                AnimatedContent(
-                                    targetState = showPrimaryStop,
-                                    transitionSpec = {
-                                        (fadeIn(tween(130)) + scaleIn(NexoMotion.jellyBounceSpring(), initialScale = 0.62f))
-                                            .togetherWith(
-                                                fadeOut(tween(90)) +
-                                                    scaleOut(tween(110), targetScale = 0.68f)
-                                            )
-                                    },
-                                    label = "send_stop_icon",
-                                ) { stopIcon ->
-                                    if (stopIcon) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(12.dp)
-                                                .clip(smoothShape(3.5.dp))
-                                                .background(MiuixTheme.colorScheme.surface),
-                                                contentAlignment = Alignment.Center,
-                                        ) {
-                                            Box(
-                                                modifier = Modifier.semantics {
-                                                    contentDescription = context.getString(R.string.chat_stop)
-                                                },
-                                            )
-                                        }
-                                    } else {
-                                        Icon(
-                                            imageVector = ConversationActionIcons.SendArrow,
-                                            contentDescription = when {
-                                                isEditingMessage && preserveFollowingMessages -> stringResource(R.string.chat_save_message)
-                                                showStreamingSend -> stringResource(R.string.chat_queue_send)
-                                                else -> stringResource(R.string.chat_send)
-                                            },
-                                            modifier = Modifier.size(SendIconSize),
-                                            tint = if (canSend) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurfaceVariantActions,
-                                        )
+                                },
+                                onLongClick = if (showStreamingSend) {
+                                    {
+                                        hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        showSubmitChoices = true
                                     }
-                                }
-                            }
-                            }
+                                } else null,
+                            )
                             WindowListPopup(
                                 show = showStreamingSend && showSubmitChoices && popupAnchorY > 0,
                                 onDismissRequest = { showSubmitChoices = false },
@@ -1252,7 +1132,7 @@ private fun SessionControlsPopup(
                 }
             }
             SessionPopupSectionLabel("运行模式", workflowMode.accent)
-            listOf(WorkflowMode.CHAT, WorkflowMode.PLAN, WorkflowMode.GOAL).forEach { option ->
+            listOf(WorkflowMode.SIMPLE, WorkflowMode.CHAT, WorkflowMode.PLAN, WorkflowMode.GOAL).forEach { option ->
                 SessionPopupOption(
                     initial = option.badgeGlyph,
                     title = option.title,
@@ -1639,11 +1519,11 @@ private fun ThinkingEffortChip(
         label = "thinking_core_scale",
     )
     val desc = stringResource(R.string.chat_reasoning_effort, effort.displayName)
-    Box(modifier = modifier.padding(end = 4.dp)) {
+    Box(modifier = modifier) {
         NexoGlassIconButton(
             onClick = { showPopup = !showPopup },
             enabled = menuEnabled,
-            size = 36.dp,
+            size = ComposerActionButtonSize,
             accent = if (active) effort.thinkingAccent else MiuixTheme.colorScheme.primary,
             selected = active || (showPopup && menuEnabled),
             elevated = active,

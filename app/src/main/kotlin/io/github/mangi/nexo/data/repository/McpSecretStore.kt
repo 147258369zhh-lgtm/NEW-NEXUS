@@ -31,6 +31,13 @@ internal class McpSecretStore(
 
     private val protectedPreferences = this.context.getSharedPreferences(PROTECTED_PREFERENCES_NAME, Context.MODE_PRIVATE)
 
+    fun credentialGeneration(serverId: String): String? = protectedPreferences.getString("generation_$serverId", null)
+
+    @SuppressLint("UseKtx")
+    fun setCredentialGeneration(serverId: String, value: String?) {
+        check(protectedPreferences.edit().putString("generation_$serverId", value).commit()) { "MCP 凭据版本保存失败" }
+    }
+
     @Synchronized
     fun protectedCredential(serverId: String, authorizationType: String, endpoint: String): McpCredential? {
         val key = protectedKey(serverId)

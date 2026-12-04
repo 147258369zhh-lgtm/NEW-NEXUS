@@ -54,7 +54,7 @@ class GeminiProviderConfigurationTest {
         NexoDatabase.closeForTests()
         context.deleteDatabase("nexo.db")
         SettingsDataStore.init(context)
-        ProviderRepository.init(context)
+        ProviderRepository.init(context, testProviderApiKeyCipher())
         AgentMemoryRepository.init(context)
         runBlocking {
             SettingsDataStore.setSelection(null, null)

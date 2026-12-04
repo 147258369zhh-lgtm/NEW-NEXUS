@@ -18,14 +18,18 @@ try {
         if (-not (Test-Path -LiteralPath $Aapt2Override -PathType Leaf)) { throw 'AAPT2 override does not exist.' }
         $gradleArguments += "-Pandroid.aapt2FromMavenOverride=$Aapt2Override"
     }
-    & .\gradlew.bat @gradleArguments 2>&1 | Tee-Object -FilePath (Join-Path $reportDirectory 'gradle.log')
+    $logPath = Join-Path $reportDirectory 'gradle.log'
+    & .\gradlew.bat @gradleArguments 2>&1 | Tee-Object -FilePath $logPath
     $buildExitCode = $LASTEXITCODE
 
-    # Preserve the actual reports before a later focused run replaces Gradle's test outputs.
-    foreach ($module in @('app', 'kernel-api', 'application-api')) {
+    # A compilation failure can leave stale XML from an earlier run in other modules.
+    $outcomes = Select-String -LiteralPath $logPath -CaseSensitive -Pattern '^> Task :([\w-]+):testDebugUnitTest(?: (?:UP-TO-DATE|FROM-CACHE|FAILED))?\s*$'
+    $testedModules = $outcomes | ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object -Unique
+    foreach ($module in $testedModules) {
         $source = Join-Path $repoRoot "$module\build\test-results\testDebugUnitTest"
         if (Test-Path -LiteralPath $source) {
-            Copy-Item -LiteralPath $source -Destination (Join-Path $reportDirectory $module) -Recurse
+            $destination = New-Item -ItemType Directory -Path (Join-Path $reportDirectory $module) -Force
+            Get-ChildItem -LiteralPath $source -Filter 'TEST-*.xml' -File | Copy-Item -Destination $destination.FullName
         }
     }
     if ($buildExitCode -ne 0) { throw "Nexo baseline failed. Evidence: $reportDirectory" }

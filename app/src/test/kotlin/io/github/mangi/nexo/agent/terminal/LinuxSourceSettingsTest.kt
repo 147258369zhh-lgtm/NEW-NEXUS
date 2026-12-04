@@ -121,4 +121,18 @@ class LinuxSourceSettingsTest {
             LinuxSourceSettings.validateUrl("https://mirror.example.com/{file}", templates = false)
         }
     }
+
+    @Test fun apkAnalysisArtifactsResolveWithoutArchitectureError() {
+        val artifacts = listOf(
+            LinuxApkAnalysisInstaller.JADX_ARTIFACT to "all",
+            LinuxApkAnalysisInstaller.APKTOOL_ARTIFACT to "all",
+            LinuxApkAnalysisInstaller.AAPT2_ARM64_ARTIFACT to "arm64",
+            LinuxApkAnalysisInstaller.AAPT2_X86_64_ARTIFACT to "x86_64",
+        )
+        artifacts.forEach { (artifact, expectedArch) ->
+            assertEquals(expectedArch, LinuxSourceSettings.artifactArchitecture(artifact))
+            val resolved = LinuxSourceSettings.resolveArtifact(context, LinuxDistribution.DEBIAN, artifact, LinuxSourceSettings.TOOL_ARCHIVE)
+            assertTrue(resolved.preferredUrls.isNotEmpty())
+        }
+    }
 }

@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.provider.DocumentsContract
 import io.github.mangi.nexo.core.AndroidAgentLogger
 import io.github.mangi.nexo.core.safeStackTrace
+import io.github.mangi.nexo.fork.projects.SafProjectTree
 import java.io.OutputStream
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -25,9 +26,8 @@ internal object AutoBackupDocuments {
             NexoBackupOperations.export(context, output, secret, settings.options, report)
         },
     ) = withContext(Dispatchers.IO) {
-        check(settings.tree.isNotBlank()) { "请先选择自动备份目录" }
-        val tree = Uri.parse(settings.tree)
-        val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        val (tree, parentId) = resolveTarget(context, settings)
+        val parent = DocumentsContract.buildDocumentUriUsingTree(tree, parentId)
         // Nanosecond ordering keeps same-second saves deterministic for retention pruning.
         val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSSSSSSSS"))
         val suffix = if (password != null) NexoBackupFormat.FULL.suffix else settings.options.format.suffix
@@ -42,7 +42,7 @@ internal object AutoBackupDocuments {
             check(DocumentsContract.renameDocument(context.contentResolver, document, name) != null) { "备份写入完成，但文件发布失败" }
             published = true
             AutoBackupStore.status(context, "备份成功 · $name", success = true)
-            try { prune(context, tree, settings.keep) }
+            try { prune(context, tree, parentId, settings.keep) }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
                 AndroidAgentLogger.warn("Automatic backup retention failed: ${failure.safeStackTrace()}")
@@ -53,8 +53,25 @@ internal object AutoBackupDocuments {
         }
     }
 
-    private fun prune(context: Context, tree: Uri, keep: Int) {
-        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+    internal fun resolveTarget(context: Context, settings: AutoBackupSettings): Pair<Uri, String> {
+        if (settings.tree.isNotBlank()) {
+            val tree = Uri.parse(settings.tree)
+            return tree to DocumentsContract.getTreeDocumentId(tree)
+        }
+        val unified = GeneratedFilesArchiveSettingsStore.read(context)
+        check(
+            unified.enabled && unified.configured && unified.syncBackups &&
+                GeneratedFilesArchiveSettingsStore.hasWriteAccess(context, unified),
+        ) { "请先选择自动备份目录" }
+        val tree = Uri.parse(unified.tree)
+        val saf = SafProjectTree(context.applicationContext, tree)
+        val existing = saf.children(saf.rootId, requireComplete = true).firstOrNull { it.directory && it.name == "自动备份" }
+        val folder = existing ?: saf.create(saf.rootId, "自动备份", directory = true)
+        return tree to folder.id
+    }
+
+    private fun prune(context: Context, tree: Uri, parentId: String, keep: Int) {
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId)
         val owned = mutableListOf<Pair<String, String>>()
         val cursor = context.contentResolver.query(
             children,

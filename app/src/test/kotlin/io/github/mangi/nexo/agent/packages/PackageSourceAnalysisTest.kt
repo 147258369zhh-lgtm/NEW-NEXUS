@@ -1,5 +1,7 @@
 package io.github.mangi.nexo.agent.packages
 
+import io.github.mangi.nexo.agent.plugin2.Plugin2Scaffold
+import io.github.mangi.nexo.agent.plugin2.Plugin2Validator
 import io.github.mangi.nexo.agent.terminal.FileToolDispatcher
 import io.github.mangi.nexo.agent.terminal.LocalFileToolBackend
 import java.io.ByteArrayOutputStream
@@ -16,6 +18,50 @@ import org.junit.rules.TemporaryFolder
 
 class PackageSourceAnalysisTest {
     @get:Rule val temp = TemporaryFolder()
+
+    @Test fun recognizesRealStyleModAsStaticPlugin2EvidenceAndPreservesScopeRules() {
+        val dir = Plugin2Scaffold.create(temp.newFolder("style-mod"), "demo.style", "Style Demo", "style-mod")
+        assertTrue(Plugin2Validator.validateDirectory(dir).ok)
+        val files = dir.walkTopDown().filter { it.isFile }.map {
+            "fixture/${it.relativeTo(dir).invariantSeparatorsPath}" to it.readText()
+        }.toList()
+        val report = analyze(*files.toTypedArray())
+        assertEquals("Nexo Plugin2", report.getString("host"))
+        assertEquals("observed", report.getJSONObject("manifest_evidence").getString("status"))
+        assertEquals("static_indicators_only", report.getString("analysis_level"))
+        assertFalse(report.getBoolean("installed"))
+        assertFalse(report.getBoolean("external_code_executed"))
+        val portability = report.getJSONObject("portability")
+        assertFalse(portability.getBoolean("whole_package_verified"))
+        val indicators = portability.getJSONArray("review_indicators").toString()
+        assertTrue(indicators.contains("declared_permissions_unverified"))
+        assertFalse(indicators.contains("foreign_host_manifest"))
+
+        val browserManifest = """{"manifest_version":3}"""
+        val conflict = analyze(*files.toTypedArray(), "fixture/manifest.json" to browserManifest)
+        assertEquals("未识别", conflict.getString("host"))
+        assertEquals("conflicting_host_markers", conflict.getJSONObject("manifest_evidence").getString("status"))
+        val outer = analyze(*files.toTypedArray(), "manifest.json" to browserManifest)
+        assertEquals("浏览器扩展", outer.getString("host"))
+        assertFalse(outer.getJSONObject("portability").getJSONArray("review_indicators").toString()
+            .contains("declared_permissions_unverified"))
+    }
+
+    @Test fun unrelatedOrInvalidPluginJsonCannotClaimThePackageRoot() {
+        for (text in listOf(
+            """{"name":"other","version":"1.0.0","dshGo":{}}""",
+            """{"manifestVersion":1,"id":"demo.style","name":"Style","version":"1.0.0","contributes":{"screens":[{"id":"x","target":"unknown","file":"x.json"}]}}""",
+            "{",
+        )) {
+            val entry = "plugin.json" to text
+            assertEquals("未识别", analyze(entry).getString("host"))
+            val browser = "extension/manifest.json" to """{"manifest_version":3}"""
+            for (report in listOf(analyze(entry, browser), analyze(browser, entry))) {
+                assertEquals("浏览器扩展", report.getString("host"))
+                assertEquals("observed", report.getJSONObject("manifest_evidence").getString("status"))
+            }
+        }
+    }
 
     @Test fun reportsSameRootManifestsAndDependencyKindsWithoutPreservingTheirValues() {
         val report = analyze(

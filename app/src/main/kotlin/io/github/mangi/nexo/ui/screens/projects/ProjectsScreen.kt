@@ -345,7 +345,7 @@ private fun ProjectDetailsDialog(
             }
             val loadedTasks = try {
                 withContext(Dispatchers.IO) {
-                    io.github.mangi.nexo.fork.tasks.AgentTaskDatabase.get(context).agentTaskDao().definitionsNow()
+                    io.github.mangi.nexo.application.tasks.AutomationTaskReads.definitionsNow(context)
                         .filter { runCatching { io.github.mangi.nexo.fork.tasks.AutomationSpec.parse(it.policyJson).projectId == project.id }.getOrDefault(false) }
                 }
             } catch (cancelled: CancellationException) { throw cancelled }

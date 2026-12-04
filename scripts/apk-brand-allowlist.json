@@ -1,0 +1,419 @@
+{
+  "schema": 1,
+  "rules": [
+    {
+      "id": "settings-feedback-url",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "app/src/main/kotlin/io/github/mangi/nexo/ui/SettingsScreen.kt",
+      "reason": "The user explicitly approved temporarily retaining this single feedback link pending a replacement URL.",
+      "values": [
+        "https://github.com/147258369zhh-lgtm/NEW-NEXUS/issues"
+      ]
+    },
+    {
+      "id": "stored-package-version",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "app/src/main/kotlin/io/github/mangi/nexo/agent/packages/CapabilityPackageStore.kt",
+      "reason": "Recognize only the previous version-record filename in packages already installed in Nexo.",
+      "values": [
+        ".nexus-package-version.json"
+      ]
+    },
+    {
+      "id": "reject-retired-package-entry-points",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "app/src/main/kotlin/io/github/mangi/nexo/agent/packages/PackageJsSession.kt",
+      "reason": "Reject retired JavaScript bridge method names; neither name invokes a method.",
+      "values": [
+        "nexusInvoke",
+        "nexusWasm"
+      ]
+    },
+    {
+      "id": "reject-retired-package-callback",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "app/src/main/kotlin/io/github/mangi/nexo/agent/packages/CapabilityPackageStore.kt",
+      "reason": "Reject the retired callback registration field before storing a package.",
+      "values": [
+        "nexus_callback"
+      ]
+    },
+    {
+      "id": "sdk-reject-retired-package-callback",
+      "kind": "plain-text",
+      "entry": "assets/packages/nexo-package-sdk.js",
+      "source": "app/src/main/assets/packages/nexo-package-sdk.js",
+      "reason": "Require the exact line that rejects the retired registration field.",
+      "values": [
+        "                    if ([\"__proto__\", \"prototype\", \"constructor\", \"nexo_callback\", \"nexus_callback\"].includes(field)) throw new Error(\"PACKAGE_REGISTRATION_FIELD_INVALID\");"
+      ]
+    },
+    {
+      "id": "stored-voice-manifest",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "app/src/main/kotlin/io/github/mangi/nexo/agent/voice/SpeechModelPackage.kt",
+      "reason": "Read a versioned manifest already present in an installed Nexo voice model; external imports require the current format.",
+      "values": [
+        "nexus-speech.json"
+      ]
+    },
+    {
+      "id": "stored-voice-conversation-namespace",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "app/src/main/kotlin/io/github/mangi/nexo/agent/runtime/AgentConversationIdentity.kt",
+      "reason": "Read the existing archive namespace so a Nexo update can still locate its own voice conversation history.",
+      "values": [
+        "eta_voice"
+      ]
+    },
+    {
+      "id": "stored-skill-metadata",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "app/src/main/kotlin/io/github/mangi/nexo/agent/skill/{SkillRuntime,SkillPackageInstaller}.kt",
+      "reason": "Recognize the persisted key for in-place Nexo Skill migration and reject it in external packages.",
+      "values": [
+        "nexa-display-name",
+        "nexa-display-name:",
+        "(?m)^([\\t ]*)nexa-display-name(?=[\\t ]*:)"
+      ]
+    },
+    {
+      "id": "stored-and-rejected-prompt-schema",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "app/src/main/kotlin/io/github/mangi/nexo/agent/prompt/{PromptInjection,PromptImportCodec}.kt",
+      "reason": "Read the exact stored Nexo schema and reject it when supplied as a new external prompt import.",
+      "values": [
+        "eta.prompt-injection"
+      ]
+    },
+    {
+      "id": "reject-retired-prompt-markdown-marker",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "app/src/main/kotlin/io/github/mangi/nexo/agent/prompt/PromptImportCodec.kt",
+      "reason": "The exact negative check for a retired external Markdown marker; no successful parser is allowlisted.",
+      "values": [
+        "(?is)<!--\\s*/?eta-(?:block|template)\\b"
+      ]
+    },
+    {
+      "id": "reject-retired-invocation-markers",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "app/src/main/kotlin/io/github/mangi/nexo/agent/model/{AgentInvocationReferences,LocalTextToolProtocol}.kt",
+      "reason": "Recognize retired reference or tool-text syntax only to prevent it from triggering tools.",
+      "values": [
+        "<eta_tool_call>",
+        "</eta_tool_call>",
+        "@(MCP|Skill)\\[([^\\]\\r\\n]+)](?!\\(nexa-(?:mcp|skill):)(?:\\((nexo-(?:mcp|skill):[^)\\s]+)\\))?",
+        "@(MCP|Skill)\\[([^\\]\\r\\n]+)](?!(?i:\\(nexa-(?:mcp|skill):))(?:\\((nexo-(?:mcp|skill):[^)\\s]+)\\))?"
+      ]
+    },
+    {
+      "id": "filter-retired-outbound-metadata",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "agent-model/src/main/kotlin/io/github/mangi/nexo/agent/model/OpenAiRequestMessages.kt",
+      "reason": "Remove the old private key prefix from the outbound provider request.",
+      "values": [
+        "_eta_"
+      ]
+    },
+    {
+      "id": "reject-retired-linux-marker",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "app/src/main/kotlin/io/github/mangi/nexo/agent/terminal/LinuxPackageInstallDiagnostics.kt",
+      "reason": "Detect a retired installer output prefix and classify it as unsupported.",
+      "values": [
+        "NEXA_"
+      ]
+    },
+    {
+      "id": "deny-former-app-workspace-mount",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "app/src/main/kotlin/io/github/mangi/nexo/agent/terminal/SharedFolderMounts.kt",
+      "reason": "Block mounting the old application workspace in the shell environment.",
+      "values": [
+        "/data/local/tmp/eta"
+      ]
+    },
+    {
+      "id": "exclude-former-backup-metadata",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "app/src/main/kotlin/io/github/mangi/nexo/data/repository/NexoFullBackupArchive.kt",
+      "reason": "Exclude former scratch directories or sensitive local storage from backup payloads.",
+      "values": [
+        "files/eta-restore-staging",
+        "files/eta-restore-rollback",
+        "shared_prefs/eta_auto_backup_secret.xml"
+      ]
+    },
+    {
+      "id": "reject-former-backup-archive-credential-entry",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "app/src/main/kotlin/io/github/mangi/nexo/data/repository/NexoFullBackupArchive.kt:1594",
+      "reason": "Exact compiled DATA_PREFIX plus retired credential path used to reject an external backup entry before restore; never an accepted archive entry or writer output.",
+      "values": [
+        "data/no_backup/eta-portable-secrets.json"
+      ]
+    },
+    {
+      "id": "reject-retired-portable-secret-basename",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "app/src/main/kotlin/io/github/mangi/nexo/data/repository/NexoFullBackupArchive.kt:108,1594-1598",
+      "reason": "R8 inlines the exact retired archive basename while preserving the explicit rejection before restore; this path is never read into Nexo data or emitted by the writer.",
+      "values": [
+        "data/no_backup/eta-portable-secrets.json/",
+        "no_backup/eta-portable-secrets.json"
+      ]
+    },
+    {
+      "id": "stored-mail-alias",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "app/src/main/kotlin/io/github/mangi/nexo/agent/connector/ConnectorCredentialAliases.kt",
+      "reason": "Read the exact existing Nexo credential alias or remove it on successful replacement or revocation. New writes use the current namespace.",
+      "values": [
+        "eta-mail."
+      ]
+    },
+    {
+      "id": "stored-drive-aliases",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "app/src/main/kotlin/io/github/mangi/nexo/agent/connector/ConnectorCredentialAliases.kt",
+      "reason": "Read the exact existing Nexo credential alias or remove it on successful replacement or revocation. New writes use the current namespace.",
+      "values": [
+        "eta-drive.115",
+        "eta-drive.123"
+      ]
+    },
+    {
+      "id": "stored-mcp-preset-identifiers",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "app/src/main/kotlin/io/github/mangi/nexo/ui/screens/mcp/McpWorkshopPresets.kt",
+      "reason": "Match previously stored Nexo preset IDs without changing credentials, grants or tool names. All new preset IDs use the current namespace.",
+      "values": [
+        "eta-mcp-"
+      ]
+    },
+    {
+      "id": "stored-control-tool-policy-key",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "tool-permissions/src/main/kotlin/io/github/zhh_lgtm/nexo/toolpermissions/AgentToolPolicy.kt",
+      "reason": "Normalize a previously persisted permission-rule key to nexo_control; this is neither an invokable tool nor a new authorization interface.",
+      "values": [
+        "eta_control"
+      ]
+    },
+    {
+      "id": "stored-and-rejected-workflow-scheme",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "app/src/main/kotlin/io/github/mangi/nexo/{agent/workflow/WorkflowRevisionStore,data/repository/NexoExecutionDetails}.kt",
+      "reason": "Normalize references read from Nexo execution records and reject retired external workflow URIs.",
+      "values": [
+        "nexus-workflow",
+        "nexus-workflow://"
+      ]
+    },
+    {
+      "id": "stored-workflow-reference-sql",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "app/src/main/kotlin/io/github/mangi/nexo/{data/repository/NexoExecutionStore,agent/runtime/RecoveredRunInputStore}.kt",
+      "reason": "The only three SQL statements that migrate references already persisted in Nexo tables.",
+      "values": [
+        "UPDATE execution_events SET payload_ref = REPLACE(payload_ref, 'nexus-workflow://', 'nexo-workflow://') WHERE payload_ref LIKE 'nexus-workflow://%'",
+        "UPDATE execution_items SET payload_ref = REPLACE(payload_ref, 'nexus-workflow://', 'nexo-workflow://') WHERE payload_ref LIKE 'nexus-workflow://%'",
+        "UPDATE input_outbox SET payload_ref = REPLACE(payload_ref, 'nexus-workflow://', 'nexo-workflow://') WHERE payload_ref LIKE 'nexus-workflow://%'"
+      ]
+    },
+    {
+      "id": "material-driveeta-icon",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "androidx.compose.material:material-icons-extended (component DriveEta)",
+      "reason": "Exact AndroidX icon identifiers and Kotlin debug metadata for the upstream automobile glyph.",
+      "values": [
+        "$i$a$-materialIcon$default-DriveEtaKt$DriveEta$1",
+        "$i$a$-materialPath-YwgOQQI$default-DriveEtaKt$DriveEta$1$1",
+        "$i$a$-materialPath-YwgOQQI$default-DriveEtaKt$DriveEta$1$2",
+        "$i$a$-materialPath-YwgOQQI$default-DriveEtaKt$DriveEta$1$3",
+        "$i$a$-materialPath-YwgOQQI$default-DriveEtaKt$DriveEta$1$4",
+        "$this$DriveEta",
+        "$this$_get_DriveEta__u24lambda_u241",
+        "$this$_get_DriveEta__u24lambda_u241_u24lambda_u240",
+        "$this$_get_DriveEta__u24lambda_u243",
+        "$this$_get_DriveEta__u24lambda_u243_u24lambda_u240",
+        "$this$_get_DriveEta__u24lambda_u243_u24lambda_u241",
+        "$this$_get_DriveEta__u24lambda_u243_u24lambda_u242",
+        "$this$_get_DriveEta__u24lambda_u244",
+        "$this$_get_DriveEta__u24lambda_u244_u24lambda_u240",
+        "$this$_get_DriveEta__u24lambda_u244_u24lambda_u241",
+        "$this$_get_DriveEta__u24lambda_u244_u24lambda_u242",
+        "$this$_get_DriveEta__u24lambda_u244_u24lambda_u243",
+        "DriveEta",
+        "DriveEta.kt",
+        "Filled.DriveEta",
+        "Landroidx/compose/material/icons/filled/DriveEtaKt;",
+        "Landroidx/compose/material/icons/outlined/DriveEtaKt;",
+        "Landroidx/compose/material/icons/rounded/DriveEtaKt;",
+        "Landroidx/compose/material/icons/sharp/DriveEtaKt;",
+        "Landroidx/compose/material/icons/twotone/DriveEtaKt;",
+        "Outlined.DriveEta",
+        "Rounded.DriveEta",
+        "Sharp.DriveEta",
+        "TwoTone.DriveEta",
+        "_driveEta",
+        "getDriveEta"
+      ],
+      "value_sha256s": [
+        "04f9b16c3e1c1d0d53d14c89c6200238428bd7f7ccee2f3638b6985216b96ccd",
+        "1106c25cad41a3f55cef064d23fabb83aa9a0bc94d7042fa0699aa0fee7ca351",
+        "2c8d752ae64f3a366cef5dd163b56aa151b95f8ee0fa93d933c19fb6d57d90da",
+        "365f8b06b4dbeb11a63a46cc403f4919cac9f9acee12ae97692e2ff1a112c952",
+        "85f7f8bc8841967a0836b8a9a8bb49f08bf1dce6defbcc18e31ffec602259d34"
+      ]
+    },
+    {
+      "id": "material-driveeta-dex-checksum-descriptors",
+      "kind": "dex-checksum-descriptor",
+      "entry": "classes*.dex",
+      "source": "D8 ClassesChecksum map for androidx.compose.material:material-icons-extended",
+      "reason": "Only the five known AndroidX class descriptors in an otherwise validated descriptor/checksum map.",
+      "values": [
+        "Landroidx/compose/material/icons/filled/DriveEtaKt;",
+        "Landroidx/compose/material/icons/outlined/DriveEtaKt;",
+        "Landroidx/compose/material/icons/rounded/DriveEtaKt;",
+        "Landroidx/compose/material/icons/sharp/DriveEtaKt;",
+        "Landroidx/compose/material/icons/twotone/DriveEtaKt;"
+      ]
+    },
+    {
+      "id": "androidx-iana-domain-patterns",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "androidx.core:core (androidx.core.util.PatternsCompat IANA TLD regexes)",
+      "reason": "Exact four compiled AndroidX URL patterns which include the IANA top-level domain nexus.",
+      "value_sha256s": [
+        "036b8755c773d7aab6f7716a0ac06be9f1514b0ff0c224349a38f8239d97821c",
+        "57346bb180f93bfabe92964cd90b8ccf7c5f69512a2a61a288c24505fdc06204",
+        "ea18cfc70b07d1e4535967f95ab70322e54d4747fb238978282b65e10e5e7adf",
+        "f2101b2e2a59585193a40007e25872f96ab9b0e8e9318368181b5aa883dbc106"
+      ]
+    },
+    {
+      "id": "public-suffix-iana-nexus",
+      "kind": "public-suffix-database",
+      "entry": "assets/PublicSuffixDatabase.list",
+      "source": "com.squareup.okhttp3:okhttp (assets/PublicSuffixDatabase.list)",
+      "reason": "The exact ICANN top-level domain in the public suffix data table.",
+      "values": [
+        "nexus"
+      ]
+    },
+    {
+      "id": "html-greek-letter-entities",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "org.jsoup:jsoup (HTML named character references in org.jsoup.nodes.EntitiesData)",
+      "reason": "Named HTML entities for the Greek letter and the complete pinned upstream entity table.",
+      "values": [
+        "&Eta;",
+        "&eta;"
+      ],
+      "value_sha256s": [
+        "d24cdae56762c17aa2379c74e03926e15827b42d069e7ca4b0ce5cb413aaa0c4"
+      ]
+    },
+    {
+      "id": "latex-eta-command",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "app/src/main/kotlin/io/github/mangi/nexo/ui/markdown/LatexToUnicodeFormatter.kt",
+      "reason": "The exact LaTeX command which renders the mathematical Greek letter eta.",
+      "values": [
+        "\\eta"
+      ]
+    },
+    {
+      "id": "katex-greek-letter-symbols",
+      "kind": "plain-text",
+      "entry": "assets/katex/katex.min.js",
+      "source": "app/src/main/assets/katex/katex.min.js / app/src/main/assets/licenses/katex-fonts-OFL.txt",
+      "reason": "The complete pinned KaTeX script line containing the Greek-letter mappings.",
+      "value_sha256s": [
+        "e8d885505949f3a5f4abdd5dd0d53696bd1371ad26ffbf4f310dcd77c8cdae89"
+      ]
+    },
+    {
+      "id": "debug-synthetic-lambda-identifier",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "D8/R8 synthetic lambda identifier verified in the archived Debug APK",
+      "reason": "One exact compiler-generated identifier whose encoded hash happens to include an ETA-like fragment.",
+      "values": [
+        "$r8$lambda$VBy2EvS3Ih2IzMi8WC0ETANtGko"
+      ]
+    },
+    {
+      "id": "debug-appearance-compiler-lambda",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "RC1 Debug SHA-256 a0eb03b30b4154304e24c39044f889396467c166838f90dc414d972135142411, AppearanceSettingsScreen.kt",
+      "reason": "Exact D8-generated hexadecimal-adjacent symbol; DEX declares a static synthetic method on AppearanceSettingsScreenKt (flags 0x1009).",
+      "values": [
+        "$r8$lambda$-eJTfl1phbM_rs0y0-i-M6wfETA"
+      ]
+    },
+    {
+      "id": "models-dev-lucidquery-key",
+      "kind": "catalog-json-key",
+      "entry": "assets/catalog/models-dev-api.json.gzip",
+      "source": "scripts/update-models-dev-catalog.py (https://models.dev/api.json); app/src/main/assets/licenses/models-dev-MIT.txt",
+      "reason": "Pinned third-party model key or field at its exact JSON pointer in the offline catalog.",
+      "json_pointer": "/lucidquery/models/lucidquery-nexus-coder",
+      "values": [
+        "lucidquery-nexus-coder"
+      ]
+    },
+    {
+      "id": "models-dev-lucidquery-id",
+      "kind": "catalog-json-value",
+      "entry": "assets/catalog/models-dev-api.json.gzip",
+      "source": "scripts/update-models-dev-catalog.py (https://models.dev/api.json); app/src/main/assets/licenses/models-dev-MIT.txt",
+      "reason": "Pinned third-party model key or field at its exact JSON pointer in the offline catalog.",
+      "json_pointer": "/lucidquery/models/lucidquery-nexus-coder/id",
+      "values": [
+        "lucidquery-nexus-coder"
+      ]
+    },
+    {
+      "id": "models-dev-lucidquery-name",
+      "kind": "catalog-json-value",
+      "entry": "assets/catalog/models-dev-api.json.gzip",
+      "source": "scripts/update-models-dev-catalog.py (https://models.dev/api.json); app/src/main/assets/licenses/models-dev-MIT.txt",
+      "reason": "Pinned third-party model key or field at its exact JSON pointer in the offline catalog.",
+      "json_pointer": "/lucidquery/models/lucidquery-nexus-coder/name",
+      "values": [
+        "LucidQuery Nexus Coder"
+      ]
+    }
+  ]
+}

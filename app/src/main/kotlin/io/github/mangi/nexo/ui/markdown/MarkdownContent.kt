@@ -9,7 +9,6 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.SpanStyle
@@ -77,7 +76,6 @@ import androidx.compose.ui.text.style.TextMotion
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.ceil
 import io.github.mangi.nexo.R
@@ -94,6 +92,8 @@ import io.github.mangi.nexo.ui.components.NexoIconButton as IconButton
 import top.yukonga.miuix.kmp.basic.Text
 import io.github.mangi.nexo.ui.components.NexoTextButton as TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.unit.dp
 
 /**
  * 绘制一份已解析的 [MarkdownDocument]。

@@ -1,9 +1,11 @@
 package io.github.mangi.nexo.fork.meeting
+import io.github.mangi.nexo.agent.runtime.AgentArtifactReferenceCodec
+
+import io.github.zhh_lgtm.nexo.kernel.api.RunArtifactReference
 
 import io.github.mangi.nexo.agent.model.AgentSensitiveToolPolicy
 import io.github.mangi.nexo.agent.model.AgentTraceFormatter
 import io.github.mangi.nexo.agent.runtime.AgentEvent
-import io.github.mangi.nexo.agent.runtime.AgentArtifactReference
 import java.security.MessageDigest
 import org.json.JSONObject
 
@@ -26,7 +28,7 @@ internal data class MeetingToolActivity(
     val imageCount: Int = 0,
     val artifactId: String? = null,
     val artifactName: String? = null,
-    val artifacts: List<AgentArtifactReference> = emptyList(),
+    val artifacts: List<RunArtifactReference> = emptyList(),
 ) {
     val messageId: String = idFor(runId, round, callId, hosted)
     val eventType: String get() = "$EVENT_PREFIX$messageId"
@@ -51,7 +53,7 @@ internal data class MeetingToolActivity(
         .put("arguments", arguments).put("command", command ?: JSONObject.NULL)
         .put("result", result ?: JSONObject.NULL).put("image_count", imageCount).put("is_host", isHost)
         .put("artifact_id", artifactId).put("artifact_name", artifactName)
-        .put("artifacts", AgentArtifactReference.encode(artifacts))
+        .put("artifacts", AgentArtifactReferenceCodec.encode(artifacts))
         .toString()
 
     companion object {
@@ -84,7 +86,7 @@ internal data class MeetingToolActivity(
                 imageCount = json.optInt("image_count").coerceAtLeast(0),
                 artifactId = json.optString("artifact_id").takeIf { it.matches(Regex("[A-Za-z0-9][A-Za-z0-9._:-]{0,255}")) },
                 artifactName = json.optString("artifact_name").takeIf(String::isNotBlank)?.take(255),
-                artifacts = AgentArtifactReference.decode(json.optJSONArray("artifacts")),
+                artifacts = AgentArtifactReferenceCodec.decode(json.optJSONArray("artifacts")),
             )
         }.getOrNull()
 

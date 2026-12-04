@@ -49,6 +49,7 @@ internal object LiteRtLmAgentProvider : AgentProviderClient {
                 systemPrompt = config.systemPrompt,
                 messages = messages,
                 runController = runController,
+                requestId = LiteRtRunJournal.runId(request.sessionId, request.requestId),
                 outputTokenCeiling = request.localOutputTokenCeiling(),
                 allowSpeculativeText = LiteRtLmSpeculationPolicy.isConversationalTurnEligible(
                     isChat = request.purpose == ProviderRequestPurpose.CHAT,

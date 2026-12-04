@@ -131,7 +131,7 @@ internal object AgentSkillToolCatalog {
             .put(
                 AgentToolSchema.function(
                     name = "skills_inspect_github",
-                    description = "Inspect a public GitHub repository and list every directory containing SKILL.md. This never installs anything. Use the returned commitSha as ref for installation; if multiple candidates match, ask the user to choose exact paths.",
+                    description = "Inspect a public GitHub project. items lists Skill directories eligible for Skill installation at commitSha. plugin_manifests separately lists plugin.json directories. Inspect an exact plugin path at commitSha to check its manifest. A recognized manifest still requires package validation and testing before plugin installation.",
                     parameters = JSONObject()
                         .put("type", "object")
                         .put(
@@ -157,7 +157,9 @@ internal object AgentSkillToolCatalog {
                                         .put("type", "string")
                                         .put("maxLength", 1_000)
                                         .put("description", "Optional repository-relative directory used to narrow discovery."),
-                                ),
+                                )
+                                .put("preparePlugin", JSONObject().put("type", "boolean")
+                                    .put("description", "Download and validate the plugin at the exact path (root by default). Pass its prepared_project and id to plugin(action=install) in this run. No plugin code runs during preparation.")),
                         )
                         .put("required", JSONArray().put("repository")),
                 ),

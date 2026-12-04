@@ -1,40 +1,46 @@
 # 第三方声明
 
+## 无线 ADB 配对协议
+
+无线调试的 SPAKE2 Java 实现改编自 [android-wireless-debug](https://github.com/xswl369/android-wireless-debug)，上游以 Apache License 2.0 发布。Nexo 保留其许可证，并对 SPAKE2 实现作包路径调整、删除演示输出和密钥缓冲区清理。该实现对应 BoringSSL SPAKE25519 算法，相关 Google 2016 ISC 声明也随 APK 保存。ADB 配对客户端、设备身份管理和受限 GUI 传输由 Nexo 实现。许可全文随 APK 保存在 [`assets/licenses/android-wireless-debug-Apache-2.0.txt`](../app/src/main/assets/licenses/android-wireless-debug-Apache-2.0.txt) 和 [`assets/licenses/boringssl-spake2-ISC.txt`](../app/src/main/assets/licenses/boringssl-spake2-ISC.txt)。
+
+Nexo 的 ADB-over-TLS 会话依赖 [Conscrypt](https://github.com/google/conscrypt)，版本由 `gradle/libs.versions.toml` 管理。Conscrypt 采用 Apache License 2.0，许可证全文随 APK 保存在 [`assets/licenses/conscrypt-Apache-2.0.txt`](../app/src/main/assets/licenses/conscrypt-Apache-2.0.txt)。所选 Android AAR 包含 ARM64、ARM32、x86 和 x86_64 JNI 库，已核对四种 ABI 的 ELF `PT_LOAD` 段均采用 16 KiB 对齐。
+
 ## 终端原生组件
 
-Eta 的免 Root Linux 后端以独立进程运行 [PRoot](https://github.com/termux/proot)，并静态链接 [talloc](https://talloc.samba.org/) 与 [libandroid-shmem](https://github.com/termux/libandroid-shmem)。PRoot 源码采用 GPL-2.0-or-later；talloc 采用 LGPL-3.0-or-later；libandroid-shmem 采用 BSD-3-Clause。附带的组合 PRoot 可执行程序按 GPL-3.0-or-later 分发，各组件版权与许可证保留。
+Nexo 的免 Root Linux 后端以独立进程运行 [PRoot](https://github.com/termux/proot)，并静态链接 [talloc](https://talloc.samba.org/) 与 [libandroid-shmem](https://github.com/termux/libandroid-shmem)。PRoot 源码采用 GPL-2.0-or-later；talloc 采用 LGPL-3.0-or-later；libandroid-shmem 采用 BSD-3-Clause。附带的组合 PRoot 可执行程序按 GPL-3.0-or-later 分发，各组件版权与许可证保留。
 
-APK 的 `assets/native-sources` 附带校验过的原始源码，以及从实际构建入口自动生成的脚本、PTY 源码和补丁包；`assets/licenses` 附带许可证全文。构建脚本与说明位于 [终端原生组件](TERMINAL_NATIVE.md)。这些独立第三方程序保持其开源许可权利，不受 Eta 主项目非商业许可证的附加限制。
+APK 的 `assets/native-sources` 附带校验过的原始源码，以及从实际构建入口自动生成的脚本、PTY 源码和补丁包；`assets/licenses` 附带许可证全文。构建脚本与说明位于 [终端原生组件](TERMINAL_NATIVE.md)。这些独立第三方程序保持其开源许可权利，不受 Nexo 主项目非商业许可证的附加限制。
 
 ## llama.cpp、MNN 与 IRIDIS 端侧引擎
 
-Eta 的 GGUF 和 MNN 内置推理复用 [IRIDIS](https://github.com/WWRJ3321/IRIDIS) 2.4.5 的 `libiris_llama.so`、`libiris_mnn.so`（commit `c9186f8`，Apache-2.0，分别基于 llama.cpp / ggml 与 MNN 静态构建）及其 JNI 契约。原生库为 Android arm64 构建，采用 16 KiB 页对齐，并包含 CPU 指令集及 OpenCL 路径。工程集成、GPU 回退、单实例模型持有、KV 公共前缀复用、一次 token 预热、取消、CPU 亲和/加载策略和空闲卸载生命周期参考 IRIDIS；Eta 的 Provider 路由、下载管理、MNN 目录/压缩包导入、统一崩溃与内存保护、会话/会议室接入属于本项目实现。Eta 未复制 IRIDIS 前端页面或应用壳。
+Nexo 的 GGUF 和 MNN 内置推理复用 [IRIDIS](https://github.com/WWRJ3321/IRIDIS) 2.4.5 的 `libiris_llama.so`、`libiris_mnn.so`（commit `c9186f8`，Apache-2.0，分别基于 llama.cpp / ggml 与 MNN 静态构建）及其 JNI 契约。原生库为 Android arm64 构建，采用 16 KiB 页对齐，并包含 CPU 指令集及 OpenCL 路径。工程集成、GPU 回退、单实例模型持有、KV 公共前缀复用、一次 token 预热、取消、CPU 亲和/加载策略和空闲卸载生命周期参考 IRIDIS；Nexo 的 Provider 路由、下载管理、MNN 目录/压缩包导入、统一崩溃与内存保护、会话/会议室接入属于本项目实现。Nexo 未复制 IRIDIS 前端页面或应用壳。
 
 IRIDIS 的 Apache License 2.0 与 NOTICE 全文随 APK 保存在 [`assets/licenses/IRIDIS-Apache-2.0.txt`](../app/src/main/assets/licenses/IRIDIS-Apache-2.0.txt) 和 [`assets/licenses/IRIDIS-NOTICE.txt`](../app/src/main/assets/licenses/IRIDIS-NOTICE.txt)。llama.cpp / ggml 采用 MIT License，许可全文随 APK 保存在 [`assets/licenses/llama.cpp-MIT.txt`](../app/src/main/assets/licenses/llama.cpp-MIT.txt)。
 
 ## models.dev 模型目录
 
-Eta 的离线模型目录快照来自 [models.dev](https://models.dev/api.json)，由 `scripts/update-models-dev-catalog.py` 获取原始 JSON 并压缩后随 APK 分发。models.dev 的目录数据和源码采用 [MIT License](https://github.com/anomalyco/models.dev/blob/dev/LICENSE)，版权归 © 2025 models.dev。版权与许可全文随 APK 保存在 [`assets/licenses/models-dev-MIT.txt`](../app/src/main/assets/licenses/models-dev-MIT.txt)。
+Nexo 的离线模型目录快照来自 [models.dev](https://models.dev/api.json)，由 `scripts/update-models-dev-catalog.py` 获取原始 JSON 并压缩后随 APK 分发。models.dev 的目录数据和源码采用 [MIT License](https://github.com/anomalyco/models.dev/blob/dev/LICENSE)，版权归 © 2025 models.dev。版权与许可全文随 APK 保存在 [`assets/licenses/models-dev-MIT.txt`](../app/src/main/assets/licenses/models-dev-MIT.txt)。
 
 ## 网页正文解析
 
-Eta 使用 [jsoup](https://jsoup.org/) 在本机解析已经下载的 HTML。jsoup 采用 MIT License，版权归 Jonathan Hedley；许可全文随 APK 保存在 [`assets/licenses/jsoup-MIT.txt`](../app/src/main/assets/licenses/jsoup-MIT.txt)。依赖版本以 `gradle/libs.versions.toml` 为准。
+Nexo 使用 [jsoup](https://jsoup.org/) 在本机解析已经下载的 HTML。jsoup 采用 MIT License，版权归 Jonathan Hedley；许可全文随 APK 保存在 [`assets/licenses/jsoup-MIT.txt`](../app/src/main/assets/licenses/jsoup-MIT.txt)。依赖版本以 `gradle/libs.versions.toml` 为准。
 
 Android 标准库兼容使用 [desugar_jdk_libs](https://github.com/google/desugar_jdk_libs) 的 NIO 规格，按 GNU GPL v2 with Classpath Exception 分发，许可全文保存在 [`assets/licenses/desugar-jdk-libs-LICENSE.txt`](../app/src/main/assets/licenses/desugar-jdk-libs-LICENSE.txt)。这些组件保留各自许可证权利。
 
 ## 账号身份验证
 
-Eta 使用 [Nimbus JOSE + JWT](https://connect2id.com/products/nimbus-jose-jwt) 校验 OAuth 登录的签名和身份声明。该库由 Connect2id Ltd. 维护，采用 Apache License 2.0；许可全文随 APK 保存在 [`assets/licenses/nimbus-jose-jwt-Apache-2.0.txt`](../app/src/main/assets/licenses/nimbus-jose-jwt-Apache-2.0.txt)。依赖版本以 `gradle/libs.versions.toml` 为准。
+Nexo 使用 [Nimbus JOSE + JWT](https://connect2id.com/products/nimbus-jose-jwt) 校验 OAuth 登录的签名和身份声明。该库由 Connect2id Ltd. 维护，采用 Apache License 2.0；许可全文随 APK 保存在 [`assets/licenses/nimbus-jose-jwt-Apache-2.0.txt`](../app/src/main/assets/licenses/nimbus-jose-jwt-Apache-2.0.txt)。依赖版本以 `gradle/libs.versions.toml` 为准。
 
 ## Miuix
 
-Eta 的应用界面使用 [Miuix](https://github.com/compose-miuix-ui/miuix)，其采用 [Apache License 2.0](https://github.com/compose-miuix-ui/miuix/blob/main/LICENSE)。
+Nexo 的应用界面使用 [Miuix](https://github.com/compose-miuix-ui/miuix)，其采用 [Apache License 2.0](https://github.com/compose-miuix-ui/miuix/blob/main/LICENSE)。
 
 ## DexKit
 
-Eta 使用 [DexKit](https://github.com/LuckyPray/DexKit) 解析系统应用的 DEX 特征，定位经过混淆的 Hook 目标。依赖版本以 `gradle/libs.versions.toml` 为准，官方发布记录见 [Releases](https://github.com/LuckyPray/DexKit/releases)。
+Nexo 使用 [DexKit](https://github.com/LuckyPray/DexKit) 解析系统应用的 DEX 特征，定位经过混淆的 Hook 目标。依赖版本以 `gradle/libs.versions.toml` 为准，官方发布记录见 [Releases](https://github.com/LuckyPray/DexKit/releases)。
 
-DexKit 的 JVM 接口等非 `Core/` 代码采用 [Apache License 2.0](https://github.com/LuckyPray/DexKit/blob/2.2.0/LICENSE)，`Core/` 原生解析代码采用 [GNU LGPL v3](https://github.com/LuckyPray/DexKit/blob/2.2.0/Core/LICENSE)。Eta 通过官方 AAR 使用其独立原生动态库；上游源码、构建配置与版权声明可在 [官方源码](https://github.com/LuckyPray/DexKit/tree/2.2.0) 获取。这些第三方组件保留原有许可证权利，不受 Eta 主项目非商业许可证的附加限制。
+DexKit 的 JVM 接口等非 `Core/` 代码采用 [Apache License 2.0](https://github.com/LuckyPray/DexKit/blob/2.2.0/LICENSE)，`Core/` 原生解析代码采用 [GNU LGPL v3](https://github.com/LuckyPray/DexKit/blob/2.2.0/Core/LICENSE)。Nexo 通过官方 AAR 使用其独立原生动态库；上游源码、构建配置与版权声明可在 [官方源码](https://github.com/LuckyPray/DexKit/tree/2.2.0) 获取。这些第三方组件保留原有许可证权利，不受 Nexo 主项目非商业许可证的附加限制。
 
 ## JetBrains Mono
 
@@ -42,11 +48,11 @@ DexKit 的 JVM 接口等非 `Core/` 代码采用 [Apache License 2.0](https://gi
 
 ## Material Icons
 
-Eta 的功能图标使用 AndroidX Compose Material Icons 的 Rounded 系列，通过 `material-icons-extended` 依赖提供。图标及其 AndroidX 实现采用 [Apache License 2.0](https://github.com/androidx/androidx/blob/androidx-main/LICENSE.txt)，来源见 [Material Design Icons](https://github.com/google/material-design-icons)。
+Nexo 的功能图标使用 AndroidX Compose Material Icons 的 Rounded 系列，通过 `material-icons-extended` 依赖提供。图标及其 AndroidX 实现采用 [Apache License 2.0](https://github.com/androidx/androidx/blob/androidx-main/LICENSE.txt)，来源见 [Material Design Icons](https://github.com/google/material-design-icons)。
 
 ## 应用图标
 
-Eta 的应用图标取材自 Google [AI Edge Gallery](https://github.com/google-ai-edge/gallery) 的应用图标，转换为 VectorDrawable 并保留安全留白，通知图标为其单色变体。AI Edge Gallery 采用 [Apache License 2.0](https://github.com/google-ai-edge/gallery/blob/main/LICENSE)。
+Nexo 的应用图标取材自 Google [AI Edge Gallery](https://github.com/google-ai-edge/gallery) 的应用图标，转换为 VectorDrawable 并保留安全留白，通知图标为其单色变体。AI Edge Gallery 采用 [Apache License 2.0](https://github.com/google-ai-edge/gallery/blob/main/LICENSE)。
 
 ## Lucide Atom
 
@@ -72,15 +78,15 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ## Android Hidden API Bypass
 
-Eta 使用 [Android Hidden API Bypass](https://github.com/LSPosed/AndroidHiddenApiBypass) 应用用户选择的预测性返回设置。该库采用 [Apache License 2.0](https://github.com/LSPosed/AndroidHiddenApiBypass/blob/main/LICENSE)。
+Nexo 使用 [Android Hidden API Bypass](https://github.com/LSPosed/AndroidHiddenApiBypass) 应用用户选择的预测性返回设置。该库采用 [Apache License 2.0](https://github.com/LSPosed/AndroidHiddenApiBypass/blob/main/LICENSE)。
 
 ## Lobe Icons
 
 模型与提供商品牌图标来自
 [Lobe Icons](https://github.com/lobehub/lobe-icons) 的
-`@lobehub/icons-static-avatar` 1.13.0。原始 1280×1280 WebP 素材在不改变颜色和比例的前提下，无损缩放为 128×128 后随 Eta 本地打包。
+`@lobehub/icons-static-avatar` 1.13.0。原始 1280×1280 WebP 素材在不改变颜色和比例的前提下，无损缩放为 128×128 后随 Nexo 本地打包。
 
-| Eta 资源 | Lobe Icons Avatar |
+| Nexo 资源 | Lobe Icons Avatar |
 | --- | --- |
 | `provider_logo_openai.webp` | `openai.webp` |
 | `provider_logo_anthropic.webp` | `anthropic.webp` |
@@ -163,11 +169,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-OpenAI、Anthropic、Claude、阿里云百炼、Qwen、DeepSeek、Kimi、Xiaomi MiMo、MiniMax、StepFun、Z.ai、ChatGLM、Gemini、Gemma、Grok、Meta、Mistral、豆包、混元、Yi、硅基流动和 OpenRouter 的名称、图标及其他品牌标识归各自权利人所有。Eta 展示这些图标仅用于准确标识用户正在配置的模型服务，不表示这些厂商对 Eta 的赞助、认可或合作关系。OpenAI 图标的使用还应遵循其[品牌规范](https://openai.com/brand/)。
+OpenAI、Anthropic、Claude、阿里云百炼、Qwen、DeepSeek、Kimi、Xiaomi MiMo、MiniMax、StepFun、Z.ai、ChatGLM、Gemini、Gemma、Grok、Meta、Mistral、豆包、混元、Yi、硅基流动和 OpenRouter 的名称、图标及其他品牌标识归各自权利人所有。Nexo 展示这些图标仅用于准确标识用户正在配置的模型服务，不表示这些厂商对 Nexo 的赞助、认可或合作关系。OpenAI 图标的使用还应遵循其[品牌规范](https://openai.com/brand/)。
 
 ## 可选语言运行时
 
-Eta 不把 uv 或 Node.js 打包进 APK。用户主动安装对应 profile 时，Eta 下载当前固定的最新正式版制品；Debian 使用 Node.js 官方 Linux glibc 发行包，Alpine 使用其稳定仓库中的 `nodejs-current`，uv 按所选发行版下载官方 glibc 或 musl 制品。
+Nexo 不把 uv 或 Node.js 打包进 APK。用户主动安装对应 profile 时，Nexo 下载当前固定的最新正式版制品；Debian 使用 Node.js 官方 Linux glibc 发行包，Alpine 使用其稳定仓库中的 `nodejs-current`，uv 按所选发行版下载官方 glibc 或 musl 制品。
 
 | 工具 | 来源 | 许可证 |
 | --- | --- | --- |
@@ -176,7 +182,7 @@ Eta 不把 uv 或 Node.js 打包进 APK。用户主动安装对应 profile 时�
 
 ## 可选 APK 分析工具
 
-Eta 不把下列工具打包进 APK。用户在 Linux 工具环境页面主动安装“APK 分析”时，Eta 从固定官方 Release 下载并校验制品；工具保存在用户当前选择的 Alpine 或 Debian 环境中，适用各自许可证：
+Nexo 不把下列工具打包进 APK。用户在 Linux 工具环境页面主动安装“APK 分析”时，Nexo 从固定官方 Release 下载并校验制品；工具保存在用户当前选择的 Alpine 或 Debian 环境中，适用各自许可证：
 
 | 工具 | 来源 | 许可证 |
 | --- | --- | --- |
@@ -184,6 +190,6 @@ Eta 不把下列工具打包进 APK。用户在 Linux 工具环境页面主动�
 | Apktool | [iBotPeaches/Apktool](https://github.com/iBotPeaches/Apktool) | Apache License 2.0 |
 | smali / baksmali | [google/smali](https://github.com/google/smali) | BSD 3-Clause License |
 
-JADX 的发行包许可证会随所需 CLI 文件一并保留；Apktool、smali 与 baksmali 的许可证和第三方声明保留在各自 JAR 制品中。Eta 仅提供经过校验的安装、命令入口和能力边界，不对这些工具重新授权。
+JADX 的发行包许可证会随所需 CLI 文件一并保留；Apktool、smali 与 baksmali 的许可证和第三方声明保留在各自 JAR 制品中。Nexo 仅提供经过校验的安装、命令入口和能力边界，不对这些工具重新授权。
 
-GitHub 的实际制品域名不可达或较慢时，安装器可能通过 `gh-proxy.com` 请求同一个公开 Release URL；Node.js 制品可能先通过 `cdn.npmmirror.com` 请求。下载入口会获知用户的网络地址及所请求的公开制品；Eta 不向其发送账号、Cookie、API Key 或其他 Eta 数据，并在落盘前继续校验内置的官方制品大小与 SHA-256。不希望使用下载入口的用户可以不安装对应可选档案。
+GitHub 的实际制品域名不可达或较慢时，安装器可能通过 `gh-proxy.com` 请求同一个公开 Release URL；Node.js 制品可能先通过 `cdn.npmmirror.com` 请求。下载入口会获知用户的网络地址及所请求的公开制品；Nexo 不向其发送账号、Cookie、API Key 或其他 Nexo 数据，并在落盘前继续校验内置的官方制品大小与 SHA-256。不希望使用下载入口的用户可以不安装对应可选档案。

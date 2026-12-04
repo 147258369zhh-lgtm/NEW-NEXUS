@@ -16,7 +16,7 @@ internal object NexoMigrationPlan {
         Entry("a2a", 5, "a2a", "nexo_a2a.db"),
         Entry("projects", 2, "projects", "nexo_projects.db"),
         Entry("mcp_skills", NEXO_DATABASE_VERSION, "mcp_skills", "nexo.db"),
-        Entry("run_metrics", 5, "runtime", "nexo_run_metrics.db"),
+        Entry("run_metrics", 6, "runtime", "nexo_run_metrics.db"),
         Entry("execution_ledger", NexoExecutionStore.VERSION, "runtime", NexoExecutionStore.DATABASE_NAME),
         Entry("input_resume_outbox", 1, "runtime", "nexo_run_input_outbox.db"),
     )

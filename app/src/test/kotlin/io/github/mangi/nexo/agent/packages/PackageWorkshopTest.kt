@@ -1,13 +1,29 @@
 package io.github.mangi.nexo.agent.packages
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.ProviderInfo
 import android.net.Uri
+import android.provider.DocumentsContract
 import io.github.mangi.nexo.agent.capability.NexoLazyToolCatalog
 import io.github.mangi.nexo.agent.capability.NexoRunHosts
 import io.github.mangi.nexo.agent.capability.NexoToolDiscoveryCatalog
 import io.github.mangi.nexo.agent.mcp.RoutingToolExecutor
 import io.github.mangi.nexo.agent.model.AgentModelClient
+import io.github.mangi.nexo.agent.runtime.AgentRunController
+import io.github.mangi.nexo.agent.terminal.TerminalPrivateStorage
+import io.github.mangi.nexo.agent.tool.AgentLocalTools
+import io.github.mangi.nexo.core.AndroidAgentLogger
+import io.github.mangi.nexo.data.repository.GeneratedFilesArchiveSettingsStore
+import io.github.mangi.nexo.data.repository.NexoArtifactLedger
+import io.github.mangi.nexo.fork.projects.ProjectTestDocumentsProvider
 import io.github.zhh_lgtm.nexo.application.api.InMemoryCapabilityDirectory
+import io.github.zhh_lgtm.nexo.kernel.api.HostId
+import io.github.zhh_lgtm.nexo.kernel.api.RunBudget
+import io.github.zhh_lgtm.nexo.kernel.api.RunId
+import io.github.zhh_lgtm.nexo.kernel.api.RunMode
+import io.github.zhh_lgtm.nexo.kernel.api.RunRequest
+import io.github.zhh_lgtm.nexo.kernel.api.RunSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
@@ -27,6 +43,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowContentResolver
 import org.w3c.dom.Element
 
 @RunWith(RobolectricTestRunner::class)
@@ -72,6 +89,98 @@ class PackageWorkshopTest {
         assertEquals(3, summary.getInt("original_records"))
         assertEquals(2, summary.getInt("deduplicated_records"))
         assertFalse(summary.getBoolean("header_counted"))
+    }
+
+    @Test fun installedSaveDocxRegistersTheWordFileAndPublishesToTheSelectedTree() {
+        val workspace = TerminalPrivateStorage.workspace(context.filesDir).apply { mkdirs() }
+        val args = JSONObject().put("csv", csvFixture)
+        fun prepare(version: String, op: String) =
+            service.prepare(definition(version, listOf(step("word", op, "csv")), listOf("csv")))
+        val id = publish(prepare("1.0.0", "csv_to_docx")).getString("package_id")
+        val oldReceipt = runInstalled(id, args) { _, _ -> error("Byte-only recipe called a host tool") }
+        val expected = Base64.getDecoder().decode(oldReceipt.getString("docx_base64"))
+        assertFalse(oldReceipt.has("path"))
+
+        val prepared = prepare("1.1.0", "save_docx")
+        val grants = prepared.getJSONArray("added_host_tools")
+        assertEquals(listOf("move_file"), (0 until grants.length()).map(grants::getString))
+        val name = publish(prepared).getString("tool_name")
+        val record = store.list().single { it.id == id }
+        val request = RunRequest(runId = RunId("workshop-save-docx"), source = RunSource.CHAT, mode = RunMode.CHAT,
+            hostId = HostId("native-android"), budget = RunBudget(hardDurationMs = 30_000))
+        val controller = AgentRunController().apply { bindExecutionIdentity(request) }
+        val ledger = NexoArtifactLedger(context)
+        val subject = "word-export"
+        var fileToolsEnabled = false
+        AgentLocalTools(context = context, logger = AndroidAgentLogger, terminalToolsEnabled = { fileToolsEnabled },
+            rootAvailable = { false }, artifactSubjectType = "conversation", artifactSubjectId = subject).use { files ->
+            PackageRunExecutor(context, record).use { executor ->
+                fun run(callId: String) = RuntimeInvocationScope.withController(controller) {
+                    RuntimeInvocationScope.withNestedTools(AgentModelClient.ToolExecutor(files::execute)) {
+                        executor.execute(AgentModelClient.ToolCall(callId, name, args.toString()))
+                    }
+                }
+                val priorFiles = workspace.list().orEmpty().toSet()
+                store.configure(id, allowedTools = emptySet())
+                assertEquals("WORKSHOP_TOOL_NOT_GRANTED", JSONObject(run("denied").content).getString("code"))
+                assertEquals(priorFiles, workspace.list().orEmpty().toSet())
+                assertTrue(ledger.forSubject("conversation", subject).isEmpty())
+                store.configure(id, allowedTools = setOf("move_file"))
+                val disabled = JSONObject(run("files-disabled").content)
+                assertFalse(disabled.toString(), disabled.getBoolean("ok"))
+                assertEquals(priorFiles, workspace.list().orEmpty().toSet())
+                assertTrue(ledger.forSubject("conversation", subject).isEmpty())
+
+                fileToolsEnabled = true
+                val local = JSONObject(run("private").content)
+                assertEquals(local.toString(), "not_configured", local.optString("publication"))
+                assertArrayEquals(expected, File(local.getString("path")).readBytes())
+
+                val archiveAuthority = "nexo.workshop.archive.test"
+                val provider = ProjectTestDocumentsProvider()
+                provider.attachInfo(context, ProviderInfo().apply {
+                    authority = archiveAuthority
+                    exported = true
+                    grantUriPermissions = true
+                    readPermission = Manifest.permission.MANAGE_DOCUMENTS
+                    writePermission = Manifest.permission.MANAGE_DOCUMENTS
+                })
+                ShadowContentResolver.registerProviderInternal(archiveAuthority, provider)
+                val tree = DocumentsContract.buildTreeDocumentUri(archiveAuthority, "root")
+                GeneratedFilesArchiveSettingsStore.selectTree(context, tree, "Word exports")
+
+                val saved = run("public")
+                val receipt = JSONObject(saved.content)
+                assertEquals(receipt.toString(), "published", receipt.optString("publication"))
+                val artifact = saved.artifacts.single()
+                assertEquals(receipt.getString("artifact_id"), artifact.id)
+                assertEquals(WorkshopCsvDocx.MIME, artifact.mediaType)
+                val stored = ledger.forSubject("conversation", subject).single { it.id == artifact.id }
+                assertEquals("workspace", stored.location)
+                assertArrayEquals(expected, File(workspace, stored.path).readBytes())
+                assertTrue(provider.exists(receipt.getString("visible_path")))
+                val uri = Uri.parse(receipt.getString("visible_uri"))
+                assertEquals(tree.authority, uri.authority)
+                assertEquals("root", DocumentsContract.getTreeDocumentId(uri))
+                val archived = context.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+                assertArrayEquals(expected, archived)
+                val repeated = listOf("1", "first <&>\n\nthen \"quoted\"")
+                assertEquals(listOf(listOf("id", "note"), repeated, repeated, listOf("2", "last")), docxRows(archived))
+                val replay = JSONObject(run("public").content)
+                assertTrue(replay.toString(), replay.optBoolean("reused"))
+                assertEquals(artifact.id, replay.getString("artifact_id"))
+                assertEquals(uri.toString(), replay.getString("visible_uri"))
+                fileToolsEnabled = false
+                assertFalse(JSONObject(run("public").content).getBoolean("ok"))
+                fileToolsEnabled = true
+                val edited = File(workspace, stored.path)
+                val changed = expected.copyOf().apply { this[lastIndex] = (last().toInt() xor 1).toByte() }
+                edited.writeBytes(changed)
+                assertFalse(JSONObject(run("public").content).getBoolean("ok"))
+                assertArrayEquals(changed, edited.readBytes())
+                assertArrayEquals(expected, context.contentResolver.openInputStream(uri)!!.use { it.readBytes() })
+            }
+        }
     }
 
     @Test fun installedCsvDedupUsesExactHeaderKeysAndDoesNotWriteOnFailure() {
@@ -169,6 +278,10 @@ class PackageWorkshopTest {
         assertEquals(WorkshopCsvDocx.MIME, receipt.getString("mime_type"))
         val bytes = Base64.getDecoder().decode(receipt.getString("docx_base64"))
         assertEquals(receipt.getInt("size_bytes"), bytes.size)
+        return docxRows(bytes)
+    }
+
+    private fun docxRows(bytes: ByteArray): List<List<String>> {
         val entries = linkedMapOf<String, ByteArray>()
         ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
             while (true) {
@@ -311,6 +424,54 @@ class PackageWorkshopTest {
         val live = publish(first)
         assertThrows(IllegalArgumentException::class.java) { publish(stale) }
         assertEquals(live.getString("digest"), store.list().single { it.id == live.getString("package_id") }.digest)
+    }
+
+    @Test fun taskExamplesGatePublicationAndDistinctRecipesRunThroughTheInstalledHost() {
+        fun cases(vararg entries: Triple<JSONObject, JSONObject, JSONArray>) = JSONArray(entries.map { (args, expected, calls) ->
+            JSONObject().put("args", args).put("expect", expected).put("calls", calls)
+        }).toString()
+        fun text(key: String, value: String) = JSONObject().put(key, value)
+        fun noEffects(input: String, output: String) = Triple(text("text", input), text("text", output), JSONArray())
+        fun flow(id: String, steps: List<JSONObject>, inputs: List<String>) =
+            JSONObject(definition("1.0.0", steps, inputs)).put("id", id).toString()
+        fun install(raw: String, examples: String) {
+            val draft = service.prepare(raw, examples)
+            assertEquals(2, draft.getJSONObject("verification").getInt("task_cases_passed"))
+            val installed = PackageWorkshopService(context).publish(draft.getJSONObject("publication"), requireTaskCases = true)
+            assertFalse(installed.getBoolean("runtime_verified"))
+        }
+        val clean = flow("workshop_clean", listOf(step("clean", "unique_lines", "text"), step("sorted", "sort_lines", "clean")), listOf("text"))
+        val digest = flow("workshop_hash", listOf(step("digest", "sha256_text", "text")), listOf("text"))
+        val export = flow("workshop_export", listOf(step("save", "save_markdown", "text").put("target", "target")), listOf("text", "target"))
+        val cleanCases = cases(noEffects("b\na\nb", "a\nb"), noEffects(" z \nx\n ", "x\nz"))
+        val abcHash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        val helloHash = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        val hashCases = cases(noEffects("abc", abcHash), noEffects("hello", helloHash))
+        fun save(title: String, body: String) = Triple(text("text", body).put("target", title), text("path", title),
+            JSONArray().put(JSONObject().put("tool", "write_file").put("params", text("path", title).put("content", body))
+                .put("reply", JSONObject().put("ok", true).put("path", title).put("revision", "fixture"))))
+        install(clean, cleanCases)
+        install(digest, hashCases)
+        install(export, cases(save("one.md", "alpha"), save("two.md", "beta")))
+        val before = store.list().single { it.id == "workshop_clean" }.digest
+        val renamedWrongBehavior = JSONObject(digest).put("id", "workshop_clean").put("version", "2.0.0").toString()
+        assertEquals("WORKSHOP_CASE_OUTPUT_MISMATCH:1", assertThrows(IllegalStateException::class.java) {
+            service.prepare(renamedWrongBehavior, cleanCases)
+        }.message)
+        assertEquals(before, store.list().single { it.id == "workshop_clean" }.digest)
+        val stale = service.prepare(renamedWrongBehavior)
+        assertEquals("WORKSHOP_TASK_CASES_REQUIRED", assertThrows(IllegalArgumentException::class.java) {
+            service.publish(stale.getJSONObject("publication"), requireTaskCases = true)
+        }.message)
+        assertEquals("c\nd", runInstalled("workshop_clean", text("text", "d\nc\nd")) { _, _ -> error("no effect") }.getString("text"))
+        assertEquals(abcHash, runInstalled("workshop_hash", text("text", "abc")) { _, _ -> error("no effect") }.getString("text"))
+        val saved = runInstalled("workshop_export", text("text", "new body").put("target", "new.md")) { tool, args ->
+            assertEquals("write_file", tool)
+            assertEquals("new body", args.getString("content"))
+            assertEquals("new.md", args.getString("path"))
+            text("path", "new.md").put("ok", true).put("revision", "host")
+        }
+        assertEquals("new.md", saved.getString("path"))
     }
 
     @Test fun publishesDiscoversActivatesAndExecutesInTheSameRun() {

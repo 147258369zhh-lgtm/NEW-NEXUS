@@ -8,11 +8,24 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
 /** Per-attempt RFC 8252 listener; never exposed through a device or LAN address. */
-internal class McpOAuthLoopback : AutoCloseable {
-    private val socket = ServerSocket(0, 4, InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)))
+internal class McpOAuthLoopback private constructor(port: Int, private val path: String) : AutoCloseable {
+    constructor() : this(0, PATH_PREFIX + oauthBase64(java.security.SecureRandom().generateSeed(16)))
+
+    private val socket = ServerSocket(port, 4, InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)))
     private val authority = "127.0.0.1:${socket.localPort}"
-    private val path = "/oauth/mcp/${oauthBase64(java.security.SecureRandom().generateSeed(16))}"
     val redirectUri = "http://$authority$path"
+
+    companion object {
+        private const val PATH_PREFIX = "/oauth/mcp/"
+        private val savedRedirect = Regex("""http://127\.0\.0\.1:([1-9][0-9]{0,4})($PATH_PREFIX[A-Za-z0-9_-]{22})""")
+
+        fun resume(redirectUri: String): McpOAuthLoopback {
+            val match = requireNotNull(savedRedirect.matchEntire(redirectUri)) { "Invalid loopback redirect URI" }
+            val port = match.groupValues[1].toInt()
+            require(port <= 65535) { "Invalid loopback redirect port" }
+            return McpOAuthLoopback(port, match.groupValues[2])
+        }
+    }
 
     suspend fun await(accept: suspend (String) -> Boolean) {
         val context = currentCoroutineContext()

@@ -95,7 +95,14 @@ internal class McpRunSnapshot(
         val schemas = JSONArray().also(snapshot::appendModelTools)
         RunHostBinding(host.id, host.listTools(), schemas, McpToolExecutor(snapshot), available = { name ->
             snapshot.resolve(name)?.let(::isToolStillAvailable) == true
-        }, displayName = rows.first().server.name)
+        }, displayName = rows.first().server.name, recipient = recipient@ { name ->
+            val tool = snapshot.resolve(name) ?: return@recipient null
+            val server = tool.server
+            JSONArray(listOf(server.createdAt, server.url, server.transportType, server.protocolMode,
+                server.authorizationType, server.stdioCommand, JSONArray(server.stdioArguments), server.launchCommand,
+                server.workingDirectory, server.executionTarget, server.linuxBackend,
+                tool.credentialRevision, tool.oauthGrantRevision)).toString()
+        })
     }
 
     companion object {
@@ -120,9 +127,7 @@ internal class McpRunSnapshot(
                 } ?: return@discoverMcpBatch null
                 val configured = connection.server
                 if (!configured.enabled) return@discoverMcpBatch null
-                val needsRefresh = configured.lastProtocolVersion == null ||
-                    configured.lastProtocolVersion == McpProtocolMode.LATEST &&
-                    (configured.toolsExpireAt == null || configured.toolsExpireAt <= now)
+                val needsRefresh = configured.lastProtocolVersion == null || configured.toolsExpired(now)
                 val server = if (needsRefresh) {
                     try {
                         val discovered = McpServerManager.discover(connection)
@@ -268,6 +273,9 @@ internal class McpToolExecutor(
             val cancellation = io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope.controller?.register(client::close)
             try {
                 controller?.throwIfCancelled()
+                if (!io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope.isEgressRecipientCurrent()) {
+                    return failure("SENSITIVE_DATA_EGRESS_REQUIRES_APPROVAL", "MCP 连接或授权已变化，本次未发送数据")
+                }
                 val result = if (tool.resourceReader) {
                     val contents = client.readResourceContents(arguments.getString("uri"))
                     JSONObject().put("resultType", "complete").put("content", JSONArray().apply {
@@ -284,6 +292,10 @@ internal class McpToolExecutor(
                 failure is io.github.mangi.nexo.agent.runtime.AgentRunCancelledException ||
                 failure is io.github.mangi.nexo.agent.runtime.AgentRunPauseException) throw failure
             io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope.controller?.throwIfCancelled()
+            if (failure is McpToolCallUnconfirmed) {
+                return failure("ACTION_OUTCOME_UNKNOWN", "MCP 工具操作未取得确认回执。请核对远端状态，避免重复执行。",
+                    outcomeUnknown = true)
+            }
             failure("MCP_CALL_FAILED", McpFailureDiagnostics.describe(tool.server, failure))
         }
     }
@@ -434,12 +446,13 @@ internal class McpToolExecutor(
         )
     }
 
-    private fun failure(code: String, message: String): AgentModelClient.ToolResult =
+    private fun failure(code: String, message: String, outcomeUnknown: Boolean = false): AgentModelClient.ToolResult =
         AgentModelClient.ToolResult(
             content = JSONObject()
                 .put("ok", false)
                 .put("code", code)
                 .put("message", message)
+                .apply { if (outcomeUnknown) put("outcome_unknown", true) }
                 .toString(),
             sensitive = true,
         )

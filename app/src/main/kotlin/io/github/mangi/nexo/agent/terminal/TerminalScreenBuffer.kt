@@ -1,5 +1,7 @@
 package io.github.mangi.nexo.agent.terminal
 
+import io.github.zhh_lgtm.nexo.application.api.TerminalCell as Cell
+import io.github.zhh_lgtm.nexo.application.api.TerminalRenderLine as RenderLine
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
@@ -28,25 +30,6 @@ internal class TerminalScreenBuffer(
         private set
     var rows: Int = rows
         private set
-
-    data class Cell(
-        val text: String = " ",
-        val style: SgrStyle = SgrStyle.PLAIN,
-        /** 宽字符的第二个占位格。 */
-        val continuation: Boolean = false,
-    )
-
-    /**
-     * 渲染用的整行快照：创建后不再变化，相等性只比较 id 与 version。
-     * 界面不能直接持有 [Line]：原地改写的行对象身份不变，组合层会把它当作未变化而跳过重绘，
-     * 程序整屏重画后旧内容仍留在屏幕上；绘制线程读取可变单元格也会与 PTY 线程的写入交错。
-     */
-    class RenderLine internal constructor(val id: Long, val version: Long, val cells: List<Cell>) {
-        override fun equals(other: Any?): Boolean =
-            other is RenderLine && other.id == id && other.version == version
-
-        override fun hashCode(): Int = 31 * id.hashCode() + version.hashCode()
-    }
 
     /** 一行网格；对象身份稳定，向界面发布时转换为 [RenderLine]。 */
     class Line internal constructor(val id: Long, width: Int) {

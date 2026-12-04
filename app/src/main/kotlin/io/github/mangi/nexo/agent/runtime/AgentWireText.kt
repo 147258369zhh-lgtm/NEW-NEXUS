@@ -6,6 +6,8 @@ import android.os.Messenger
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import java.io.File
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /** 大文本通过已取消目录链接的只读文件传输；Binder 只携带描述符与长度。 */
 internal object AgentWireText {
@@ -15,6 +17,9 @@ internal object AgentWireText {
     private const val CLEANUP_PATH_SUFFIX = "_nexo_text_cleanup_path"
     // 单次物化的内存保护，超过时拒绝交付，不截断已落盘的历史。
     private const val MAX_TRANSFER_BYTES = 64L * 1024 * 1024
+    // Windows host tests cannot unlink an open FD. Never put a deletion path on the wire:
+    // only the process that created a transfer can resolve this unguessable cleanup token.
+    private val localCleanupFiles = ConcurrentHashMap<String, File>()
 
     fun put(bundle: Bundle, key: String, text: String, directory: File?) {
         if (directory == null || text.length <= INLINE_CHARS) {
@@ -31,9 +36,12 @@ internal object AgentWireText {
             bundle.putParcelable(key + FD_SUFFIX, descriptor)
             bundle.putLong(key + SIZE_SUFFIX, bytes.size.toLong())
         } finally {
-            // Android/Linux keeps the descriptor valid after unlinking. Windows test and host
-            // filesystems cannot unlink an open file, so retain a narrowly scoped cleanup path.
-            if (!file.delete()) bundle.putString(key + CLEANUP_PATH_SUFFIX, file.absolutePath)
+            // Android/Linux keeps the descriptor valid after unlinking.
+            if (!file.delete()) {
+                val token = UUID.randomUUID().toString()
+                localCleanupFiles[token] = file
+                bundle.putString(key + CLEANUP_PATH_SUFFIX, token)
+            }
         }
     }
 
@@ -90,24 +98,26 @@ internal object AgentWireText {
     }
 
     fun close(bundle: Bundle) {
-        bundle.keySet().filter { it.endsWith(FD_SUFFIX) }.forEach { key ->
-            bundle.getParcelable(key, ParcelFileDescriptor::class.java)?.close()
-            bundle.remove(key)
-            bundle.remove(key.removeSuffix(FD_SUFFIX) + SIZE_SUFFIX)
+        val keys = runCatching { bundle.keySet().toList() }.getOrDefault(emptyList())
+        keys.filter { it.endsWith(FD_SUFFIX) }.forEach { key ->
+            // A malformed parcel must not turn rejection/cleanup into an app crash or
+            // prevent a later, valid descriptor from being closed.
+            runCatching { bundle.getParcelable(key, ParcelFileDescriptor::class.java)?.close() }
+            runCatching { bundle.remove(key) }
+            runCatching { bundle.remove(key.removeSuffix(FD_SUFFIX) + SIZE_SUFFIX) }
             val cleanupKey = key.removeSuffix(FD_SUFFIX) + CLEANUP_PATH_SUFFIX
-            val cleanupPath = bundle.getString(cleanupKey)
-            bundle.remove(cleanupKey)
-            cleanupTransferFile(cleanupPath)
+            val token = runCatching { bundle.getString(cleanupKey) }.getOrNull()
+            runCatching { bundle.remove(cleanupKey) }
+            cleanupTransferFile(token)
         }
     }
 
-    private fun cleanupTransferFile(path: String?) {
-        if (path.isNullOrBlank()) return
-        runCatching {
-            val file = File(path).canonicalFile
-            if (file.name.startsWith("nexo-context-") && file.name.endsWith(".json")) {
-                file.delete()
-            }
+    private fun cleanupTransferFile(token: String?) {
+        if (token.isNullOrBlank()) return
+        localCleanupFiles.computeIfPresent(token) { _, file ->
+            // The sender can close its copy while a same-process receiver still owns an FD.
+            // Keep the registered file for that receiver to retry after closing its copy.
+            if (runCatching { !file.exists() || file.delete() }.getOrDefault(false)) null else file
         }
     }
 }

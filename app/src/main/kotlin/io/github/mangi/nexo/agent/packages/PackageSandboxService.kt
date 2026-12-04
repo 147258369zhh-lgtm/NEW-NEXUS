@@ -51,6 +51,9 @@ open class PackageSandboxService : Service() {
                     tool, arguments -> callHost(host, tool, arguments)
                 }.use { runtime ->
                     session = runtime
+                    if (payload.optString("function") == "__nexo_callback__") {
+                        check(callHost(host, CHECK_HOOK_ACCESS, JSONObject()).optBoolean("ok")) { "PACKAGE_HOOK_REVOKED" }
+                    }
                     runtime.invoke(bootstrap, httpSdk, payload.getJSONObject("scripts"), payload.getString("entry"),
                         payload.getString("function"), payload.getJSONObject("arguments"), started + requestedTimeout)
                 }.put("elapsed_ms", SystemClock.elapsedRealtime() - started)
@@ -95,6 +98,7 @@ open class PackageSandboxService : Service() {
     internal companion object {
         const val DESCRIPTOR = "io.github.zhh_lgtm.nexo.package.sandbox.v1"
         const val HOST_DESCRIPTOR = "io.github.zhh_lgtm.nexo.package.host.v1"
+        const val CHECK_HOOK_ACCESS = "package:check-hook-access"
         const val INVOKE = IBinder.FIRST_CALL_TRANSACTION
         const val CANCEL = IBinder.FIRST_CALL_TRANSACTION + 1
         const val HELLO = IBinder.FIRST_CALL_TRANSACTION + 2

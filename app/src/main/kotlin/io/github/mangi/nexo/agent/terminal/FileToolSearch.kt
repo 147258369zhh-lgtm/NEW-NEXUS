@@ -13,10 +13,19 @@ internal class FileToolSearch(
     private val softTimeLimitNanos: Long = 5_000_000_000L,
 ) {
     fun glob(path: String, pattern: String, limit: Int, cursor: String?, includeHidden: Boolean): String =
-        search(path, pattern, null, limit, cursor, includeHidden, true)
+        search(path, pattern, null, limit, cursor, includeHidden, true, false, 0)
 
-    fun grep(path: String, query: String, glob: String, limit: Int, cursor: String?, includeHidden: Boolean, caseSensitive: Boolean): String =
-        search(path, glob, query, limit, cursor, includeHidden, caseSensitive)
+    fun grep(
+        path: String,
+        query: String,
+        glob: String,
+        limit: Int,
+        cursor: String?,
+        includeHidden: Boolean,
+        caseSensitive: Boolean,
+        regex: Boolean = false,
+        contextLines: Int = 0,
+    ): String = search(path, glob, query, limit, cursor, includeHidden, caseSensitive, regex, contextLines)
 
     private fun search(
         path: String,
@@ -26,11 +35,23 @@ internal class FileToolSearch(
         cursor: String?,
         includeHidden: Boolean,
         caseSensitive: Boolean,
+        regex: Boolean,
+        contextLines: Int,
     ): String = fileToolOperation(if (query == null) "glob_files" else "grep_files") {
         require(limit > 0)
-        if (query != null && (query.isEmpty() || query.length > 512 || query.contains('\n') || query.contains('\r'))) {
-            throw FileToolException("INVALID_QUERY", "搜索词必须为 1 到 512 个字符的单行普通文本")
+        if (contextLines !in 0..5) {
+            throw FileToolException("INVALID_ARGUMENT", "context_lines 必须在 0 到 5 之间")
         }
+        if (query != null && (query.isEmpty() || query.length > 512 || query.contains('\n') || query.contains('\r'))) {
+            throw FileToolException("INVALID_QUERY", "搜索词必须为 1 到 512 个字符的单行文本")
+        }
+        val compiledRegex = if (query != null && regex) {
+            runCatching {
+                Regex(query, if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE))
+            }.getOrElse {
+                throw FileToolException("INVALID_QUERY", "正则表达式语法无效")
+            }
+        } else null
         val root = backend.resolve(path)
         val rootStat = backend.stat(root)
         if (rootStat.kind != FileToolKind.DIRECTORY) throw FileToolException("NOT_DIRECTORY", "搜索范围必须是目录")
@@ -38,6 +59,7 @@ internal class FileToolSearch(
         val signature = digest(JSONObject().put("tool", if (query == null) "glob_files" else "grep_files")
             .put("root", root).put("pattern", pattern).put("query", query ?: JSONObject.NULL)
             .put("include_hidden", includeHidden).put("case_sensitive", caseSensitive)
+            .put("regex", regex).put("context_lines", contextLines)
             .put("environment", backend.environment).put("identity", backend.identity).toString())
         val state = if (cursor.isNullOrBlank()) State(mutableListOf(Frame("", 0, rootStat.revision))) else decodeCursor(cursor, signature)
         state.frames.forEach { frame ->
@@ -97,14 +119,29 @@ internal class FileToolSearch(
                     val end = if (newline >= 0) newline else chunk.text.length
                     val segment = chunk.text.substring(position, end)
                     val combined = pending.tail + segment
-                    val found = if (pending.lineMatched) -1 else combined.indexOf(query, ignoreCase = !caseSensitive)
-                    if (found >= 0) {
-                        val snippetStart = (found - 100).coerceAtLeast(0)
-                        val snippetEnd = (found + query.length + 100).coerceAtMost(combined.length)
+                    val matchBounds = if (pending.lineMatched) null else if (compiledRegex != null) {
+                        compiledRegex.find(combined)?.let { it.range.first to (it.range.last + 1) }
+                    } else {
+                        val found = combined.indexOf(query, ignoreCase = !caseSensitive)
+                        if (found >= 0) found to (found + query.length) else null
+                    }
+                    if (matchBounds != null) {
+                        val (foundStart, foundEnd) = matchBounds
+                        val snippetStart = (foundStart - 100).coerceAtLeast(0)
+                        val snippetEnd = (foundEnd + 100).coerceAtMost(combined.length)
                         val item = JSONObject().put("path", filePath).put("relative_path", pending.relative)
                             .put("line", pending.line).put("text", safeSubstring(combined, snippetStart, snippetEnd))
-                            .put("match_offset_bytes", pending.offset - pending.tail.toByteArray(Charsets.UTF_8).size + combined.substring(0, found).toByteArray(Charsets.UTF_8).size)
+                            .put("match_offset_bytes", pending.offset - pending.tail.toByteArray(Charsets.UTF_8).size + combined.substring(0, foundStart).toByteArray(Charsets.UTF_8).size)
                             .put("line_truncated", pending.tail.isNotEmpty() || snippetStart > 0 || snippetEnd < combined.length || (newline < 0 && !chunk.eof))
+                        if (contextLines > 0) {
+                            if (pending.beforeLines.isNotEmpty()) {
+                                item.put("before_context", JSONArray(pending.beforeLines.toList()))
+                            }
+                            if (newline >= 0) {
+                                val after = collectAfterContext(chunk.text, newline + 1, contextLines)
+                                if (after.isNotEmpty()) item.put("after_context", JSONArray(after))
+                            }
+                        }
                         val cost = item.toString().length
                         if (matches.length() > 0 && outputChars + cost > MAX_MATCH_CHARS) {
                             stopReason = "output_limit"
@@ -121,11 +158,16 @@ internal class FileToolSearch(
                     byteBudget -= consumedBytes
                     position = consumedEnd
                     if (newline >= 0) {
+                        if (contextLines > 0) {
+                            pending.beforeLines.addLast(safeSubstring(combined, 0, minOf(combined.length, 300)))
+                            while (pending.beforeLines.size > contextLines) pending.beforeLines.removeFirst()
+                        }
                         pending.line++
                         pending.tail = ""
                         pending.lineMatched = false
                     } else {
-                        pending.tail = safeSuffix(combined, (query.length - 1).coerceAtLeast(0))
+                        val keepChars = if (compiledRegex != null) 512 else (query.length - 1).coerceAtLeast(0)
+                        pending.tail = safeSuffix(combined, keepChars)
                     }
                     if (matches.length() >= maxResults) { stopReason = "result_limit"; paused = true; break }
                 }
@@ -252,6 +294,19 @@ internal class FileToolSearch(
         require(!value.startsWith('/') && value.indexOf('\u0000') < 0 && value.split('/').none { it == ".." || it == "." })
     }
 
+    private fun collectAfterContext(text: String, startIndex: Int, limit: Int): List<String> {
+        val result = mutableListOf<String>()
+        var pos = startIndex
+        while (pos < text.length && result.size < limit) {
+            val nl = text.indexOf('\n', pos)
+            val end = if (nl >= 0) nl else text.length
+            result += safeSubstring(text, pos, minOf(end, pos + 300))
+            if (nl < 0) break
+            pos = nl + 1
+        }
+        return result
+    }
+
     private fun join(root: String, relative: String): String = if (relative.isEmpty()) root else "${root.trimEnd('/')}/$relative"
     private fun digest(value: String): String = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it.toInt() and 0xff) }
@@ -268,7 +323,7 @@ internal class FileToolSearch(
     )
 
     private data class Frame(val relative: String, var offset: Int, val revision: String)
-    private data class Pending(val relative: String, var offset: Long, var line: Long, val revision: String, var tail: String = "", var lineMatched: Boolean = false)
+    private data class Pending(val relative: String, var offset: Long, var line: Long, val revision: String, var tail: String = "", var lineMatched: Boolean = false, val beforeLines: ArrayDeque<String> = ArrayDeque())
     private data class State(val frames: MutableList<Frame>, var pending: Pending? = null, var skipped: Int = 0)
     private data class NextFile(val file: Pending?, val visited: Int, val timeLimited: Boolean = false)
     private data class CachedPage(val offset: Int, val page: FileToolDirectoryPage)

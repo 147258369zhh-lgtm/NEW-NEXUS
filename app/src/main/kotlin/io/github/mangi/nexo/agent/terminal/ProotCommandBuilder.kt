@@ -17,6 +17,7 @@ internal object ProotCommandBuilder {
         inputsWorkspace: String = TerminalRuntime.userWorkspacePath,
         tempDirectory: File = TerminalRuntime.temporaryDirectory,
         publicStorageGranted: Boolean = TerminalRuntime.publicStorageGranted,
+        pkgStorePath: String? = null,
     ): String {
         val native = nativeDirectory ?: return "echo NEXO_PROOT_UNAVAILABLE >&2; exit 127"
         val proot = File(native, "libproot_exec.so").absolutePath
@@ -29,6 +30,9 @@ internal object ProotCommandBuilder {
         listOf("/dev", "/proc", "/sys").filter { File(it).isDirectory }.forEach { bind(it) }
         bind(workspace, "/workspace")
         bind(inputsWorkspace, TerminalRuntime.LINUX_INPUTS_PATH)
+        if (!pkgStorePath.isNullOrBlank() && ':' !in pkgStorePath && File(pkgStorePath).isDirectory) {
+            bind(pkgStorePath, LinuxOfflinePackageStore.GUEST_STORE_PATH)
+        }
         bind(tempDirectory.absolutePath, "/dev/shm")
         if (publicStorageGranted && File("/storage/emulated/0").canRead()) bind("/storage/emulated/0")
         sharedMounts.filter {

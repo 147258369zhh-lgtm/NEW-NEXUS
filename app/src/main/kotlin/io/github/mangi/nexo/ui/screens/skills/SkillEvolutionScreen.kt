@@ -183,7 +183,7 @@ internal fun SkillRecipeDetail(initial: SkillRecipe, onBack: () -> Unit) {
             enabled = !busy && recipe.state != "locked", modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) }
         item { SmallTitle(if (recipe.tools.isBlank()) "文字指引 · 无已验证工具，不授予权限" else "已验证工具") }
         recipe.tools.lines().filter(String::isNotBlank).forEach { name -> item(key = "tool:$name") {
-            DetailListRow(io.github.mangi.nexo.agent.overlay.toolDisplayName(name), name, iconForTool(name))
+            DetailListRow(io.github.mangi.nexo.ui.components.toolDisplayName(name), name, iconForTool(name))
         } }
         item { SmallTitle("来源 · ${evidence.size}") }
         evidence.take(20).forEach { source -> item(key = source.runId) {

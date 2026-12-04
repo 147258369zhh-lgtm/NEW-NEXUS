@@ -2,6 +2,8 @@
 
 package io.github.mangi.nexo.ui.screens.localmodel
 
+import io.github.mangi.nexo.agent.device.AndroidCpuTopology
+
 import io.github.mangi.nexo.ui.navigation.EntryBackHandler
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.Manifest
@@ -22,6 +24,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -68,6 +71,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -79,12 +83,26 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.mangi.nexo.R
+import io.github.zhh_lgtm.nexo.ui.providers.LocalCatalogCandidate
+import io.github.zhh_lgtm.nexo.ui.providers.LocalCatalogChrome
+import io.github.zhh_lgtm.nexo.ui.providers.LocalCatalogKind as LocalModelTypeFilter
+import io.github.zhh_lgtm.nexo.ui.providers.LocalCatalogLabels
+import io.github.zhh_lgtm.nexo.ui.providers.LocalCatalogTier
+import io.github.zhh_lgtm.nexo.ui.providers.LocalModelCatalogContent
+import io.github.zhh_lgtm.nexo.ui.providers.LocalRuntimeOperations
+import io.github.zhh_lgtm.nexo.ui.providers.LocalRuntimeOperations.Notice as RuntimeNotice
+import io.github.zhh_lgtm.nexo.ui.providers.LocalRuntimeOperations.Operation as RuntimeOperation
+import io.github.zhh_lgtm.nexo.ui.providers.LocalModelSlotBoard
+import io.github.zhh_lgtm.nexo.ui.providers.LocalModelSlotCategory
+import io.github.zhh_lgtm.nexo.ui.providers.LocalModelSlotItem
+import io.github.zhh_lgtm.nexo.ui.providers.LocalModelSlotState
+import io.github.mangi.nexo.agent.model.LocalEmbeddingRuntimePhase
+import io.github.mangi.nexo.agent.voice.LocalSpeechKind
 import io.github.mangi.nexo.agent.device.LocalNetworkPermission
 import io.github.mangi.nexo.agent.voice.LocalSpeechRuntimePhase
 import io.github.mangi.nexo.agent.voice.LocalSpeechRuntimeSnapshot
 import io.github.mangi.nexo.agent.voice.localSpeechKind
 import io.github.mangi.nexo.agent.model.LocalModelLaunchDecision
-import io.github.mangi.nexo.agent.model.localModelLaunchDecision
 import io.github.mangi.nexo.agent.model.supportsBuiltInRuntime
 import io.github.mangi.nexo.agent.model.LocalModelApplicationService
 import io.github.mangi.nexo.agent.model.NpuModelTargeting
@@ -153,10 +171,9 @@ import io.github.mangi.nexo.ui.components.NexoSettingsSwitchPreference as Switch
 import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import io.github.mangi.nexo.ui.components.NexoWindowDialog as WindowDialog
+import io.github.mangi.nexo.agent.model.localModelLaunchDecision
 
 private enum class LocalModelNoticeTone { INFO, SUCCESS, ERROR }
-
-private enum class LocalModelTypeFilter { TEXT, TTS, ASR, VISION, EMBEDDING }
 
 private const val TAB_OVERVIEW = 0
 private const val TAB_MODELS = 1
@@ -201,9 +218,16 @@ internal fun LocalModelsScreen(
     var deletingRecordId by rememberSaveable { mutableStateOf<String?>(null) }
     var verifyingId by remember { mutableStateOf<String?>(null) }
     var benchmarkingId by remember { mutableStateOf<String?>(null) }
-    var attachingId by remember { mutableStateOf<String?>(null) }
-    var runtimeBusy by remember { mutableStateOf(false) }
+    val runtimeOperations = remember(context, modelService, scope) {
+        LocalRuntimeOperations(scope, LocalModelRuntimePageHost(context, modelService, ::localModelType))
+    }
+    val runtimeBusy = runtimeOperations.busy
     var selectedRuntimeId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedTextSlotId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedVisionSlotId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedAsrSlotId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedTtsSlotId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedEmbeddingSlotId by rememberSaveable { mutableStateOf<String?>(null) }
     var sourceExpanded by rememberSaveable { mutableStateOf(false) }
     var externalServiceExpanded by rememberSaveable { mutableStateOf(false) }
     var startAfterRecommendationDownload by rememberSaveable { mutableStateOf(false) }
@@ -285,192 +309,44 @@ internal fun LocalModelsScreen(
         }
     }
 
-    fun stopRecord(record: LocalModelRecord) {
-        if (runtimeBusy) return
-        runtimeBusy = true
-        scope.launch {
-            try {
-                modelService.stop(record)
-                noticeOf(context.getString(R.string.local_models_runtime_stopped), LocalModelNoticeTone.INFO)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                noticeOf(
-                    context.getString(
-                        R.string.local_models_runtime_stop_failed,
-                        failure.message ?: failure.javaClass.simpleName,
-                    ),
-                    LocalModelNoticeTone.ERROR,
-                )
-            } finally {
-                runtimeBusy = false
+    fun reportRuntime(notice: LocalRuntimeOperations.Notice): String {
+        val message = when (notice) {
+            RuntimeNotice.Stopped -> context.getString(R.string.local_models_runtime_stopped)
+            RuntimeNotice.UnsupportedSpeech -> "请选择完整的 LiteRT-LM 或 ONNX 语音包"
+            is RuntimeNotice.Attached -> context.getString(R.string.local_models_attach_success, notice.label)
+            is RuntimeNotice.Started -> context.getString(R.string.local_models_runtime_started, notice.name)
+            is RuntimeNotice.Registered -> context.getString(R.string.local_models_runtime_registered_only, notice.name)
+            is RuntimeNotice.SpeechReady -> "已启动 ${notice.name}" + notice.backend?.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()
+            is RuntimeNotice.VectorReady -> "向量推理成功：${notice.dimension} 维 · ${notice.elapsedMs} ms · ${notice.backend}"
+            is RuntimeNotice.Failed -> when (notice.operation) {
+                RuntimeOperation.STOP -> context.getString(R.string.local_models_runtime_stop_failed, notice.detail)
+                RuntimeOperation.ATTACH -> context.getString(R.string.local_models_attach_not_found, notice.detail)
+                RuntimeOperation.START_SPEECH -> "语音模型绑定失败：${notice.detail}"
+                RuntimeOperation.START_VECTOR -> "向量模型启动或推理失败：${notice.detail}"
+                RuntimeOperation.START_TEXT -> context.getString(R.string.local_models_runtime_start_failed, notice.name, notice.detail)
+                RuntimeOperation.REGISTER -> context.getString(R.string.local_models_runtime_register_failed, notice.name, notice.detail)
             }
         }
+        val tone = when (notice) {
+            RuntimeNotice.Stopped -> LocalModelNoticeTone.INFO
+            is RuntimeNotice.Failed, RuntimeNotice.UnsupportedSpeech -> LocalModelNoticeTone.ERROR
+            else -> LocalModelNoticeTone.SUCCESS
+        }
+        noticeOf(message, tone, notice is RuntimeNotice.Failed && notice.operation in setOf(RuntimeOperation.START_TEXT, RuntimeOperation.REGISTER))
+        return message
     }
 
-    fun attachExternally(record: LocalModelRecord, onFinished: (String, Boolean) -> Unit) {
-        if (attachingId != null) return
-        attachingId = record.id
-        scope.launch {
-            try {
-                val label = withContext(Dispatchers.IO) {
-                    discoverAndBindLocalService(record, record.runtimeSettings.contextWindow)
-                }
-                val message = context.getString(R.string.local_models_attach_success, label)
-                noticeOf(message, LocalModelNoticeTone.SUCCESS)
-                onFinished(message, true)
-                LocalModelCatalogService.refresh()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                val message = context.getString(
-                    R.string.local_models_attach_not_found,
-                    failure.message ?: failure.javaClass.simpleName,
-                )
-                noticeOf(message, LocalModelNoticeTone.ERROR)
-                onFinished(message, false)
-            } finally {
-                attachingId = null
-            }
-        }
-    }
+    fun stopRecord(record: LocalModelRecord) = runtimeOperations.stop(record, ::reportRuntime)
 
-    fun bindSpeechRecord(record: LocalModelRecord, speech: Boolean) {
-        if (record.format !in setOf(LocalModelFormat.LITERT_LM, LocalModelFormat.ONNX)) {
-            noticeOf("请选择完整的 LiteRT-LM 或 ONNX 语音包", LocalModelNoticeTone.ERROR)
-            return
-        }
-        runtimeBusy = true
-        selectedRuntimeId = record.id
-        scope.launch {
-            try {
-                modelService.startSpeech(record)
-                val snapshot = modelService.speechStates.value[localSpeechKind(record)]
-                val device = snapshot?.activeBackend?.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()
-                noticeOf(
-                    if (speech) "已启动 ${record.displayName}$device"
-                    else "已启动 ${record.displayName}$device",
-                    LocalModelNoticeTone.SUCCESS,
-                )
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                noticeOf(
-                    "语音模型绑定失败：${failure.message ?: failure.javaClass.simpleName}",
-                    LocalModelNoticeTone.ERROR,
-                )
-            } finally {
-                runtimeBusy = false
-            }
-        }
-    }
+    fun attachExternally(record: LocalModelRecord, onFinished: (String, Boolean) -> Unit) =
+        runtimeOperations.attach(record, ::reportRuntime, onFinished)
 
-    fun startRecord(record: LocalModelRecord, automatic: Boolean = false) {
-        if (runtimeBusy) return
-        if (record.outputModalities.any { it in setOf("keyword", "speaker_embedding") }) {
-            val wake = io.github.mangi.nexo.agent.voice.WakeWordStore(context)
-            val value = wake.read()
-            wake.write(if ("keyword" in record.outputModalities) value.copy(modelId = record.id) else
-                value.copy(speakerModelId = record.id, voiceprintEnabled = false))
-            onOpenSpeechRecognition()
-            return
-        }
-        when (localModelType(record)) {
-            LocalModelTypeFilter.EMBEDDING -> {
-                runtimeBusy = true
-                selectedRuntimeId = record.id
-                scope.launch {
-                    try {
-                        modelService.startEmbedding(record)
-                        val result = modelService.embed(record.id, "请检查这是一条本地向量推理测试。")
-                        noticeOf("向量推理成功：${result.dimension} 维 · ${result.elapsedMs} ms · ${result.backend}", LocalModelNoticeTone.SUCCESS)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (failure: Exception) {
-                        noticeOf("向量模型启动或推理失败：${failure.message ?: failure.javaClass.simpleName}", LocalModelNoticeTone.ERROR)
-                    } finally {
-                        runtimeBusy = false
-                    }
-                }
-                return
-            }
-            LocalModelTypeFilter.TTS -> {
-                bindSpeechRecord(record, speech = true)
-                return
-            }
-            LocalModelTypeFilter.ASR -> {
-                bindSpeechRecord(record, speech = false)
-                return
-            }
-            else -> Unit
-        }
-        if (!record.format.supportsBuiltInRuntime()) {
-            attachExternally(record) { message, success ->
-                if (!success) {
-                    bindingError = message
-                    bindingRecordId = record.id
-                }
-            }
-            return
-        }
-        runtimeBusy = true
-        selectedRuntimeId = record.id
-        scope.launch {
-            try {
-                modelService.startText(record, automatic)
-                noticeOf(
-                    context.getString(R.string.local_models_runtime_started, record.displayName),
-                    LocalModelNoticeTone.SUCCESS,
-                )
-                LocalModelCatalogService.refresh()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                noticeOf(
-                    context.getString(
-                        R.string.local_models_runtime_start_failed,
-                        record.displayName,
-                        failure.message ?: failure.javaClass.simpleName,
-                    ),
-                    LocalModelNoticeTone.ERROR,
-                    offersRuntimeSettings = true,
-                )
-            } finally {
-                runtimeBusy = false
-            }
-        }
-    }
+    fun startRecord(record: LocalModelRecord, automatic: Boolean = false) = runtimeOperations.start(
+        record, automatic, { selectedRuntimeId = it }, ::reportRuntime, onOpenSpeechRecognition,
+        openBinding = { bindingError = it; bindingRecordId = record.id },
+    )
 
-    /** Registers a built-in artifact in the model picker without loading it or changing the
-     * selected chat model. Used when a download or import only asks to attach automatically. */
-    fun registerRecord(record: LocalModelRecord) {
-        if (!record.format.supportsBuiltInRuntime() ||
-            localModelType(record) !in setOf(LocalModelTypeFilter.TEXT, LocalModelTypeFilter.VISION)
-        ) return
-        selectedRuntimeId = record.id
-        scope.launch {
-            try {
-                modelService.registerText(record.id)
-                noticeOf(
-                    context.getString(R.string.local_models_runtime_registered_only, record.displayName),
-                    LocalModelNoticeTone.SUCCESS,
-                )
-                LocalModelCatalogService.refresh()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                noticeOf(
-                    context.getString(
-                        R.string.local_models_runtime_register_failed,
-                        record.displayName,
-                        failure.message ?: failure.javaClass.simpleName,
-                    ),
-                    LocalModelNoticeTone.ERROR,
-                    offersRuntimeSettings = true,
-                )
-            }
-        }
-    }
+    fun registerRecord(record: LocalModelRecord) = runtimeOperations.register(record, { selectedRuntimeId = it }, ::reportRuntime)
 
     /** Runs after an import finishes so every import entry point ends in the same visible state. */
     suspend fun finishImport(record: LocalModelRecord) {
@@ -593,7 +469,7 @@ internal fun LocalModelsScreen(
             record = bindingRecord,
             snapshot = performanceSnapshot,
             saving = bindingSaving,
-            autoAttaching = attachingId == bindingRecord.id,
+            autoAttaching = runtimeOperations.attachingId == bindingRecord.id,
             serverError = bindingError,
             onBack = ::closeBinding,
             onAutoAttach = {
@@ -797,6 +673,119 @@ internal fun LocalModelsScreen(
                         },
                     )
                 }
+                item(key = "local_model_slot_board") {
+                    fun slotItem(record: LocalModelRecord): LocalModelSlotItem {
+                        val speechKind = localSpeechKind(record)
+                        val isEmbedding = "embedding" in record.outputModalities
+                        val running = when {
+                            speechKind != null -> speechRuntime[speechKind]?.recordId == record.id &&
+                                speechRuntime[speechKind]?.phase == LocalSpeechRuntimePhase.READY
+                            isEmbedding -> embeddingRuntime.recordId == record.id &&
+                                embeddingRuntime.phase in setOf(LocalEmbeddingRuntimePhase.READY, LocalEmbeddingRuntimePhase.GENERATING)
+                            else -> runtime.recordId == record.id &&
+                                runtime.state in setOf(LocalModelRuntimeState.READY, LocalModelRuntimeState.GENERATING)
+                        }
+                        val starting = when {
+                            speechKind != null -> speechRuntime[speechKind]?.recordId == record.id &&
+                                speechRuntime[speechKind]?.phase in setOf(LocalSpeechRuntimePhase.STARTING, LocalSpeechRuntimePhase.STOPPING)
+                            isEmbedding -> embeddingRuntime.recordId == record.id &&
+                                embeddingRuntime.phase in setOf(LocalEmbeddingRuntimePhase.STARTING, LocalEmbeddingRuntimePhase.STOPPING)
+                            else -> runtime.recordId == record.id && runtime.state == LocalModelRuntimeState.STARTING
+                        }
+                        val failed = when {
+                            speechKind != null -> speechRuntime[speechKind]?.recordId == record.id &&
+                                speechRuntime[speechKind]?.phase == LocalSpeechRuntimePhase.FAILED
+                            isEmbedding -> embeddingRuntime.recordId == record.id &&
+                                embeddingRuntime.phase == LocalEmbeddingRuntimePhase.FAILED
+                            else -> runtime.recordId == record.id && runtime.state == LocalModelRuntimeState.FAILED
+                        }
+                        return LocalModelSlotItem(
+                            id = record.id,
+                            name = record.displayName,
+                            detail = "${record.format.name.replace('_', '-')} · ${formatLocalModelBytes(record.sizeBytes)}",
+                            running = running,
+                            starting = starting,
+                            failed = failed,
+                        )
+                    }
+                    val visionRecords = models.filter { localModelMatchesType(it, LocalModelTypeFilter.VISION) }
+                    val textRecords = models.filter {
+                        localModelMatchesType(it, LocalModelTypeFilter.TEXT) && !localModelMatchesType(it, LocalModelTypeFilter.VISION)
+                    }
+                    val asrRecords = models.filter { localSpeechKind(it) == LocalSpeechKind.ASR }
+                    val ttsRecords = models.filter { localSpeechKind(it) == LocalSpeechKind.TTS }
+                    val embeddingRecords = models.filter { "embedding" in it.outputModalities }
+                    val slots = listOf(
+                        LocalModelSlotState(
+                            category = LocalModelSlotCategory.TEXT,
+                            title = "文本对话模型",
+                            subtitle = "未安装文本模型 · 点击下载推荐",
+                            items = textRecords.map(::slotItem),
+                            selectedId = selectedTextSlotId,
+                            busy = runtimeBusy,
+                        ),
+                        LocalModelSlotState(
+                            category = LocalModelSlotCategory.VISION,
+                            title = "视觉理解模型（图片）",
+                            subtitle = "未安装视觉模型 · 点击下载 Gemma 4",
+                            items = visionRecords.map(::slotItem),
+                            selectedId = selectedVisionSlotId,
+                            busy = runtimeBusy,
+                        ),
+                        LocalModelSlotState(
+                            category = LocalModelSlotCategory.ASR,
+                            title = "语音识别模型（ASR）",
+                            subtitle = "未安装语音识别 · 可与文本并行驻留",
+                            items = asrRecords.map(::slotItem),
+                            selectedId = selectedAsrSlotId,
+                            busy = runtimeBusy,
+                        ),
+                        LocalModelSlotState(
+                            category = LocalModelSlotCategory.TTS,
+                            title = "语音合成模型（TTS）",
+                            subtitle = "未安装语音合成 · 可与识别并行驻留",
+                            items = ttsRecords.map(::slotItem),
+                            selectedId = selectedTtsSlotId,
+                            busy = runtimeBusy,
+                        ),
+                        LocalModelSlotState(
+                            category = LocalModelSlotCategory.EMBEDDING,
+                            title = "本地向量模型（Embedding）",
+                            subtitle = "未安装向量模型 · 用于本地记忆检索",
+                            items = embeddingRecords.map(::slotItem),
+                            selectedId = selectedEmbeddingSlotId,
+                            busy = runtimeBusy,
+                        ),
+                    )
+                    ProviderSection(title = "多类型模型分槽加载") {
+                        LocalModelSlotBoard(
+                            slots = slots,
+                            onSelect = { category, id ->
+                                when (category) {
+                                    LocalModelSlotCategory.TEXT -> selectedTextSlotId = id
+                                    LocalModelSlotCategory.VISION -> selectedVisionSlotId = id
+                                    LocalModelSlotCategory.ASR -> selectedAsrSlotId = id
+                                    LocalModelSlotCategory.TTS -> selectedTtsSlotId = id
+                                    LocalModelSlotCategory.EMBEDDING -> selectedEmbeddingSlotId = id
+                                }
+                            },
+                            onToggleStartStop = { _, id, isRunning ->
+                                val target = models.firstOrNull { it.id == id } ?: return@LocalModelSlotBoard
+                                if (isRunning) stopRecord(target) else startRecord(target)
+                            },
+                            onBrowseCatalog = { category ->
+                                modelTypeFilterIndex = when (category) {
+                                    LocalModelSlotCategory.TEXT -> LocalModelTypeFilter.TEXT.ordinal
+                                    LocalModelSlotCategory.VISION -> LocalModelTypeFilter.VISION.ordinal
+                                    LocalModelSlotCategory.ASR -> LocalModelTypeFilter.ASR.ordinal
+                                    LocalModelSlotCategory.TTS -> LocalModelTypeFilter.TTS.ordinal
+                                    LocalModelSlotCategory.EMBEDDING -> LocalModelTypeFilter.EMBEDDING.ordinal
+                                }
+                                tab = TAB_MODELS
+                            },
+                        )
+                    }
+                }
                 item(key = "local_model_capabilities") {
                     LocalCapabilityExpansionCard(
                         models = models,
@@ -821,7 +810,7 @@ internal fun LocalModelsScreen(
                         installedRecords = installedPresetRecords,
                         busy = runtimeBusy,
                         typeFilter = modelTypeFilter,
-                        presets = LocalModelPreset.all,
+                        presets = LocalModelPreset.featured,
                         snapshot = performanceSnapshot,
                         onDownload = { preset -> startDownload(preset, preset.url) },
                         onStart = ::startRecord,
@@ -1287,7 +1276,7 @@ private fun LocalModelLaunchCard(
             ) {
                 TagChip(snapshot.socLabel)
                 TagChip(stringResource(R.string.local_models_android, snapshot.androidSdk))
-                val perfCoreCount = remember { io.github.mangi.nexo.agent.model.AndroidCpuTopology.performanceCoreIds().size }
+                val perfCoreCount = remember { AndroidCpuTopology.performanceCoreIds().size }
                 if (perfCoreCount > 0) {
                     TagChip("${perfCoreCount} 性能核调度")
                 }
@@ -1954,160 +1943,77 @@ private fun LocalPremiumModelsCard(
     onDownload: (LocalModelPreset) -> Unit,
     onStart: (LocalModelRecord) -> Unit,
 ) {
-    ProviderSection(
-        title = if (typeFilter == LocalModelTypeFilter.TEXT) {
-            stringResource(R.string.local_models_catalog_recommended)
-        } else {
-            localModelTypeLabel(typeFilter)
-        },
-    ) {
-        val visiblePresets = presets.filter { localPresetMatchesType(it, typeFilter) }
-        if (typeFilter == LocalModelTypeFilter.TEXT) {
-            LocalCatalogTier.entries.forEach { tier ->
-                val tierPresets = visiblePresets.filter { localCatalogTier(it) == tier }
-                if (tierPresets.isNotEmpty()) {
-                    Text(
-                        text = localCatalogTierLabel(tier),
-                        style = MiuixTheme.textStyles.footnote1,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        modifier = Modifier.padding(start = 20.dp, top = 10.dp, bottom = 2.dp),
-                    )
-                    tierPresets.forEach { preset ->
-                        LocalCatalogModelRow(
-                            preset = preset,
-                            recommendedForDevice = isPresetRecommendedForDevice(preset, snapshot),
-                            downloadInProgress = downloadInProgress,
-                            activeDownloadPresetId = activeDownloadPresetId,
-                            installedRecord = installedRecords[preset.id],
-                            busy = busy,
-                            onDownload = { onDownload(preset) },
-                            onStart = onStart,
-                        )
-                    }
-                }
-            }
-        } else {
-            visiblePresets.forEach { preset ->
-                LocalCatalogModelRow(
-                    preset = preset,
-                    recommendedForDevice = isPresetRecommendedForDevice(preset, snapshot),
-                    downloadInProgress = downloadInProgress,
-                    activeDownloadPresetId = activeDownloadPresetId,
-                    installedRecord = installedRecords[preset.id],
-                    busy = busy,
-                    onDownload = { onDownload(preset) },
-                    onStart = onStart,
-                )
-            }
-        }
-        if (visiblePresets.isEmpty()) {
-            BasicComponent(
-                title = stringResource(R.string.local_models_empty),
+    val presetsById = remember(presets) { presets.associateBy { it.id } }
+    val candidates = remember(presets, installedRecords, snapshot) {
+        presets.map { preset ->
+            LocalCatalogCandidate(
+                id = preset.id,
+                tier = localCatalogTier(preset),
+                kind = localPresetType(preset),
+                input = preset.inputModalities.map(String::lowercase).toSet(),
+                output = preset.outputModalities.map(String::lowercase).toSet(),
+                installed = installedRecords.containsKey(preset.id),
+                recommendedForDevice = isPresetRecommendedForDevice(preset, snapshot.totalRamBytes, Build.SOC_MODEL),
+                format = LocalModelFormat.fromFileName(preset.url)?.name?.replace('_', '-') ?: "MODEL",
+                size = preset.expectedSizeBytes?.let(::formatLocalModelBytes) ?: "—",
             )
         }
     }
+    LocalModelCatalogContent(
+        candidates = candidates,
+        filter = typeFilter,
+        downloadInProgress = downloadInProgress,
+        activeDownloadPresetId = activeDownloadPresetId,
+        busy = busy,
+        labels = LocalCatalogLabels(
+            title = if (typeFilter == LocalModelTypeFilter.TEXT) stringResource(R.string.local_models_catalog_recommended)
+                else localModelTypeLabel(typeFilter),
+            empty = stringResource(R.string.local_models_empty),
+            installed = stringResource(R.string.local_models_badge_installed),
+            download = stringResource(R.string.local_models_download),
+            start = stringResource(R.string.local_models_runtime_start),
+        ),
+        titleFor = { id -> localCatalogTitle(presetsById.getValue(id)) },
+        kindLabel = { localModelTypeLabel(it) },
+        tierLabel = { localCatalogTierLabel(it) },
+        kindIcon = { type ->
+            when (type) {
+                LocalModelTypeFilter.VISION -> Icons.Rounded.Image
+                LocalModelTypeFilter.TTS -> Icons.Rounded.GraphicEq
+                LocalModelTypeFilter.ASR -> Icons.Rounded.Mic
+                LocalModelTypeFilter.EMBEDDING -> Icons.Rounded.Hub
+                LocalModelTypeFilter.TEXT -> Icons.Rounded.Memory
+            }
+        },
+        startIcon = Icons.Rounded.Hub,
+        downloadIcon = Icons.Rounded.CloudDownload,
+        onDownload = { id -> presetsById[id]?.let(onDownload) },
+        onStart = { id -> installedRecords[id]?.let(onStart) },
+        chrome = AppLocalCatalogChrome,
+    )
 }
 
-private enum class LocalCatalogTier { LIGHT, BALANCED, HIGH, LARGE }
+private object AppLocalCatalogChrome : LocalCatalogChrome {
+    @Composable
+    override fun Section(title: String, content: @Composable ColumnScope.() -> Unit) =
+        ProviderSection(title = title, content = content)
 
-@Composable
-private fun LocalCatalogModelRow(
-    preset: LocalModelPreset,
-    recommendedForDevice: Boolean = false,
-    downloadInProgress: Boolean,
-    activeDownloadPresetId: String?,
-    installedRecord: LocalModelRecord?,
-    busy: Boolean,
-    onDownload: () -> Unit,
-    onStart: (LocalModelRecord) -> Unit,
-) {
-    val format = LocalModelFormat.fromFileName(preset.url)?.name?.replace('_', '-') ?: "MODEL"
-    val size = preset.expectedSizeBytes?.let(::formatLocalModelBytes) ?: "—"
-    val type = localPresetType(preset)
-    val downloading = activeDownloadPresetId == preset.id
-    val embeddingPreset = type == LocalModelTypeFilter.EMBEDDING
-    val action = if (installedRecord != null) onStart else { _: LocalModelRecord -> onDownload() }
-    val enabled = !downloading && !busy && (installedRecord != null || !downloadInProgress)
-    val icon = when (type) {
-        LocalModelTypeFilter.VISION -> Icons.Rounded.Image
-        LocalModelTypeFilter.TTS -> Icons.Rounded.GraphicEq
-        LocalModelTypeFilter.ASR -> Icons.Rounded.Mic
-        LocalModelTypeFilter.EMBEDDING -> Icons.Rounded.Hub
-        LocalModelTypeFilter.TEXT -> Icons.Rounded.Memory
+    @Composable
+    override fun Badge(text: String) = TagChip(text, TagChipTone.Emphasized)
+
+    @Composable
+    override fun Progress(modifier: Modifier) {
+        Box(
+            modifier = modifier.nexoControlSurface(cornerRadius = 11.dp, accent = MiuixTheme.colorScheme.primary, selected = true),
+            contentAlignment = Alignment.Center,
+        ) {
+            InfiniteProgressIndicator(size = 18.dp)
+        }
     }
-    BasicComponent(
-        modifier = Modifier.fillMaxWidth().clickable(enabled = enabled) {
-            installedRecord?.let(onStart) ?: onDownload()
-        },
-        startAction = {
-            Box(
-                modifier = Modifier
-                    .padding(end = 10.dp)
-                    .size(36.dp)
-                    .squircleSurface(MiuixTheme.colorScheme.secondaryContainer, 11.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    icon,
-                    contentDescription = null,
-                    tint = MiuixTheme.colorScheme.primary,
-                    modifier = Modifier.size(19.dp),
-                )
-            }
-        },
-        endActions = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                TagChip(
-                    when {
-                        installedRecord != null -> stringResource(R.string.local_models_badge_installed)
-                        recommendedForDevice -> "本机推荐"
-                        else -> localModelTypeLabel(type)
-                    },
-                    TagChipTone.Emphasized,
-                )
-                when {
-                    downloading -> Box(
-                        modifier = Modifier.size(38.dp)
-                            .nexoControlSurface(cornerRadius = 11.dp, accent = MiuixTheme.colorScheme.primary, selected = true),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        InfiniteProgressIndicator(size = 18.dp)
-                    }
-                    installedRecord != null -> LocalCompactAction(
-                        icon = Icons.Rounded.Hub,
-                        description = if (embeddingPreset) "启动并检查" else stringResource(R.string.local_models_runtime_start),
-                        enabled = enabled,
-                        onClick = { action(installedRecord) },
-                    )
-                    else -> LocalCompactAction(
-                        icon = Icons.Rounded.CloudDownload,
-                        description = stringResource(R.string.local_models_download),
-                        iconOnly = true,
-                        enabled = enabled,
-                        onClick = onDownload,
-                    )
-                }
-            }
-        },
-    ) {
-        Text(
-            text = localCatalogTitle(preset),
-            style = MiuixTheme.textStyles.body2,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = "$size · $format",
-            style = MiuixTheme.textStyles.footnote2,
-            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            modifier = Modifier.padding(top = 3.dp),
-        )
-    }
+
+    @Composable
+    override fun Action(icon: ImageVector, description: String, enabled: Boolean, iconOnly: Boolean, onClick: () -> Unit) =
+        LocalCompactAction(icon = icon, description = description, enabled = enabled, iconOnly = iconOnly, onClick = onClick)
 }
 
 @Composable
@@ -2132,78 +2038,6 @@ private fun localCatalogTierLabel(tier: LocalCatalogTier): String = stringResour
 )
 
 @Composable
-private fun localCatalogQuality(tier: LocalCatalogTier): String = stringResource(
-    when (tier) {
-        LocalCatalogTier.LIGHT -> R.string.local_models_quality_light
-        LocalCatalogTier.BALANCED -> R.string.local_models_quality_balanced
-        LocalCatalogTier.HIGH -> R.string.local_models_quality_high
-        LocalCatalogTier.LARGE -> R.string.local_models_quality_large
-    },
-)
-
-private fun localPresetType(preset: LocalModelPreset): LocalModelTypeFilter = when {
-    "audio" in preset.outputModalities -> LocalModelTypeFilter.TTS
-    "audio" in preset.inputModalities -> LocalModelTypeFilter.ASR
-    "embedding" in preset.outputModalities -> LocalModelTypeFilter.EMBEDDING
-    "image" in preset.inputModalities -> LocalModelTypeFilter.VISION
-    else -> LocalModelTypeFilter.TEXT
-}
-
-private fun isPresetRecommendedForDevice(
-    preset: LocalModelPreset,
-    snapshot: LocalDevicePerformanceSnapshot,
-): Boolean {
-    val gib = 1024L * 1024 * 1024
-    val npuTarget = NpuModelTargeting.targetOf(preset.url)
-    if (npuTarget != null && NpuModelTargeting.matches(npuTarget, Build.SOC_MODEL)) return true
-    val ramBytes = snapshot.totalRamBytes
-    if (ramBytes <= 0L) return false
-    val size = preset.expectedSizeBytes ?: return false
-    return when {
-        ramBytes >= 14L * gib -> preset.id in setOf(
-            LocalModelPreset.Gemma4E4B.id,
-            LocalModelPreset.Qwen3FourB.id,
-            LocalModelPreset.Gemma4E2B.id,
-        )
-        ramBytes >= 10L * gib -> preset.id in setOf(
-            LocalModelPreset.Gemma4E2B.id,
-            LocalModelPreset.Qwen3OnePointSevenB.id,
-            LocalModelPreset.Qwen25ThreeB.id,
-        )
-        ramBytes >= 7L * gib -> size <= 1_400L * 1024 * 1024 && preset.id in setOf(
-            LocalModelPreset.Gemma3OneBInt4.id,
-            LocalModelPreset.Qwen3OnePointSevenB.id,
-            LocalModelPreset.Qwen25OnePointFiveB.id,
-        )
-        else -> size <= 600L * 1024 * 1024
-    }
-}
-
-private fun localPresetMatchesType(
-    preset: LocalModelPreset,
-    type: LocalModelTypeFilter,
-): Boolean {
-    val input = preset.inputModalities.map(String::lowercase).toSet()
-    val output = preset.outputModalities.map(String::lowercase).toSet()
-    return when (type) {
-        LocalModelTypeFilter.TEXT -> "text" in input && "text" in output
-        LocalModelTypeFilter.TTS -> "text" in input && "audio" in output
-        LocalModelTypeFilter.ASR -> "audio" in input && output.any { it in setOf("text", "keyword", "speaker_embedding") }
-        LocalModelTypeFilter.VISION -> "image" in input
-        LocalModelTypeFilter.EMBEDDING -> "embedding" in output
-    }
-}
-
-private fun localModelType(record: LocalModelRecord): LocalModelTypeFilter =
-    when {
-        "audio" in record.outputModalities -> LocalModelTypeFilter.TTS
-        "audio" in record.inputModalities -> LocalModelTypeFilter.ASR
-        "embedding" in record.outputModalities -> LocalModelTypeFilter.EMBEDDING
-        "image" in record.inputModalities -> LocalModelTypeFilter.VISION
-        else -> LocalModelTypeFilter.TEXT
-    }
-
-@Composable
 private fun localCatalogTitle(preset: LocalModelPreset): String = preset.displayName.takeIf(String::isNotBlank) ?: when (preset.id) {
     LocalModelPreset.Qwen3DynamicInt4.id -> stringResource(R.string.local_models_qwen3_title)
     LocalModelPreset.Qwen3OnePointSevenB.id -> stringResource(R.string.local_models_qwen17_title)
@@ -2214,44 +2048,6 @@ private fun localCatalogTitle(preset: LocalModelPreset): String = preset.display
     LocalModelPreset.Qwen25OnePointFiveB.id -> stringResource(R.string.local_models_qwen15_title)
     LocalModelPreset.Qwen25ThreeB.id -> stringResource(R.string.local_models_qwen25_3b_title)
     else -> preset.id
-}
-
-private fun localCatalogTier(preset: LocalModelPreset): LocalCatalogTier = when (preset.id) {
-    LocalModelPreset.Qwen3DynamicInt4.id,
-    LocalModelPreset.Qwen25Small.id,
-    -> LocalCatalogTier.LIGHT
-
-    LocalModelPreset.Qwen3OnePointSevenB.id,
-    LocalModelPreset.Qwen25OnePointFiveB.id,
-    LocalModelPreset.Gemma3OneBInt4.id,
-    -> LocalCatalogTier.BALANCED
-
-    LocalModelPreset.Qwen25ThreeB.id,
-    LocalModelPreset.Gemma4E2B.id,
-    -> LocalCatalogTier.HIGH
-
-    LocalModelPreset.Qwen3FourB.id -> LocalCatalogTier.LARGE
-    else -> when {
-        (preset.expectedSizeBytes ?: 0L) < 800L * 1024 * 1024 -> LocalCatalogTier.LIGHT
-        (preset.expectedSizeBytes ?: 0L) < 1_500L * 1024 * 1024 -> LocalCatalogTier.BALANCED
-        (preset.expectedSizeBytes ?: 0L) < 2_500L * 1024 * 1024 -> LocalCatalogTier.HIGH
-        else -> LocalCatalogTier.LARGE
-    }
-}
-
-private fun localModelMatchesType(
-    record: LocalModelRecord,
-    type: LocalModelTypeFilter,
-): Boolean {
-    val input = record.inputModalities.map(String::lowercase).toSet()
-    val output = record.outputModalities.map(String::lowercase).toSet()
-    return when (type) {
-        LocalModelTypeFilter.TEXT -> "text" in input && "text" in output
-        LocalModelTypeFilter.TTS -> "text" in input && "audio" in output
-        LocalModelTypeFilter.ASR -> "audio" in input && output.any { it in setOf("text", "keyword", "speaker_embedding") }
-        LocalModelTypeFilter.VISION -> "image" in input
-        LocalModelTypeFilter.EMBEDDING -> "embedding" in output
-    }
 }
 
 private fun localModelCapabilityStatus(record: LocalModelRecord): Int = when {

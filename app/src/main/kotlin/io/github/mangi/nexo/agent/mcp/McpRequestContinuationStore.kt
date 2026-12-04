@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.AtomicFile
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.agent.runtime.RunInputRequest
+import io.github.mangi.nexo.agent.runtime.RunDataBoundary
 import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
 import io.github.mangi.nexo.data.model.*
 import io.github.mangi.nexo.data.repository.McpServerRepository
@@ -213,9 +214,19 @@ internal object McpContinuationRecovery {
         val (body, _) = bound(context, continuationId, originRunId, toolCallId)
         body.optString("recovery_claim").isEmpty()
     }.getOrDefault(false)
-    fun recoveryCall(context: Context, id: String, originRunId: String, toolCallId: String): AgentModelClient.ToolCall {
+    fun recoveryCall(context: Context, id: String, originRunId: String, toolCallId: String,
+        boundary: RunDataBoundary, allowSensitiveResume: Boolean = false): AgentModelClient.ToolCall {
         val (body, _) = bound(context, id, originRunId, toolCallId)
+        if (!allowSensitiveResume && cachedResult(body) == null) checkSensitiveResume(boundary)
         return AgentModelClient.ToolCall(toolCallId, body.getString("model_tool_name"), body.getString("model_arguments"))
+    }
+
+    private fun cachedResult(body: JSONObject): JSONObject? =
+        body.optJSONObject("final_result")?.takeIf { body.optString("state") == "completed" }
+
+    internal fun checkSensitiveResume(boundary: RunDataBoundary) {
+        // The approval for the original tool does not cover the saved answers and server state.
+        check(!boundary.containsSensitiveData()) { RunDataBoundary.Reason.SENSITIVE_EGRESS.code }
     }
     fun additionalPending(context: Context): List<RunInputRequest> = McpRequestContinuationStore(context).snapshots().mapNotNull { snapshot ->
         runCatching {
@@ -245,10 +256,11 @@ internal object McpContinuationRecovery {
         require(invocation.callId == toolCallId)
         val (body, tool) = bound(context, continuationId, originRunId, toolCallId)
         require(invocation.toolName == tool.modelName)
+        val cached = cachedResult(body)
+        if (!controller.isLocalFullAccess && cached == null) checkSensitiveResume(controller.dataBoundary)
         val session = McpContinuationSession(McpRequestContinuationStore(context), continuationId)
         session.claimRecovery(controller.executionIdentity?.runId?.value ?: error("MCP_INPUT_RUN_ID_REQUIRED"))
-        val cached = body.optJSONObject("final_result")
-        val raw = if (body.optString("state") == "completed" && cached != null) cached else {
+        val raw = cached ?: run {
             val input = body.getJSONObject("server_result").optJSONObject("inputRequests")?.optJSONObject(inputRequestId)
                 ?: error("MCP_INPUT_REQUEST_MISSING")
             require(input.optString("method") == "elicitation/create")
@@ -260,9 +272,11 @@ internal object McpContinuationRecovery {
             try {
                 controller.throwIfStopped()
                 McpInputRoundTrips.complete(session.snapshot().getJSONObject("server_result"), body.getJSONObject("base_params"), bridge::handle,
-                    recovery = recovery, method = body.getString("method")) { retry ->
+                    recovery = recovery, method = body.getString("method"),
+                    checkDispatch = { if (!controller.isLocalFullAccess) checkSensitiveResume(controller.dataBoundary) }) { retry ->
                     // This is the only wire send: it includes server state and collected responses.
                     require(retry.optString("requestState").isNotEmpty())
+                    if (!controller.isLocalFullAccess) checkSensitiveResume(controller.dataBoundary)
                     client.resumeRequest(body.getString("method"), retry)
                 }
             } finally { cancellation.close(); client.close() }

@@ -7,6 +7,14 @@ import org.junit.Test
 
 class AgentFileReferencePromptCodecTest {
     @Test
+    fun importedReferenceKeepsUriAndAndroidMetadataAcrossHistory() {
+        val file = AgentFileReference("报告", "/workspace/imports/report.pdf", AgentFileReferenceKind.File,
+            "content://documents/report%2F42?revision=2")
+        val prompt = AgentFileReferencePromptCodec.format("整理", listOf(file))
+        assertEquals(AgentFileReferencePrompt("整理", listOf(file)), AgentFileReferencePromptCodec.parse(prompt))
+    }
+
+    @Test
     fun formatAndParse_roundTripsFilesDirectoriesAndUnicode() {
         val references = listOf(
             AgentFileReference(

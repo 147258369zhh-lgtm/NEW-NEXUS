@@ -10,9 +10,10 @@ import org.json.JSONObject
 
 internal enum class RuntimeModelTaskKind(val source: String, val purpose: ProviderRequestPurpose, val timeoutMs: Long) {
     MEMORY("memory_extraction", ProviderRequestPurpose.MEMORY_EXTRACTION, 90_000),
-    SKILL("skill_evolution", ProviderRequestPurpose.MEMORY_EXTRACTION, 90_000),
+    SKILL("skill_evolution", ProviderRequestPurpose.SKILL_REVIEW, 90_000),
     SKILL_TRANSLATION("skill_translation", ProviderRequestPurpose.MEMORY_EXTRACTION, 30_000),
     TRANSCRIPT("transcript_refine", ProviderRequestPurpose.TRANSCRIPT_REFINE, 8_000),
+    PROMPT_OPTIMIZATION("prompt_optimization", ProviderRequestPurpose.PROMPT_OPTIMIZATION, 20_000),
     NOTEPAD("notepad_organize", ProviderRequestPurpose.MEMORY_EXTRACTION, 90_000),
 }
 
@@ -52,8 +53,12 @@ internal object RuntimeModelTasks {
     fun run(context: Context, request: AgentRuntimeWire.RunRequest, controller: AgentRunController): AgentRuntimeWire.RunResult {
         kind(request)
         controller.throwIfCancelled()
+        val restricted = request.onDeviceOnly || controller.isOnDeviceOnly
+        if (restricted && !request.config.isEmbeddedLocalTextModel()) {
+            throw io.github.mangi.nexo.agent.model.AgentModelFailure("ON_DEVICE_MODEL_REQUIRED", false, "此任务需要本机模型")
+        }
         val client = AgentRuntimeClient(context.applicationContext, AndroidAgentLogger)
-        val result = client.run(request, onEvent = {}, controller = controller)
+        val result = client.run(request.copy(onDeviceOnly = restricted), onEvent = {}, controller = controller)
         runCatching { client.ackResult(result.runId.ifBlank { request.runId }) }
         controller.throwIfCancelled()
         return result

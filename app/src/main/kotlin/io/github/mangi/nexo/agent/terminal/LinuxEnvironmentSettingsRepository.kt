@@ -69,7 +69,15 @@ internal object LinuxEnvironmentSettingsRepository {
     suspend fun executionSelection(context: Context): LinuxExecutionSelection = selectionMutex.withLock {
         val distribution = decode(SettingsDataStore.linuxDistributionFlow().first()) ?: defaultSelection(context.applicationContext)
         val value = SettingsDataStore.linuxBackendFlow(distribution.wireName).first()
-        val backend = LinuxExecutionBackend.entries.firstOrNull { it.wireName == value } ?: defaultBackend(context, distribution)
+        val selected = LinuxExecutionBackend.entries.firstOrNull { it.wireName == value } ?: defaultBackend(context, distribution)
+        val prootReady = LinuxEnvironmentPaths.rootfsReady(
+            LinuxEnvironmentPaths.rootfsDir(context.applicationContext, distribution, LinuxExecutionBackend.PROOT).absolutePath,
+        )
+        val backend = if (selected == LinuxExecutionBackend.CHROOT && !TerminalRuntime.rootAvailable && prootReady) {
+            LinuxExecutionBackend.PROOT
+        } else {
+            selected
+        }
         cachedBackends[distribution] = backend
         cachedSelection = distribution
         LinuxExecutionSelection(distribution, backend)

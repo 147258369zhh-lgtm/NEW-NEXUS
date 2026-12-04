@@ -17,6 +17,7 @@ import io.github.mangi.nexo.ui.components.AgentConversationLoadState
 import io.github.mangi.nexo.ui.components.LocalRoleplayChat
 import io.github.mangi.nexo.ui.components.LocalAgentBrowserSession
 import io.github.mangi.nexo.agent.browser.BrowserSessionRegistry
+import io.github.mangi.nexo.appBrowserSessions
 import io.github.mangi.nexo.agent.skill.SkillCompatibilityChecker
 import io.github.mangi.nexo.agent.skill.SkillRuntime
 import io.github.mangi.nexo.agent.workflow.GoalPlanNotepadStore
@@ -24,7 +25,7 @@ import io.github.mangi.nexo.ui.components.ConversationStage
 import io.github.mangi.nexo.agent.runtime.RuntimeDirectMediaActions.Action
 import io.github.mangi.nexo.data.model.ConversationSubject
 import io.github.mangi.nexo.ui.model.AgentChatHomeUiState
-import io.github.mangi.nexo.ui.model.ConversationHistoryLoadState
+import io.github.zhh_lgtm.nexo.ui.chat.ConversationHistoryLoadState
 import io.github.mangi.nexo.ui.model.AgentHomeAction
 import io.github.mangi.nexo.ui.model.AgentModelPickerUiState
 import io.github.mangi.nexo.ui.model.SkillChoiceUi
@@ -49,6 +50,7 @@ internal fun AgentHomeScreen(
     conversationKey: String?,
     onAction: (AgentHomeAction) -> Unit,
     onSubmitMessage: (String, Boolean) -> Boolean,
+    onSubmitWithReceipt: (String, Boolean, (Boolean) -> Unit) -> Unit,
     onNewConversation: () -> Unit,
     onOpenMcp: () -> Unit = {},
     onOpenTools: () -> Unit = {},
@@ -103,7 +105,10 @@ internal fun AgentHomeScreen(
             .filterNot { selectedId -> availableSkills.any { it.id == selectedId } }
             .map { id -> SkillChoiceUi(id, "$id · $unavailableLabel") }
     }
-    val tracksWorkflow = state.workflowMode != io.github.zhh_lgtm.nexo.application.api.WorkflowMode.CHAT
+    val tracksWorkflow = state.workflowMode in setOf(
+        io.github.zhh_lgtm.nexo.application.api.WorkflowMode.PLAN,
+        io.github.zhh_lgtm.nexo.application.api.WorkflowMode.GOAL,
+    )
     val workflowSnapshot by produceState<WorkflowSnapshot?>(null, conversationKey, tracksWorkflow) {
         value = null
         val id = conversationKey?.takeIf { tracksWorkflow && it.isNotBlank() } ?: return@produceState
@@ -134,7 +139,7 @@ internal fun AgentHomeScreen(
             )
         } else {
             val browser = remember(conversationKey) {
-                BrowserSessionRegistry.get(conversationKey ?: BrowserSessionRegistry.MANUAL_SESSION_KEY)
+                appBrowserSessions.get(conversationKey ?: BrowserSessionRegistry.MANUAL_SESSION_KEY)
             }
             val roleplayUi = remember(state.roleplay) { state.roleplayChatUi() }
             val canNavigateQuestions = state.messageEdit == null
@@ -191,6 +196,7 @@ internal fun AgentHomeScreen(
                     onDirectMedia = onDirectMedia,
                     onSubmit = { text -> onSubmitMessage(text, false) },
                     onInterruptAndSubmit = { text -> onSubmitMessage(text, true) },
+                    onSubmitWithReceipt = onSubmitWithReceipt,
                     onSteerQueuedMessage = { id -> onAction(AgentHomeAction.SteerQueuedMessage(id)) },
                     onRecallQueuedMessage = { id, draft -> onAction(AgentHomeAction.RecallQueuedMessage(id, draft)) },
                     onRemoveQueuedMessage = { id -> onAction(AgentHomeAction.RemoveQueuedMessage(id)) },

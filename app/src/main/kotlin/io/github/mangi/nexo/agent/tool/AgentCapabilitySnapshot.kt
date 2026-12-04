@@ -16,6 +16,7 @@ internal data class AgentCapabilitySnapshot(
     val lsposed: Boolean,
     val accessibility: Boolean,
     val accessibilityRecovery: Boolean,
+    val wirelessAdb: Boolean = false,
     val notifications: Boolean,
     val usage: Boolean,
     val location: Boolean,
@@ -33,6 +34,7 @@ internal data class AgentCapabilitySnapshot(
         .put("lsposed", lsposed)
         .put("accessibility", accessibility)
         .put("accessibility_recovery", accessibilityRecovery)
+        .put("wireless_adb", wirelessAdb)
         .put("notifications", notifications)
         .put("usage", usage)
         .put("location", location)
@@ -45,6 +47,7 @@ internal data class AgentCapabilitySnapshot(
         append("Android ").append(sdk).append(" · ").append(manufacturer)
         if (root) append(" · Root")
         if (accessibility) append(" · 无障碍")
+        if (wirelessAdb) append(" · 无线 ADB")
         if (colorOs) append(" · ColorOS")
     }
 
@@ -57,6 +60,7 @@ internal data class AgentCapabilitySnapshot(
             lsposed = capabilities.lsposedAvailable,
             accessibility = capabilities.accessibilityAvailable,
             accessibilityRecovery = capabilities.accessibilityRecoveryAvailable,
+            wirelessAdb = capabilities.wirelessAdbAvailable,
             notifications = capabilities.notificationsAllowed,
             usage = capabilities.usageAllowed,
             location = capabilities.locationAllowed,

@@ -19,8 +19,9 @@ internal class AutomaticTitleGenerator(
     private val providerFor: (AgentModelClient.ModelConfig) -> AgentProviderClient = ProviderClientFactory::getClient,
     private val timeoutMs: Long = TIMEOUT_MS,
 ) {
-    suspend fun generate(config: AgentModelClient.ModelConfig, prompt: String, reply: String): String? {
-        if (prompt.isBlank() || reply.isBlank() || config.isEmbeddedLocalTextModel() ||
+    suspend fun generate(config: AgentModelClient.ModelConfig, prompt: String, reply: String, onDeviceOnly: Boolean = false): String? {
+        if (onDeviceOnly || LongMessagePromptOptimization.requiresLocalProcessing(prompt) ||
+            prompt.isBlank() || reply.isBlank() || config.isEmbeddedLocalTextModel() ||
             config.openAiEndpointMode == EmbeddedMagpieConnection.MODE ||
             config.openAiEndpointMode == EmbeddedMagpieConnection.GATEWAY_MODE ||
             PackageAiRegistry.isPackageProvider(config.providerId)

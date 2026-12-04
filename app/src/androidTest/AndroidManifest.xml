@@ -1,0 +1,29 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <instrumentation
+        android:name="io.github.mangi.nexo.agent.plugin2.QuickJsInstallProbe"
+        android:targetPackage="io.github.zhh_lgtm.nexo" />
+    <instrumentation
+        android:name="io.github.mangi.nexo.agent.terminal.AlpineBaseProbe"
+        android:targetPackage="io.github.zhh_lgtm.nexo" />
+    <instrumentation
+        android:name="io.github.mangi.nexo.agent.model.LocalStreamTimingProbe"
+        android:targetPackage="io.github.zhh_lgtm.nexo" />
+    <instrumentation
+        android:name="io.github.mangi.nexo.agent.model.MnnHostIsolationProbe"
+        android:targetPackage="io.github.zhh_lgtm.nexo" />
+    <instrumentation
+        android:name="io.github.mangi.nexo.agent.model.LiteRtHostIsolationProbe"
+        android:targetPackage="io.github.zhh_lgtm.nexo" />
+    <instrumentation
+        android:name="io.github.mangi.nexo.agent.model.EmbeddingHostIsolationProbe"
+        android:targetPackage="io.github.zhh_lgtm.nexo" />
+    <instrumentation
+        android:name="io.github.mangi.nexo.fork.tasks.TaskRebootProbe"
+        android:targetPackage="io.github.zhh_lgtm.nexo" />
+    <instrumentation android:name="io.github.mangi.nexo.agent.mcp.McpTableProbe"
+        android:targetPackage="io.github.zhh_lgtm.nexo" />
+    <instrumentation android:name="io.github.mangi.nexo.agent.browser.BrowserPopupProbe"
+        android:targetPackage="io.github.zhh_lgtm.nexo" />
+</manifest>
+
+

@@ -82,13 +82,13 @@ class AgentRunControllerTest {
         val cancellations = AtomicInteger(0)
         controller.register { cancellations.incrementAndGet() }
 
-        assertTrue(controller.steer("  first  "))
+        assertTrue(controller.steer("  first  ", setOf("fixture.plugin")))
         assertFalse(controller.steer("   "))
         assertTrue(controller.steer("second"))
 
         assertEquals(0, cancellations.get())
-        assertEquals("first", controller.pollSteeringMessage())
-        assertEquals("second", controller.pollSteeringMessage())
+        assertEquals(AgentRunController.SteeringMessage("first", setOf("fixture.plugin")), controller.pollSteeringMessage())
+        assertEquals(AgentRunController.SteeringMessage("second", emptySet()), controller.pollSteeringMessage())
         assertNull(controller.pollSteeringMessage())
     }
 
@@ -182,7 +182,7 @@ class AgentRunControllerTest {
             assertTrue(entered.await(1, TimeUnit.SECONDS))
             assertTrue(controller.steer("补充条件"))
             assertFalse(finished.await(100, TimeUnit.MILLISECONDS))
-            assertEquals("补充条件", controller.pollSteeringMessage())
+            assertEquals("补充条件", controller.pollSteeringMessage()?.text)
             controller.resume()
             assertTrue(finished.await(1, TimeUnit.SECONDS))
         } finally {

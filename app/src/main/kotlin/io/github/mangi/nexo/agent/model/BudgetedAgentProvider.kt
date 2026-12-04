@@ -8,9 +8,19 @@ import io.github.mangi.nexo.agent.runtime.AgentTokenUsage
 internal class BudgetedAgentProvider private constructor(private val delegate: AgentProviderClient) : AgentProviderClient {
     override val id get() = delegate.id
     override val capabilities get() = delegate.capabilities
-    override fun estimateInputTokens(request: ProviderRequest, runController: AgentRunController) = delegate.estimateInputTokens(request, runController)
+    override fun estimateInputTokens(request: ProviderRequest, runController: AgentRunController): Int? {
+        // Token counting can itself be a provider request. The caller has a local estimate.
+        if (runController.isOnDeviceOnly && !isEmbeddedProvider(request)) return null
+        return delegate.estimateInputTokens(request, runController)
+    }
+
+    private fun isEmbeddedProvider(request: ProviderRequest): Boolean =
+        ProviderClientFactory.isEmbeddedClient(request.effectiveConfig, delegate)
 
     override fun complete(request: ProviderRequest, runController: AgentRunController, onEvent: (ProviderEvent) -> Unit): ProviderResponse {
+        if (runController.isOnDeviceOnly && !isEmbeddedProvider(request)) {
+            throw AgentModelFailure("ON_DEVICE_MODEL_REQUIRED", false, "本次任务要求仅在本机处理，请选择设备上的内置模型。")
+        }
         val local = delegate.id in setOf("litert_lm_builtin", "llama_cpp_gguf_builtin", "mnn_builtin")
         return if (local) io.github.mangi.nexo.agent.runtime.LocalInferenceScheduling.execute(runController, request.effectiveConfig.model) {
             kotlinx.coroutines.runBlocking { LocalModelResourceOwner.prepareText(delegate.id) }

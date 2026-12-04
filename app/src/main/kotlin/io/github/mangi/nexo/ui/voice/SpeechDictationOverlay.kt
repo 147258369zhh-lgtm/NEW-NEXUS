@@ -1,5 +1,6 @@
 package io.github.mangi.nexo.ui.voice
 
+import android.annotation.SuppressLint
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
@@ -263,6 +264,7 @@ internal fun SpeechDictationOverlay(
 }
 
 @Composable
+@SuppressLint("UnusedContentLambdaTargetStateParameter")
 private fun DictationCapsuleAction(
     icon: ImageVector,
     label: String,

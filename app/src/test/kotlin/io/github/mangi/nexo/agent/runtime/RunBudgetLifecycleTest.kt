@@ -74,7 +74,7 @@ class RunBudgetLifecycleTest {
             try {
                 val propagation = workers.submit {
                     childController.recordWorkflowChange(RunWorkflowChange("race-goal", RunEventType.GOAL_UPDATED, "goal_manage",
-                        "nexus-workflow://fixture/goal/race", RunBudget(hardToolCalls = 2), GoalId("goal-race")))
+                        "nexo-workflow://fixture/goal/race", RunBudget(hardToolCalls = 2), GoalId("goal-race")))
                 }
                 assertTrue(committing.await(2, TimeUnit.SECONDS))
                 val entered = CountDownLatch(1)
@@ -118,7 +118,7 @@ class RunBudgetLifecycleTest {
                 guards.first().reserveToolCalls(2)
                 childController.recordWorkflowChange(RunWorkflowChange("child-goal", RunEventType.WORKFLOW_UPDATE_STARTED, "goal_manage"))
                 childController.recordWorkflowChange(RunWorkflowChange("child-goal", RunEventType.GOAL_UPDATED, "goal_manage",
-                    "nexus-workflow://fixture/goal/child", RunBudget(hardToolCalls = 2), GoalId("goal-child")))
+                    "nexo-workflow://fixture/goal/child", RunBudget(hardToolCalls = 2), GoalId("goal-child")))
                 for (recorder in listOf(parent, child, sibling)) {
                     assertEquals(2, store.find(recorder.request.runId)?.request?.budget?.hardToolCalls)
                     assertEquals(GoalId("goal-child"), store.find(recorder.request.runId)?.request?.goalId)
@@ -154,7 +154,7 @@ class RunBudgetLifecycleTest {
             childController.recordWorkflowChange(RunWorkflowChange("child-goal", RunEventType.WORKFLOW_UPDATE_STARTED, "goal_manage"))
             assertThrows(IllegalStateException::class.java) {
                 childController.recordWorkflowChange(RunWorkflowChange("child-goal", RunEventType.GOAL_UPDATED, "goal_manage",
-                    "nexus-workflow://fixture/goal/child", RunBudget(hardToolCalls = 2), GoalId("goal-child")))
+                    "nexo-workflow://fixture/goal/child", RunBudget(hardToolCalls = 2), GoalId("goal-child")))
             }
             assertEquals("BUDGET_INHERITANCE_UNRECORDED", parentController.abortFailure?.message)
             assertEquals("BUDGET_INHERITANCE_UNRECORDED", childController.abortFailure?.message)

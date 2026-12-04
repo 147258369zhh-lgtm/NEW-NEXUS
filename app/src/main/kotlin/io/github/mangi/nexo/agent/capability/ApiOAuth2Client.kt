@@ -46,6 +46,7 @@ internal data class ApiOAuthTokenBundle(
     val expiresAt: Long? = null,
     val scope: String? = null,
     val clientSecret: String? = null,
+    val grantRevision: String? = null,
 )
 
 /** OAuth 2.0 Authorization Code + PKCE client for imported REST connectors. */
@@ -113,7 +114,7 @@ internal class ApiOAuth2Client(
             throw ApiConnectorException("INVALID_CLIENT_SECRET", "OAuth Client Secret 格式无效")
         }
         val current = readBundle(connectorId) ?: ApiOAuthTokenBundle()
-        writeBundle(connectorId, current.copy(clientSecret = normalized.takeIf(String::isNotBlank)))
+        writeBundle(connectorId, current.copy(clientSecret = normalized.takeIf(String::isNotBlank), grantRevision = null))
     }
 
     fun credentialAvailable(connectorId: String): Boolean {
@@ -122,6 +123,10 @@ internal class ApiOAuth2Client(
         val hasToken = bundle.accessToken.isNotBlank() || !bundle.refreshToken.isNullOrBlank()
         val hasSecret = connector.oauth?.usesClientSecret != true || !bundle.clientSecret.isNullOrBlank()
         return hasToken && hasSecret
+    }
+
+    fun grantRevision(connectorId: String): String? = synchronized(ApiConnectorService.MUTATION_LOCK) {
+        readBundle(connectorId)?.takeIf { it.accessToken.isNotBlank() || !it.refreshToken.isNullOrBlank() }?.grantRevision
     }
 
     fun accessToken(connector: ApiConnectorDefinition, forceRefresh: Boolean = false): String =
@@ -157,7 +162,7 @@ internal class ApiOAuth2Client(
         )
         synchronized(ApiConnectorService.MUTATION_LOCK) {
             checkCurrentAuthorization(connector, before)
-            writeBundle(connector.id, refreshed)
+            writeBundle(connector.id, refreshed.copy(grantRevision = bundle.grantRevision))
         }
         return refreshed.accessToken
     }
@@ -274,7 +279,7 @@ internal class ApiOAuth2Client(
                     "code_verifier" to verifier,
                 ),
                 clientSecret = current?.clientSecret,
-                previousRefreshToken = current?.refreshToken,
+                previousRefreshToken = null,
             ).copy(clientSecret = current?.clientSecret)
             synchronized(ApiConnectorService.MUTATION_LOCK) {
                 checkCurrentAuthorization(connector, before)
@@ -357,12 +362,19 @@ internal class ApiOAuth2Client(
     }
 
     private fun readBundle(connectorId: String): ApiOAuthTokenBundle? {
+        val key = apiConnectorSecretKey(connectorId)
+        val snapshot = secrets.encryptedSnapshot(key) ?: return null
         val raw = try {
-            secrets.bearerToken(apiConnectorSecretKey(connectorId))
+            secrets.bearerToken(key)
         } catch (_: McpCredentialsUnavailable) {
             throw ApiConnectorException("OAUTH_CREDENTIAL_UNAVAILABLE", "OAuth 凭据不可用，请重新授权")
-        } ?: return null
-        if (!raw.startsWith("{")) return ApiOAuthTokenBundle(accessToken = raw)
+        }
+        if (raw == null || secrets.encryptedSnapshot(key) != snapshot) {
+            throw ApiConnectorException("OAUTH_AUTHORIZATION_CHANGED", "连接或授权已变化，请重新授权")
+        }
+        // Old bundles derive an identity from their ciphertext until the next refresh persists it.
+        val legacyRevision = RunHostIdentity.of("api-grant", snapshot).value
+        if (!raw.startsWith("{")) return ApiOAuthTokenBundle(accessToken = raw, grantRevision = legacyRevision)
         val value = runCatching { JSONObject(raw) }.getOrNull() ?: return null
         return ApiOAuthTokenBundle(
             accessToken = (value.opt("accessToken") as? String).orEmpty(),
@@ -371,6 +383,7 @@ internal class ApiOAuth2Client(
             expiresAt = value.optLong("expiresAt", 0L).takeIf { it > 0L },
             scope = (value.opt("scope") as? String)?.takeIf(String::isNotBlank),
             clientSecret = (value.opt("clientSecret") as? String)?.takeIf(String::isNotBlank),
+            grantRevision = (value.opt("grantRevision") as? String)?.takeIf(String::isNotBlank) ?: legacyRevision,
         )
     }
 
@@ -388,6 +401,7 @@ internal class ApiOAuth2Client(
             .put("expiresAt", bundle.expiresAt ?: JSONObject.NULL)
             .put("scope", bundle.scope ?: JSONObject.NULL)
             .put("clientSecret", bundle.clientSecret ?: JSONObject.NULL)
+            .put("grantRevision", bundle.grantRevision ?: randomToken(32))
         secrets.setBearerToken(apiConnectorSecretKey(connectorId), value.toString())
     }
 

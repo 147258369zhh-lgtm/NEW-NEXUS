@@ -1,6 +1,9 @@
 package io.github.mangi.nexo.agent.terminal
 
 import io.github.mangi.nexo.core.AgentLogger
+import io.github.mangi.nexo.agent.device.RootAccess
+import io.github.mangi.nexo.agent.device.RootCommandRevocation
+import io.github.mangi.nexo.agent.device.RootExecutionLifetime
 import io.github.mangi.nexo.agent.tool.requiredText
 import java.io.File
 import java.util.UUID
@@ -28,7 +31,7 @@ internal class RootShellTerminalController(
 ) : AutoCloseable {
     private companion object {
         const val USER_STORAGE = "/storage/emulated/0"
-        const val MAX_TIMEOUT_SECONDS = 180
+        const val MAX_TIMEOUT_SECONDS = 600
         const val MAX_OUTPUT_CHARS = 16_000
         const val MAX_COMMAND_OUTPUT_BYTES = 256 * 1024
     }
@@ -138,12 +141,14 @@ internal class RootShellTerminalController(
     private fun openSession(identity: String, cwd: String?, environment: String): String {
         val normalizedEnvironment = normalizeEnvironment(environment)
         val normalizedIdentity = normalizeIdentity(identity.ifBlank { defaultIdentity(normalizedEnvironment) })
+        val rootLifetime = if (normalizedIdentity == "root") RootAccess.executionLifetime else null
         val sessionRootfs = rootfsPathFor(normalizedEnvironment)
         environmentPreflight(normalizedIdentity, normalizedEnvironment, sessionRootfs)?.let { return it }
         val safeCwd = normalizeCwd(cwd, normalizedEnvironment, normalizedIdentity)
         val id = "term_" + UUID.randomUUID().toString().take(8)
-        val process = startSessionProcess(normalizedIdentity, normalizedEnvironment, sessionRootfs)
-            ?: return errorJson(
+        val process = startSessionProcess(normalizedIdentity, normalizedEnvironment, sessionRootfs, rootLifetime)
+            ?: return if (rootLifetime?.isRevoked == true) rootRevocationJson(RootCommandRevocation.BEFORE_DISPATCH)
+            else errorJson(
                 "PROCESS_START_FAILED",
                 "无法启动 ${normalizedEnvironment.wireName}/$normalizedIdentity terminal session",
             )
@@ -157,6 +162,7 @@ internal class RootShellTerminalController(
             cwd = safeCwd,
             createdAt = System.currentTimeMillis(),
             process = process,
+            rootLifetime = rootLifetime,
             stdout = stdout,
             stderr = stderr
         )
@@ -174,8 +180,10 @@ internal class RootShellTerminalController(
                 synchronized(sessions) { sessions[id] = session }
             }
         ) {
-            processSupervisor.terminateProcessTree(process)
-            return errorJson("TERMINAL_CLOSED", "terminal controller 已关闭")
+            processSupervisor.terminateAndReap(process)
+            processSupervisor.unregisterProcess(process)
+            return if (rootLifetime?.isRevoked == true) rootRevocationJson(RootCommandRevocation.BEFORE_DISPATCH)
+            else errorJson("TERMINAL_CLOSED", "terminal controller 已关闭")
         }
 
         val mkdirDefault = if (safeCwd == androidWorkspace()) "mkdir -p ${shellQuote(safeCwd)} && " else ""
@@ -184,6 +192,7 @@ internal class RootShellTerminalController(
         val setupResult = runSessionCommand(session, setup, timeoutMs = 5_000)
         if (setupResult.exitCode != 0 || setupResult.timedOut) {
             closeSession(id)
+            setupResult.rootRevocation?.let { return rootRevocationJson(it) }
             return errorJson("SESSION_OPEN_FAILED", setupResult.stderr.ifBlank { "exit=${setupResult.exitCode}" })
         }
         session.cwd = setupResult.cwd ?: safeCwd
@@ -218,6 +227,12 @@ internal class RootShellTerminalController(
         }
         val effectiveEnvironment = session?.environment ?: normalizeEnvironment(environment)
         val effectiveIdentity = session?.identity ?: normalizeIdentity(identity.ifBlank { defaultIdentity(effectiveEnvironment) })
+        val rootLifetime = session?.rootLifetime
+            ?: if (effectiveIdentity == "root") RootAccess.executionLifetime else null
+        if (session?.rootLifetime?.isRevoked == true) {
+            closeSession(session.id)
+            return rootRevocationJson(RootCommandRevocation.BEFORE_DISPATCH)
+        }
         environmentPreflight(effectiveIdentity, effectiveEnvironment, session?.rootfsPath ?: rootfsPathFor(effectiveEnvironment))?.let { return it }
         if (session != null) {
             return execInSession(
@@ -235,6 +250,7 @@ internal class RootShellTerminalController(
             identity = effectiveIdentity,
             environment = effectiveEnvironment,
             mergeStderr = mergeStderr,
+            rootLifetime = rootLifetime,
         )
     }
 
@@ -402,6 +418,10 @@ internal class RootShellTerminalController(
         if (trimmed.isBlank()) return errorJson("INVALID_ARGUMENT", "command 不能为空")
         val timeout = timeoutMs.coerceIn(1_000, MAX_TIMEOUT_SECONDS * 1000)
         val result = runSessionCommand(session, trimmed, timeout)
+        result.rootRevocation?.let {
+            closeSession(session.id)
+            return rootRevocationJson(it)
+        }
         val outcome = when {
             result.timedOut -> "timed_out"
             result.exitCode == 0 -> "succeeded"
@@ -464,6 +484,9 @@ internal class RootShellTerminalController(
     }
 
     private fun runSessionCommandLocked(session: TerminalSession, command: String, timeoutMs: Int): SessionCommandResult {
+        fun revoked(stage: RootCommandRevocation) =
+            SessionCommandResult(-3, "", "", session.cwd, false, stage)
+        if (session.rootLifetime?.isRevoked == true) return revoked(RootCommandRevocation.BEFORE_DISPATCH)
         if (session.closed || !session.process.isAlive) {
             return SessionCommandResult(-1, "", "terminal session 已关闭", session.cwd, false)
         }
@@ -476,17 +499,20 @@ internal class RootShellTerminalController(
             append(SessionStatusProtocol.statusCommand(marker))
             append('\n')
         }
+        if (session.rootLifetime?.isRevoked == true) return revoked(RootCommandRevocation.BEFORE_DISPATCH)
         runCatching {
             session.process.outputStream.write(commandBlock.toByteArray(Charsets.UTF_8))
             session.process.outputStream.flush()
         }.getOrElse {
             session.closed = true
+            if (session.rootLifetime?.isRevoked == true) return revoked(RootCommandRevocation.AFTER_DISPATCH)
             return SessionCommandResult(-1, session.stdout.text().drop(stdoutStart).trimEnd(),
                 it.message ?: it.javaClass.simpleName, session.cwd, false)
         }
 
         val deadline = System.currentTimeMillis() + timeoutMs.coerceIn(1_000, MAX_TIMEOUT_SECONDS * 1000)
         while (System.currentTimeMillis() < deadline) {
+            if (session.rootLifetime?.isRevoked == true) return revoked(RootCommandRevocation.AFTER_DISPATCH)
             val stdoutDelta = session.stdout.text().drop(stdoutStart)
             if (session.closed || !session.process.isAlive) {
                 return SessionCommandResult(-1, stdoutDelta.trimEnd(),
@@ -501,11 +527,13 @@ internal class RootShellTerminalController(
                 val stderrDelta = session.stderr.text().drop(stderrStart).trimEnd()
                 session.stdout.clear()
                 session.stderr.clear()
+                if (session.rootLifetime?.isRevoked == true) return revoked(RootCommandRevocation.AFTER_DISPATCH)
                 return SessionCommandResult(status.exitCode, cleanedStdout, stderrDelta, status.cwd ?: session.cwd, false)
             }
             Thread.sleep(50)
         }
 
+        if (session.rootLifetime?.isRevoked == true) return revoked(RootCommandRevocation.AFTER_DISPATCH)
         session.closed = true
         processSupervisor.terminateProcessTree(session.process)
         return SessionCommandResult(-2, session.stdout.text().drop(stdoutStart).trimEnd(),
@@ -519,11 +547,11 @@ internal class RootShellTerminalController(
         identity: String,
         environment: TerminalEnvironment,
         mergeStderr: Boolean,
+        rootLifetime: RootExecutionLifetime?,
     ): String {
         val trimmed = command.trim()
         if (trimmed.isBlank()) return errorJson("INVALID_ARGUMENT", "command 不能为空")
         val normalizedIdentity = normalizeIdentity(identity)
-        environmentPreflight(normalizedIdentity, environment)?.let { return it }
         val safeCwd = normalizeCwd(cwd, environment, normalizedIdentity)
         val timeout = timeoutSeconds.coerceIn(1, MAX_TIMEOUT_SECONDS)
         val setup = if (safeCwd == androidWorkspace()) "mkdir -p ${shellQuote(safeCwd)} && " else ""
@@ -534,7 +562,9 @@ internal class RootShellTerminalController(
             command = fullCommand,
             timeoutSeconds = timeout.toLong(),
             environment = environment,
+            rootLifetime = rootLifetime,
         )
+        result.rootRevocation?.let { return rootRevocationJson(it) }
         val outcome = when (result.exitCode) {
             0 -> "succeeded"
             -2 -> "timed_out"
@@ -584,14 +614,35 @@ internal class RootShellTerminalController(
             val identity = args.optString("identity").ifBlank {
                 defaultIdentity(environment)
             }.let(::normalizeIdentity)
+            val rootLifetime = if (identity == "root") RootAccess.executionLifetime else null
             environmentPreflight(identity, environment, rootfsPath)?.let { return it }
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
             fun checkActive() {
                 RuntimeInvocationScope.controller?.throwIfCancelled()
+                if (rootLifetime?.isRevoked == true) {
+                    val reason = RootCommandRevocation.BEFORE_DISPATCH
+                    throw FileToolException(reason.code, reason.message)
+                }
                 if (processSupervisor.isClosing) throw FileToolException("CANCELLED", "文件操作已取消")
                 if (identity == "root" && !rootAvailable()) throw FileToolException("ROOT_REQUIRED", "Root 授权已不可用")
                 if (System.nanoTime() >= deadline) throw FileToolException("FILE_TIMEOUT", "文件操作达到时间预算，请缩小范围")
             }
+            val mountedInput = if (args.optBoolean("android_input", false)) {
+                require(environment.isLinux && name in setOf("stat_file", "read_file")) { "android_input 需要 Linux 读取或查询" }
+                val original = args.getString("path")
+                val workspace = TerminalRuntime.userWorkspacePath
+                val input = TerminalInputPathMapping.attachedInput(
+                    original, workspace, executionContext.workspaceBinding?.hostPath, executionContext.attachedAndroidPaths,
+                ) ?: throw FileToolException("LINUX_INPUT_UNMAPPED", "文件不是本次运行中可映射的 Android 附件")
+                val file = input.hostFile(File(workspace))?.takeIf(File::isFile)
+                    ?: throw FileToolException("LINUX_INPUT_UNMAPPED", "无法验证输入文件的实际位置")
+                fun identityOf(path: String): String = try {
+                    android.system.Os.stat(path).let { "${it.st_dev}:${it.st_ino}" }
+                } catch (_: android.system.ErrnoException) {
+                    throw FileToolException("LINUX_INPUT_UNMAPPED", "无法验证输入文件的系统标识")
+                }
+                ShellFileToolBackend.MountedInput(original, input, identityOf(input.hostRoot), identityOf(file.path))
+            } else null
             val cwd = normalizeCwd(args.optString("cwd").takeIf(String::isNotEmpty), environment, identity)
             val backend = if (environment == TerminalEnvironment.ANDROID && identity == "user") {
                 LocalFileToolBackend(
@@ -607,6 +658,7 @@ internal class RootShellTerminalController(
                     cwd = cwd,
                     home = if (environment.isLinux) "/root" else USER_STORAGE,
                     ensureActive = ::checkActive,
+                    mountedInput = mountedInput,
                 ) { command, input, outputLimit ->
                     checkActive()
                     runOneShotShell(
@@ -619,12 +671,17 @@ internal class RootShellTerminalController(
                         linuxRootfsPath = rootfsPath,
                         linuxSharedMounts = mounts,
                         maxOutputBytes = outputLimit,
+                        rootLifetime = rootLifetime,
                     )
                 }
             }
-            FileToolDispatcher.execute(backend, name, args)
+            if (name == "stat_file" && mountedInput != null) {
+                val stat = backend.stat(backend.resolve(mountedInput.androidPath))
+                JSONObject().put("ok", true).put("tool", name).put("environment", "linux").put("identity", identity)
+                    .put("android_path", mountedInput.androidPath).put("linux_path", stat.path).put("file", stat.toJson()).toString()
+            } else FileToolDispatcher.execute(backend, name, args)
         } catch (failure: FileToolException) {
-            errorJson(failure.code, failure.message ?: "文件操作失败")
+            errorJson(failure.code, failure.message ?: "文件操作失败", failure.outcomeUnknown)
         } catch (_: IllegalArgumentException) {
             errorJson("INVALID_ARGUMENT", "文件环境、路径或参数无效")
         } catch (failure: org.json.JSONException) {
@@ -714,6 +771,7 @@ internal class RootShellTerminalController(
         identity: String,
         environment: TerminalEnvironment,
         rootfsPath: String?,
+        rootLifetime: RootExecutionLifetime?,
     ): Process? =
         processSupervisor.startShellProcess(
             identity = identity,
@@ -722,6 +780,7 @@ internal class RootShellTerminalController(
             environment = environment,
             linuxRootfsPath = rootfsPath,
             linuxSharedMounts = sharedMountsFor(environment),
+            rootLifetime = rootLifetime,
         )
 
     /** 共享挂载只在 Linux 会话建立时解析；Android 环境不涉及。 */
@@ -736,6 +795,7 @@ internal class RootShellTerminalController(
         command: String,
         timeoutSeconds: Long,
         environment: TerminalEnvironment,
+        rootLifetime: RootExecutionLifetime?,
     ): ShellTextResult {
         val result = runProcess(
             identity = identity,
@@ -744,6 +804,7 @@ internal class RootShellTerminalController(
             stdin = null,
             environment = environment,
             maxOutputBytes = MAX_COMMAND_OUTPUT_BYTES,
+            rootLifetime = rootLifetime,
         )
         return ShellTextResult(
             exitCode = result.exitCode,
@@ -751,6 +812,7 @@ internal class RootShellTerminalController(
             stderr = result.stderr.decodeToString().trimEnd(),
             outputTruncated = result.outputTruncated,
             stderrTruncated = result.stderrTruncated,
+            rootRevocation = result.rootRevocation,
         )
     }
 
@@ -761,6 +823,7 @@ internal class RootShellTerminalController(
         stdin: ByteArray?,
         environment: TerminalEnvironment,
         maxOutputBytes: Int = Int.MAX_VALUE,
+        rootLifetime: RootExecutionLifetime?,
     ): OneShotShellResult =
         runOneShotShell(
             processSupervisor = processSupervisor,
@@ -772,17 +835,22 @@ internal class RootShellTerminalController(
             linuxRootfsPath = rootfsPathFor(environment),
             linuxSharedMounts = sharedMountsFor(environment),
             maxOutputBytes = maxOutputBytes,
+            rootLifetime = rootLifetime,
         )
 
     private fun String.truncateForJson(): String =
         if (length <= MAX_OUTPUT_CHARS) this else take(MAX_OUTPUT_CHARS) + "\n...[truncated]"
 
-    private fun errorJson(code: String, message: String): String =
+    private fun errorJson(code: String, message: String, outcomeUnknown: Boolean = false): String =
         JSONObject()
             .put("ok", false)
             .put("code", code)
             .put("message", message.take(300))
+            .apply { if (outcomeUnknown) put("outcome_unknown", true) }
             .toString()
+
+    private fun rootRevocationJson(reason: RootCommandRevocation): String =
+        errorJson(reason.code, reason.message, reason.outcomeUnknown)
 
     private data class ShellTextResult(
         val exitCode: Int,
@@ -790,13 +858,15 @@ internal class RootShellTerminalController(
         val stderr: String,
         val outputTruncated: Boolean = false,
         val stderrTruncated: Boolean = false,
+        val rootRevocation: RootCommandRevocation? = null,
     )
     private data class SessionCommandResult(
         val exitCode: Int,
         val stdout: String,
         val stderr: String,
         val cwd: String?,
-        val timedOut: Boolean
+        val timedOut: Boolean,
+        val rootRevocation: RootCommandRevocation? = null,
     )
 
     private class TerminalSession(
@@ -807,6 +877,7 @@ internal class RootShellTerminalController(
         var cwd: String,
         val createdAt: Long,
         val process: Process,
+        val rootLifetime: RootExecutionLifetime?,
         val stdout: ByteArrayOutputCollector,
         val stderr: ByteArrayOutputCollector
     ) {

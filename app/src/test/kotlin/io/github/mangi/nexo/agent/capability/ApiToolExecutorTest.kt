@@ -165,6 +165,71 @@ class ApiToolExecutorTest {
         assertEquals(listOf(false, true), refreshRequests)
     }
 
+    @Test fun writeWithOAuth401IsSentOnceAndReturnsUnknownOutcome() {
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val refreshes = mutableListOf<Boolean>()
+        server.createContext("/write401") { exchange ->
+            val number = calls.incrementAndGet()
+            exchange.requestBody.use { it.readBytes() }
+            exchange.sendResponseHeaders(if (number == 1) 401 else 200, -1)
+            exchange.close()
+        }
+        val action = ApiConnectorAction("create", "Create", ApiHttpMethod.POST, "/write401",
+            """{"type":"object"}""", enabled = true)
+        val connector = ApiConnectorDefinition("write-401", "Write fixture",
+            baseUrl = "http://127.0.0.1:${server.address.port}", authType = ApiConnectorAuthType.OAUTH2,
+            oauth = ApiOAuth2Configuration("https://auth.example.com/authorize", "https://auth.example.com/token", "fixture"),
+            actions = listOf(action))
+        val context = RuntimeEnvironment.getApplication()
+        ApiConnectorStore(context).upsert(connector)
+        val snapshot = ApiConnectorSnapshot(listOf(ApiConnectorRunTool("fixture_write", connector, action)))
+        ApiToolExecutor(context, snapshot, oauthAccessTokenProvider = { _, force ->
+            refreshes += force
+            "fixture-token"
+        }).use { executor ->
+            val receipt = JSONObject(executor.execute(AgentModelClient.ToolCall("write", "fixture_write", "{}")).content)
+            assertEquals("ACTION_OUTCOME_UNKNOWN", receipt.getString("code"))
+            assertTrue(receipt.getBoolean("outcome_unknown"))
+            assertEquals(401, receipt.getInt("http_status"))
+        }
+        assertEquals(1, calls.get())
+        assertEquals(listOf(false), refreshes)
+    }
+
+    @Test fun uncertainWritesAreNotResentAfterRetryHintOrBrokenResponse() {
+        for ((method, breakResponse) in listOf(ApiHttpMethod.POST to false, ApiHttpMethod.DELETE to false,
+            ApiHttpMethod.POST to true)) {
+            val name = "${method.lowercase()}-$breakResponse"
+            val calls = java.util.concurrent.atomic.AtomicInteger()
+            server.createContext("/$name") { exchange ->
+                val number = calls.incrementAndGet()
+                exchange.requestBody.use { it.readBytes() }
+                if (breakResponse) {
+                    exchange.sendResponseHeaders(200, 100)
+                    exchange.responseBody.write(byteArrayOf('{'.code.toByte()))
+                } else {
+                    exchange.responseHeaders.set("Retry-After", "0")
+                    exchange.sendResponseHeaders(if (number == 1) 503 else 200, -1)
+                }
+                runCatching { exchange.close() }
+            }
+            val action = ApiConnectorAction("write", "Fixture", method, "/$name",
+                """{"type":"object"}""", enabled = true, destructive = true)
+            val context = RuntimeEnvironment.getApplication()
+            val connector = ApiConnectorDefinition("fixture-$name", "Write fixture",
+                baseUrl = "http://127.0.0.1:${server.address.port}", actions = listOf(action))
+            ApiConnectorStore(context).upsert(connector)
+            val snapshot = ApiConnectorSnapshot(listOf(ApiConnectorRunTool("fixture_write", connector, action)))
+            ApiToolExecutor(context, snapshot, baseClient = okhttp3.OkHttpClient.Builder()
+                .readTimeout(2, java.util.concurrent.TimeUnit.SECONDS).build()).use { executor ->
+                val receipt = JSONObject(executor.execute(AgentModelClient.ToolCall("write", "fixture_write", "{}")).content)
+                assertEquals(name, "ACTION_OUTCOME_UNKNOWN", receipt.getString("code"))
+                assertTrue(receipt.getBoolean("outcome_unknown"))
+            }
+            assertEquals(name, 1, calls.get())
+        }
+    }
+
     @Test fun cancellingTheRunClosesAnInFlightBodyAndRejectsAnyLaterExternalCall() {
         val entered = java.util.concurrent.CountDownLatch(1)
         val finishServer = java.util.concurrent.CountDownLatch(1)

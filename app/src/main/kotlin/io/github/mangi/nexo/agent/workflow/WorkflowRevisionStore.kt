@@ -39,7 +39,8 @@ internal class WorkflowRevisionStore(context: Context) {
     fun read(scope: String, kind: String, reference: String): JSONObject {
         require(kind in kinds)
         val uri = URI(reference)
-        require((uri.scheme == "nexo-workflow" || uri.scheme == "nexus-workflow") && uri.rawAuthority == hash(scope) && uri.rawQuery == null && uri.rawFragment == null) {
+        if (uri.scheme == "nexus-workflow") throw IllegalArgumentException("WORKFLOW_REVISION_UNSUPPORTED_LEGACY_FORMAT")
+        require(uri.scheme == "nexo-workflow" && uri.rawAuthority == hash(scope) && uri.rawQuery == null && uri.rawFragment == null) {
             "WORKFLOW_REVISION_SCOPE_MISMATCH"
         }
         return readCommitted(kind, reference)
@@ -49,7 +50,8 @@ internal class WorkflowRevisionStore(context: Context) {
     internal fun readCommitted(kind: String, reference: String): JSONObject {
         require(kind in kinds)
         val uri = URI(reference)
-        require((uri.scheme == "nexo-workflow" || uri.scheme == "nexus-workflow") && digestPattern.matches(uri.rawAuthority.orEmpty()) &&
+        if (uri.scheme == "nexus-workflow") throw IllegalArgumentException("WORKFLOW_REVISION_UNSUPPORTED_LEGACY_FORMAT")
+        require(uri.scheme == "nexo-workflow" && digestPattern.matches(uri.rawAuthority.orEmpty()) &&
             uri.rawQuery == null && uri.rawFragment == null) { "WORKFLOW_REVISION_INVALID" }
         val segments = uri.path.orEmpty().split('/').filter(String::isNotEmpty)
         require(segments.size == 2 && segments[0] == kind && digestPattern.matches(segments[1])) { "WORKFLOW_REVISION_INVALID" }

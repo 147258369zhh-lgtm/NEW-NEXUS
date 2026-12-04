@@ -38,7 +38,7 @@ internal object PhoneOperations {
                     "create_calendar_events",
                     "update_calendar_event",
                     "delete_calendar_event" ->
-                        CalendarOperations(context, userId, markMutation, access)
+                        CalendarOperations(access, userId, markMutation)
                             .execute(tool, args)
                     "list_alarms",
                     "set_alarm",

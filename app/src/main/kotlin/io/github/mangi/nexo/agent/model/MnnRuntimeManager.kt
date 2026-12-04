@@ -1,11 +1,10 @@
 package io.github.mangi.nexo.agent.model
 
+import io.github.mangi.nexo.agent.device.AndroidCpuTopology
+
 import android.content.Context
 import android.os.PowerManager
 import android.os.SystemClock
-import com.iris.localai.engine.mnn.MnnNative
-import com.iris.localai.engine.mnn.MnnPieceSink
-import com.iris.localai.engine.mnn.MnnSink
 import io.github.mangi.nexo.agent.runtime.AgentRunCancelledException
 import io.github.mangi.nexo.agent.runtime.AgentRunController
 import io.github.zhh_lgtm.nexo.metrics.LocalRuntimeBackend
@@ -54,11 +53,13 @@ internal object MnnRuntimeManager {
     @Volatile private var appContext: Context? = null
     private var active: ActiveRuntime? = null
     private var idleJob: Job? = null
+    @Volatile private var requestJournal: MnnRequestJournal? = null
 
     fun initialize(context: Context) {
         appContext = context.applicationContext
         LocalModelRepository.init(context.applicationContext)
         LocalModelNativeCrashGuard.initialize(context.applicationContext)
+        requestJournal = MnnRequestJournal(MnnFileRequestJournalPersistence(context.applicationContext))
     }
 
     suspend fun warmUp(
@@ -94,9 +95,21 @@ internal object MnnRuntimeManager {
         systemPrompt: String,
         messages: JSONArray,
         runController: AgentRunController,
+        runId: String,
         outputTokenCeiling: Int? = null,
         onDelta: (String) -> Unit,
-    ): LocalRuntimeCompletion = runBlocking(inferenceDispatcher) {
+    ): LocalRuntimeCompletion {
+        val request = MnnIpcRequest(
+            runId = runId,
+            recordId = recordId,
+            systemPrompt = systemPrompt,
+            messagesJson = messages.toString(),
+            outputTokenCeiling = outputTokenCeiling,
+        )
+        val journal = checkNotNull(requestJournal) { "MNN_REQUEST_JOURNAL_NOT_INITIALIZED" }
+        check(journal.admit(request) == MnnRequestAdmission.NEW) { "MNN_RUN_NO_REPLAY_OR_ID_CONFLICT" }
+        return try {
+            val completion = runBlocking(inferenceDispatcher) {
         mutex.withLock {
             checkResources(recordId)
             val runtime = acquire(recordId, forceReload = false, launchKind = NativeLaunchKind.USER)
@@ -131,6 +144,8 @@ internal object MnnRuntimeManager {
                 engine = NativeModelEngine.MNN,
                 backend = runtime.backendId,
                 phase = "generation",
+                processId = runtime.session.pid,
+                processName = runtime.session.processName,
             )
             val cancellation = runController.register { nativeCancel(runtime) }
             val rendered = StringBuilder()
@@ -144,7 +159,7 @@ internal object MnnRuntimeManager {
                 generationStartedAt = generationStartedAt,
             )
             try {
-                MnnNative.nativeClearCancel(runtime.handle)
+                runtime.session.clearCancel()
                 LocalRuntimePromptBudget.started(
                     engine = "MNN",
                     recordId = recordId,
@@ -154,41 +169,31 @@ internal object MnnRuntimeManager {
                     maxOutputTokens = outputBudget,
                     thinking = settings.thinkingEnabled,
                 )
-                val sink = MnnSink { bytes ->
-                    if (runController.isCancelled) {
-                        false
-                    } else {
-                        val text = bytes.toString(Charsets.UTF_8)
-                        if (text.isNotEmpty()) {
-                            if (firstTokenAt == null) {
-                                firstTokenAt = SystemClock.elapsedRealtime()
-                                LocalRuntimePromptBudget.firstToken(
-                                    "MNN", recordId, firstTokenAt!! - generationStartedAt,
-                                )
-                            }
-                            attempt.firstTokenReceived()
-                            rendered.append(text)
-                            livePublisher(rendered.toString(), firstTokenAt)
-                            onDelta(text)
-                        }
-                        true
-                    }
-                }
                 val perfCores = if (runtime.backendId == "gpu") IntArray(0) else AndroidCpuTopology.performanceCoreIds()
                 val generationArguments = settings.mnnGenerationArguments(
                     outputTokenCeiling = outputTokenCeiling,
                     applyCorePolicy = perfCores.isNotEmpty(),
                 )
                 val result = JSONObject(
-                    MnnNative.nativeGenerate(
-                        runtime.handle,
-                        roles,
-                        contents,
-                        generationArguments.floats,
-                        generationArguments.ints,
-                        perfCores,
-                        sink,
-                    ),
+                    runtime.session.generate(
+                        runId, request.requestDigest(), roles, contents,
+                        generationArguments.floats, generationArguments.ints, perfCores,
+                    ) { bytes ->
+                        if (runController.isCancelled) false else {
+                            val text = bytes.toString(Charsets.UTF_8)
+                            if (text.isNotEmpty()) {
+                                if (firstTokenAt == null) {
+                                    firstTokenAt = SystemClock.elapsedRealtime()
+                                    LocalRuntimePromptBudget.firstToken("MNN", recordId, firstTokenAt!! - generationStartedAt)
+                                }
+                                attempt.firstTokenReceived()
+                                rendered.append(text)
+                                livePublisher(rendered, firstTokenAt)
+                                onDelta(text)
+                            }
+                            true
+                        }
+                    },
                 ).also { nativeStats = it }
                 val stop = result.optInt("stop", 4)
                 val error = result.optString("error").trim()
@@ -226,7 +231,7 @@ internal object MnnRuntimeManager {
                     loadMs = runtime.loadDurationMs,
                     generationStartedAt = generationStartedAt,
                     firstTokenAt = firstTokenAt,
-                    nativeFirstTokenMs = firstTokenAt?.let { it - generationStartedAt },
+                    nativeFirstTokenMs = null,
                     nativePromptTokens = nativePromptTokens,
                     nativeGeneratedTokens = nativeTokenCount,
                     nativeDecodeRate = nativeRate,
@@ -272,8 +277,28 @@ internal object MnnRuntimeManager {
                     metrics = metrics,
                 )
             } catch (failure: Throwable) {
-                LocalModelNativeCrashGuard.failed(attempt)
-                val mapped = LocalRuntimePromptBudget.failure("MNN", recordId, failure)
+                if (failure is android.os.DeadObjectException || !runtime.session.alive) {
+                    LocalModelNativeCrashGuard.hostDisconnected(attempt)
+                    journal.markUnknown(runId, "BINDER_DIED")
+                    active = null
+                    closeRuntime(runtime)
+                    LocalModelRepository.publishRuntimeSnapshot(LocalModelRuntimeSnapshot(
+                        recordId = recordId, state = LocalModelRuntimeState.FAILED,
+                        message = "MNN 引擎进程已退出；本次结果未知，请确认后再重试",
+                    ))
+                } else {
+                    LocalModelNativeCrashGuard.failed(attempt)
+                }
+                val mapped = if (failure is android.os.DeadObjectException || !runtime.session.alive) {
+                    AgentModelFailure(
+                        code = "MNN_OUTCOME_UNKNOWN",
+                        retryable = false,
+                        message = "MNN 引擎进程已退出；本次生成结果未知，已停止自动重放。",
+                        cause = failure,
+                    )
+                } else {
+                    LocalRuntimePromptBudget.failure("MNN", recordId, failure)
+                }
                 val failureMetrics = LocalRuntimeFailureTelemetry.metrics(
                     format = "MNN",
                     modelId = recordId,
@@ -289,10 +314,26 @@ internal object MnnRuntimeManager {
                 throw LocalRuntimeFailureTelemetry.attach(mapped, failureMetrics)
             } finally {
                 cancellation.close()
-                runCatching { MnnNative.nativeClearCancel(runtime.handle) }
+                runCatching { runtime.session.clearCancel() }
             }
+            }
+            }
+            journal.finish(runId, MnnRequestOutcome.SUCCESS)
+            completion
+        } catch (failure: Throwable) {
+            val outcome = when {
+                journal.record(runId)?.outcome == MnnRequestOutcome.UNKNOWN -> MnnRequestOutcome.UNKNOWN
+                failure is AgentRunCancelledException || runController.isCancelled || failure is CancellationException -> MnnRequestOutcome.CANCELED
+                else -> MnnRequestOutcome.FAILED
+            }
+            journal.finish(runId, outcome, failure.javaClass.simpleName)
+            throw failure
         }
     }
+
+    private fun MnnIpcRequest.requestDigest(): String = MnnIpcRequest.digest(
+        runId, recordId, systemPrompt, messagesJson, outputTokenCeiling,
+    )
 
     private suspend fun acquire(
         recordId: String,
@@ -326,7 +367,6 @@ internal object MnnRuntimeManager {
                 message = "正在加载 MNN 模型",
             ),
         ) { startup ->
-            MnnNative.unavailableReason?.let { startup.fail(it) }
             require(descriptor.directory.isDirectory) { "MNN 模型目录已丢失，请重新导入" }
             io.github.mangi.nexo.agent.model.mnn.MnnModelPackage.validateForRuntime(descriptor.directory)
             val performance = LocalModelPerformanceMonitor.capture(context)
@@ -374,19 +414,21 @@ internal object MnnRuntimeManager {
             for (candidate in candidates) {
                 currentCoroutineContext().ensureActive()
                 val backendId = if (candidate == LocalRuntimeBackendPolicy.GPU) "gpu" else "cpu-${effectiveSettings.threads}"
+                val session = MnnRemoteSession.bind(context, ::onHostDisconnected)
                 val attempt = LocalModelNativeCrashGuard.beginAttempt(
                     record = descriptor.record,
                     engine = NativeModelEngine.MNN,
                     backend = backendId,
                     phase = "native-create",
                     launchKind = launchKind,
+                    processId = session.pid,
+                    processName = session.processName,
                 )
-                var handle = 0L
                 try {
-                    handle = MnnNative.nativeCreate()
-                    check(handle != 0L) { "无法创建 MNN 引擎实例" }
+                    session.unavailableReason()?.let { throw IllegalStateException(it) }
+                    session.create()
                     val gpu = candidate == LocalRuntimeBackendPolicy.GPU
-                    if (gpu && !MnnNative.nativeOpenClProbe().isNullOrBlank()) {
+                    if (gpu && !session.openClProbe().isNullOrBlank()) {
                         throw IllegalStateException("设备 OpenCL 不可用，准备回退 CPU")
                     }
                     val cache = context.filesDir.resolve(
@@ -401,27 +443,25 @@ internal object MnnRuntimeManager {
                         else -> "cpu|normal|kleidi=0"
                     }
                     val nativeThreads = if (gpu) 4 else effectiveSettings.threads
-                    var loadError = MnnNative.nativeLoad(
-                        handle,
-                        descriptor.directory.resolve("config.json").absolutePath.toByteArray(Charsets.UTF_8),
+                    var loadError = session.load(
+                        descriptor.directory.resolve("config.json").absolutePath,
                         backend,
                         nativeThreads,
                         effectiveSettings.contextWindow,
-                        cache.absolutePath.toByteArray(Charsets.UTF_8),
+                        cache.absolutePath,
                         true,
                         perfCores,
                         if (perfCores.isNotEmpty()) -4 else 0,
                         perfCores.isNotEmpty(),
                     )
                     if (!loadError.isNullOrBlank() && useKleidi) {
-                        runCatching { MnnNative.nativeUnload(handle) }
-                        loadError = MnnNative.nativeLoad(
-                            handle,
-                            descriptor.directory.resolve("config.json").absolutePath.toByteArray(Charsets.UTF_8),
+                        runCatching { session.unload() }
+                        loadError = session.load(
+                            descriptor.directory.resolve("config.json").absolutePath,
                             "cpu|normal|kleidi=0",
                             nativeThreads,
                             effectiveSettings.contextWindow,
-                            cache.absolutePath.toByteArray(Charsets.UTF_8),
+                            cache.absolutePath,
                             true,
                             perfCores,
                             if (perfCores.isNotEmpty()) -4 else 0,
@@ -432,7 +472,7 @@ internal object MnnRuntimeManager {
                     if (!loadError.isNullOrBlank()) throw IllegalStateException(loadError)
                     val loaded = ActiveRuntime(
                         recordId = recordId,
-                        handle = handle,
+                        session = session,
                         settings = effectiveSettings,
                         requestedSettings = requestedSettings,
                         backendId = backendId,
@@ -454,9 +494,12 @@ internal object MnnRuntimeManager {
                     scheduleIdleUnload(recordId, loaded)
                     return@trackRuntimeStartup loaded
                 } catch (failure: Throwable) {
-                    LocalModelNativeCrashGuard.failed(attempt)
-                    if (handle != 0L) runCatching { MnnNative.nativeUnload(handle) }
-                    if (handle != 0L) runCatching { MnnNative.nativeDestroy(handle) }
+                    if (failure is android.os.DeadObjectException || !session.alive) {
+                        LocalModelNativeCrashGuard.hostDisconnected(attempt)
+                    } else {
+                        LocalModelNativeCrashGuard.failed(attempt)
+                    }
+                    runCatching { session.close() }
                     if (failure is CancellationException) throw failure
                     lastFailure = failure
                 }
@@ -478,24 +521,22 @@ internal object MnnRuntimeManager {
         LocalModelNativeCrashGuard.phase(attempt, "warmup-generate")
         try {
             val finished = withTimeoutOrNull(WARM_UP_TIMEOUT_MS) {
-                MnnNative.nativeClearCancel(runtime.handle)
+                runtime.session.clearCancel()
                 val result = JSONObject(
-                    MnnNative.nativeGenerate(
-                        runtime.handle,
+                    runtime.session.generate(
+                        "warmup-${java.util.UUID.randomUUID()}",
+                        MnnIpcRequest.digest("warmup", runtime.recordId, "", "warmup", null),
                         arrayOf("user".toByteArray(Charsets.UTF_8)),
                         arrayOf("你好".toByteArray(Charsets.UTF_8)),
                         floatArrayOf(0f, 1f, 0f, 1f),
                         intArrayOf(1, 1, 1, 0, 0),
                         IntArray(0),
-                        MnnSink { bytes ->
-                            if (!caller.isActive || timedOut.get()) return@MnnSink false
-                            if (bytes.isNotEmpty()) {
-                                produced.set(true)
-                                attempt.firstTokenReceived()
-                            }
+                    ) { bytes ->
+                        if (!caller.isActive || timedOut.get()) false else {
+                            if (bytes.isNotEmpty()) { produced.set(true); attempt.firstTokenReceived() }
                             true
-                        },
-                    ),
+                        }
+                    },
                 )
                 val error = result.optString("error").trim()
                 currentCoroutineContext().ensureActive()
@@ -513,8 +554,26 @@ internal object MnnRuntimeManager {
             attempt.completed()
         } finally {
             watchdog.cancel()
-            runCatching { MnnNative.nativeClearCancel(runtime.handle) }
-            runCatching { MnnNative.nativeReset(runtime.handle) }
+            runCatching { runtime.session.clearCancel() }
+            runCatching { runtime.session.reset() }
+        }
+    }
+
+    private fun onHostDisconnected() {
+        scope.launch {
+            mutex.withLock {
+                val current = active ?: return@withLock
+                if (current.session.alive) return@withLock
+                active = null
+                idleJob?.cancel()
+                idleJob = null
+                closeRuntime(current)
+                LocalModelRepository.publishRuntimeSnapshot(LocalModelRuntimeSnapshot(
+                    recordId = current.recordId,
+                    state = LocalModelRuntimeState.FAILED,
+                    message = "MNN 引擎进程已退出；本次结果未知，请确认后再重试",
+                ))
+            }
         }
     }
 
@@ -575,13 +634,11 @@ internal object MnnRuntimeManager {
     }
 
     private fun nativeCancel(runtime: ActiveRuntime) {
-        if (runtime.handle != 0L) runCatching { MnnNative.nativeCancel(runtime.handle) }
+        runCatching { runtime.session.cancel() }
     }
 
     private fun closeRuntime(runtime: ActiveRuntime) {
-        if (runtime.handle != 0L) runCatching { MnnNative.nativeUnload(runtime.handle) }
-        if (runtime.handle != 0L) runCatching { MnnNative.nativeDestroy(runtime.handle) }
-        runtime.handle = 0L
+        runtime.session.close()
         runtime.loaded = false
     }
 
@@ -627,7 +684,7 @@ internal object MnnRuntimeManager {
 
     private data class ActiveRuntime(
         val recordId: String,
-        var handle: Long,
+        val session: MnnRemoteSession,
         /** Settings constrained by the native allocation; used for the active prompt/generation. */
         var settings: LocalModelRuntimeSettings,
         /** Last validated user request, used to decide whether a native reload is necessary. */

@@ -1,9 +1,10 @@
 package io.github.mangi.nexo.agent.tool
 
+import io.github.zhh_lgtm.nexo.kernel.api.RunArtifactReference
+
 import android.content.Context
 import androidx.core.content.FileProvider
 import io.github.mangi.nexo.agent.model.AgentModelClient
-import io.github.mangi.nexo.agent.runtime.AgentArtifactReference
 import io.github.mangi.nexo.data.repository.RunArtifactCapture
 import io.github.mangi.nexo.agent.voice.pcmToWav
 import io.github.mangi.nexo.agent.voice.synthesizeSpeech
@@ -36,7 +37,7 @@ internal object VoiceSynthesisTool {
         val id = captured.optString("artifact_id").takeIf { captured.optBoolean("ok") && it.isNotBlank() }
         val name = File(captured.optString("path")).name.take(255).ifBlank { "voice.wav" }
         return AgentModelClient.ToolResult(captured.toString(), sensitive = true,
-            artifacts = id?.let { listOf(AgentArtifactReference(it, name, "audio/wav")) }.orEmpty())
+            artifacts = id?.let { listOf(RunArtifactReference(it, name, "audio/wav")) }.orEmpty())
     }
 
     internal fun executeOwned(context: Context, args: JSONObject,

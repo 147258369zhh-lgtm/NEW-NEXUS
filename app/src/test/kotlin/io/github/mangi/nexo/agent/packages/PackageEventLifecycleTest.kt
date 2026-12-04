@@ -33,7 +33,7 @@ import java.util.zip.ZipOutputStream
 class PackageEventLifecycleTest {
     private val context get() = RuntimeEnvironment.getApplication()
     private fun row(kind: String, id: String = kind.lowercase(), event: String = "") = JSONObject().put("kind", kind).put("id", id)
-        .put("event", event).put("function", JSONObject().put("nexus_callback", "$kind/$id/function"))
+        .put("event", event).put("function", JSONObject().put("nexo_callback", "$kind/$id/function"))
     private fun install(vararg rows: JSONObject): CapabilityPackage {
         val store = CapabilityPackageStore(context)
         val archive = File.createTempFile("event-", ".toolpkg", context.cacheDir)

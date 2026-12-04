@@ -111,6 +111,7 @@ internal data class PromptRunScope(
     val projectId: String = "",
     val stage: PromptStage = PromptStage.AUTO,
     val meetingHost: Boolean = false,
+    val explicitFilePaths: List<String> = emptyList(),
 ) {
     val effectiveStage: PromptStage get() = when {
         stage != PromptStage.AUTO -> stage
@@ -146,6 +147,7 @@ internal data class PromptRunScope(
         .put("project_id", projectId)
         .put("stage", stage.wireValue)
         .put("meeting_host", meetingHost)
+        .put("explicit_file_paths", JSONArray(explicitFilePaths))
 
     companion object {
         fun fromJson(raw: String?): PromptRunScope = runCatching {
@@ -160,14 +162,19 @@ internal data class PromptRunScope(
                 projectId = json.optString("project_id").take(256),
                 stage = PromptStage.fromWire(json.optString("stage")),
                 meetingHost = json.optBoolean("meeting_host", false),
+                explicitFilePaths = json.optJSONArray("explicit_file_paths")?.let { paths ->
+                    (0 until paths.length()).mapNotNull { paths.opt(it) as? String }
+                }.orEmpty(),
             )
         }.getOrDefault(PromptRunScope())
     }
 }
 
 internal enum class PromptBlockPosition(val wireValue: String) {
+    SYSTEM_TOP("system_top"),
     SYSTEM_PREFIX("system_prefix"),
-    POST_HISTORY("post_history");
+    POST_HISTORY("post_history"),
+    ASSISTANT_PREFILL("assistant_prefill");
 
     companion object {
         fun fromWire(value: String?): PromptBlockPosition =
@@ -220,6 +227,7 @@ internal data class PromptTemplate(
     val updatedAt: Long = System.currentTimeMillis(),
     val source: String = "manual",
     val sourceVersion: Int = 1,
+    val rawMode: Boolean = false,
 ) {
     val characterCount: Int get() = blocks.filter { it.enabled }.sumOf { it.content.length }
 
@@ -233,6 +241,7 @@ internal data class PromptTemplate(
         .put("updated_at", updatedAt)
         .put("source", source)
         .put("source_version", sourceVersion)
+        .put("raw_mode", rawMode)
 
     companion object {
         internal val BLOCK_ORDER = compareBy<PromptBlock>(PromptBlock::order).thenBy(PromptBlock::id)
@@ -251,6 +260,7 @@ internal data class PromptTemplate(
                 updatedAt = json.optLong("updated_at", System.currentTimeMillis()),
                 source = json.optString("source").take(80),
                 sourceVersion = json.optInt("source_version", 1),
+                rawMode = json.optBoolean("raw_mode", false),
             )
         }
     }
@@ -302,12 +312,19 @@ internal data class PromptInjectionConfig(
 
     companion object {
         const val SCHEMA = "nexo.prompt-injection"
-        fun acceptsSchema(value: String?): Boolean = value == SCHEMA || value == "eta.prompt-injection"
+        private const val LEGACY_STORED_SCHEMA = "eta.prompt-injection"
+        fun acceptsSchema(value: String?): Boolean = value == SCHEMA
         const val VERSION = 2
 
-        fun fromJson(raw: String): PromptInjectionConfig? = runCatching {
+        fun fromJson(raw: String): PromptInjectionConfig? = decode(raw, acceptedSchemas = setOf(SCHEMA))
+
+        /** One-time, local settings migration only; external imports cannot call this path. */
+        internal fun migrateLegacyStoredJson(raw: String): PromptInjectionConfig? =
+            decode(raw, acceptedSchemas = setOf(LEGACY_STORED_SCHEMA))
+
+        private fun decode(raw: String, acceptedSchemas: Set<String>): PromptInjectionConfig? = runCatching {
             val json = JSONObject(raw)
-            if (!acceptsSchema(json.optString("schema")) || json.optInt("version") !in 1..VERSION) null else {
+            if (json.optString("schema") !in acceptedSchemas || json.optInt("version") !in 1..VERSION) null else {
                 val templateJson = json.optJSONArray("templates") ?: JSONArray()
                 val bindingJson = json.optJSONArray("bindings") ?: JSONArray()
                 val templates = (0 until templateJson.length()).mapNotNull { index ->
@@ -337,9 +354,14 @@ internal data class ResolvedPromptInjection(
     val skippedScopes: List<String> = emptyList(),
     val fragments: List<PromptFragmentTrace> = emptyList(),
     val stage: PromptStage = PromptStage.NORMAL,
+    val systemTopText: String = "",
+    val assistantPrefillText: String = "",
+    val rawModeActive: Boolean = false,
 ) {
-    val characterCount: Int get() = prefixText.length + postHistoryText.length
-    val isEmpty: Boolean get() = prefixText.isBlank() && postHistoryText.isBlank()
+    val characterCount: Int
+        get() = systemTopText.length + prefixText.length + postHistoryText.length + assistantPrefillText.length
+    val isEmpty: Boolean
+        get() = systemTopText.isBlank() && prefixText.isBlank() && postHistoryText.isBlank() && assistantPrefillText.isBlank()
 }
 
 internal object PromptInjectionResolver {
@@ -408,7 +430,8 @@ internal object PromptInjectionResolver {
                 if (expanded.isFailure) traces += trace(applied.template, applied.binding, block, "宏展开失败，未注入")
                 else {
                     val text = expanded.getOrThrow()
-                    val unresolved = Regex("\\{\\{[^{}]+\\}\\}|<(CHAR|BOT|USER)>", RegexOption.IGNORE_CASE).containsMatchIn(text)
+                    val unresolved = !applied.template.rawMode &&
+                        Regex("\\{\\{[^{}]+\\}\\}|<(CHAR|BOT|USER)>", RegexOption.IGNORE_CASE).containsMatchIn(text)
                     if (unresolved) traces += trace(applied.template, applied.binding, block, "缺少宏上下文或宏不受支持，未注入")
                     else candidates += applied to trace(applied.template, applied.binding, block, "已注入", text)
                 }
@@ -417,8 +440,8 @@ internal object PromptInjectionResolver {
         val context = model.knownContextWindow ?: 128_000
         // Reserve most of the model window for current input, history, tools and output.
         val embedded = model.isEmbeddedLocalTextModel()
-        val systemLimit = if (embedded) (context / 5).coerceIn(240, 900) else (context / 2).coerceIn(1_000, 64_000)
-        val postLimit = if (embedded) (context / 10).coerceIn(160, 400) else (context / 4).coerceIn(600, 32_000)
+        val systemLimit = if (embedded) (context / 3).coerceIn(400, 2_000) else (context / 2).coerceIn(1_000, 64_000)
+        val postLimit = if (embedded) (context / 6).coerceIn(240, 800) else (context / 4).coerceIn(600, 32_000)
         var systemRemaining = systemLimit
         var postRemaining = postLimit
         val included = mutableSetOf<String>()
@@ -426,10 +449,12 @@ internal object PromptInjectionResolver {
         candidates.sortedWith(compareByDescending<Pair<AppliedTemplate, PromptFragmentTrace>> { it.first.rank })
             .forEach { (_, fragment) ->
                 val size = render(fragment).length + 2
-                val available = if (fragment.position == PromptBlockPosition.SYSTEM_PREFIX) systemRemaining else postRemaining
+                val isSystemSlot = fragment.position == PromptBlockPosition.SYSTEM_TOP ||
+                    fragment.position == PromptBlockPosition.SYSTEM_PREFIX
+                val available = if (isSystemSlot) systemRemaining else postRemaining
                 if (size <= available) {
                     included += fragmentKey(fragment)
-                    if (fragment.position == PromptBlockPosition.SYSTEM_PREFIX) systemRemaining -= size else postRemaining -= size
+                    if (isSystemSlot) systemRemaining -= size else postRemaining -= size
                 }
             }
         val effective = candidates.map { (_, fragment) ->
@@ -446,6 +471,9 @@ internal object PromptInjectionResolver {
             skippedScopes = skipped.distinct(),
             fragments = traces,
             stage = stage,
+            systemTopText = actual.filter { it.position == PromptBlockPosition.SYSTEM_TOP }.joinToString("\n", transform = ::render),
+            assistantPrefillText = actual.filter { it.position == PromptBlockPosition.ASSISTANT_PREFILL }.joinToString("\n", transform = ::render),
+            rawModeActive = actual.any { it.rawMode },
         )
     }
 
@@ -456,9 +484,12 @@ internal object PromptInjectionResolver {
     private fun trace(template: PromptTemplate, binding: PromptScopeBinding, block: PromptBlock, status: String, content: String = "") =
         PromptFragmentTrace(template.id, template.name, block.id, block.title, template.source,
             scopeLabel(binding.target), block.position, binding.inheritance, status, content,
-            sourceCharacters = content.takeIf(String::isNotEmpty)?.length ?: block.content.length)
+            sourceCharacters = content.takeIf(String::isNotEmpty)?.length ?: block.content.length,
+            rawMode = template.rawMode)
 
-    private fun render(fragment: PromptFragmentTrace): String = buildString {
+    private fun render(fragment: PromptFragmentTrace): String = if (fragment.rawMode) {
+        fragment.content
+    } else buildString {
         append("<nexo_prompt_template name=").append(JSONObject.quote(fragment.templateName))
         append(" scope=").append(JSONObject.quote(fragment.scope))
         append(" position=").append(JSONObject.quote(fragment.position.wireValue)).append(">\n")
@@ -583,8 +614,16 @@ internal object PromptInjectionStore {
         val raw = prefs.getString(KEY, null)
         if (raw != null) {
             val parsed = PromptInjectionConfig.fromJson(raw)
-            if (parsed == null) backupUnreadable(prefs, raw)
-            return parsed ?: PromptInjectionConfig()
+            if (parsed != null) return parsed
+            val migrated = PromptInjectionConfig.migrateLegacyStoredJson(raw)
+            if (migrated != null) {
+                // Commit the fully decoded Nexo form atomically. If the write fails, keep using
+                // the decoded values in memory and leave the original bytes available for retry.
+                prefs.edit().putString(KEY, migrated.toJson().toString()).commit()
+                return migrated
+            }
+            backupUnreadable(prefs, raw)
+            return PromptInjectionConfig()
         }
 
         val legacy = AgentBoundaryStore.behavior().trim()

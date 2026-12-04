@@ -49,13 +49,11 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.mangi.nexo.data.model.AppearanceDividerInset
 import io.github.mangi.nexo.ui.app.LocalAppearanceSettings
@@ -86,6 +84,8 @@ import top.yukonga.miuix.kmp.preference.SliderPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.unit.dp
 
 /** Entry-local styling: a retained chat entry must never inherit settings colors during back. */
 internal val LocalNexoSettingsVisuals = staticCompositionLocalOf { false }

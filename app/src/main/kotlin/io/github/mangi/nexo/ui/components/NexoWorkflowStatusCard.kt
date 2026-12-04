@@ -46,11 +46,16 @@ internal fun NexoWorkflowStatusCard(
     onResumeChecklist: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (selectedMode == WorkflowMode.CHAT) return
-    val checklist = selectedMode == WorkflowMode.PLAN
+    if (selectedMode == WorkflowMode.SIMPLE) return
+    val checklist = when (selectedMode) {
+        WorkflowMode.PLAN -> true
+        WorkflowMode.GOAL -> false
+        else -> snapshot.checklist != null && snapshot.goal == null
+    }
     val plan = if (checklist) snapshot.checklist ?: snapshot.plan?.takeIf { it.goalId == null } else snapshot.plan
     val goal = snapshot.goal.takeUnless { checklist }
     if (plan == null && goal == null) return
+    val autoActivated = selectedMode == WorkflowMode.CHAT
     val colors = MiuixTheme.colorScheme
     val type = MiuixTheme.textStyles
     val steps = plan?.steps.orEmpty()
@@ -83,7 +88,28 @@ internal fun NexoWorkflowStatusCard(
                 Icon(if (checklist) Icons.Rounded.Checklist else Icons.Rounded.Flag, null, Modifier.size(19.dp), tint = colors.primary)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(if (checklist) "执行计划" else "持久目标", style = type.footnote1, color = colors.onSurface)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        if (checklist) "计划模式" else "持久目标",
+                        style = type.footnote1,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                        color = colors.onSurface,
+                    )
+                    if (autoActivated) {
+                        Text(
+                            "AI 自动启用",
+                            modifier = Modifier
+                                .clip(smoothShape(6.dp))
+                                .background(colors.primary.copy(alpha = 0.12f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                            style = type.footnote2,
+                            color = colors.primary,
+                        )
+                    }
+                }
                 Text(subtitle, style = type.footnote2, color = colors.onSurfaceVariantSummary,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -96,10 +122,10 @@ internal fun NexoWorkflowStatusCard(
             Icon(if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown, null,
                 Modifier.size(19.dp), tint = colors.onSurfaceVariantSummary)
         }
-        if (checklist && steps.isNotEmpty()) {
-            Box(Modifier.padding(start = 56.dp, end = 39.dp, bottom = 8.dp).fillMaxWidth().height(2.dp)
+        if (steps.isNotEmpty()) {
+            Box(Modifier.padding(start = 56.dp, end = 39.dp, bottom = 8.dp).fillMaxWidth().height(3.dp)
                 .clip(RoundedCornerShape(2.dp)).background(colors.primary.copy(alpha = 0.12f))) {
-                if (done > 0) Box(Modifier.fillMaxWidth(done.toFloat() / steps.size).fillMaxHeight().background(colors.primary))
+                if (done > 0) Box(Modifier.fillMaxWidth((done.toFloat() / steps.size).coerceIn(0f, 1f)).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(colors.primary))
             }
         }
         AnimatedVisibility(expanded) {
@@ -118,7 +144,7 @@ internal fun NexoWorkflowStatusCard(
                         Text("预算上限 · ${limits.rounds} 轮 / ${limits.toolCalls} 次工具 / ${limits.minutes} 分钟",
                             Modifier.padding(start = 5.dp, top = 4.dp), style = type.footnote2, color = colors.onSurfaceVariantSummary)
                     }
-                    if (checklist) steps.forEachIndexed { index, step ->
+                    if (steps.isNotEmpty()) steps.forEachIndexed { index, step ->
                         val progress = plan?.progress?.get(step.id)
                         val status = progress?.state ?: PlanStepState.PENDING
                         val tint = when (status) {
@@ -133,11 +159,17 @@ internal fun NexoWorkflowStatusCard(
                             PlanStepState.PENDING -> "待处理"
                         }
                         Row(Modifier.fillMaxWidth().clip(smoothShape(14.dp)).background(colors.surfaceContainerHigh.copy(alpha = 0.55f))
-                            .padding(horizontal = 10.dp, vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                            .padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                             when (status) {
                                 PlanStepState.DONE -> Icon(Icons.Rounded.CheckCircle, label, Modifier.size(17.dp), tint = tint)
                                 PlanStepState.BLOCKED -> Icon(Icons.Rounded.PauseCircle, label, Modifier.size(17.dp), tint = tint)
-                                else -> Text("${index + 1}".padStart(2, '0'), Modifier.width(17.dp), style = type.footnote2, color = tint)
+                                PlanStepState.RUNNING -> Box(
+                                    Modifier.size(17.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(Modifier.size(8.dp).clip(androidx.compose.foundation.shape.CircleShape).background(colors.primary))
+                                }
+                                PlanStepState.PENDING -> Text("${index + 1}".padStart(2, '0'), Modifier.width(17.dp), style = type.footnote2, color = tint)
                             }
                             Column(Modifier.weight(1f)) {
                                 Text(step.title, style = type.footnote1, color = colors.onSurface)

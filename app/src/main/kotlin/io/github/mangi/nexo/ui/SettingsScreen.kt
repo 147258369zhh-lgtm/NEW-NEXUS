@@ -100,6 +100,7 @@ import io.github.mangi.nexo.agent.accessibility.AccessibilityProtectionClient
 import io.github.mangi.nexo.agent.runtime.AgentRuntimeClient
 import io.github.mangi.nexo.agent.device.NexoSoftReboot
 import io.github.mangi.nexo.agent.device.NexoSoftRebootResult
+import io.github.mangi.nexo.agent.plugin2.Plugin2ScreenEntry
 import io.github.mangi.nexo.config.PowerAssistantTarget
 import io.github.mangi.nexo.config.Prefs
 import io.github.mangi.nexo.data.repository.ProviderRepository
@@ -113,11 +114,14 @@ import io.github.mangi.nexo.systemizer.RootManager
 import io.github.mangi.nexo.systemizer.SystemizerInstallResult
 import io.github.mangi.nexo.ui.app.EnhancementSettingsHistory
 import io.github.mangi.nexo.ui.app.SettingsRuntimeSnapshotStore
+import io.github.mangi.nexo.ui.app.SettingsRuntimeSnapshot
 import io.github.mangi.nexo.ui.app.rememberDeviceCapabilities
 import io.github.mangi.nexo.ui.app.accessibilityPermissionHealthItem
 import io.github.mangi.nexo.ui.components.label
 import io.github.mangi.nexo.ui.components.color
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import io.github.mangi.nexo.ui.components.MiuixDialogActions
 import io.github.mangi.nexo.ui.components.NexoSettingsTabs
 import io.github.mangi.nexo.ui.components.NexoSettingsGroup
@@ -181,8 +185,9 @@ internal fun SettingsScreen(
     context: Context,
     onNavigate: (AppRoute) -> Unit,
     onBack: () -> Unit,
+    settingsTakeover: Plugin2ScreenEntry? = null,
 ) {
-    SettingsPageContent(context = context, onNavigate = onNavigate, onBack = onBack)
+    SettingsPageContent(context = context, onNavigate = onNavigate, onBack = onBack, settingsTakeover = settingsTakeover)
 }
 
 private enum class SettingsPage { HOME, ASSISTANT, GESTURES, SYSTEM_TOOLS }
@@ -207,15 +212,23 @@ private fun SettingsPageContent(
     onNavigate: (AppRoute) -> Unit,
     onBack: () -> Unit,
     page: SettingsPage = SettingsPage.HOME,
+    settingsTakeover: Plugin2ScreenEntry? = null,
 ) {
     val coroutineScope = rememberCoroutineScope()
     val isHome = page == SettingsPage.HOME
+    val isAssistant = page == SettingsPage.ASSISTANT
+    val isSystemTools = page == SettingsPage.SYSTEM_TOOLS
     val toolsPrefs = remember { Prefs.localAgentPreferences() }
-    val capabilities = rememberDeviceCapabilities()
-    val runtimeSnapshot by SettingsRuntimeSnapshotStore.state.collectAsState()
+    val capabilities = if (isAssistant || isSystemTools) rememberDeviceCapabilities() else null
+    val rootGranted = capabilities?.root?.isGranted == true
+    val defaultRuntime = remember { SettingsRuntimeSnapshot() }
+    val runtimeSnapshot = if (isSystemTools) SettingsRuntimeSnapshotStore.state.collectAsState().value else defaultRuntime
+    val assistantActive = if (isAssistant) {
+        remember { SettingsRuntimeSnapshotStore.state.map { it.assistantActive }.distinctUntilChanged() }
+            .collectAsState(initial = SettingsRuntimeSnapshotStore.state.value.assistantActive).value
+    } else false
     val enhancementHistory = remember(context.applicationContext) { EnhancementSettingsHistory(context) }
-    var hasConnectedFramework by remember { mutableStateOf(enhancementHistory.hasConnected) }
-    var hasUsedSystemizer by remember { mutableStateOf(enhancementHistory.hasUsedSystemizer) }
+    var hasUsedSystemizer by remember { mutableStateOf(isAssistant && enhancementHistory.hasUsedSystemizer) }
     var showSystemizerDialog by remember { mutableStateOf(false) }
     var installingSystemizer by remember { mutableStateOf(false) }
     var savingPowerTarget by remember { mutableStateOf(false) }
@@ -223,18 +236,15 @@ private fun SettingsPageContent(
     var requestingSoftReboot by remember { mutableStateOf(false) }
 
     // 悬浮窗权限状态：授权后从系统设置返回时（ON_RESUME）刷新。
-    var overlayGranted by remember { mutableStateOf(runtimeSnapshot.overlayGranted) }
-    var assistantActive by remember { mutableStateOf(runtimeSnapshot.assistantActive) }
-    var accessibilityHealth by remember { mutableStateOf(runtimeSnapshot.accessibilityHealth) }
+    val overlayGranted = runtimeSnapshot.overlayGranted
     var accessibilityProtectionEnabled by remember {
         mutableStateOf(runtimeSnapshot.accessibilityProtectionEnabled)
     }
-    val accessibilityItem = accessibilityPermissionHealthItem(context, accessibilityHealth)
-    LaunchedEffect(runtimeSnapshot) {
-        overlayGranted = runtimeSnapshot.overlayGranted
-        assistantActive = runtimeSnapshot.assistantActive
-        accessibilityHealth = runtimeSnapshot.accessibilityHealth
-        accessibilityProtectionEnabled = runtimeSnapshot.accessibilityProtectionEnabled
+    val accessibilityItem = accessibilityPermissionHealthItem(context, runtimeSnapshot.accessibilityHealth)
+    if (isSystemTools) {
+        LaunchedEffect(runtimeSnapshot) {
+            accessibilityProtectionEnabled = runtimeSnapshot.accessibilityProtectionEnabled
+        }
     }
     var accessibilityProtectionPending by remember { mutableStateOf(false) }
     val openAssistantSettings: () -> Unit = {
@@ -300,11 +310,10 @@ private fun SettingsPageContent(
         }
     }
     // Provider / Model 选中状态展示
-    val providerState by remember(page) {
-        if (isHome) providerSettingsLoadState(ProviderRepository.providersFlow())
-        else flowOf(ProviderSettingsLoadState.Loading)
-    }
-        .collectAsState(initial = if (isHome) cachedProviderSettingsLoadState() else ProviderSettingsLoadState.Loading)
+    val providerState = if (isHome) {
+        val catalog by remember { ProviderRepository.settingsCatalog() }.collectAsState()
+        catalog.asProviderSettingsLoadState()
+    } else ProviderSettingsLoadState.Loading
     val providers = (providerState as? ProviderSettingsLoadState.Loaded)?.providers.orEmpty()
     val selectedProviderId by remember(page) {
         if (isHome) RuntimeConfigRepository.selectedProviderIdFlow() else flowOf(null)
@@ -330,11 +339,22 @@ private fun SettingsPageContent(
 
     // prefs 绑定到 XposedService：service 到达时切换到 RemotePreferences（跨进程提交到
     // LSPosed 数据库）；未就绪时保持 null，UI 禁止修改。
-    var prefs by remember { mutableStateOf(Prefs.cachedRemotePreferencesForUi(NexoApp.serviceInstance)) }
-    var powerAssistantTarget by remember(prefs) {
-        mutableStateOf(prefs?.let(Prefs::powerAssistantTarget) ?: enhancementHistory.powerTarget())
+    val prefs = if (isHome) null else NexoApp.settingsPreferences.collectAsState().value
+    if (!isHome) {
+        LaunchedEffect(context.applicationContext) {
+            (context.applicationContext as? NexoApp)?.prepareSettingsPreferences()
+        }
     }
-    DisposableEffect(prefs) {
+    val hasConnectedFramework = remember(prefs, enhancementHistory) {
+        isSystemTools && (prefs != null || enhancementHistory.hasConnected)
+    }
+    var powerAssistantTarget by remember(prefs) {
+        mutableStateOf(
+            if (isAssistant) prefs?.let(Prefs::powerAssistantTarget) ?: enhancementHistory.powerTarget()
+            else PowerAssistantTarget.resolve(null, false)
+        )
+    }
+    if (isAssistant) DisposableEffect(prefs) {
         val targetPrefs = prefs ?: return@DisposableEffect onDispose {}
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { changedPrefs, key ->
             if (key == Prefs.Keys.POWER_KEY_ASSISTANT_TARGET ||
@@ -345,33 +365,6 @@ private fun SettingsPageContent(
         }
         targetPrefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { targetPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
-    DisposableEffect(Unit) {
-        var observedService = false
-        var lastService: io.github.libxposed.service.XposedService? = null
-        val listener = object : NexoApp.ServiceStateListener {
-            override fun onServiceStateChanged(service: io.github.libxposed.service.XposedService?) {
-                if (observedService && lastService === service) return
-                observedService = true
-                lastService = service
-                coroutineScope.launch {
-                    val connected = withContext(Dispatchers.IO) {
-                        Prefs.remotePreferencesForUi(service)?.also { remote ->
-                            enhancementHistory.captureConnected(remote)
-                            Prefs.reconcileAgentPreferences(remote)
-                        }
-                    }
-                    if (NexoApp.serviceInstance !== service) return@launch
-                    prefs = connected
-                    if (connected != null) hasConnectedFramework = true
-                    withContext(Dispatchers.IO) {
-                        RuntimeConfigRepository.ensureDefaults(service)
-                    }
-                }
-            }
-        }
-        NexoApp.addServiceStateListener(listener, notifyImmediately = true)
-        onDispose { NexoApp.removeServiceStateListener(listener) }
     }
     val powerAssistantTargets = PowerAssistantTarget.entries
     val powerAssistantItems = remember(powerAssistantTargets, context) {
@@ -384,7 +377,6 @@ private fun SettingsPageContent(
     val takeoverList = rememberLazyListState()
     val voiceAssistantList = rememberLazyListState()
     val gesturesList = rememberLazyListState()
-    val isAssistant = page == SettingsPage.ASSISTANT
     var settingsQuery by rememberSaveable { mutableStateOf("") }
     val searchingSettings = isHome && settingsQuery.isNotBlank()
     val settingsSearchEntries = if (isHome) listOf(
@@ -449,9 +441,6 @@ private fun SettingsPageContent(
         }
         return
     }
-    val settingsTakeover = if (isHome) io.github.mangi.nexo.ui.screens.plugin2.rememberPlugin2TakeoverScreen(
-        io.github.mangi.nexo.agent.plugin2.Plugin2ScreenTargets.SETTINGS,
-    ) else null
     if (settingsTakeover != null) {
         MiuixScaffoldPage(title = settingsTakeover.screen.title.resolve(), compactTitle = true, onBack = onBack) {
             item { io.github.mangi.nexo.ui.screens.plugin2.Plugin2DslScreen(entry = settingsTakeover) }
@@ -779,7 +768,7 @@ private fun SettingsPageContent(
                         iconTint = SettingsIconColors.Green,
                     )
 
-                    if (capabilities.root.isGranted || hasUsedSystemizer) {
+                    if (rootGranted || hasUsedSystemizer) {
                         ArrowPreference(
                             title = stringResource(R.string.ui_convert_google_apps_to_system_apps_0f6d89),
                             startAction = {
@@ -789,11 +778,11 @@ private fun SettingsPageContent(
                                     enabled = !installingSystemizer,
                                 )
                             },
-                            summary = if (capabilities.root.isGranted) null else stringResource(R.string.capability_root_required),
+                            summary = if (rootGranted) null else stringResource(R.string.capability_root_required),
                             enabled = !installingSystemizer,
                             holdDownState = showSystemizerDialog,
                             onClick = {
-                                if (!capabilities.root.isGranted) {
+                                if (!rootGranted) {
                                     onNavigate(AppRoute.SystemEnhance)
                                 } else if (!installingSystemizer) {
                                     showSystemizerDialog = true
@@ -930,7 +919,7 @@ private fun SettingsPageContent(
                             Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED,
                             Icons.Rounded.Layers,
                             SettingsIconColors.System,
-                            missingPrerequisite = !capabilities.root.isGranted && !capabilities.xposedConnected,
+                            missingPrerequisite = !rootGranted && capabilities?.xposedConnected != true,
                         ),
                         ToolToggleSpec(
                             stringResource(R.string.ui_enable_device_direct_tools_e2d595),
@@ -1125,7 +1114,7 @@ private fun SettingsPageContent(
             },
             onConfirm = {
                 if (installingSystemizer) return@SystemizerConfirmDialog
-                if (!capabilities.root.isGranted) {
+                if (!rootGranted) {
                     showSystemizerDialog = false
                     onNavigate(AppRoute.SystemEnhance)
                     return@SystemizerConfirmDialog

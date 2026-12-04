@@ -51,6 +51,11 @@ sealed interface PermissionHealthAction {
     data object RetryRootAccessibilityRecovery : PermissionHealthAction
     data object NavigateBack : PermissionHealthAction
     data class SetAgentPermissionMode(val mode: AgentPermissionMode) : PermissionHealthAction
+    data class PairWirelessAdb(val code: String) : PermissionHealthAction
+    data class SetWirelessAdbEnabled(val enabled: Boolean) : PermissionHealthAction
+    data object CheckWirelessAdb : PermissionHealthAction
+    data object ForgetWirelessAdb : PermissionHealthAction
+    data object OpenWirelessAdbSettings : PermissionHealthAction
 }
 
 sealed interface AgentToolsAction {

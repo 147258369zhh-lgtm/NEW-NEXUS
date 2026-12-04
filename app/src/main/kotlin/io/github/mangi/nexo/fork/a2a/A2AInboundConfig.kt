@@ -13,8 +13,6 @@ import java.net.NetworkInterface
 import java.security.SecureRandom
 import java.util.Base64
 
-private const val LAN_BIND_ADDRESS = "0.0.0.0"
-
 internal object A2ATransportMode {
     const val DIRECT = "direct"
     const val TAILSCALE = "tailscale"
@@ -39,14 +37,10 @@ internal data class A2AInboundSnapshot(
         get() = endpointUrl?.let(A2AInboundConfigStore::agentCardUrlForEndpoint)
 
     val endpointUrl: String?
-        get() = advertisedEndpointUrl ?: when (transportMode) {
-            A2ATransportMode.TAILSCALE ->
-                (tailscaleAddress ?: lanAddress)?.let { "http://$it:$port/a2a" }
-            else -> lanAddress?.let { "http://$it:$port/a2a" }
-        }
+        get() = advertisedEndpointUrl?.takeIf(A2AInboundConfigStore::isValidAdvertisedEndpoint)
 
     val bindAddress: String
-        get() = LAN_BIND_ADDRESS
+        get() = A2ABindAddress
 }
 
 /** Local settings and encrypted token for Nexo's inbound A2A endpoint. */
@@ -184,7 +178,7 @@ internal class A2AInboundConfigStore(
 
         internal fun isValidAdvertisedEndpoint(value: String): Boolean = runCatching {
             val uri = java.net.URI(value)
-            uri.scheme in setOf("http", "https") &&
+            uri.scheme == "https" &&
                 !uri.host.isNullOrBlank() &&
                 uri.userInfo == null &&
                 uri.rawQuery == null &&

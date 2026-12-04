@@ -3,254 +3,136 @@ package io.github.mangi.nexo.agent.runtime
 import io.github.mangi.nexo.agent.model.AgentContextSnapshot
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.agent.model.AgentToolBatchRecovery
-import java.util.concurrent.locks.ReentrantLock
-import kotlin.concurrent.withLock
+import io.github.zhh_lgtm.nexo.kernel.api.RunBudget
+import io.github.zhh_lgtm.nexo.kernel.api.RunRequest
+import io.github.zhh_lgtm.nexo.run.RunSession
 
-/**
- * 一次 Runtime run 的控制权和唯一终态。
- *
- * Service 替换、用户取消和正常完成都必须经过此对象，避免旧 run 向新 reply channel 发消息，
- * 也避免同一 run 发送两个最终结果。
- */
+/** Binds one run's wire types, ledger, and controller to the run module's session lifecycle. */
 internal class AgentRuntimeSession(
     val runId: String,
     val controller: AgentRunController = AgentRunController(),
     eventSink: ((AgentEvent) -> Unit)? = null,
     resultSink: ((AgentRuntimeWire.RunResult) -> Unit)? = null,
     private val operation: String = AgentRuntimeWire.OP_CHAT,
-    private val beforeTerminalPublish: (AgentRuntimeWire.RunResult) -> Unit = {},
+    beforeTerminalPublish: (AgentRuntimeWire.RunResult) -> Unit = {},
     val telemetry: AgentRunTelemetry? = null,
-    private val eventRecorder: ((AgentEvent) -> Unit)? = null,
-    private val terminalRecorder: ((AgentRuntimeWire.RunResult) -> Unit)? = null,
+    eventRecorder: ((AgentEvent) -> Unit)? = null,
+    terminalRecorder: ((AgentRuntimeWire.RunResult) -> Unit)? = null,
     private val executionStartRecorder: () -> Unit = {},
-    private val checkpointRecorder: (List<AgentModelClient.ConversationMessage>, AgentContextSnapshot?) -> Unit = { _, _ -> },
-    private val childExecutionFactory: ((String,String,io.github.zhh_lgtm.nexo.kernel.api.RunBudget,AgentRunController) -> NexoExecutionRecorder)? = null,
-    private val inputRecorder: (List<AgentModelClient.ConversationMessage>,String,Int) -> Unit = { _,_,_ -> },
-    val executionRequest: io.github.zhh_lgtm.nexo.kernel.api.RunRequest? = null,
+    checkpointRecorder: (List<AgentModelClient.ConversationMessage>, AgentContextSnapshot?) -> Unit = { _, _ -> },
+    private val childExecutionFactory: ((String, String, RunBudget, AgentRunController) -> NexoExecutionRecorder)? = null,
+    private val inputRecorder: (List<AgentModelClient.ConversationMessage>, String, Int) -> Unit = { _, _, _ -> },
+    val executionRequest: RunRequest? = null,
 ) {
-    private enum class State {
-        RUNNING,
-        COMMITTING,
-        TERMINAL,
-    }
-
-    private val lock = ReentrantLock()
-    private var latestTranscript: List<AgentModelClient.ConversationMessage> = emptyList()
-    val transcript: List<AgentModelClient.ConversationMessage>
-        get() = lock.withLock { latestTranscript }
-
-    fun updateTranscript(messages: List<AgentModelClient.ConversationMessage>) = lock.withLock {
-        if (state == State.RUNNING) {
-            checkpointRecorder(messages,latestContext)
-            latestTranscript = messages
-        }
-    }
-
-    private var latestContext: AgentContextSnapshot? = null
-    val contextSnapshot: AgentContextSnapshot?
-        get() = lock.withLock { latestContext }
-
-    fun updateContext(snapshot: AgentContextSnapshot) = lock.withLock {
-        if (state == State.RUNNING) {
-            checkpointRecorder(latestTranscript,snapshot)
-            latestContext = snapshot
-        }
-    }
-    private var state = State.RUNNING
-    @Volatile var terminalResult: AgentRuntimeWire.RunResult? = null
-        private set
-    private val replayEvents = mutableListOf<AgentEvent>()
     private val searchSuggestionsBudget = SearchSuggestionsBudget()
-    private val subscribers = mutableListOf<Subscriber>()
+    private val session = RunSession<AgentEvent, AgentRuntimeWire.RunResult, List<AgentModelClient.ConversationMessage>, AgentContextSnapshot>(
+        runId = runId,
+        initialTranscript = emptyList<AgentModelClient.ConversationMessage>(),
+        resultRunId = AgentRuntimeWire.RunResult::runId,
+        projectForReplay = AgentEvent::replayProjection,
+        replacePreviousWithSameKey = { event ->
+            (event as? AgentEvent.SubagentProgress)?.let { it.round to it.toolCallId }
+        },
+        mergeAdjacent = ::mergeAdjacentDeltas,
+        isLiveOnly = { it is AgentEvent.PluginUiFrame },
+        admitEvent = {
+            it !is AgentEvent.SearchSuggestions || searchSuggestionsBudget.accept(it.round, it.index, it.html)
+        },
+        observeEvent = { telemetry?.accept(it) },
+        recordEvent = eventRecorder ?: {},
+        recordCheckpoint = checkpointRecorder,
+        recordTerminal = terminalRecorder ?: {},
+        terminalRecordFailure = { result, failure ->
+            result.copy(
+                ok = false,
+                error = (failure as? EffectReviewPendingException)?.message
+                    ?: "执行结果记录未完成；已发生的操作状态需要核对，请勿从头重复执行",
+            )
+        },
+        beforeTerminalPublish = beforeTerminalPublish,
+        afterTerminalPublish = searchSuggestionsBudget::clear,
+        initialEventSink = eventSink,
+        initialResultSink = resultSink,
+    )
     private val approvalObserver = controller.observeApprovals { change ->
         emit(AgentEvent.ApprovalChanged(change.id, change.toolName, change.phase))
     }
 
-    private data class Subscriber(
-        val eventSink: (AgentEvent) -> Unit,
-        val resultSink: (AgentRuntimeWire.RunResult) -> Unit,
-    )
+    val transcript: List<AgentModelClient.ConversationMessage> get() = session.transcript
+    val contextSnapshot: AgentContextSnapshot? get() = session.contextSnapshot
+    val terminalResult: AgentRuntimeWire.RunResult? get() = session.terminalResult
+    val isTerminal: Boolean get() = session.isTerminal
+    val isCommitting: Boolean get() = session.isCommitting
 
-    init {
-        if (eventSink != null || resultSink != null) {
-            subscribers += Subscriber(
-                eventSink = eventSink ?: {},
-                resultSink = resultSink ?: {},
-            )
-        }
+    fun updateTranscript(messages: List<AgentModelClient.ConversationMessage>) = session.updateTranscript(messages)
+    fun updateContext(snapshot: AgentContextSnapshot) = session.updateContext(snapshot)
+    fun beginExecution() = session.beforeExecution(executionStartRecorder)
+
+    fun openChildExecution(operation: String, session: String, budget: RunBudget,
+        childController: AgentRunController): NexoExecutionRecorder? =
+        childExecutionFactory?.invoke(operation, session, budget, childController)
+
+    fun prepareInput(request: AgentRuntimeWire.RunRequest) = session.prepareInput {
+        inputRecorder(request.history, request.prompt, request.images.size)
     }
 
-    val isTerminal: Boolean
-        get() = lock.withLock { state == State.TERMINAL }
+    fun emit(event: AgentEvent): Boolean = session.emit(event)
 
-    val isCommitting: Boolean
-        get() = lock.withLock { state == State.COMMITTING }
-
-    fun beginExecution() = lock.withLock {
-        check(state == State.RUNNING) { "RUN_NOT_EXECUTABLE" }
-        executionStartRecorder()
-    }
-
-    fun openChildExecution(operation: String, session: String, budget: io.github.zhh_lgtm.nexo.kernel.api.RunBudget,
-        childController: AgentRunController): NexoExecutionRecorder? = childExecutionFactory?.invoke(operation,session,budget,childController)
-
-    fun prepareInput(request: AgentRuntimeWire.RunRequest) = lock.withLock {
-        check(state == State.RUNNING)
-        inputRecorder(request.history,request.prompt,request.images.size)
-    }
-
-    fun emit(event: AgentEvent): Boolean =
-        lock.withLock {
-            if (state != State.RUNNING) return false
-            if (event is AgentEvent.PluginUiFrame) {
-                subscribers.forEach { it.eventSink(event) }
-                return true
-            }
-            if (event is AgentEvent.SearchSuggestions &&
-                !searchSuggestionsBudget.accept(event.round, event.index, event.html)) return false
-            recordForReplay(event)
-            eventRecorder?.invoke(event)
-            subscribers.forEach { it.eventSink(event) }
-            true
-        }
-
-    /**
-     * Activity 被移出任务栈后 Runtime 仍可能继续执行。安全历史回放、完成确认和实时订阅
-     * 共用同一把锁，保证客户端收到确认前的事件都是历史，新增事件与终态不会越过边界。
-     */
     fun attach(
         eventSink: (AgentEvent) -> Unit,
         resultSink: (AgentRuntimeWire.RunResult) -> Unit,
         onReplayComplete: () -> Unit = {},
-    ): Boolean = lock.withLock {
-        if (state == State.TERMINAL) return false
-        replayEvents.forEach(eventSink)
-        onReplayComplete()
-        subscribers += Subscriber(eventSink, resultSink)
-        true
-    }
+    ): Boolean = session.attach(eventSink, resultSink, onReplayComplete)
 
-    fun steer(text: String): Boolean =
-        lock.withLock {
-            if (state != State.RUNNING || operation != AgentRuntimeWire.OP_CHAT) return false
-            controller.steer(text)
-        }
+    fun steer(text: String): Boolean = session.steer { operation == AgentRuntimeWire.OP_CHAT && controller.steer(text) }
 
     fun <T : AgentEvent> steer(
         text: String,
+        sourcePluginIds: Set<String> = emptySet(),
+        sourcePluginRequestIds: Set<String> = emptySet(),
+        existing: () -> T? = { null },
+        canAdmit: () -> Boolean = { true },
         eventFactory: () -> T,
-    ): T? =
-        lock.withLock {
-            if (state != State.RUNNING || operation != AgentRuntimeWire.OP_CHAT || !controller.steer(text)) return null
-            eventFactory().also { event ->
-                recordForReplay(event)
-                eventRecorder?.invoke(event)
-                subscribers.forEach { it.eventSink(event) }
-            }
-        }
+    ): T? = session.steer(
+        existing = existing,
+        admit = { operation == AgentRuntimeWire.OP_CHAT && canAdmit() &&
+            controller.steer(text, sourcePluginIds, sourcePluginRequestIds) },
+        createEvent = eventFactory,
+    )
 
-    private fun recordForReplay(event: AgentEvent) {
-        telemetry?.accept(event)
-        val projected = event.replayProjection() ?: return
-        if (projected is AgentEvent.SubagentProgress) {
-            val existingIndex = replayEvents.indexOfLast {
-                it is AgentEvent.SubagentProgress &&
-                    it.round == projected.round &&
-                    it.toolCallId == projected.toolCallId
-            }
-            if (existingIndex >= 0) {
-                replayEvents[existingIndex] = projected
-            } else {
-                replayEvents += projected
-            }
-            return
-        }
-        if (projected !is AgentEvent.AssistantBlockDelta) {
-            replayEvents += projected
-            return
-        }
-        val previous = replayEvents.lastOrNull() as? AgentEvent.AssistantBlockDelta
-        if (
-            previous != null &&
-            previous.round == projected.round &&
-            previous.kind == projected.kind &&
-            previous.index == projected.index
-        ) {
-            replayEvents[replayEvents.lastIndex] = previous.copy(
-                deltaChars = previous.deltaChars + projected.deltaChars,
-                delta = previous.delta + projected.delta,
-            )
-        } else {
-            replayEvents += projected
-        }
-    }
-
-    /**
-     * 先原子竞争 COMMITTING，再完成提交前副作用和结果发布。取消与替换不能越过提交胜者，
-     * 因而不会出现“客户端收到取消、outbox 却留下成功结果”的分裂状态；耗时 I/O 也不持有锁。
-     * [beforePublish] 必须自行吸收非致命持久化异常。
-     */
     fun complete(
         result: AgentRuntimeWire.RunResult,
         beforePublish: (AgentRuntimeWire.RunResult) -> Unit = {},
-    ): Boolean {
-        lock.withLock {
-            if (state != State.RUNNING) return false
-            require(result.runId == runId) { "Result runId does not match the active session" }
-            state = State.COMMITTING
-        }
-        val ledgerFailure = runCatching { terminalRecorder?.invoke(result) }.exceptionOrNull()
-        val publishResult = if (ledgerFailure == null) result else result.copy(
-            ok = false,
-            error = (ledgerFailure as? EffectReviewPendingException)?.message
-                ?: "执行结果记录未完成；已发生的操作状态需要核对，请勿从头重复执行",
-        )
-        // Persist the same outcome that live clients see, including a failed terminal commit.
-        val commitFailure = runCatching { beforePublish(publishResult) }.exceptionOrNull()
-        lock.withLock {
-            state = State.TERMINAL
-            terminalResult = publishResult
-            telemetry?.finish(publishResult.ok, controller.isUserCancelled)
-        }
-        approvalObserver.close()
-        // 客户端收到结果即可续发；释放会话占用不能晚于结果，也不能持锁回调宿主。
-        beforeTerminalPublish(publishResult)
-        lock.withLock {
-            subscribers.forEach { it.resultSink(publishResult) }
-            subscribers.clear()
-            replayEvents.clear()
-            searchSuggestionsBudget.clear()
-        }
-        commitFailure?.let { throw it }
-        return true
-    }
+    ): Boolean = session.complete(
+        result = result,
+        persistResult = beforePublish,
+        finish = { telemetry?.finish(it.ok, controller.isUserCancelled) },
+        stopObserving = approvalObserver::close,
+    )
 
-    fun cancel(reason: String): Boolean {
-        val result = lock.withLock {
-            if (state != State.RUNNING) return false
-            state = State.TERMINAL
+    fun cancel(reason: String): Boolean = session.cancel(
+        createResult = { transcript, context ->
             AgentRuntimeWire.RunResult(
                 runId = runId,
                 ok = false,
                 content = "",
                 error = reason,
-                contextSnapshot = latestContext,
-                transcript = AgentToolBatchRecovery.completeInterrupted(latestTranscript),
+                contextSnapshot = context,
+                transcript = AgentToolBatchRecovery.completeInterrupted(transcript),
                 operation = operation,
             )
-        }
-        controller.cancel()
-        approvalObserver.close()
-        terminalResult = result
-        telemetry?.finish(ok = false, cancelled = true)
-        runCatching { terminalRecorder?.invoke(result) }
-        beforeTerminalPublish(result)
-        lock.withLock {
-            subscribers.forEach { it.resultSink(result) }
-            subscribers.clear()
-            replayEvents.clear()
-            searchSuggestionsBudget.clear()
-        }
-        return true
+        },
+        stop = {
+            controller.cancel()
+            approvalObserver.close()
+        },
+        finish = { telemetry?.finish(ok = false, cancelled = true) },
+    )
+
+    private fun mergeAdjacentDeltas(previous: AgentEvent, next: AgentEvent): AgentEvent? {
+        if (previous !is AgentEvent.AssistantBlockDelta || next !is AgentEvent.AssistantBlockDelta ||
+            previous.round != next.round || previous.kind != next.kind || previous.index != next.index
+        ) return null
+        return previous.copy(deltaChars = previous.deltaChars + next.deltaChars, delta = previous.delta + next.delta)
     }
 }

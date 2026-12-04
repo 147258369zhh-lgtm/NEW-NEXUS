@@ -109,9 +109,10 @@ internal object PromptImportCodec {
     private const val RATIO_CHECK_MIN_BYTES = 64L * 1024L
     private val roundTripAttributePattern = Regex("([a-zA-Z_]+)\\s*[:=]\\s*([^\\s]+)")
     private val roundTripBlockPattern = Regex(
-        "<!--\\s*(?:nexo|eta)-block([^>]*)-->([\\s\\S]*?)<!--\\s*/(?:nexo|eta)-block\\s*-->",
+        "<!--\\s*nexo-block([^>]*)-->([\\s\\S]*?)<!--\\s*/nexo-block\\s*-->",
     )
-    private val roundTripTemplatePattern = Regex("<!--\\s*(?:nexo|eta)-template([^>]*)-->")
+    private val retiredMarkdownMarker = Regex("(?is)<!--\\s*/?eta-(?:block|template)\\b")
+    private val roundTripTemplatePattern = Regex("<!--\\s*nexo-template([^>]*)-->")
 
     private val genericFields = listOf(
         "instructions" to "Instructions",
@@ -279,6 +280,9 @@ internal object PromptImportCodec {
         val source = decodeUtf8(bytes).removePrefix("\uFEFF")
         val trimmed = source.trim()
         if (trimmed.isEmpty()) fail(PromptImportErrorCode.NO_PROMPT_CONTENT, "提示词文件没有正文")
+        if (retiredMarkdownMarker.containsMatchIn(trimmed)) {
+            fail(PromptImportErrorCode.UNSUPPORTED_FORMAT, "不支持旧版提示词标记；请使用 Nexo 导出的当前格式。")
+        }
         val extension = extension(sourceName)
         if (extension == "json" || trimmed.startsWith("{") || trimmed.startsWith("[")) {
             try {
@@ -322,6 +326,9 @@ internal object PromptImportCodec {
         sourceHash: String,
         sourceBytes: Int,
     ): PromptImportPreview {
+        if (root.stringOrNull("schema")?.trim().equals("eta.prompt-injection", ignoreCase = true)) {
+            fail(PromptImportErrorCode.UNSUPPORTED_FORMAT, "不支持旧版提示词配置格式；请使用 Nexo 导出的当前格式。")
+        }
         if (PromptInjectionConfig.acceptsSchema(root.stringOrNull("schema"))) {
             val version = root.optInt("version", -1)
             if (version !in 1..PromptInjectionConfig.VERSION) {
@@ -624,13 +631,14 @@ internal object PromptImportCodec {
             }
             val orderEntry = identifier?.let(order::get)
             val enabled = orderEntry?.first ?: item.optBoolean("enabled", true)
-            val position = if (item.optInt("injection_position", 0) == 1) {
-                PromptBlockPosition.POST_HISTORY
-            } else {
-                PromptBlockPosition.SYSTEM_PREFIX
+            val role = item.stringOrNull("role").orEmpty().lowercase()
+            val position = when {
+                item.optInt("injection_position", 0) == 1 -> PromptBlockPosition.POST_HISTORY
+                role == "assistant" -> PromptBlockPosition.ASSISTANT_PREFILL
+                identifier == "main" || item.optBoolean("system_prompt", false) -> PromptBlockPosition.SYSTEM_TOP
+                else -> PromptBlockPosition.SYSTEM_PREFIX
             }
-            val role = item.stringOrNull("role").orEmpty()
-            if (role.isNotBlank() && role != "system") {
+            if (role.isNotBlank() && role != "system" && role != "assistant") {
                 notices += PromptImportNotice(
                     PromptImportNoticeKind.CONVERSION,
                     "SillyTavern 提示 " + name + " 的 role=" + role + " 仅保留正文，按系统块导入。",
@@ -664,6 +672,7 @@ internal object PromptImportCodec {
             description = (root.stringOrNull("description") ?: "").take(PromptInjectionStore.MAX_DESCRIPTION_CHARS),
             blocks = blocks,
             source = "sillytavern-prompt-preset",
+            rawMode = true,
         )
         return PromptImportPreview(
             format = PromptImportFormat.SILLYTAVERN_PRESET,

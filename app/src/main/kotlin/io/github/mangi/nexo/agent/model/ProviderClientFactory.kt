@@ -7,6 +7,8 @@ import io.github.mangi.nexo.data.provider.ProviderConnectionProfile
 import io.github.mangi.nexo.data.repository.LocalModelRepository
 
 internal object ProviderClientFactory {
+    fun isEmbeddedClient(config: AgentModelClient.ModelConfig, provider: AgentProviderClient): Boolean =
+        config.isEmbeddedLocalTextModel() && provider === getClient(config)
 
     fun getClient(config: AgentModelClient.ModelConfig): AgentProviderClient {
         if (io.github.mangi.nexo.agent.packages.PackageAiRegistry.isPackageProvider(config.providerId))

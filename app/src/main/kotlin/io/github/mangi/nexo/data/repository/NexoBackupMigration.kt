@@ -1,14 +1,18 @@
 package io.github.mangi.nexo.data.repository
 
-import io.github.zhh_lgtm.nexo.application.api.MigrationPurpose
 import io.github.zhh_lgtm.nexo.application.api.NexoMigrationValidator
 import io.github.zhh_lgtm.nexo.kernel.api.*
 
 /** The existing archive remains the transport; its verified files implement the migration contract. */
 internal object NexoBackupMigration {
     fun validate(manifest: NexoFullBackupManifest): NexoMigrationManifest? {
+        val source = manifest.sourceApplicationId
+        if (source != null && source != NexoProduct.APPLICATION_ID) {
+            throw NexoBackupException("不支持此备份的来源应用；现有数据未更改。请使用 Nexo 导出的备份。")
+        }
+        // Older Nexo manifests did not carry source metadata and are only eligible for preview.
         if (manifest.schemaVersion < 4 && manifest.migrationSchemaVersion == null) return null
-        val source = manifest.sourceApplicationId ?: throw NexoBackupException("迁移包缺少来源应用")
+        if (source == null) throw NexoBackupException("迁移包缺少来源应用")
         val version = manifest.appVersion.takeIf(String::isNotBlank) ?: throw NexoBackupException("迁移包缺少来源版本")
         val contract = try {
             NexoMigrationManifest(schemaVersion = manifest.migrationSchemaVersion ?: error("MIGRATION_SCHEMA_MISSING"),
@@ -18,18 +22,17 @@ internal object NexoBackupMigration {
                     MigrationCategory.valueOf(entry.category ?: error("MIGRATION_CATEGORY_MISSING"))) })
         } catch (failure: IllegalArgumentException) { throw NexoBackupException("迁移清单元数据无效", failure)
         } catch (failure: IllegalStateException) { throw NexoBackupException("迁移清单缺少必要元数据", failure) }
-        val purpose = if (source == NexoProduct.APPLICATION_ID) MigrationPurpose.RESTORE_NEXO else MigrationPurpose.IMPORT_LEGACY
-        val validation = NexoMigrationValidator.validate(contract, purpose)
+        val validation = NexoMigrationValidator.validate(contract)
         if (!validation.valid) throw NexoBackupException("迁移校验未通过：${validation.issues.joinToString(", ")}")
         return contract
     }
 
     fun category(path: String, section: String, encrypted: Boolean): MigrationCategory = when {
-        path in setOf("data/no_backup/nexo-portable-secrets.json", "data/no_backup/eta-portable-secrets.json") -> if (encrypted) MigrationCategory.CREDENTIALS else MigrationCategory.SETTINGS
+        path == "data/no_backup/nexo-portable-secrets.json" -> if (encrypted) MigrationCategory.CREDENTIALS else MigrationCategory.SETTINGS
         path.startsWith("data/files/local_models/") -> MigrationCategory.MODELS
         path.startsWith("data/files/terminal") -> MigrationCategory.LINUX_HOST
         path.contains("/dsh/") -> MigrationCategory.DSH_HOST
-        path.contains("/workflow-state/") || path.contains("/independent-notepad/") || path.contains("/nexo_app_control/") || path.contains("/eta_app_control/") -> MigrationCategory.SETTINGS
+        path.contains("/workflow-state/") || path.contains("/independent-notepad/") || path.contains("/nexo_app_control/") -> MigrationCategory.SETTINGS
         path.contains("/agent-memory") || path.contains("/memories/") -> MigrationCategory.MEMORY
         path.contains("/skills/") || path.contains("/skill-") -> MigrationCategory.SKILLS
         path.contains("/capability-center/") -> MigrationCategory.CONNECTORS

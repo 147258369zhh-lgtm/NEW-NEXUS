@@ -94,7 +94,7 @@ internal fun AgentComposerSettingsSheet(
             }
 
             if (page == ComposerSettingsPage.MODE) {
-                listOf(WorkflowMode.CHAT, WorkflowMode.PLAN).forEach { mode ->
+                listOf(WorkflowMode.SIMPLE, WorkflowMode.CHAT, WorkflowMode.PLAN).forEach { mode ->
                     ComposerSettingsOption(
                         initial = mode.initial,
                         title = mode.title,
@@ -262,6 +262,7 @@ private fun ComposerSettingsOption(
 
 internal val WorkflowMode.initial: String
     get() = when (this) {
+        WorkflowMode.SIMPLE -> "S"
         WorkflowMode.CHAT -> "C"
         WorkflowMode.PLAN -> "P"
         WorkflowMode.GOAL -> "G"
@@ -269,6 +270,7 @@ internal val WorkflowMode.initial: String
 
 internal val WorkflowMode.title: String
     get() = when (this) {
+        WorkflowMode.SIMPLE -> "简单模式"
         WorkflowMode.CHAT -> "普通会话"
         WorkflowMode.PLAN -> "计划模式"
         WorkflowMode.GOAL -> "持久目标"
@@ -276,6 +278,7 @@ internal val WorkflowMode.title: String
 
 private val WorkflowMode.summary: String
     get() = when (this) {
+        WorkflowMode.SIMPLE -> "纯聊天，不暴露也不调用任何工具，响应更快更省消耗"
         WorkflowMode.CHAT -> "直接交流与执行，使用当前对话节奏"
         WorkflowMode.PLAN -> "先列清单，再按步骤执行和核对进度"
         WorkflowMode.GOAL -> "按验收条件持续推进，卡住时说明原因"

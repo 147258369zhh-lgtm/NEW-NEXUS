@@ -1,15 +1,32 @@
 package io.github.mangi.nexo.agent.packages
 
+import io.github.zhh_lgtm.nexo.kernel.api.RunArtifactReference
+
 import android.content.Context
 import io.github.mangi.nexo.agent.capability.NexoRunHosts
 import io.github.mangi.nexo.agent.capability.RunHostBinding
 import io.github.mangi.nexo.agent.capability.RunHostIdentity
 import io.github.mangi.nexo.agent.capability.CapabilityToolProvider
 import io.github.mangi.nexo.agent.model.AgentModelClient
+import io.github.mangi.nexo.agent.runtime.AgentBoundaryStore
+import io.github.mangi.nexo.agent.runtime.AgentRunCancelledException
+import io.github.mangi.nexo.agent.runtime.AgentRunPauseException
+import io.github.mangi.nexo.agent.runtime.OnDeviceToolBoundary
 import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
+import io.github.mangi.nexo.agent.terminal.TerminalPrivateStorage
 import io.github.zhh_lgtm.nexo.kernel.api.*
 import java.io.File
+import java.io.FileOutputStream
+import java.io.DataInputStream
+import java.nio.file.LinkOption
+import io.github.mangi.nexo.data.repository.GeneratedFilesPublicationStore
+import io.github.mangi.nexo.data.repository.NexoArtifactLedger
+import io.github.mangi.nexo.data.repository.RunArtifactCapture
+import io.github.zhh_lgtm.nexo.application.api.ArtifactStatus
+import java.nio.file.Files
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -217,17 +234,97 @@ internal class PackageRunExecutor(context: Context, private val record: Capabili
                 check(live != null && live.allowedTools.containsAll(recipe.requiredTools)) { "WORKSHOP_TOOL_NOT_GRANTED" }
             }
             verifyLive()
-            recipe.run(JSONObject(toolCall.argumentsJson.ifBlank { "{}" }), checkActive = ::verifyLive) { name, args ->
-                check(name in recipe.requiredTools && nested != null) { "WORKSHOP_TOOL_NOT_GRANTED" }
-                val receipt = nested.execute(AgentModelClient.ToolCall("workshop-" + java.util.UUID.randomUUID(), name, args.toString()))
-                runCatching { JSONObject(receipt.content) }.getOrElse { JSONObject().put("ok", false).put("code", "UNCONFIRMED_EFFECT") }
+            fun invokeHost(call: AgentModelClient.ToolCall): JSONObject {
+                check(call.name in recipe.requiredTools && nested != null) { "WORKSHOP_TOOL_NOT_GRANTED" }
+                val receipt = nested.execute(call)
+                return runCatching { JSONObject(receipt.content) }.getOrElse { JSONObject().put("ok", false).put("code", "UNCONFIRMED_EFFECT") }
             }
-        } catch (cancelled: io.github.mangi.nexo.agent.runtime.AgentRunCancelledException) { throw cancelled }
+            recipe.run(JSONObject(toolCall.argumentsJson.ifBlank { "{}" }), checkActive = ::verifyLive,
+                saveDocx = { name, bytes ->
+                    check(PackageWorkshopRecipe.DOCX_SAVE_TOOL in recipe.requiredTools && nested != null) { "WORKSHOP_TOOL_NOT_GRANTED" }
+                    saveWorkshopDocx(toolCall, name, bytes, ::verifyLive, ::invokeHost)
+                }) { name, args ->
+                invokeHost(AgentModelClient.ToolCall("workshop-${UUID.randomUUID()}", name, args.toString()))
+            }
+        } catch (cancelled: AgentRunCancelledException) { throw cancelled }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (pause: AgentRunPauseException) { throw pause }
         catch (failure: Exception) {
             val hint = failure.message?.takeIf { it.matches(Regex("WORKSHOP_[A-Za-z0-9_:]{1,150}")) } ?: "WORKSHOP_RESULT_UNCONFIRMED"
             JSONObject().put("ok", false).put("code", hint).put("message", "插件未取得成功回执。涉及文件写入时，请核对实际文件后再决定是否重试。")
         }
-        return AgentModelClient.ToolResult(result.toString(), sensitive = true)
+        val artifact = result.optString("artifact_id").takeIf { result.optBoolean("ok") && it.isNotBlank() }
+            ?.let { RunArtifactReference(it, result.getString("name"), WorkshopCsvDocx.MIME) }
+        return AgentModelClient.ToolResult(result.toString(), sensitive = true, artifacts = listOfNotNull(artifact))
     }
 
+    private fun saveWorkshopDocx(
+        toolCall: AgentModelClient.ToolCall,
+        name: String,
+        bytes: ByteArray,
+        verifyLive: () -> Unit,
+        invokeHost: (AgentModelClient.ToolCall) -> JSONObject,
+    ): JSONObject {
+        val controller = RuntimeInvocationScope.controller ?: error("WORKSHOP_RUN_CONTEXT_REQUIRED")
+        val runId = controller.executionIdentity?.runId ?: error("WORKSHOP_RUN_CONTEXT_REQUIRED")
+        val tool = PackageWorkshopRecipe.DOCX_SAVE_TOOL
+        fun checkSaveAllowed() {
+            verifyLive()
+            check(!controller.instructionsPending) { "WORKSHOP_USER_UPDATED_TASK" }
+            check(!controller.isWorkflowTerminal && OnDeviceToolBoundary.allows(tool, controller) &&
+                controller.approvalPolicy?.toolPolicy?.isAllowed(tool) != false && AgentBoundaryStore.load().isAllowed(tool)) {
+                "WORKSHOP_TOOL_NOT_GRANTED"
+            }
+        }
+
+        val workspace = TerminalPrivateStorage.workspace(context.filesDir.canonicalFile)
+        check(workspace == workspace.canonicalFile && workspace.isDirectory) {
+            "WORKSHOP_WORKSPACE_UNAVAILABLE"
+        }
+        val suffix = RunHostIdentity.of("docx", "${runId.value}\u0000${toolCall.id}").value.takeLast(24)
+        val output = File(workspace, "${name.removeSuffix(".docx")}-$suffix.docx")
+        check(output.canonicalFile == output && !Files.isSymbolicLink(output.toPath())) { "WORKSHOP_DOCX_OUTPUT_INVALID" }
+
+        // The approved package prepares bytes in private cache. The native move handles the
+        // destination write, file permissions and the standard artifact and archive receipt.
+        checkSaveAllowed()
+        val staged = File.createTempFile("workshop-docx-", ".tmp", context.cacheDir)
+        try {
+            FileOutputStream(staged).use { stream ->
+                stream.write(bytes)
+                stream.fd.sync()
+            }
+            checkSaveAllowed()
+            val args = JSONObject().put("source", staged.absolutePath).put("destination", output.absolutePath)
+                .put("environment", "android").put("identity", "user")
+            val move = AgentModelClient.ToolCall("workshop-docx-$suffix", tool, args.toString(), toolCall.round)
+            val receipt = invokeHost(move)
+            if (!receipt.optBoolean("ok") && receipt.optString("code") == "DESTINATION_EXISTS") {
+                checkSaveAllowed()
+                val id = RunArtifactCapture.fileArtifactId(runId.value, move.id, output.absolutePath)
+                val prior = NexoArtifactLedger(context).find(id) ?: return receipt
+                if (prior.runId != runId.value || prior.location != "workspace" || prior.path != output.name ||
+                    prior.status != ArtifactStatus.VERIFIED || prior.sizeBytes != bytes.size.toLong()) return receipt
+                val path = output.toPath()
+                if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || Files.size(path) != bytes.size.toLong()) return receipt
+                val matches = DataInputStream(Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)).use { input ->
+                    val existing = ByteArray(bytes.size)
+                    input.readFully(existing)
+                    existing.contentEquals(bytes) && input.read() == -1
+                }
+                if (!matches) return receipt
+                checkSaveAllowed()
+                return GeneratedFilesPublicationStore.attachReceipt(context, id, JSONObject().put("ok", true)
+                    .put("artifact_id", id).put("name", output.name).put("path", output.absolutePath)
+                    .put("size_bytes", bytes.size).put("reused", true))
+            }
+            if (!receipt.optBoolean("ok")) return receipt
+            check(receipt.optString("path") == output.absolutePath && receipt.optLong("size_bytes", -1) == bytes.size.toLong()) {
+                "WORKSHOP_DOCX_SAVE_UNCONFIRMED"
+            }
+            return receipt.put("name", output.name)
+        } finally {
+            staged.delete()
+        }
+    }
 }

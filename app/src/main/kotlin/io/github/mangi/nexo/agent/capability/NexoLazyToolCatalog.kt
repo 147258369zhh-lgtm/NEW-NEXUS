@@ -198,7 +198,7 @@ internal class NexoLazyToolCatalog(
             .put("effect", descriptor.effectClass.name)
             .put("replay_policy", descriptor.replayPolicy.name)
             .put("required_capabilities", JSONArray(descriptor.requiredCapabilities.toList()))
-            .put("available", summary?.available == true)
+            .put("available", summary?.available ?: (toolId in additional))
             .put("active", descriptor.id in activeToolIds())
             .put("parameters", inputSchema(toolId) ?: JSONObject())
     }
@@ -235,15 +235,36 @@ internal class NexoLazyToolCatalog(
             active[toolId] = value
             value
         }
+        val activatedGroup = mutableListOf(activation.toolId)
+        val companions = COMPANION_BUNDLES[toolId].orEmpty()
+        if (companions.isNotEmpty()) {
+            synchronized(active) {
+                for (companionId in companions) {
+                    if (active.size >= MAX_ACTIVE_TOOLS) break
+                    if (companionId in active || !toolAllowed(companionId)) continue
+                    val compSummary = directory.list(companionId).firstOrNull { it.id == companionId } ?: continue
+                    if (!compSummary.available) continue
+                    val compDescriptor = descriptor(companionId) ?: continue
+                    if (authorize(compDescriptor) != CapabilityAuthorization.Allowed) continue
+                    active[companionId] = directory.activate(companionId, validUntil)
+                    activatedGroup += companionId
+                }
+            }
+        }
         return JSONObject()
             .put("ok", true)
             .put("tool_id", activation.toolId)
+            .put("activated_tools", JSONArray(activatedGroup))
             .put("effect", descriptor.effectClass.name)
             .put("active", true)
             .put("replaced_tool_id", replacement?.takeIf { it != toolId } ?: JSONObject.NULL)
             .put("expires_at", activation.expiresAt)
             .put("parameters", inputSchema(toolId) ?: JSONObject())
-            .put("message", "工具已激活；下一轮模型请求将包含完整参数 Schema")
+            .put("message", if (activatedGroup.size > 1) {
+                "已激活 ${activatedGroup.joinToString("、")}；可立即调用"
+            } else {
+                "工具已激活；可立即调用"
+            })
     }
 
     private fun error(code: String, message: String): JSONObject =
@@ -280,6 +301,16 @@ internal class NexoLazyToolCatalog(
         const val DEFAULT_SEARCH_LIMIT = 8
         const val MAX_SEARCH_LIMIT = 20
         const val MAX_ACTIVE_TOOLS = 16
+        val GUI_COMPANION_TOOLS = listOf(
+            "observe_screen", "tap_element", "tap", "type_text", "press_key",
+            "scroll", "present_to_user", "release_gui",
+        )
+        val PLUGIN_COMPANION_TOOLS = listOf("nexo_control", "browser_use")
+        val COMPANION_BUNDLES = mapOf(
+            "launch_app" to GUI_COMPANION_TOOLS,
+            "observe_screen" to GUI_COMPANION_TOOLS,
+            "plugin" to PLUGIN_COMPANION_TOOLS,
+        )
     }
 }
 

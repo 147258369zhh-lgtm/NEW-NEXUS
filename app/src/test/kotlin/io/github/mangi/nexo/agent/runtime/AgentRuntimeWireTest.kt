@@ -33,6 +33,19 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33, 36])
 class AgentRuntimeWireTest {
+    @Test fun onDeviceRestrictionSurvivesIpcAndDefaultsOffForOlderRequests() {
+        val request = AgentRuntimeWire.RunRequest("user-run", "整理附件", AgentModelClient.ModelConfig(
+            baseUrl = "https://example.invalid", apiKey = "", model = "fixture", systemPrompt = ""),
+            images = emptyList(), onDeviceOnly = true)
+        val bundle = AgentRuntimeWire.toBundle(request, emptyList())
+        AgentRuntimeWire.incomingRunRequestFromBundle(bundle).use { incoming ->
+            assertTrue(incoming.request.onDeviceOnly)
+            assertTrue(incoming.materializeText().onDeviceOnly)
+        }
+        val legacy = AgentRuntimeWire.toLegacyBundle(request.copy(onDeviceOnly = false))
+        assertFalse(AgentRuntimeWire.runRequestFromBundle(legacy).onDeviceOnly)
+    }
+
     @Test
     fun compactionSelectionRoundTripsThroughLegacyWire() {
         val request = AgentRuntimeWire.RunRequest(
@@ -108,6 +121,9 @@ class AgentRuntimeWireTest {
             backendDetail = "GPU · OpenCL",
             loadMs = 2_400,
             firstTokenMs = 180,
+            observedFirstTokenMs = 250,
+            engineFirstTokenMs = 180,
+            decodeRateSource = "engine",
             promptTokens = 512,
             generatedTokens = 64,
             tokensPerSecond = 18.5,
@@ -504,6 +520,22 @@ class AgentRuntimeWireTest {
     }
 
     @Test
+    fun scheduledSkillUsageIdentitySurvivesIpcAndDefaultsAbsent() {
+        val request = AgentRuntimeWire.RunRequest(
+            runId = "step", prompt = "synthetic workflow",
+            config = AgentModelClient.ModelConfig(baseUrl = "https://example.invalid/v1", apiKey = "test-key",
+                model = "test-model", systemPrompt = "", reasoningEffort = ReasoningEffort.OFF),
+            images = emptyList(),
+            handoff = AgentRuntimeWire.EntryHandoff("step", AgentRuntimeWire.SCHEDULED_TASK_HANDOFF_SOURCE, "task"),
+            preloadedWorkflowSkill = AgentRuntimeWire.PreloadedWorkflowSkill("sample-skill", listOf("read_file")),
+        )
+        val bundle = AgentRuntimeWire.toLegacyBundle(request)
+        assertEquals(request, AgentRuntimeWire.runRequestFromBundle(bundle))
+        bundle.remove("preloaded_workflow_skill")
+        assertNull(AgentRuntimeWire.runRequestFromBundle(bundle).preloadedWorkflowSkill)
+    }
+
+    @Test
     fun retryEventSurvivesIpcAndArchiveJson() {
         val event = AgentEvent.ModelRetryScheduled(7, 2, 3, 4_000, "MODEL_TIMEOUT")
         assertEquals(event, AgentRuntimeWire.eventFromBundle(AgentRuntimeWire.eventToBundle(event)))
@@ -795,6 +827,27 @@ class AgentRuntimeWireTest {
     }
 
     @Test
+    fun structuredOutputCapabilitySurvivesLegacyHandoffAndDefaultsOff() {
+        val request = RuntimeModelTasks.request(
+            RuntimeModelTaskKind.SKILL,
+            AgentModelClient.ModelConfig(
+                baseUrl = "https://api.example.com/v1",
+                apiKey = "test-key",
+                model = "fixture",
+                systemPrompt = "",
+                supportsStructuredOutput = true,
+            ),
+            instruction = "Return a JSON object.",
+            input = "Synthetic workflow.",
+            ownerId = "run-skill",
+        )
+        val bundle = AgentRuntimeWire.toLegacyBundle(request)
+        assertEquals(true, AgentRuntimeWire.runRequestFromBundle(bundle).config.supportsStructuredOutput)
+        bundle.remove("supports_structured_output")
+        assertEquals(false, AgentRuntimeWire.runRequestFromBundle(bundle).config.supportsStructuredOutput)
+    }
+
+    @Test
     fun legacyRunRequestBundleDefaultsBrowserToolsToEnabled() {
         val request = AgentRuntimeWire.RunRequest(
             runId = "run-legacy",
@@ -897,7 +950,7 @@ class AgentRuntimeWireTest {
         val session = AgentRuntimeSession("chat-supplement", eventSink = received::add)
         val event = AgentEvent.UserSupplementReceived(1, "补充细节", "queue-chat")
         assertEquals(event, session.steer(event.text) { event })
-        assertEquals(event.text, session.controller.pollSteeringMessage())
+        assertEquals(event.text, session.controller.pollSteeringMessage()?.text)
         assertEquals(event, AgentRuntimeWire.eventFromBundle(AgentRuntimeWire.eventToBundle(received.single())))
         val legacy = event.copy(queueId = null)
         assertEquals(legacy, AgentRuntimeWire.eventFromBundle(AgentRuntimeWire.eventToBundle(legacy)))

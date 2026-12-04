@@ -3,7 +3,7 @@ package io.github.mangi.nexo.agent.runtime
 import io.github.mangi.nexo.application.metrics.RunMetricsActions
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.ConcurrentHashMap
+import io.github.zhh_lgtm.nexo.run.RuntimeIngressQueue
 import android.app.Service
 import android.app.ActivityOptions
 import android.app.PendingIntent
@@ -26,22 +26,13 @@ import android.view.WindowManager
 import android.view.View
 import android.window.OnBackInvokedDispatcher
 import android.window.OnBackInvokedCallback
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
-import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
-import androidx.savedstate.setViewTreeSavedStateRegistryOwner
-import io.github.mangi.nexo.NexoApp
 import io.github.mangi.nexo.core.NexoUiContract
 import io.github.mangi.nexo.core.NexoUiPresence
 import io.github.mangi.nexo.agent.accessibility.AgentAccessibilityService
@@ -49,11 +40,7 @@ import io.github.mangi.nexo.agent.device.RootAccess
 import io.github.mangi.nexo.agent.media.AgentImageCodec
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.agent.overlay.AgentHapticFeedback
-import io.github.mangi.nexo.agent.overlay.AgentOverlayGlow
-import io.github.mangi.nexo.agent.overlay.ScreenCornerRadii
-import io.github.mangi.nexo.agent.overlay.AgentOverlayCapsule
 import io.github.mangi.nexo.agent.overlay.AgentOverlayClearance
-import io.github.mangi.nexo.agent.overlay.AgentResultCard
 import io.github.mangi.nexo.agent.overlay.AgentOverlayPhase
 import io.github.mangi.nexo.agent.overlay.AgentOverlayState
 import io.github.mangi.nexo.agent.overlay.AgentOverlayStatus
@@ -63,18 +50,12 @@ import io.github.mangi.nexo.agent.virtualdisplay.VirtualDisplayController
 import io.github.mangi.nexo.agent.virtualdisplay.VirtualDisplayLease
 import io.github.mangi.nexo.agent.virtualdisplay.VirtualDisplaySnapshot
 import io.github.mangi.nexo.agent.virtualdisplay.VirtualDisplayGestureTarget
-import io.github.mangi.nexo.agent.overlay.VirtualDisplayStageSection
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.ui.Modifier
+import io.github.mangi.nexo.agent.voice.RunVoiceSupplement
 import io.github.mangi.nexo.config.Prefs
 import io.github.mangi.nexo.core.AndroidAgentLogger
 import io.github.mangi.nexo.core.ModuleConfig
 import io.github.mangi.nexo.core.safeLogType
-import io.github.mangi.nexo.data.model.AppearanceSettings
-import io.github.mangi.nexo.data.repository.AppearanceSettingsRepository
 import io.github.mangi.nexo.data.repository.RuntimeConfigRepository
-import io.github.mangi.nexo.core.RuntimeThemeHost
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -87,11 +68,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import top.yukonga.miuix.kmp.squircle.LocalSquircleEnabled
-
-private const val INGRESS_STATE_QUEUED = 0
-private const val INGRESS_STATE_RUNNING = 1
-private const val INGRESS_STATE_CANCELLED = 2
 
 /**
  * 模块进程内的通用 Agent Runtime。
@@ -109,8 +85,7 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val resultIo = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "agent-result-io") }
-    private val ingressIo = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "agent-runtime-ingress") }
-    private val queuedStartRuns = ConcurrentHashMap.newKeySet<QueuedStartRun>()
+    private val ingress = RuntimeIngressQueue(Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "agent-runtime-ingress") })
     private val serviceMessenger = Messenger(IncomingHandler(this))
 
     private val runs = processRuns
@@ -123,14 +98,14 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
     }
     private val guiControl = GuiControlCoordinator()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    @Volatile private var destroyed = false
+    private val destroyed: Boolean get() = ingress.isStopped
     @Volatile private var lastGuiOwnerRunId: String? = null
     private var displayedRun: RuntimeRunRegistry.Run? = null
 
     private var windowManager: WindowManager? = null
-    private var glowView: ComposeView? = null
-    private var capsuleView: ComposeView? = null
-    private var resultCardView: ComposeView? = null
+    private var glowView: View? = null
+    private var capsuleView: View? = null
+    private var resultCardView: View? = null
     private var glowParams: WindowManager.LayoutParams? = null
     private var capsuleParams: WindowManager.LayoutParams? = null
     private var resultCardParams: WindowManager.LayoutParams? = null
@@ -180,6 +155,7 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
         // categories disabled.
         Prefs.initLocal(this)
         activeInstance = this
+        dispatchRuntimeIngress("runtime_reconcile_ledger_failed") { reconcileLedger(this) }
         savedStateRegistryController.performRestore(null)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
@@ -229,9 +205,7 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
     }
 
     override fun onDestroy() {
-        destroyed = true
-        ingressIo.shutdownNow()
-        queuedStartRuns.toList().forEach(QueuedStartRun::cancelForServiceStop)
+        ingress.shutdown()
         val liveRuns = runs.all()
         val displaySnapshot = VirtualDisplayController.snapshots.value
         val displayLease = displaySnapshot.lease
@@ -284,12 +258,20 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
                 if (msg.what == AgentRuntimeWire.MSG_START_RUN) AgentRuntimeWire.closeImageDescriptors(msg.data)
                 return
             }
-            service.handleIncomingMessage(msg)
+            try {
+                service.handleIncomingMessage(msg)
+            } catch (failure: Exception) {
+                // Never let malformed, cross-process Bundle data escape onto the main looper.
+                runCatching { AgentRuntimeWire.closeImageDescriptors(msg.data) }
+                AndroidAgentLogger.warnThrottled("runtime_invalid_message") {
+                    "Agent runtime rejected malformed message: type=${failure.safeLogType()}"
+                }
+            }
         }
     }
 
     private fun handleIncomingMessage(msg: Message) {
-        val isNexo = msg.sendingUid == Process.myUid()
+        val isNexo = AgentRuntimeCallerPolicy.isNexoUid(msg.sendingUid, Process.myUid())
         val externalSource = if (isNexo) null else externalHandoffSource(msg.sendingUid)
         if (!isNexo && externalSource == null) {
             if (msg.what == AgentRuntimeWire.MSG_START_RUN) {
@@ -319,7 +301,11 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
                     finishWithFailure("Agent Runtime 请求缺少 runId 或用户输入", msg.replyTo)
                     return
                 }
-                if (externalSource != null && (request.handoff?.source != externalSource || request.operation != AgentRuntimeWire.OP_CHAT)) {
+                if (!AgentRuntimeCallerPolicy.mayStartRun(
+                        externalSource = externalSource,
+                        requestedSource = request.handoff?.source,
+                        operation = request.operation,
+                    )) {
                     incoming.close()
                     finishWithFailure("Agent Runtime 请求来源不匹配", msg.replyTo)
                     return
@@ -330,7 +316,9 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
             AgentRuntimeWire.MSG_CANCEL -> {
                 val runId = msg.data?.let(AgentRuntimeWire::runIdFromBundle).orEmpty()
                 if (runId.isNotBlank()) dispatchRuntimeIngress("runtime_cancel_ingress_failed") {
-                    runs.get(runId)?.takeIf { externalSource == null || it.request.handoff?.source == externalSource }?.let { run ->
+                    runs.get(runId)?.takeIf {
+                        AgentRuntimeCallerPolicy.mayAccessRun(externalSource, it.request.handoff?.source)
+                    }?.let { run ->
                         runApplicationApi.cancel(NexoRunMapper.fromLegacy(run.request).request.runId, "user_request")
                     }
                 }
@@ -340,7 +328,7 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
                 val runId = AgentRuntimeWire.runIdFromBundle(msg.data ?: return)
                 dispatchResultIo {
                     val live = runs.get(runId)
-                    if (externalSource == null || live?.request?.handoff?.source == externalSource) {
+                    if (AgentRuntimeCallerPolicy.mayAccessRun(externalSource, live?.request?.handoff?.source)) {
                         AgentRuntimeResultStore.remove(this, runId)
                     } else {
                         AgentRuntimeResultStore.remove(this, runId, externalSource)
@@ -354,7 +342,7 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
                 val replyTo = msg.replyTo
                 dispatchResultIo {
                     val target = AgentRuntimeResultStore.readOwned(this, runId, owner)
-                        ?.takeIf { externalSource == null || it.handoff.source == externalSource }
+                        ?.takeIf { AgentRuntimeCallerPolicy.mayAccessRun(externalSource, it.handoff.source) }
                     sendResultNow(replyTo, target?.result ?: AgentRuntimeWire.RunResult(
                         runId, false, "", "完整运行结果不可用", contextSnapshotRef = runId,
                     ))
@@ -380,7 +368,9 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
                 if (!isNexo) return
                 val id = AgentRuntimeWire.runIdFromBundle(msg.data)
                 val text = msg.data.getString("supplement_text").orEmpty().trim()
-                val queueId = msg.data.getString("queue_id")?.takeIf { it.length <= 64 }
+                val queueId = msg.data.getString("queue_id")
+                val sourcePluginIds = msg.data.getStringArrayList("source_plugin_ids").orEmpty().toSet()
+                val sourcePluginRequests = msg.data.getStringArrayList("source_plugin_request_ids").orEmpty().toSet()
                 val replyTo = msg.replyTo
                 dispatchRuntimeIngress(
                     operation = "runtime_supplement_ingress_failed",
@@ -391,7 +381,13 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
                     },
                 ) {
                     val run = runs.get(id)
-                    val accepted = text.length in 1..12_000 && run?.supplement(text, queueId) != null
+                    val receipt = run?.takeIf { text.length in 1..12_000 }
+                        ?.supplement(text, queueId, sourcePluginIds, sourcePluginRequests)
+                    val accepted = receipt != null
+                    if (receipt != null) {
+                        io.github.mangi.nexo.agent.approval.PluginChatAudit.linkRun(applicationContext,
+                            NexoRunMapper.canonicalRunId(id).value, sourcePluginRequests, "supplement", receipt.index)
+                    }
                     if (accepted) mainHandler.post(::publishExecutionState)
                     runCatching { replyTo?.send(Message.obtain(null, AgentRuntimeWire.MSG_SUPPLEMENT_RESPONSE).apply {
                         data = AgentRuntimeWire.ackBundle(id).apply { putBoolean("accepted", accepted) }
@@ -412,7 +408,10 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
                     operation = "runtime_attach_ingress_failed",
                     onRejected = { sendAttachRunResponse(runId, replyTo, attached = false) },
                 ) {
-                    if (externalSource != null && runs.get(runId)?.request?.handoff?.source != externalSource) {
+                    if (!AgentRuntimeCallerPolicy.mayAccessRun(
+                            externalSource,
+                            runs.get(runId)?.request?.handoff?.source,
+                        )) {
                         sendAttachRunResponse(runId, replyTo, attached = false)
                     } else attachRun(runId = runId, replyTo = replyTo)
                 }
@@ -459,47 +458,15 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
         replyTo: Messenger?,
         isNexoProcess: Boolean,
     ) {
-        if (destroyed) {
-            incoming.close()
-            sendResultNow(replyTo, AgentRuntimeWire.RunResult(incoming.request.runId, false, "", "Agent Runtime 服务已停止"))
-            return
-        }
-        val task = QueuedStartRun(incoming, replyTo, isNexoProcess)
-        queuedStartRuns += task
-        try {
-            ingressIo.execute(task)
-        } catch (_: RejectedExecutionException) {
-            queuedStartRuns -= task
-            task.cancelForServiceStop()
-        }
-    }
-
-    private inner class QueuedStartRun(
-        private val incoming: AgentRuntimeWire.IncomingRunRequest,
-        private val replyTo: Messenger?,
-        private val isNexoProcess: Boolean,
-    ) : Runnable {
-        private val gate = Any()
-        private var state = INGRESS_STATE_QUEUED
-
-        override fun run() {
-            synchronized(gate) {
-                if (state != INGRESS_STATE_QUEUED) return
-                state = INGRESS_STATE_RUNNING
-            }
-            try {
-                if (destroyed) {
-                    incoming.close()
+        ingress.submitStart(
+            closeRequest = incoming::close,
+            onStopped = { point ->
+                if (point == RuntimeIngressQueue.StopPoint.AFTER_ENQUEUE) {
                     sendRequestIngestedTo(replyTo, incoming.request.runId)
-                    sendResultNow(
-                        replyTo,
-                        AgentRuntimeWire.RunResult(incoming.request.runId, false, "", "Agent Runtime 服务已停止"),
-                    )
-                    return
                 }
-                ingestRunRequest(incoming, replyTo, isNexoProcess)
-            } catch (failure: Exception) {
-                incoming.close()
+                sendResultNow(replyTo, AgentRuntimeWire.RunResult(incoming.request.runId, false, "", "Agent Runtime 服务已停止"))
+            },
+            onFailed = { failure ->
                 AndroidAgentLogger.warnThrottled("runtime_ingress_failed") {
                     "Agent runtime ingress failed: type=${failure.safeLogType()}"
                 }
@@ -510,59 +477,33 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
                     replyTo,
                     AgentRuntimeWire.RunResult(incoming.request.runId, false, "", "Agent Runtime 无法受理请求"),
                 )
-            } finally {
-                queuedStartRuns -= this
-            }
-        }
-
-        fun cancelForServiceStop() {
-            val shouldClose = synchronized(gate) {
-                if (state != INGRESS_STATE_QUEUED) return@synchronized false
-                state = INGRESS_STATE_CANCELLED
-                true
-            }
-            if (shouldClose) {
-                incoming.close()
-                sendRequestIngestedTo(replyTo, incoming.request.runId)
-                sendResultNow(
-                    replyTo,
-                    AgentRuntimeWire.RunResult(incoming.request.runId, false, "", "Agent Runtime 服务已停止"),
-                )
-            }
-        }
+            },
+        ) { ingestRunRequest(incoming, replyTo, isNexoProcess) }
     }
 
     private fun dispatchRuntimeIngress(
         operation: String,
         onRejected: () -> Unit = {},
         block: () -> Unit,
-    ) {
-        try {
-            ingressIo.execute {
-                if (destroyed) {
-                    onRejected()
-                    return@execute
-                }
-                try {
-                    block()
-                } catch (failure: Exception) {
-                    AndroidAgentLogger.warnThrottled(operation) {
-                        "Agent runtime ingress operation failed: type=${failure.safeLogType()}"
-                    }
-                }
+    ) = ingress.dispatch(
+        onRejected = onRejected,
+        onDispatchRejected = { AndroidAgentLogger.info("Agent runtime ingress deferred after service stop") },
+        onFailed = { failure ->
+            AndroidAgentLogger.warnThrottled(operation) {
+                "Agent runtime ingress operation failed: type=${failure.safeLogType()}"
             }
-        } catch (_: RejectedExecutionException) {
-            onRejected()
-            AndroidAgentLogger.info("Agent runtime ingress deferred after service stop")
-        }
-    }
+        },
+        operation = block,
+    )
 
     private fun ingestRunRequest(
         incoming: AgentRuntimeWire.IncomingRunRequest,
         replyTo: Messenger?,
         isNexoProcess: Boolean,
     ) {
-        val run = admitRun(incoming.request, replyTo, incoming) ?: return
+        val entry = incoming.request
+        val admitted = if (isNexoProcess) entry else entry.copy(config = entry.config.forHookSnapshot())
+        val run = admitRun(admitted, replyTo, incoming) ?: return
         thread(name = "agent-runtime-image-ingest") {
             val prepared = runCatching {
                 run.session.controller.throwIfCancelled()
@@ -570,11 +511,17 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
                 val request = AgentRuntimeRequestConfigResolver.constrainPresentation(
                     AgentRuntimeImageTransfer.materialize(incoming), isNexoProcess,
                 )
-                if (!AgentRuntimeRequestConfigResolver.requiresRuntimeConfig(request)) {
+                if (!AgentRuntimeRequestConfigResolver.requiresRuntimeConfig(request, isNexoProcess)) {
                     request
                 } else {
                     val runtimeConfig = runBlocking {
-                        if (AgentRuntimeRequestConfigResolver.usesDefaultRuntimeConfig(request)) {
+                        if (!isNexoProcess) {
+                            RuntimeConfigRepository.oemRuntimeConfigFor(
+                                providerId = request.config.providerId,
+                                authMode = request.config.authMode,
+                                modelName = request.config.model,
+                            )
+                        } else if (AgentRuntimeRequestConfigResolver.usesDefaultRuntimeConfig(request)) {
                             RuntimeConfigRepository.floatingAssistantRuntimeConfig()
                         } else {
                             RuntimeConfigRepository.oauthRuntimeConfigFor(
@@ -584,7 +531,7 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
                             )
                         }
                     } ?: throw RuntimeConfigUnavailableException()
-                    AgentRuntimeRequestConfigResolver.applyRuntimeConfig(request, runtimeConfig)
+                    AgentRuntimeRequestConfigResolver.applyRuntimeConfig(request, runtimeConfig, isNexoProcess)
                 }
             }
             mainHandler.post {
@@ -684,11 +631,17 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
                 eventSink = { event -> sendEventTo(replyTo, event) },
                 resultSink = { result -> sendResultTo(replyTo, result) },
                 eventRecorder = { event ->
+                    if (event is AgentEvent.UserSupplementReceived && controller.isOnDeviceOnly) {
+                        RecoveredRunInputStore(this).use { it.requireLocalProcessing(durableExecution.request.runId.value) }
+                    }
                     durableExecution.record(event)
                     runCatching { executionLedger?.record(event) }
                 },
                 terminalRecorder = { result ->
-                    try { durableExecution.finish(result, session.controller.isUserCancelled) }
+                    try {
+                        val receipt = request.handoff?.let { AgentPendingTerminalReceipt.stage(this, it, result) }
+                        durableExecution.finish(result, session.controller.isUserCancelled, receipt?.reference)
+                    }
                     catch (failure: Exception) {
                         AndroidAgentLogger.error("Execution terminal commit failed: type=${failure.safeLogType()}")
                         throw failure
@@ -1380,18 +1333,15 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
 
     private fun showOverlay() {
         if (capsuleView != null) return
+        val factory = RuntimeOverlayViewFactory.installed ?: return
         // TYPE_ACCESSIBILITY_OVERLAY 免 SYSTEM_ALERT_WINDOW 权限；仅回退态（无障碍未启用）才需检查
         if (AgentAccessibilityService.current() == null && !Settings.canDrawOverlays(this)) return
         val wm = overlayContext().getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
         windowManager = wm
 
         // ── 氛围光窗口：全屏触摸穿透，彩虹光圈（后台虚拟屏运行时隐藏流光，仅承载全屏破壁动画） ─
-        val glow = createOverlayComposeView {
-            AgentOverlayGlow(
-                state = state.value,
-                corners = screenCornerRadii(),
-                virtualDisplay = virtualDisplayState.value,
-            )
+        val glow = factory.createGlow(overlayContext(), this) {
+            RuntimeOverlayViewFactory.Glow(state.value, screenCornerRadii(), virtualDisplayState.value)
         }
         val glowLp = glowLayoutParams()
         runCatching { wm.addView(glow, glowLp) }.onFailure { throwable ->
@@ -1403,69 +1353,7 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
         glowParams = glowLp
 
         // ── 状态胶囊窗口：状态栏下方居中，收起时一句状态（含微缩镜），点击展开控制与画廊视窗 ─
-        val capsule = createOverlayComposeView {
-            val gui by guiControl.state.collectAsState()
-            val controlRunId = displayedRun?.runId ?: gui.ownerRunId
-            val snapshot = virtualDisplayState.value
-            val preview = androidx.compose.runtime.remember(snapshot.sessionId, snapshot.active) {
-                if (snapshot.active) VirtualDisplayController.previewSource(snapshot.sessionId) else null
-            }
-            val displaySessions = controlRunId?.let(VirtualDisplayController::snapshotsForRun).orEmpty()
-            val paused = gui.userPaused && gui.ownerRunId == controlRunId && !gui.accessibilityWaiting
-            val pending = pendingVirtualTakeover.value != null && pendingVirtualTakeover.value == controlRunId
-            val canPause = controlRunId != null && gui.ownerRunId == controlRunId && !gui.accessibilityWaiting
-            val pauseRun = { requestPause(controlRunId) }
-            val resumeRun = {
-                if (canPause && !snapshot.userControlling && virtualOperation?.isActive != true) requestResume()
-            }
-            val stopRun = { requestStop(controlRunId) }
-            val selectDisplay: (String) -> Unit = { chooseVirtualDisplaySession(controlRunId, it) }
-            val takeover = { takeOverVirtualDisplay(controlRunId, snapshot) }
-            val resume = { resumeVirtualDisplay(controlRunId, snapshot) }
-            val move = { moveVirtualDisplay(controlRunId, snapshot) }
-            val retry = { retryVirtualDisplay(controlRunId, snapshot) }
-            if (fullVirtualPreview.value && snapshot.visible) {
-                val colors = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
-                VirtualDisplayStageSection(snapshot, displaySessions, colors.primary, paused, pending,
-                    expandedPreview = true, preview = preview, onPause = pauseRun, onResume = resumeRun,
-                    onTakeOver = takeover, onResumeAuto = resume, onTogglePreview = { setFullVirtualPreview(false) },
-                    onMove = move, onRetry = retry, onSelectSession = selectDisplay, onGesture = ::dispatchVirtualGesture,
-                    modifier = Modifier.fillMaxSize().padding(4.dp), onStop = stopRun, canPause = canPause)
-                return@createOverlayComposeView
-            }
-            val supplementVoice by io.github.mangi.nexo.agent.voice.RunVoiceSupplement.state.collectAsState()
-            AgentOverlayCapsule(
-                state = state.value,
-                expanded = capsuleExpanded.value,
-                yielded = capsuleYielded.value,
-                onToggleExpanded = ::toggleCapsule,
-                onCollapsedSettled = ::onCapsuleCollapsedSettled,
-                onPause = pauseRun,
-                onResume = {
-                    if (snapshot.userControlling) resumeVirtualDisplay(controlRunId, snapshot) else if (virtualOperation?.isActive != true) requestResume()
-                },
-                onStop = { requestStop(controlRunId) },
-                onSupplementModeChange = ::setCapsuleInputMode,
-                onSupplement = { requestSupplement(controlRunId, it) },
-                voice = supplementVoice.takeIf { it.runId == controlRunId } ?: io.github.mangi.nexo.agent.voice.RunVoiceSupplementState(),
-                onVoiceStart = { controlRunId?.let { io.github.mangi.nexo.agent.voice.RunVoiceSupplement.start(this, it) } },
-                onVoiceFinish = { controlRunId?.let { io.github.mangi.nexo.agent.voice.RunVoiceSupplement.finish(this, it) } },
-                onVoiceCancel = { controlRunId?.let { io.github.mangi.nexo.agent.voice.RunVoiceSupplement.cancel(this, it) } },
-                virtualDisplay = snapshot,
-                virtualDisplaySessions = displaySessions,
-                onSelectVirtualDisplay = selectDisplay,
-                onTakeOverVirtualDisplay = takeover,
-                onResumeVirtualDisplay = resume,
-                onEnlargeVirtualDisplay = { setFullVirtualPreview(true) },
-                onMoveVirtualDisplay = move,
-                onRetryVirtualDisplay = retry,
-                onVirtualDisplayGesture = ::dispatchVirtualGesture,
-                virtualDisplayPreview = preview,
-                virtualDisplayPaused = paused,
-                virtualDisplayTakeoverPending = pending,
-                canPauseVirtualDisplay = canPause,
-            )
-        }
+        val capsule = factory.createCapsule(overlayContext(), this, capsuleBindings())
         val capsuleLp = capsuleLayoutParams()
         capsule.isFocusableInTouchMode = true
         capsule.setOnKeyListener { _, code, event ->
@@ -1484,6 +1372,41 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
         capsuleView = capsule
         capsuleParams = capsuleLp
     }
+
+    private fun capsuleBindings() = RuntimeOverlayViewFactory.CapsuleBindings(
+        guiState = guiControl.state,
+        voiceState = RunVoiceSupplement.state,
+        shownRunId = { displayedRun?.runId },
+        virtualDisplay = { virtualDisplayState.value },
+        previewSource = VirtualDisplayController::previewSource,
+        displaySessions = VirtualDisplayController::snapshotsForRun,
+        pendingTakeoverRunId = { pendingVirtualTakeover.value },
+        fullPreview = { fullVirtualPreview.value },
+        compactState = { RuntimeOverlayViewFactory.CompactState(state.value, capsuleExpanded.value, capsuleYielded.value) },
+        onToggleExpanded = ::toggleCapsule,
+        onCollapsedSettled = ::onCapsuleCollapsedSettled,
+        onPause = ::requestPause,
+        onResumeFullPreview = { canPause, snapshot ->
+            if (canPause && !snapshot.userControlling && virtualOperation?.isActive != true) requestResume()
+        },
+        onResumeCapsule = { runId, snapshot ->
+            if (snapshot.userControlling) resumeVirtualDisplay(runId, snapshot)
+            else if (virtualOperation?.isActive != true) requestResume()
+        },
+        onStop = ::requestStop,
+        onSupplementModeChange = ::setCapsuleInputMode,
+        onSupplement = ::requestSupplement,
+        onVoiceStart = { RunVoiceSupplement.start(this, it) },
+        onVoiceFinish = { RunVoiceSupplement.finish(this, it) },
+        onVoiceCancel = { RunVoiceSupplement.cancel(this, it) },
+        onSelectSession = ::chooseVirtualDisplaySession,
+        onTakeOver = ::takeOverVirtualDisplay,
+        onResumeAuto = ::resumeVirtualDisplay,
+        onPreview = ::setFullVirtualPreview,
+        onMove = ::moveVirtualDisplay,
+        onRetry = ::retryVirtualDisplay,
+        onGesture = ::dispatchVirtualGesture,
+    )
 
     /**
      * 让路时同步切换触摸穿透：标志位立刻生效保证手势不被截走，视觉过渡交给胶囊内的动画。
@@ -1721,34 +1644,18 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
 
     private fun showResultCard(wm: WindowManager) {
         if (resultCardView != null) return
-        val card = createOverlayComposeView {
+        val factory = RuntimeOverlayViewFactory.installed ?: run {
+            dismissAndStop()
+            return
+        }
+        val card = factory.createResultCard(overlayContext(), this) {
             val resultRun = displayedRun
-            AgentResultCard(
+            RuntimeOverlayViewFactory.ResultCard(
                 state = state.value,
+                hasVirtualDisplayApp = virtualDisplayState.value.active && virtualDisplayState.value.packageName.isNotBlank(),
                 onClose = { dismissResult(resultRun) },
                 onOpenNexo = { openNexoFromResult(resultRun) },
-                hasVirtualDisplayApp = virtualDisplayState.value.active &&
-                    virtualDisplayState.value.packageName.isNotBlank(),
-                onOpenVirtualApp = {
-                    val runId = resultRun?.runId.orEmpty()
-                    val preview = virtualDisplayState.value
-                    if (runId.isNotBlank() && preview.previewOwnerRunId == runId && virtualOperation?.isActive != true) {
-                        virtualOperation = serviceScope.launch {
-                            val moved = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                                var done = false
-                                guiControl.withIdleUserAction {
-                                    val lease = VirtualDisplayController.claimLease(runId, preview.sessionId)
-                                    if (lease != null) {
-                                        try { done = VirtualDisplayController.handoffToMainDisplay(this@AgentRuntimeService, lease = lease) }
-                                        finally { if (!done) VirtualDisplayController.releaseLease(lease) }
-                                    }
-                                }
-                                done
-                            }
-                            if (moved) dismissResult(resultRun) else virtualToast(io.github.mangi.nexo.R.string.vd_move_unavailable)
-                        }
-                    }
-                },
+                onOpenVirtualApp = { openVirtualAppFromResult(resultRun) },
             )
         }
         val lp = resultCardLayoutParams()
@@ -1819,6 +1726,26 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
         dismissResult(run)
     }
 
+    private fun openVirtualAppFromResult(resultRun: RuntimeRunRegistry.Run?) {
+        val runId = resultRun?.runId.orEmpty()
+        val preview = virtualDisplayState.value
+        if (runId.isBlank() || preview.previewOwnerRunId != runId || virtualOperation?.isActive == true) return
+        virtualOperation = serviceScope.launch {
+            val moved = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                var done = false
+                guiControl.withIdleUserAction {
+                    val lease = VirtualDisplayController.claimLease(runId, preview.sessionId)
+                    if (lease != null) {
+                        try { done = VirtualDisplayController.handoffToMainDisplay(this@AgentRuntimeService, lease = lease) }
+                        finally { if (!done) VirtualDisplayController.releaseLease(lease) }
+                    }
+                }
+                done
+            }
+            if (moved) dismissResult(resultRun) else virtualToast(io.github.mangi.nexo.R.string.vd_move_unavailable)
+        }
+    }
+
     private fun dismissResult(run: RuntimeRunRegistry.Run?) {
         if (run != null && displayedRun === run && lastGuiOwnerRunId == run.runId &&
             guiControl.state.value.ownerRunId == null && !guiControl.state.value.userPaused) dismissAndStop()
@@ -1841,23 +1768,6 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
         resultCardBack = null
         runCatching { dispatcher.unregisterOnBackInvokedCallback(callback) }
     }
-
-    private fun createOverlayComposeView(content: @Composable () -> Unit): ComposeView =
-        ComposeView(overlayContext()).apply {
-            setViewTreeLifecycleOwner(this@AgentRuntimeService)
-            setViewTreeSavedStateRegistryOwner(this@AgentRuntimeService)
-            setContent {
-                val appearance by AppearanceSettingsRepository.settingsFlow()
-                    .collectAsState(initial = AppearanceSettings())
-                RuntimeThemeHost.Content(appearance = appearance) {
-                    // 部分 ROM 会给 TYPE_ACCESSIBILITY_OVERLAY 分配软件 Canvas；Miuix 的
-                    // RuntimeShader 只检查系统版本，因此系统浮层统一使用其普通圆角回退。
-                    CompositionLocalProvider(LocalSquircleEnabled provides false) {
-                        content()
-                    }
-                }
-            }
-        }
 
     /**
      * 胶囊窗口使用固定宽度与分档高度，动画只在窗口内进行。
@@ -2072,13 +1982,20 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
     }
 
     private fun externalHandoffSource(uid: Int): String? {
-        val packages = runCatching { packageManager.getPackagesForUid(uid) }.getOrNull().orEmpty()
-        return packages.filter { it in ModuleConfig.AGENT_RUNTIME_ENTRY_PACKAGES }.singleOrNull()?.let { caller ->
-            when (caller) {
-                ModuleConfig.XIAOAI_PACKAGE -> "xiaoai"
-                ModuleConfig.BREENO_PACKAGE -> "breeno"
-                else -> null
-            }
+        val packages = runCatching { packageManager.getPackagesForUid(uid) }.getOrNull()
+        return AgentRuntimeCallerPolicy.externalHandoffSource(
+            callingUid = uid,
+            nexoUid = Process.myUid(),
+            packagesForUid = packages,
+        ) { packageName, sha256 ->
+            val digest = sha256FingerprintBytes(sha256)
+            digest != null && runCatching {
+                packageManager.hasSigningCertificate(
+                    packageName,
+                    digest,
+                    android.content.pm.PackageManager.CERT_INPUT_SHA256,
+                )
+            }.getOrDefault(false)
         }
     }
 
@@ -2091,6 +2008,11 @@ internal open class AgentRuntimeService : Service(), LifecycleOwner, SavedStateR
         // A Service instance can be recreated in the same process while old work is draining.
         // Keep the same admission fences until those workers settle.
         private val processRuns = RuntimeRunRegistry()
+
+        internal fun reconcileLedger(context: Context) = processRuns.reconcileLedger { activeRoots ->
+            io.github.mangi.nexo.data.repository.NexoExecutionStore.get(context)
+                .reconcileAbandonedRuns(System.currentTimeMillis(), activeRoots)
+        }
 
         @Volatile
         private var activeInstance: AgentRuntimeService? = null

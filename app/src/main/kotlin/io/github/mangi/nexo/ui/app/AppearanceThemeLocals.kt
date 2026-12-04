@@ -1,11 +1,13 @@
 package io.github.mangi.nexo.ui.app
 
-import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.unit.Density
-import io.github.mangi.nexo.data.model.AppearanceSettings
-import io.github.mangi.nexo.data.model.AppearanceTopBarBlurStyle
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalAppearanceSettings as FoundationAppearanceSettings
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalBlurEnabled as FoundationBlurEnabled
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalTopBarBlurStyle as FoundationTopBarBlurStyle
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalPlatformDensity as FoundationPlatformDensity
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalAppearanceLivePreviewSetter as FoundationAppearanceLivePreviewSetter
 
-internal val LocalAppearanceSettings = staticCompositionLocalOf { AppearanceSettings() }
-internal val LocalBlurEnabled = staticCompositionLocalOf { true }
-internal val LocalTopBarBlurStyle = staticCompositionLocalOf { AppearanceTopBarBlurStyle.GAUSSIAN }
-internal val LocalPlatformDensity = staticCompositionLocalOf<Density?> { null }
+internal val LocalAppearanceSettings = FoundationAppearanceSettings
+internal val LocalBlurEnabled = FoundationBlurEnabled
+internal val LocalTopBarBlurStyle = FoundationTopBarBlurStyle
+internal val LocalPlatformDensity = FoundationPlatformDensity
+internal val LocalAppearanceLivePreviewSetter = FoundationAppearanceLivePreviewSetter

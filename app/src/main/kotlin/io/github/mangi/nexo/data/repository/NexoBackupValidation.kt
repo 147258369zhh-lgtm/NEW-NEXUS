@@ -105,7 +105,7 @@ internal object NexoBackupValidation {
                 memoryBytes = header.memoryMd.toByteArray(Charsets.UTF_8).size,
                 characterCount = header.roleplay?.characters?.size ?: 0,
                 includedContents = header.includedContents,
-                legacySource = header.format == NexoBackupDocument.LEGACY_FORMAT,
+                legacySource = false,
             )
         } catch (failure: IllegalArgumentException) {
             if (failure is NexoBackupException) throw failure
@@ -126,7 +126,7 @@ internal object NexoBackupValidation {
             NexoBackupContent.CHATS !in document.includedContents && (document.roleplay != null || document.conversationState != null)) {
             throw NexoBackupException("备份内容与清单不一致")
         }
-        if (document.format !in setOf(NexoBackupDocument.FORMAT, NexoBackupDocument.LEGACY_FORMAT)) throw NexoBackupException("这不是 Nexo 备份文件")
+        if (document.format != NexoBackupDocument.FORMAT) throw NexoBackupException("此备份格式不受支持；现有数据未更改。")
         if (document.schemaVersion !in 1..NexoBackupDocument.SCHEMA_VERSION) {
             throw NexoBackupException("不支持的 Nexo 备份版本：${document.schemaVersion}")
         }

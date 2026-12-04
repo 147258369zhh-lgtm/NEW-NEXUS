@@ -6,7 +6,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -16,6 +20,9 @@ import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.lazy.rememberLazyListState
 import io.github.mangi.nexo.ui.components.NexoSettingsTabs
@@ -38,6 +45,10 @@ import io.github.mangi.nexo.ui.components.NexoSettingsSmallTitle as SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import io.github.mangi.nexo.ui.components.NexoSettingsArrowPreference as ArrowPreference
 import io.github.mangi.nexo.ui.components.NexoSettingsSwitchPreference as SwitchPreference
+import io.github.mangi.nexo.ui.components.MiuixDialogActions
+import io.github.mangi.nexo.ui.components.NexoTextField as TextField
+import io.github.mangi.nexo.ui.components.NexoTextButton as TextButton
+import io.github.mangi.nexo.ui.components.NexoWindowDialog as WindowDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -47,9 +58,14 @@ fun PermissionHealthScreen(
     modifier: Modifier = Modifier,
 ) {
     var category by rememberSaveable { mutableIntStateOf(0) }
+    var showWirelessAdbPairDialog by remember { mutableStateOf(false) }
+    var pairingCode by remember { mutableStateOf("") }
     val permissionsScroll = rememberLazyListState()
     val approvalScroll = rememberLazyListState()
     val environmentScroll = rememberLazyListState()
+    LaunchedEffect(state.wirelessAdb.paired) {
+        if (state.wirelessAdb.paired) showWirelessAdbPairDialog = false
+    }
     MiuixScaffoldPage(
         listState = listOf(permissionsScroll, approvalScroll, environmentScroll)[category],
         aboveContent = { NexoSettingsTabs(listOf(
@@ -60,6 +76,47 @@ fun PermissionHealthScreen(
         onBack = { onAction(PermissionHealthAction.NavigateBack) },
         modifier = modifier,
     ) {
+        if (category == 0) item(key = "wireless_adb") {
+            SmallTitle("无线调试")
+            Card(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
+                Column {
+                    SwitchPreference(
+                        title = "无线 ADB 控制",
+                        summary = state.wirelessAdb.message.takeIf { state.wirelessAdb.paired && it.isNotBlank() } ?: (when {
+                            state.wirelessAdb.connected -> "本机已配对 · 连接正常"
+                            state.wirelessAdb.paired -> "本机已配对 · ${if (state.wirelessAdb.enabled) "按需连接" else "已停用"}"
+                            else -> "通过 Android 无线调试配对本机，用于无 Root 时的屏幕操作和观察"
+                        }),
+                        checked = state.wirelessAdb.enabled,
+                        enabled = state.wirelessAdb.paired && !state.wirelessAdb.busy,
+                        onCheckedChange = { onAction(PermissionHealthAction.SetWirelessAdbEnabled(it)) },
+                    )
+                    ArrowPreference(
+                        title = if (state.wirelessAdb.paired) "重新配对" else "配对本机",
+                        summary = "打开系统无线调试的配对码页面后输入 6 位配对码",
+                        enabled = !state.wirelessAdb.busy,
+                        onClick = {
+                            pairingCode = ""
+                            showWirelessAdbPairDialog = true
+                        },
+                    )
+                    if (state.wirelessAdb.paired) {
+                        ArrowPreference(
+                            title = "检查连接",
+                            summary = state.wirelessAdb.message.takeIf(String::isNotBlank),
+                            enabled = !state.wirelessAdb.busy,
+                            onClick = { onAction(PermissionHealthAction.CheckWirelessAdb) },
+                        )
+                        ArrowPreference(
+                            title = "忘记本机配对",
+                            summary = "删除 Nexo 的无线调试密钥并断开连接",
+                            enabled = !state.wirelessAdb.busy,
+                            onClick = { onAction(PermissionHealthAction.ForgetWirelessAdb) },
+                        )
+                    }
+                }
+            }
+        }
         if (category == 1) item(key = "agent_approval") {
             SmallTitle("Agent 权限审批")
             Card(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
@@ -143,6 +200,50 @@ fun PermissionHealthScreen(
                     }
                 }
             }
+        }
+    }
+    WindowDialog(
+        show = showWirelessAdbPairDialog,
+        title = "配对本机无线调试",
+        summary = "先在系统开发者选项中开启无线调试，再打开“使用配对码配对设备”。配对码只在本机输入。",
+        onDismissRequest = { if (!state.wirelessAdb.busy) showWirelessAdbPairDialog = false },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            TextButton(
+                text = "打开系统开发者选项",
+                enabled = !state.wirelessAdb.busy,
+                onClick = { onAction(PermissionHealthAction.OpenWirelessAdbSettings) },
+            )
+            TextField(
+                value = pairingCode,
+                onValueChange = { value -> pairingCode = value.filter(Char::isDigit).take(6) },
+                label = "6 位配对码",
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                enabled = !state.wirelessAdb.busy,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (state.wirelessAdb.busy) {
+                Text("正在配对…", style = MiuixTheme.textStyles.footnote1)
+            } else if (state.wirelessAdb.message.isNotBlank() && !state.wirelessAdb.paired) {
+                Text(
+                    state.wirelessAdb.message,
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            MiuixDialogActions(
+                confirmText = "配对",
+                cancelText = "取消",
+                confirmEnabled = !state.wirelessAdb.busy && pairingCode.length == 6,
+                cancelEnabled = !state.wirelessAdb.busy,
+                onCancel = { showWirelessAdbPairDialog = false },
+                onConfirm = {
+                    onAction(PermissionHealthAction.PairWirelessAdb(pairingCode))
+                    pairingCode = ""
+                },
+            )
         }
     }
 }

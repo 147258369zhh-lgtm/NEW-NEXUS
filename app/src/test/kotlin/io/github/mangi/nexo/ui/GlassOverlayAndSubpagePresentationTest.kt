@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -424,17 +425,23 @@ class GlassOverlayAndSubpagePresentationTest {
     }
 
     @Test
-    fun notepadUnifiedControlsShareConsistentSizesAcrossClearAndFrosted() {
+    fun notepadPrimaryRecordAndSecondaryComposeKeepTheirSizesAcrossClearAndFrosted() {
         var recordSize = IntSize.Zero
         var composeSize = IntSize.Zero
         var pauseHeight = 0
         var finishHeight = 0
+        var expectedRecordPx = 0
+        var expectedComposePx = 0
         val appearances = listOf(
             AppearanceSettings(skin = AppearanceSkin.LIQUID_GLASS, glassStyle = AppearanceGlassStyle.CLEAR, themeMode = AppearanceThemeMode.LIGHT),
             AppearanceSettings(skin = AppearanceSkin.FROST_GLASS, glassStyle = AppearanceGlassStyle.FROSTED, themeMode = AppearanceThemeMode.DARK),
         )
         appearances.forEach { appearance ->
             val texts = renderAndCollectTexts(appearance) {
+                with(LocalDensity.current) {
+                    expectedRecordPx = 78.dp.roundToPx()
+                    expectedComposePx = 48.dp.roundToPx()
+                }
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Box(Modifier.onGloballyPositioned { recordSize = it.size }) {
@@ -473,8 +480,8 @@ class GlassOverlayAndSubpagePresentationTest {
                     }
                 }
             }
-            assertTrue("录音与新建悬浮按钮必须等大且为正圆 (record=$recordSize, compose=$composeSize)",
-                recordSize.width > 0 && recordSize == composeSize && recordSize.width == recordSize.height)
+            assertEquals(IntSize(expectedRecordPx, expectedRecordPx), recordSize)
+            assertEquals(IntSize(expectedComposePx, expectedComposePx), composeSize)
             assertTrue("录音页配对主次按钮高度必须完全一致 (pause=$pauseHeight, finish=$finishHeight)",
                 pauseHeight > 0 && pauseHeight == finishHeight)
             assertTrue("应正确渲染录音页面标题与按钮: $texts", texts.any { "完成并保存" in it })

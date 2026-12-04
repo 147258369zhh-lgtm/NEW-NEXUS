@@ -38,7 +38,6 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
@@ -70,6 +69,7 @@ import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Text
 import io.github.mangi.nexo.ui.components.NexoTextButton as TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import androidx.compose.ui.focus.focusRequester
 
 internal val LocalConversationSubject = staticCompositionLocalOf<ConversationSubject?> { null }
 internal enum class ConversationDraftStatus { LOADING, READY, LOAD_FAILED, SAVE_FAILED }
@@ -105,20 +105,31 @@ internal class ConversationEditorState(
     val field = TextFieldState(initialText = initialText)
     val status = MutableStateFlow(ConversationDraftStatus.LOADING)
     private val lease = repository.open(subject)
+    private var sourcePluginIds = emptySet<String>()
+    private var sourcePluginRequestIds = emptySet<String>()
     private val baseline = snapshot()
     private var lastObserved = baseline
     private var changed = initialText.isNotEmpty()
     private var lastEnqueued: ConversationDraft? = null
     private val saving = AtomicLong()
 
-    fun snapshot() = ConversationDraft(field.text.toString(), field.selection.start, field.selection.end)
+    fun snapshot() = ConversationDraft(field.text.toString(), field.selection.start, field.selection.end,
+        sourcePluginIds.takeUnless { field.text.isEmpty() }.orEmpty(),
+        sourcePluginRequestIds.takeUnless { field.text.isEmpty() }.orEmpty())
 
     fun registerActive() = repository.registerActive(lease, acceptHandoff = !changed && snapshot() == baseline,
-        replace = { draft -> replace(draft.text, TextRange(draft.selectionStart, draft.selectionEnd)) }) {
+        replace = { draft ->
+            replace(draft.text, TextRange(draft.selectionStart, draft.selectionEnd),
+                draft.sourcePluginIds, draft.sourcePluginRequestIds)
+        }) {
         if (status.value == ConversationDraftStatus.READY || status.value == ConversationDraftStatus.SAVE_FAILED) snapshot() else null
     }
 
     fun observe(draft: ConversationDraft) {
+        if (draft.text.isEmpty()) {
+            sourcePluginIds = emptySet()
+            sourcePluginRequestIds = emptySet()
+        }
         if (draft != lastObserved) {
             lastObserved = draft
             changed = true
@@ -129,13 +140,22 @@ internal class ConversationEditorState(
     // Record intent at the actual IME edit boundary, even if the final text equals the baseline.
     fun onUserEdit() { changed = true }
 
-    fun replace(text: String, selection: TextRange = TextRange(text.length)) {
+    fun replace(text: String, selection: TextRange = TextRange(text.length), sources: Set<String> = sourcePluginIds,
+        sourceRequests: Set<String> = sourcePluginRequestIds) {
         changed = true
+        sourcePluginIds = if (text.isEmpty()) emptySet() else sources
+        sourcePluginRequestIds = if (text.isEmpty()) emptySet() else sourceRequests
         field.edit {
             replace(0, length, text)
             this.selection = selection
         }
         persistNow()
+    }
+
+    fun replaceFromInputSync(text: String) {
+        val cached = repository.cachedDraft(lease.subject, text)
+        replace(text, sources = sourcePluginIds + cached?.sourcePluginIds.orEmpty(),
+            sourceRequests = sourcePluginRequestIds + cached?.sourcePluginRequestIds.orEmpty())
     }
 
     suspend fun restore() {
@@ -145,6 +165,8 @@ internal class ConversationEditorState(
             if (!changed && snapshot() == baseline) {
                 if (stored != null) {
                     lastObserved = stored
+                    sourcePluginIds = stored.sourcePluginIds
+                    sourcePluginRequestIds = stored.sourcePluginRequestIds
                     field.edit {
                         replace(0, length, stored.text)
                         selection = TextRange(stored.selectionStart, stored.selectionEnd)

@@ -6,6 +6,8 @@ import io.github.mangi.nexo.agent.runtime.RuntimePhaseOutcome
 import java.util.UUID
 import java.util.ArrayDeque
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -56,10 +58,12 @@ internal object NexoAppControlConfirmation {
         controller: AgentRunController? = RuntimeInvocationScope.controller,
         actionScope: io.github.mangi.nexo.agent.approval.ActionScope? = null,
         ownerDecisionOnly: Boolean = false,
+        toolCallId: String? = RuntimeInvocationScope.toolInvocation?.callId,
     ): Boolean {
         require(requestId == null || requestId.matches(Regex("[A-Za-z0-9._:-]{1,128}")))
         require(timeoutMillis in 1..APPROVAL_TIMEOUT_MILLIS)
         controller?.throwIfStopped()
+        if (controller?.instructionsPending == true) throw taskUpdated()
         // Tool authority is not authority to widen a user's spending/resource envelope.
         if (ownerDecisionOnly && controller?.isRemoteA2AInbound == true) return false
         val mode = io.github.mangi.nexo.agent.permission.AgentPermissionPolicy.effectiveMode(controller)
@@ -69,7 +73,9 @@ internal object NexoAppControlConfirmation {
         val scope = session?.scope(info, parameters, effect, argumentsDigest, actionScope)
         val runId = controller?.executionIdentity?.runId?.value ?: controller?.approvalPolicy?.runId.orEmpty()
         if (!ownerDecisionOnly && mode == io.github.zhh_lgtm.nexo.approval.AgentPermissionMode.FULL_ACCESS) {
-            if (session != null && scope != null) session.store.auditDecision(scope, runId, "allow", "run_full_access")
+            if (session != null && scope != null) {
+                session.store.auditDecision(scope, runId, "allow", "run_full_access", callId = toolCallId)
+            }
             controller?.recordPolicyApproval(runToolId(info.id))
             return true
         }
@@ -86,7 +92,7 @@ internal object NexoAppControlConfirmation {
                 review.decision == "allow" -> io.github.zhh_lgtm.nexo.approval.ApprovalReviewCause.NO_SCOPED_GRANT
                 else -> review.cause
             }
-            session.store.auditDecision(scope, runId, "ask_user", approvalCause.message)
+            session.store.auditDecision(scope, runId, "ask_user", approvalCause.message, callId = toolCallId)
         }
         val wait = controller?.beginApproval(
             runToolId(info.id),
@@ -95,8 +101,11 @@ internal object NexoAppControlConfirmation {
                 ?: io.github.mangi.nexo.agent.capability.A2AToolCallIdentity.canonicalArgumentsDigest(parameters),
         )
         if (wait?.isPreapproved == true) return true
-        val completion = CompletableDeferred<Boolean>()
+        val completion = CompletableDeferred<LocalDecision>()
         val cancellation = controller?.register { completion.cancel() }
+        val instructionChange = controller?.onInstructionChange {
+            completion.complete(LocalDecision(approved = false, recordEvidence = false, superseded = true))
+        }
         var pending: Pending? = null
         var timing: RuntimePhaseMetrics.Timer? = null
         var outcome = RuntimePhaseOutcome.FAILURE
@@ -109,11 +118,7 @@ internal object NexoAppControlConfirmation {
                 summary = listOfNotNull(info.summary.takeIf(String::isNotBlank), approvalCause?.message).joinToString("\n"),
                 parameters = parameters.confirmationDetails(),
             )
-            pending = Pending(request, completion, System.currentTimeMillis() + timeoutMillis) { approved ->
-                if (session != null && scope != null) {
-                    session.store.recordLocalUserDecision(scope, approved, runId, request.id)
-                }
-            }
+            pending = Pending(request, completion, System.currentTimeMillis() + timeoutMillis)
             synchronized(lock) {
                 if (active == null) {
                     active = pending
@@ -123,11 +128,11 @@ internal object NexoAppControlConfirmation {
                     }
                     queue.addLast(pending)
                 }
-                timing = RuntimePhaseMetrics.Timer(io.github.mangi.nexo.agent.runtime.AgentAppContext.resolve(), RuntimePhase.APPROVAL_WAIT)
+                timing = RuntimePhaseMetrics.Timer(io.github.mangi.nexo.agent.runtime.AgentAppContext.resolve(), RuntimePhase.APPROVAL_WAIT, runId)
                 publishLocked()
             }
-            val approved = withTimeoutOrNull(timeoutMillis) { completion.await() }
-            if (approved == null) {
+            val decision = withTimeoutOrNull(timeoutMillis) { completion.await() }
+            if (decision == null) {
                 outcome = RuntimePhaseOutcome.TIMED_OUT
                 wait?.resolve(RunApprovalPhase.TIMED_OUT)
                 throw NexoControlException(
@@ -136,10 +141,20 @@ internal object NexoAppControlConfirmation {
                 )
             }
             controller?.throwIfStopped()
+            if (decision.superseded || controller?.instructionsPending == true) {
+                outcome = RuntimePhaseOutcome.CANCELLED
+                wait?.resolve(RunApprovalPhase.CANCELLED)
+                throw taskUpdated()
+            }
+            val approved = decision.approved
+            if (decision.recordEvidence && session != null && scope != null) withContext(Dispatchers.IO) {
+                session.store.recordLocalUserDecision(scope, approved, runId, request.id, toolCallId)
+            }
+            controller?.throwIfStopped()
             wait?.resolve(if (approved) RunApprovalPhase.APPROVED else RunApprovalPhase.REJECTED)
             controller?.throwIfCancelled()
             if (approved && session != null && scope != null) session.store.consumeSingleActionGrant(
-                scope, runId, "local_user", System.currentTimeMillis() + timeoutMillis)
+                scope, runId, "local_user", System.currentTimeMillis() + timeoutMillis, toolCallId)
             outcome = if (approved) RuntimePhaseOutcome.SUCCESS else RuntimePhaseOutcome.REJECTED
             approved
         } catch (failure: CancellationException) {
@@ -165,6 +180,7 @@ internal object NexoAppControlConfirmation {
                 publishLocked()
             }
             cancellation?.close()
+            instructionChange?.close()
             wait?.close()
         }
     }
@@ -197,13 +213,7 @@ internal object NexoAppControlConfirmation {
             }
         } ?: return false
         if (!pending.completion.isActive || System.currentTimeMillis() >= pending.expiresAt) return false
-        return try {
-            if (recordEvidence) pending.onLocalUserDecision(approved)
-            pending.completion.complete(approved)
-        } catch (failure: Exception) {
-            pending.completion.completeExceptionally(failure)
-            false
-        }
+        return pending.completion.complete(LocalDecision(approved, recordEvidence))
     }
 
     private fun publishLocked() {
@@ -238,10 +248,13 @@ internal object NexoAppControlConfirmation {
         }
     }
 
+    private fun taskUpdated() = NexoControlException("USER_UPDATED_TASK", "用户已补充要求，原操作未执行。")
+
+    private data class LocalDecision(val approved: Boolean, val recordEvidence: Boolean, val superseded: Boolean = false)
+
     private data class Pending(
         val request: NexoAppControlConfirmationRequest,
-        val completion: CompletableDeferred<Boolean>,
+        val completion: CompletableDeferred<LocalDecision>,
         val expiresAt: Long,
-        val onLocalUserDecision: (Boolean) -> Unit,
     )
 }

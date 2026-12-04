@@ -5,10 +5,10 @@ import java.util.Base64
 import okhttp3.Request
 import okio.Buffer
 import okio.ForwardingSource
-import okio.buffer
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import okio.buffer
 
 class XiaomiMiMoSpeechTest {
     @Test fun recognitionUsesOfficialModelWavAndLanguageWithoutCredentialsInUrl() {

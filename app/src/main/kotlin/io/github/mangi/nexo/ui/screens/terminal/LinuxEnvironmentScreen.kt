@@ -26,7 +26,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
@@ -34,6 +33,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Text
+import kotlinx.coroutines.job
 
 private const val BASE = "base"
 private const val TOOLS = "tools"
@@ -226,6 +226,59 @@ internal fun LinuxEnvironmentScreen(context: Context, onNavigate: (AppRoute) -> 
         val message = result.toMessage(context, title)
         profileResults = profileResults + (profile.id to message)
     }
+    fun switchBackend(targetBackend: LinuxExecutionBackend) {
+        if (busyTarget != null || refreshing) return
+        if (targetBackend == LinuxExecutionBackend.CHROOT && !capabilities.root.isGranted) return
+        progressGate.reset()
+        visibleProbeJob?.cancel()
+        busyTarget = "switch"
+        resultMessage = null
+        profileProgressSummary = "正在切换并校验运行环境…"
+        val targetDistribution = selectedDistribution
+        val operation: suspend () -> Unit = {
+            try {
+                val switched = LinuxBackendSwitchManager.switchAndPrepare(
+                    context = appContext,
+                    distribution = targetDistribution,
+                    targetBackend = targetBackend,
+                ) { hint ->
+                    withContext(Dispatchers.Main.immediate) {
+                        profileProgressSummary = hint
+                    }
+                }
+                if (screenActive) {
+                    resultMessage = when (switched) {
+                        is LinuxBackendSwitchResult.Switched -> switched.summary
+                        is LinuxBackendSwitchResult.Failed -> switched.reason
+                    }
+                    refreshStatus()
+                }
+            } catch (cancelled: CancellationException) {
+                if (screenActive) withContext(NonCancellable) {
+                    try { refreshStatus() } catch (_: Exception) { }
+                    resultMessage = context.getString(R.string.linux_toolbox_operation_cancelled)
+                }
+                throw cancelled
+            } catch (error: Exception) {
+                if (screenActive) {
+                    resultMessage = context.getString(R.string.linux_toolbox_operation_failed) +
+                        linuxPackageDiagnosticText(error.message.orEmpty(), 400).takeIf { it.isNotBlank() }?.let { "\n$it" }.orEmpty()
+                    try { refreshStatus() } catch (_: Exception) { }
+                }
+            } finally {
+                profileProgressSummary = null
+                busyTarget = null
+            }
+        }
+        if (targetBackend == LinuxExecutionBackend.PROOT) {
+            requestExecutionNotifications()
+            coroutineScope.launchForegroundExecution(context = appContext, onUnavailable = {
+                coroutineScope.launch { operation() }
+            }, block = operation)
+        } else {
+            coroutineScope.launch { operation() }
+        }
+    }
     var category by rememberSaveable { mutableIntStateOf(0) }
     var toolCategory by rememberSaveable { mutableIntStateOf(0) }
     // Only an installed capability in the visible category starts a guest probe. Uninstalled packages use the cache.
@@ -304,8 +357,8 @@ internal fun LinuxEnvironmentScreen(context: Context, onNavigate: (AppRoute) -> 
             }
             item(key = "identity") {
                 LinuxToolboxCard(stringResource(R.string.linux_toolbox_identity), stringResource(if (backend == LinuxExecutionBackend.CHROOT) R.string.linux_toolbox_root_reason else R.string.linux_toolbox_normal_reason), Icons.Rounded.Security) {
-                    NexoCompactAction(stringResource(R.string.linux_toolbox_normal), { resultMessage = null; coroutineScope.launch { LinuxEnvironmentSettingsRepository.selectBackend(selectedDistribution, LinuxExecutionBackend.PROOT) } }, selected = backend == LinuxExecutionBackend.PROOT, enabled = idle && !refreshing)
-                    NexoCompactAction(stringResource(R.string.linux_toolbox_root), { resultMessage = null; coroutineScope.launch { LinuxEnvironmentSettingsRepository.selectBackend(selectedDistribution, LinuxExecutionBackend.CHROOT) } }, selected = backend == LinuxExecutionBackend.CHROOT, enabled = idle && !refreshing && capabilities.root.isGranted)
+                    NexoCompactAction(stringResource(R.string.linux_toolbox_normal), { switchBackend(LinuxExecutionBackend.PROOT) }, selected = backend == LinuxExecutionBackend.PROOT, enabled = idle && !refreshing)
+                    NexoCompactAction(stringResource(R.string.linux_toolbox_root), { switchBackend(LinuxExecutionBackend.CHROOT) }, selected = backend == LinuxExecutionBackend.CHROOT, enabled = idle && !refreshing && capabilities.root.isGranted)
                 }
             }
             if (!capabilities.root.isGranted) item(key = "root-permission") {

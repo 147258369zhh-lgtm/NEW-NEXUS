@@ -2,6 +2,7 @@ package io.github.mangi.nexo.ui.screens.browser
 
 import android.content.Intent
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.horizontalScroll
@@ -36,7 +37,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.core.net.toUri
 import io.github.mangi.nexo.R
 import io.github.mangi.nexo.agent.browser.AgentBrowserSession
-import io.github.mangi.nexo.agent.browser.BrowserSessionRegistry
+import io.github.mangi.nexo.appBrowserSessions
 import io.github.mangi.nexo.core.AndroidAgentLogger
 import io.github.mangi.nexo.core.safeLogType
 import io.github.mangi.nexo.ui.components.MiuixDialogActions
@@ -109,6 +110,10 @@ internal fun AgentBrowserScreen(
         launchBrowserAction { session.navigateFromUser(context.applicationContext, target) }
     }
 
+    BackHandler(enabled = snapshot.canGoBack && !actionPending) {
+        launchBrowserAction { session.goBackFromUser() }
+    }
+
     val browserGlass = LocalNexoDesignTokens.current.skin.isGlass
     Column(
         modifier = modifier
@@ -153,6 +158,10 @@ internal fun AgentBrowserScreen(
             onClearData = { showClearDataDialog = true },
             onScanQr = onScanQr,
             onFinishTakeover = onBack,
+            desktopMode = snapshot.desktopMode,
+            onToggleDesktopMode = {
+                launchBrowserAction { session.setDesktopModeFromUser(!snapshot.desktopMode) }
+            },
         )
         // Keep a fixed progress slot so loading does not repeatedly resize the WebView.
         Row(Modifier.fillMaxWidth().heightIn(min = 28.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -212,7 +221,7 @@ internal fun AgentBrowserScreen(
                 onCancel = { showClearDataDialog = false },
                 onConfirm = {
                     showClearDataDialog = false
-                    launchBrowserAction { BrowserSessionRegistry.clearSharedBrowsingData(context.applicationContext) }
+                    launchBrowserAction { appBrowserSessions.clearSharedBrowsingData(context.applicationContext) }
                 },
             )
         }

@@ -43,9 +43,8 @@ internal fun Plugin2SettingsSlotRows(
     val context = LocalContext.current
     val appContext = context.applicationContext
     val scope = rememberCoroutineScope()
-    val store = remember(appContext) { Plugin2Store(appContext) }
-    val rev by store.revisionFlow().collectAsState()
-    val entries = remember(store, slot, rev) { store.activeSlots(slot) }
+    val settingsTakeover by remember { Plugin2Store.settingsTakeoverFlow() }.collectAsState()
+    val entries = settingsTakeover?.takeIf { it.appContext === appContext }?.activeSlots(slot).orEmpty()
     if (entries.isEmpty()) return
 
     var pendingConfirm by remember { mutableStateOf<Plugin2SlotEntry?>(null) }

@@ -11,7 +11,7 @@ internal object NexoAppControlToolCatalog {
                 description = "Discover and operate every public Nexo capability through stable ids. Use list/search before guessing. " +
                     "get reads current values; execute performs the declared operation; audit returns recent software-butler calls with " +
                     "credentials redacted; undo restores an eligible settings auditId after checking for later changes. " +
-                    "To create, analyze or revise a Nexo plugin, get packages.workshop.guide first. " +
+                    "Use plugins.list/plugins.get/plugins.open or navigation.plugin_app to locate and open installed plugins and Mini Apps directly, and use the plugin tool for scaffolding, validation, inspection, and installation. " +
                     "Parameters are schema-validated. CONFIRM capabilities follow the Run's approval policy: full access executes within its task; smart uses an independent review; manual asks the user. Agents cannot change the approval mode or issue their own authority.",
                 parameters = JSONObject()
                     .put("type", "object")

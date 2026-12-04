@@ -11,12 +11,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.data.model.AppearanceGlassStyle
 import io.github.mangi.nexo.ui.app.LocalNexoDesignTokens
 import top.yukonga.miuix.kmp.basic.PopupPositionProvider
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import io.github.mangi.nexo.ui.components.NexoWindowListPopup as WindowListPopup
+import androidx.compose.ui.unit.dp
 
 /** One host and one continuous-curvature outline for attachment, nested choices and session controls. */
 @Composable

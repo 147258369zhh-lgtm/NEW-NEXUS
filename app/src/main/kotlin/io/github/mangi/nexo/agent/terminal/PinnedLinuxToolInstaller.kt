@@ -28,6 +28,7 @@ internal class PinnedLinuxToolInstaller(
         tool: ManagedLinuxTool,
         distribution: LinuxDistribution,
         rootfs: File,
+        offlineOnly: Boolean = false,
         onStage: suspend (PackageProfileInstallStage) -> Unit = {},
         onProgress: suspend (downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): Boolean {
@@ -40,11 +41,18 @@ internal class PinnedLinuxToolInstaller(
             ManagedLinuxTool.GO -> LinuxSourceSettings.GO; ManagedLinuxTool.RUST -> LinuxSourceSettings.RUST_DIST; ManagedLinuxTool.JDK -> LinuxSourceSettings.JDK
             ManagedLinuxTool.MAVEN -> LinuxSourceSettings.MAVEN; ManagedLinuxTool.GRADLE -> LinuxSourceSettings.GRADLE
         }) } ?: return false
-        val archive = File(context.cacheDir, "linux-installer/profiles/${artifact.fileName}.${java.util.UUID.randomUUID()}.download")
+        LinuxOfflinePackageStore.prepareStoreLayout(context)
+        val archive = LinuxOfflinePackageStore.toolFile(context, artifact)
         return try {
-            onProgress(0, artifact.sizeBytes)
-            if (!downloader.download(artifact, archive,
-                    onVerifying = { onStage(PackageProfileInstallStage.CHECKSUM) }, onProgress = onProgress)) return false
+            if (downloader.verify(artifact, archive)) {
+                onProgress(artifact.sizeBytes, artifact.sizeBytes)
+            } else if (offlineOnly) {
+                return false
+            } else {
+                onProgress(0, artifact.sizeBytes)
+                if (!downloader.download(artifact, archive,
+                        onVerifying = { onStage(PackageProfileInstallStage.CHECKSUM) }, onProgress = onProgress)) return false
+            }
             coroutineContext.ensureActive()
             onStage(PackageProfileInstallStage.INSTALLING)
             activate(tool, distribution, artifact, archive, rootfs, onStage)
@@ -54,8 +62,6 @@ internal class PinnedLinuxToolInstaller(
         } catch (error: IllegalArgumentException) {
             if (tool == ManagedLinuxTool.RUST) throw java.io.IOException(error.message, error)
             false
-        } finally {
-            archive.delete()
         }
     }
 
@@ -193,12 +199,12 @@ internal class PinnedLinuxToolInstaller(
         try {
             requireSuccess(guest("mkdir -p $source /opt/nexo/rust /usr/local/bin", 30), "staging")
             if (LinuxEnvironmentPaths.backendOf(rootfs.absolutePath) == LinuxExecutionBackend.PROOT) {
-                if (!archive.renameTo(hostArchive)) archive.copyTo(hostArchive)
+                archive.copyTo(hostArchive, overwrite = true)
             } else {
                 requireSuccess(InstallerShellRunner.run("""
                     ${AndroidBusyBox.discoveryScript()}
                     [ -n "${'$'}nexo_busybox" ] || exit 127
-                    "${'$'}nexo_busybox" mv ${shellQuote(archive.absolutePath)} ${shellQuote(hostArchive.absolutePath)}
+                    "${'$'}nexo_busybox" cp ${shellQuote(archive.absolutePath)} ${shellQuote(hostArchive.absolutePath)}
                 """.trimIndent(), 300, TerminalEnvironment.ANDROID, identity = "root"), "staging")
             }
             requireSuccess(guest(linuxRustInstallScript(packed, source, target), 1800), "extract/install")
@@ -236,7 +242,7 @@ internal class PinnedLinuxToolInstaller(
 
     private fun managedJavaEnvironment(): String = """
         if [ -z "${'$'}{JAVA_TOOL_OPTIONS:-}" ]; then
-          export JAVA_TOOL_OPTIONS='-Xmx256m -Xms16m -XX:CompressedClassSpaceSize=96m -XX:MaxMetaspaceSize=160m -XX:+UseSerialGC -XX:ActiveProcessorCount=2 -XX:ReservedCodeCacheSize=64m'
+          export JAVA_TOOL_OPTIONS='-Xmx768m -Xms32m -XX:MaxMetaspaceSize=256m -XX:+UseSerialGC -XX:ActiveProcessorCount=2 -XX:ReservedCodeCacheSize=128m'
         fi
     """.trimIndent()
 
@@ -343,9 +349,12 @@ internal fun linuxRustWrapper(target: String, command: String): String = """
     exec $target/bin/$command "${'$'}@"
 """.trimIndent() + "\n"
 
-/** Check the installed system compiler, headers and linker without updating package indexes. */
+/** Check the installed system compiler, headers, build tools and linker without updating package indexes. */
 internal fun linuxRustLinkerProbe(): String = """
     set -e
+    command -v pkg-config >/dev/null 2>&1
+    command -v make >/dev/null 2>&1
+    command -v ld >/dev/null 2>&1
     nexo_c_tmp=$(mktemp -d /tmp/nexo-rust-linker.XXXXXX)
     trap 'rm -rf "${'$'}nexo_c_tmp"' EXIT
     printf '%s\n' '#include <stdio.h>' 'int main(void) { return puts("Nexo") < 0; }' > "${'$'}nexo_c_tmp/main.c"
@@ -353,7 +362,7 @@ internal fun linuxRustLinkerProbe(): String = """
     "${'$'}nexo_c_tmp/main" >/dev/null
 """.trimIndent()
 
-/** Exercise the compiler, stdlib, native linker and loader without Cargo or network I/O. */
+/** Exercise rustc, Cargo build, stdlib, native linker and loader offline without network I/O. */
 internal fun linuxRustProbe(bin: String, version: String, scratch: String): String = buildString {
     RUST_COMMANDS.forEach { name ->
         appendLine("nexo_version=$(${shellQuote("$bin/$name")} --version 2>&1) || { printf '%s\\n' \"${'$'}nexo_version\"; exit 72; }")
@@ -362,6 +371,13 @@ internal fun linuxRustProbe(bin: String, version: String, scratch: String): Stri
     appendLine("printf '%s\\n' 'fn main() {}' > ${shellQuote("$scratch/smoke.rs")}")
     appendLine("${shellQuote("$bin/rustc")} ${shellQuote("$scratch/smoke.rs")} -o ${shellQuote("$scratch/smoke")} || exit 72")
     appendLine("${shellQuote("$scratch/smoke")} || exit 72")
+    val cargoDir = "$scratch/cargo_smoke"
+    appendLine("mkdir -p ${shellQuote("$cargoDir/src")} || exit 72")
+    appendLine("printf '%s\\n' '[package]' 'name = \"nexo_smoke\"' 'version = \"0.1.0\"' 'edition = \"2021\"' > ${shellQuote("$cargoDir/Cargo.toml")}")
+    appendLine("printf '%s\\n' 'fn main() { println!(\"nexo_cargo_ok\"); }' > ${shellQuote("$cargoDir/src/main.rs")}")
+    appendLine("${shellQuote("$bin/cargo")} build --offline --quiet --manifest-path ${shellQuote("$cargoDir/Cargo.toml")} || exit 72")
+    appendLine("nexo_cargo_out=$(${shellQuote("$cargoDir/target/debug/nexo_smoke")}) || exit 72")
+    appendLine("[ \"${'$'}nexo_cargo_out\" = 'nexo_cargo_ok' ] || exit 72")
 }
 
 internal object PinnedLinuxToolArtifacts {

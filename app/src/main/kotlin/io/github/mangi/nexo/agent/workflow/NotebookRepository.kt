@@ -5,6 +5,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.room.withTransaction
 import io.github.mangi.nexo.data.repository.NexoBackupOperations
+import io.github.mangi.nexo.fork.meeting.MeetingRepository
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
@@ -64,6 +65,8 @@ internal class NotebookRepository(
     fun summaries(folder: String, query: String, limit: Int): Flow<List<NotebookSummary>> =
         dao.summaries(folder, folder == "trash", query.trim().take(300), limit.coerceIn(1, 10_000))
     fun folders(): Flow<List<NotebookFolder>> = dao.folders()
+    fun transferableSummaries(query: String, limit: Int) = dao.summaries("all", false, query, limit, transferableOnly = true)
+    suspend fun hasRestrictedAttachment(name: String) = dao.hasRestrictedAttachment(org.json.JSONObject.quote(name))
     suspend fun read(id: String): NotepadEntry? = withContext(Dispatchers.IO) { dao.note(id)?.entry() }
     suspend fun lastEditor(): NotepadEntry? = withContext(Dispatchers.IO) {
         dao.metadata("last_editor")?.value?.let { dao.note(it)?.entry() }?.takeIf { it.deletedAt == null }
@@ -75,10 +78,28 @@ internal class NotebookRepository(
         require(edited.title.length <= 300 && edited.text.length <= 256_000 && edited.draft.length <= 64_000) { "笔记超过长度限制" }
         require(edited.attachments.size <= 100 && edited.attachments.distinct().size == edited.attachments.size) { "附件数量或编号无效" }
         edited.attachments.forEach { files.attachment(it) } // retain missing legacy attachment references without blocking text recovery
+        val origin = when {
+            edited.revision != 0L -> edited.onDeviceOnly
+            edited.source.startsWith("meeting:") -> try {
+                MeetingRepository.notebookOnDeviceOnly(app, edited.source.substringAfter(':'), edited.text)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null // Preserve the local save even if the original meeting is unavailable.
+            }
+            edited.source.startsWith("notepad:") -> dao.note(edited.source.substringAfter(':'))?.onDeviceOnly
+            edited.source == "notebook-ai" -> false // generateHome builds drafts exclusively from transferable sources
+            else -> edited.onDeviceOnly
+        }
         database.withTransaction {
             val current = dao.note(edited.id)?.entry()
             val folder = edited.folderId?.takeIf { dao.folder(it) != null }
-            val normal = edited.withEditorChanges(edited.text, edited.attachments).copy(folderId = folder)
+            val restriction = when {
+                origin == true || current?.onDeviceOnly == true -> true
+                current != null && current.onDeviceOnly == null -> null
+                else -> origin
+            }
+            val normal = edited.withEditorChanges(edited.text, edited.attachments).copy(folderId = folder, onDeviceOnly = restriction)
             val concurrent = current == null && edited.revision > 0 || current != null && current.revision != edited.revision
             val addedRecordings = if (concurrent && current != null && base != null && base.id == edited.id &&
                 base.revision == edited.revision && base.deletedAt == null) {
@@ -177,7 +198,8 @@ internal class NotebookRepository(
     suspend fun applyAutoPlan(note: NotepadEntry, plan: NotebookAutoPlan, audio: String?, transcript: String?,
         buildResult: suspend () -> NotebookAutoResult?) = write {
         val current = dao.note(note.id)?.entry() ?: return@write
-        if (current.deletedAt != null || current.revision != note.revision || dao.metadata("last_editor")?.value == note.id) return@write
+        if (current.onDeviceOnly != false || current.deletedAt != null || current.revision != note.revision ||
+            dao.metadata("last_editor")?.value == note.id) return@write
         val result = buildResult() ?: return@write
         database.withTransaction {
             val folder = if (current.folderId != null) null else when {
@@ -242,7 +264,8 @@ internal class NotebookRepository(
             val title = "语音笔记"
             val note = NotepadEntry(if (existing == null) draft.noteId else fallbackId, draft.createdAt, "",
                 folderId = draft.folderId?.takeIf { dao.folder(it) != null }, title = title,
-                updatedAt = clock(), revision = 1, source = "recording:${draft.id}").withRecordingAttachments(added)
+                updatedAt = clock(), revision = 1, source = "recording:${draft.id}",
+                onDeviceOnly = if (draft.existingNote) existing?.onDeviceOnly else false).withRecordingAttachments(added)
             dao.insert(note.toNotebookNote())
             note
         }

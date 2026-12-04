@@ -30,7 +30,8 @@ internal object MaintenanceEligibility {
             io.github.mangi.nexo.agent.voice.LocalSpeechRuntime.hasActiveAudio()) return "等待录音或语音处理结束"
         if (io.github.mangi.nexo.agent.runtime.LocalInferenceScheduling.foregroundBusy()) return "等待本地推理结束"
         val visible = AppForegroundState.isVisible
-        if (!manual && visible) return "应用在前台"
+        val embeddedLocal = config?.isEmbeddedLocalTextModel() == true
+        if (!manual && embeddedLocal && visible) return "应用在前台"
         val power = context.getSystemService(PowerManager::class.java)
         if ((power?.currentThermalStatus ?: 0) >= PowerManager.THERMAL_STATUS_SEVERE) return "等待设备降温"
         val battery = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -39,7 +40,7 @@ internal object MaintenanceEligibility {
         val network = cm?.getNetworkCapabilities(cm.activeNetwork)
         val memory = ActivityManager.MemoryInfo()
         context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(memory)
-        return evaluate(settings, config?.isEmbeddedLocalTextModel() == true, manual, power?.isInteractive == true,
+        return evaluate(settings, embeddedLocal, manual, power?.isInteractive == true,
             charging, network?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true,
             network?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true,
             now - MemoryAutomationSettingsStore.lastActivity(context),
@@ -56,7 +57,8 @@ internal object MaintenanceEligibility {
             if (settings.chargingOnly && !charging) return "等待充电"
             if (settings.screenOffOnly && screenOn) return "等待熄屏"
             if (idleMs < settings.quietMinutes * 60_000L) return "等待空闲 ${settings.quietMinutes} 分钟"
-            if (foreground) return "应用在前台"
+            // Only embedded local models contend with foreground UI; remote extraction can run silently when no Agent run is active.
+            if (embeddedLocal && foreground) return "应用在前台"
             if (budgetExhausted) return "今日学习额度已用完"
             if (resourcesLimited) return "等待设备资源释放"
         }
@@ -67,4 +69,3 @@ internal object MaintenanceEligibility {
         return null
     }
 }
-

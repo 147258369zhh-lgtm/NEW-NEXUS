@@ -4,7 +4,6 @@ import android.content.Context
 import io.github.mangi.nexo.agent.runtime.LocalInferenceScheduling
 import io.github.mangi.nexo.agent.voice.LocalSpeechRuntime
 import io.github.mangi.nexo.agent.voice.localSpeechKind
-import io.github.mangi.nexo.agent.voice.LocalSpeechKind
 import io.github.mangi.nexo.data.datastore.SettingsDataStore
 import io.github.mangi.nexo.data.model.AsrProvider
 import io.github.mangi.nexo.data.model.TtsProvider
@@ -14,6 +13,7 @@ import kotlinx.coroutines.CancellationException
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import io.github.mangi.nexo.agent.voice.LocalSpeechKind
 
 /** Existing UI and startup entry points share the native owners and the same generation slot. */
 internal class LocalModelApplicationService {

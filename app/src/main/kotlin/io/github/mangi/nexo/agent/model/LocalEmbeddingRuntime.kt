@@ -4,12 +4,6 @@ import android.content.Context
 import android.os.SystemClock
 import androidx.annotation.VisibleForTesting
 import com.google.ai.edge.litertlm.Backend
-import com.google.ai.edge.litertlm.EmbeddingEngine
-import com.google.ai.edge.litertlm.EmbeddingEngineConfig
-import com.google.ai.edge.litertlm.EmbeddingOptions
-import com.google.ai.edge.litertlm.InputData
-import com.google.ai.edge.litertlm.ModelInfo
-import com.google.ai.edge.litertlm.ModelType
 import java.io.File
 import io.github.mangi.nexo.agent.runtime.LocalInferenceScheduling
 import io.github.mangi.nexo.data.repository.LocalModelFormat
@@ -43,48 +37,67 @@ internal object LocalEmbeddingRuntime {
     private data class EmbeddingIdentity(val modelId: String, val sha256: String, val path: String, val settings: io.github.mangi.nexo.data.repository.LocalModelRuntimeSettings)
 
     internal interface Engine : AutoCloseable {
+        val hostPid: Int get() = android.os.Process.myPid()
+        val hostProcessName: String get() = android.app.Application.getProcessName()
+        val alive: Boolean get() = true
+        val modelDimension: Int? get() = null
         fun initialize()
         fun compute(text: String): FloatArray
     }
 
     private fun interface EngineFactory {
-        fun create(path: String, cacheDir: String, backend: Backend): Engine
+        suspend fun create(context: Context, record: LocalModelRecord, path: String, cacheDir: String, backend: Backend): Engine
     }
 
     private fun interface ModelInspector { fun dimension(path: String): Int? }
     private fun interface ArtifactResolver { fun path(context: Context, record: LocalModelRecord): File }
-    @Volatile private var modelInspector = ModelInspector { path ->
-        val info = ModelInfo.from(path)
-        try {
-            require(info.modelType == ModelType.EMBEDDING) { "所选 LiteRT-LM 文件不是向量模型" }
-            (info as? ModelInfo.Embedding)?.dimension()
-        } finally { info.close() }
-    }
+    @Volatile private var modelInspector = ModelInspector { null }
     @Volatile private var artifactResolver = ArtifactResolver { context, record -> LocalModelRepository.artifactFile(context, record) }
 
-    @Volatile private var engineFactory = EngineFactory { path, cacheDir, backend ->
-        val native = EmbeddingEngine(EmbeddingEngineConfig(modelPath = path, backend = backend, cacheDir = cacheDir))
-        object : Engine {
-            override fun initialize() = native.initialize()
-            override fun compute(text: String): FloatArray = native.computeEmbedding(
-                listOf(InputData.Text(text)), EmbeddingOptions(normalize = true),
-            ).embedding
-            override fun close() = native.close()
+    @Volatile private var engineFactory = EngineFactory { context, record, path, cachePath, backend ->
+        EmbeddingRemoteEngine.bind(
+            context = context,
+            recordId = record.id,
+            sha256 = record.sha256,
+            modelPath = path,
+            cachePath = cachePath,
+            backend = backend,
+            onDisconnect = { onEmbeddingHostDisconnected(record.id) },
+            ledger = ledger(context),
+        ).let { remote ->
+            object : Engine {
+                override val hostPid get() = remote.hostPid
+                override val hostProcessName get() = remote.hostProcessName
+                override val alive get() = remote.alive
+                override val modelDimension get() = remote.modelDimension
+                override fun initialize() = remote.initialize()
+                override fun compute(text: String) = remote.compute(text)
+                override fun close() = remote.close()
+            }
         }
+    }
+    @Volatile private var requestLedger: EmbeddingRequestLedger? = null
+    private fun ledger(context: Context) = requestLedger ?: synchronized(this) {
+        requestLedger ?: EmbeddingRequestLedger(persistence = EmbeddingRequestFilePersistence(context)).also { requestLedger = it }
     }
 
     @VisibleForTesting
     internal fun setEngineFactoryForTesting(factory: ((String, String, Backend) -> Engine)?) {
-        engineFactory = factory?.let { value -> EngineFactory(value) } ?: EngineFactory { path, cacheDir, backend ->
-            val native = EmbeddingEngine(EmbeddingEngineConfig(modelPath = path, backend = backend, cacheDir = cacheDir))
-            object : Engine {
-                override fun initialize() = native.initialize()
-                override fun compute(text: String): FloatArray = native.computeEmbedding(
-                    listOf(InputData.Text(text)), EmbeddingOptions(normalize = true),
-                ).embedding
-                override fun close() = native.close()
+        engineFactory = factory?.let { value -> EngineFactory { _, _, path, cachePath, backend -> value(path, cachePath, backend) } }
+            ?: EngineFactory { context, record, path, cachePath, backend ->
+                EmbeddingRemoteEngine.bind(context, record.id, record.sha256, path, cachePath, backend,
+                    { onEmbeddingHostDisconnected(record.id) }, ledger(context)).let { remote ->
+                    object : Engine {
+                        override val hostPid get() = remote.hostPid
+                        override val hostProcessName get() = remote.hostProcessName
+                        override val alive get() = remote.alive
+                        override val modelDimension get() = remote.modelDimension
+                        override fun initialize() = remote.initialize()
+                        override fun compute(text: String) = remote.compute(text)
+                        override fun close() = remote.close()
+                    }
+                }
             }
-        }
     }
 
     suspend fun warmUp(context: Context, record: LocalModelRecord) {
@@ -122,7 +135,7 @@ internal object LocalEmbeddingRuntime {
         val previousFactory = engineFactory
         val previousInspector = modelInspector
         val previousResolver = artifactResolver
-        engineFactory = EngineFactory(factory)
+        engineFactory = EngineFactory { _, _, path, cachePath, backend -> factory(path, cachePath, backend) }
         modelInspector = ModelInspector(inspect)
         artifactResolver = ArtifactResolver(resolve)
         try { block() } finally {
@@ -136,7 +149,7 @@ internal object LocalEmbeddingRuntime {
     private suspend fun ensureLoadedLocked(app: Context, record: LocalModelRecord) {
         val path = artifactResolver.path(app, record)
         val identity = EmbeddingIdentity(record.id, record.sha256, path.absolutePath, record.runtimeSettings.validated())
-        if (engine != null && loadedIdentity == identity) return
+        if (engine != null && loadedIdentity == identity && engine?.alive == true) return
         if (engine != null) releaseLocked(recordId)
         mutableState.value = LocalEmbeddingRuntimeSnapshot(
             recordId = record.id,
@@ -147,39 +160,45 @@ internal object LocalEmbeddingRuntime {
         require(record.format == LocalModelFormat.LITERT_LM && path.isFile) {
             "本地向量模型文件不存在或格式不受支持"
         }
-        val modelDimension = modelInspector.dimension(path.absolutePath)
         LocalModelResourceOwner.prepareEmbedding()
         val candidates = embeddingBackends(record, app)
         var failure: Throwable? = null
         for ((backendName, backend) in candidates) {
-                    val attempt = LocalModelNativeCrashGuard.beginAttempt(
-                        record, NativeModelEngine.LITERT_LM, backendName, "embedding_load",
-                    )
             var candidate: Engine? = null
+            var attempt: NativeAttemptLease? = null
             try {
-                val created = engineFactory.create(path.absolutePath, app.cacheDir.absolutePath, backend)
+                val created = engineFactory.create(app, record, path.absolutePath, app.cacheDir.absolutePath, backend)
                 candidate = created
+                val lease = LocalModelNativeCrashGuard.beginAttempt(
+                    record, NativeModelEngine.LITERT_LM, backendName, "embedding_load",
+                    processId = created.hostPid, processName = created.hostProcessName,
+                )
+                attempt = lease
                 created.initialize()
                 currentCoroutineContext().ensureActive()
-                attempt.completed()
+                lease.completed()
+                val loadedDimension = created.modelDimension ?: modelInspector.dimension(path.absolutePath)
                 engine = candidate
                 candidate = null
                 recordId = record.id
                 loadedIdentity = identity
                 activeBackend = backendName
-                dimension = modelDimension
+                dimension = loadedDimension
                 mutableState.value = LocalEmbeddingRuntimeSnapshot(
                     recordId = record.id,
                     phase = LocalEmbeddingRuntimePhase.READY,
                     requestedBackend = record.runtimeSettings.backend.name,
                     activeBackend = backendName,
-                    dimension = modelDimension,
+                    dimension = dimension,
                     message = backendFallbackMessage(record.runtimeSettings.backend, backendName),
                     updatedAt = System.currentTimeMillis(),
                 )
                 return
             } catch (failureForBackend: Throwable) {
-                LocalModelNativeCrashGuard.failed(attempt)
+                if (attempt != null) {
+                    if (candidate?.alive == false) LocalModelNativeCrashGuard.hostDisconnected(attempt)
+                    else LocalModelNativeCrashGuard.failed(attempt)
+                }
                 runCatching { candidate?.close() }
                 failure = failureForBackend
                 if (failureForBackend is CancellationException) throw failureForBackend
@@ -206,11 +225,13 @@ internal object LocalEmbeddingRuntime {
                 ensureLoadedLocked(app, record)
                 mutableState.value = mutableState.value.copy(phase = LocalEmbeddingRuntimePhase.GENERATING)
                 val started = SystemClock.elapsedRealtime()
+                val currentEngine = requireNotNull(engine)
                 val attempt = LocalModelNativeCrashGuard.beginAttempt(
                     record, NativeModelEngine.LITERT_LM, activeBackend, "embedding_compute",
+                    processId = currentEngine.hostPid, processName = currentEngine.hostProcessName,
                 )
                 try {
-                    val values = requireNotNull(engine).compute(text).copyOf()
+                    val values = currentEngine.compute(text).copyOf()
                     currentCoroutineContext().ensureActive()
                     check(values.isNotEmpty() && values.all(Float::isFinite)) { "向量模型返回了无效结果" }
                     val elapsed = (SystemClock.elapsedRealtime() - started).coerceAtLeast(0)
@@ -225,7 +246,14 @@ internal object LocalEmbeddingRuntime {
                     )
                     LocalEmbeddingResult(values, values.size, elapsed, activeBackend)
                 } catch (failure: Throwable) {
-                    LocalModelNativeCrashGuard.failed(attempt)
+                    if (!currentEngine.alive) {
+                        LocalModelNativeCrashGuard.hostDisconnected(attempt)
+                        engine = null
+                        recordId = null
+                        loadedIdentity = null
+                        dimension = null
+                        ledger(app).markActiveUnknown(record.id)
+                    } else LocalModelNativeCrashGuard.failed(attempt)
                     val elapsed = (SystemClock.elapsedRealtime() - started).coerceAtLeast(0)
                     if (failure is CancellationException) {
                         releaseLocked(record.id)
@@ -299,6 +327,15 @@ internal object LocalEmbeddingRuntime {
         mutableState.value = LocalEmbeddingRuntimeSnapshot(
             recordId = oldId,
             phase = LocalEmbeddingRuntimePhase.STOPPED,
+            updatedAt = System.currentTimeMillis(),
+        )
+    }
+
+    private fun onEmbeddingHostDisconnected(modelId: String) {
+        if (recordId != modelId) return
+        mutableState.value = mutableState.value.copy(
+            phase = LocalEmbeddingRuntimePhase.FAILED,
+            message = "向量引擎进程已退出；本次结果未知，已停止自动重放",
             updatedAt = System.currentTimeMillis(),
         )
     }

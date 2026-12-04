@@ -4,6 +4,10 @@ import io.github.mangi.nexo.data.model.McpCredential
 import io.github.mangi.nexo.data.model.McpProtocolMode
 import io.github.mangi.nexo.data.model.McpServerSetting
 import io.github.mangi.nexo.data.model.McpToolDefinition
+import io.github.mangi.nexo.agent.runtime.AgentRunCancelledException
+import io.github.mangi.nexo.agent.runtime.AgentRunPauseException
+import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
+import kotlinx.coroutines.CancellationException
 import java.io.BufferedReader
 import java.io.File
 import java.io.IOException
@@ -168,18 +172,31 @@ internal class McpStdioClient(
             .put("io.modelcontextprotocol/protocolVersion", McpProtocolMode.LATEST)
             .put("io.modelcontextprotocol/clientInfo", JSONObject().put("name", "Nexo").put("version", "1"))
             .put("io.modelcontextprotocol/clientCapabilities", McpInputRoundTrips.capabilities(elicitation != null)))
-        send(
-            JSONObject()
-                .put("jsonrpc", "2.0")
-                .put("id", id)
-                .put("method", method)
-                .put("params", decorated),
-        )
+        val message = JSONObject()
+            .put("jsonrpc", "2.0")
+            .put("id", id)
+            .put("method", method)
+            .put("params", decorated)
+        var writeStarted = false
+        try {
+            send(message) { writeStarted = true }
+            return awaitResponse(id, method)
+        } catch (failure: Exception) {
+            if (failure is AgentRunCancelledException || failure is AgentRunPauseException ||
+                failure is CancellationException || failure is McpJsonRpcException) throw failure
+            RuntimeInvocationScope.controller?.throwIfStopped()
+            if (failure is InterruptedException) Thread.currentThread().interrupt()
+            if (method == "tools/call" && writeStarted) throw McpToolCallUnconfirmed(failure)
+            throw failure
+        }
+    }
+
+    private fun awaitResponse(id: Long, method: String): JSONObject {
         var deadline = System.nanoTime() + REQUEST_TIMEOUT_MS * 1_000_000L
         var reverseCount = 0
         while (System.nanoTime() < deadline) {
             if (closed.get()) throw IOException("MCP stdio client is closed")
-            io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope.controller?.throwIfStopped()
+            RuntimeInvocationScope.controller?.throwIfStopped()
             if (responses.isEmpty()) readerFailure?.let { throw it }
             val incoming = responses.poll(250, TimeUnit.MILLISECONDS) ?: continue
             queuedBytes.addAndGet(-incoming.bytes)
@@ -200,21 +217,24 @@ internal class McpStdioClient(
                     error.optString("message").take(200),
                 )
             }
-            return response.optJSONObject("result") ?: JSONObject()
+            return response.optJSONObject("result")
+                ?: if (method == "tools/call") throw IOException("MCP stdio 工具响应缺少结果") else JSONObject()
         }
         throw IOException(
             "MCP stdio 请求超时：$method",
         )
     }
 
-    private fun send(message: JSONObject) {
-        val current = process?.takeIf(Process::isAlive) ?: error("MCP stdio 进程未运行")
+    private fun send(message: JSONObject, beforeWrite: () -> Unit = {}) {
+        val payload = message.toString()
         synchronized(writeLock) {
-            current.outputStream.bufferedWriter(Charsets.UTF_8).let { writer ->
-                writer.write(message.toString())
-                writer.newLine()
-                writer.flush()
-            }
+            RuntimeInvocationScope.controller?.throwIfStopped()
+            val current = process?.takeIf { !closed.get() && it.isAlive } ?: error("MCP stdio 进程未运行")
+            val writer = current.outputStream.bufferedWriter(Charsets.UTF_8)
+            beforeWrite()
+            writer.write(payload)
+            writer.newLine()
+            writer.flush()
         }
     }
 

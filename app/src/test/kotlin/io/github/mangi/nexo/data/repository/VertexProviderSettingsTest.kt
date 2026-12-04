@@ -25,7 +25,10 @@ class VertexProviderSettingsTest {
             .toProvider(studio) as GeminiProviderSetting
         assertEquals(VertexEndpoint.standardBase("my-cloud-project", "global"), standard.baseUrl)
         val backup = Json.encodeToString(NexoBackupProvider.serializer(), NexoBackupProvider(standard.toEntity()))
-        val restored = ProviderWithModels(Json.decodeFromString(NexoBackupProvider.serializer(), backup).provider, emptyList()).toDomain()
+        assertFalse(backup.contains(standard.apiKey))
+        val stored = ProviderWithModels(Json.decodeFromString(NexoBackupProvider.serializer(), backup).provider, emptyList())
+        assertEquals(standard.copy(apiKey = ""), stored.toDomain())
+        val restored = stored.toDomain(apiKey = standard.apiKey)
         assertEquals(standard, restored)
         assertEquals("my-cloud-project", ProviderConfigDraft.from(restored).vertexProject)
         assertEquals(standard, ProviderConfigDraft.from(restored).toProvider(restored))
@@ -35,7 +38,7 @@ class VertexProviderSettingsTest {
 
     @Test fun oldBlankEndpointRemainsStudio() {
         val old = GeminiProviderSetting("legacy", "Gemini", apiKey = "legacy-key")
-        val restored = ProviderWithModels(old.toEntity().copy(endpointMode = ""), emptyList()).toDomain()
+        val restored = ProviderWithModels(old.toEntity().copy(endpointMode = ""), emptyList()).toDomain(apiKey = old.apiKey)
         assertEquals(old, restored)
     }
 }

@@ -40,7 +40,7 @@ class NexoBackupStreamingTest {
         context.deleteDatabase("nexo.db")
         io.github.mangi.nexo.config.Prefs.initLocal(context)
         SettingsDataStore.init(context)
-        ProviderRepository.init(context)
+        ProviderRepository.init(context, testProviderApiKeyCipher())
         AgentMemoryRepository.init(context)
         AgentMemoryRepository.replaceAll("")
         runBlocking {
@@ -83,7 +83,7 @@ class NexoBackupStreamingTest {
             "messages":[{"id":"m","conversationId":"c","sortIndex":0,"type":"user","content":"你好😀"}],
             "unknown":{"nested":[1,true,null,{"text":"忽略"}]},
             "conversations":[{"id":"c","title":"旧备份","thinkingEnabled":false,"createdAt":1,"updatedAt":2}],
-            "exportedAt":0,"schemaVersion":1,"format":"eta-backup"
+            "exportedAt":0,"schemaVersion":1,"format":"nexo-backup"
         }""".toByteArray()
 
         val summary = NexoBackupRepository.import(context, ByteArrayInputStream(bytes))
@@ -136,7 +136,7 @@ class NexoBackupStreamingTest {
         val encoded = Json.encodeToString(document)
         val invalid = listOf(encoded, encoded.dropLast(2), "$encoded {}",
             """{"exportedAt":0}""", """{"format":"unknown","exportedAt":0}""",
-            """{"format":"eta-backup","format":"other","exportedAt":0}""")
+            """{"format":"nexo-backup","format":"other","exportedAt":0}""")
         for (source in invalid) {
             var rejected = false
             try {

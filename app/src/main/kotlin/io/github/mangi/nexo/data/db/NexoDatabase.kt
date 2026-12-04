@@ -6,8 +6,9 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
+import io.github.mangi.nexo.data.repository.ProviderApiKeyCipher
 
-internal const val NEXO_DATABASE_VERSION = 31
+internal const val NEXO_DATABASE_VERSION = 34
 
 @Database(
     entities = [
@@ -79,6 +80,9 @@ internal abstract class NexoDatabase : RoomDatabase() {
                         MIGRATION_28_29,
                         MIGRATION_29_30,
                         MIGRATION_30_31,
+                        MIGRATION_31_32,
+                        migration32To33(ProviderApiKeyCipher(context)::encrypt),
+                        MIGRATION_33_34,
                     )
                     .addCallback(object : Callback() {
                         override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) { createTextChunkCleanup(db) }
@@ -111,6 +115,44 @@ internal abstract class NexoDatabase : RoomDatabase() {
         /** Old MCP connections remain explicitly Android; all other tables are unchanged. */
         internal val MIGRATION_30_31 = Migration(30, 31) { database ->
             database.execSQL("ALTER TABLE provider_models ADD COLUMN try_unknown_capabilities INTEGER NOT NULL DEFAULT 0")
+        }
+
+        internal val MIGRATION_31_32 = Migration(31, 32) { database ->
+            database.execSQL("ALTER TABLE conversation_messages ADD COLUMN prompt_optimized_content TEXT")
+            database.execSQL("ALTER TABLE conversation_messages ADD COLUMN prompt_optimization_attempted INTEGER NOT NULL DEFAULT 0")
+            database.execSQL("ALTER TABLE conversation_messages ADD COLUMN prompt_optimization_pending_run_id TEXT")
+        }
+
+        internal val MIGRATION_33_34 = Migration(33, 34) { database ->
+            database.execSQL("ALTER TABLE runtime_results ADD COLUMN failure_code TEXT")
+            database.execSQL("ALTER TABLE runtime_results ADD COLUMN on_device_only INTEGER")
+        }
+
+        internal fun migration32To33(encrypt: (String, String) -> String) = Migration(32, 33) { database ->
+            database.query("PRAGMA secure_delete = ON").use { it.moveToFirst() }
+            val columns = database.query("PRAGMA table_info(model_providers)").use { rows ->
+                buildSet { while (rows.moveToNext()) add(rows.getString(1)) }
+            }
+            if ("api_key" in columns) {
+                val encrypted = database.query("SELECT id, auth_mode, api_key FROM model_providers WHERE api_key != ''")
+                    .use { rows ->
+                        buildList {
+                            while (rows.moveToNext()) {
+                                val id = rows.getString(0)
+                                val key = if (rows.getString(1) == "api_key") encrypt(id, rows.getString(2)) else ""
+                                add(id to key)
+                            }
+                        }
+                    }
+                database.execSQL("ALTER TABLE model_providers RENAME COLUMN api_key TO api_key_ciphertext")
+                encrypted.forEach { (id, key) ->
+                    database.execSQL("UPDATE model_providers SET api_key_ciphertext = ? WHERE id = ?", arrayOf(key, id))
+                }
+            } else if ("api_key_ciphertext" !in columns) {
+                // Some valid Nexo branches never had an API-key column. Add the target field without
+                // querying or rewriting unrelated provider rows, rather than aborting the whole DB upgrade.
+                database.execSQL("ALTER TABLE model_providers ADD COLUMN api_key_ciphertext TEXT NOT NULL DEFAULT ''")
+            }
         }
 
         internal val MIGRATION_29_30 = Migration(29, 30) { database ->

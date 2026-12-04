@@ -16,7 +16,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
-import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -37,6 +36,7 @@ import io.github.mangi.nexo.ui.components.NexoButton as Button
 import io.github.mangi.nexo.ui.components.NexoIconButton as IconButton
 import io.github.mangi.nexo.ui.components.NexoTextField as TextField
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import androidx.compose.ui.semantics.progressBarRangeInfo
 
 @Composable
 @OptIn(ExperimentalLayoutApi::class)

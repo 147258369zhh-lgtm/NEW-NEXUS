@@ -48,8 +48,8 @@ class LocalTextToolProtocolTest {
     @Test
     fun `canonical marker produces multiple executable calls`() {
         val raw = "我先读取两项信息。\n" +
-            "<eta_tool_call>{\"name\":\"get_current_context\",\"arguments\":{\"detail\":\"time\"}}</eta_tool_call>\n" +
-            "<eta_tool_call>{\"function\":{\"name\":\"web_search\",\"arguments\":\"{\\\"query\\\":\\\"Android 17\\\"}\"}}</eta_tool_call>"
+            "<nexo_tool_call>{\"name\":\"get_current_context\",\"arguments\":{\"detail\":\"time\"}}</nexo_tool_call>\n" +
+            "<nexo_tool_call>{\"function\":{\"name\":\"web_search\",\"arguments\":\"{\\\"query\\\":\\\"Android 17\\\"}\"}}</nexo_tool_call>"
 
         val decoded = LocalTextToolProtocol.decode(raw, setOf("get_current_context", "web_search"))
 
@@ -62,7 +62,31 @@ class LocalTextToolProtocolTest {
     }
 
     @Test
-    fun `common chat template wrappers and fenced JSON are executable`() {
+    fun legacyEtaToolMarkerIsRejectedWithExplicitDiagnosis() {
+        val failure = assertThrows(AgentModelFailure::class.java) {
+            LocalTextToolProtocol.decode(
+                "<eta_tool_call>{\"name\":\"web_search\",\"arguments\":{}}</eta_tool_call>",
+                setOf("web_search"),
+            )
+        }
+        assertEquals("LOCAL_TOOL_PROTOCOL_UNSUPPORTED_LEGACY_FORMAT", failure.code)
+        assertTrue(failure.message.orEmpty().contains("已停用的旧工具调用标记"))
+    }
+
+    @Test
+    fun retiredMarkerVariantsRejectBeforeAnyFallbackToolDecoding() {
+        val fenced = "```json\n{\"name\":\"web_search\",\"arguments\":{}}\n```"
+        for (raw in listOf("<ETA_TOOL_CALL>\n$fenced\n</ETA_TOOL_CALL>", "$fenced\n</eTa_ToOl_CaLl>")) {
+            val failure = assertThrows(AgentModelFailure::class.java) {
+                LocalTextToolProtocol.decode(raw, setOf("web_search"))
+            }
+            assertEquals("LOCAL_TOOL_PROTOCOL_UNSUPPORTED_LEGACY_FORMAT", failure.code)
+        }
+        assertEquals("web_search", LocalTextToolProtocol.decode(fenced, setOf("web_search")).calls.single().name)
+    }
+
+    @Test
+    fun commonChatTemplateWrappersAndFencedJsonAreExecutable() {
         val wrapped = LocalTextToolProtocol.decode(
             "<function_call>{\"name\":\"web_search\",\"arguments\":{\"query\":\"Nexo\"}}</function_call>",
             setOf("web_search"),
@@ -206,20 +230,20 @@ class LocalTextToolProtocolTest {
     @Test
     fun `malformed or undeclared calls are rejected before execution`() {
         val malformed = assertThrows(AgentModelFailure::class.java) {
-            LocalTextToolProtocol.decode("<eta_tool_call>{broken}</eta_tool_call>", setOf("web_search"))
+            LocalTextToolProtocol.decode("<nexo_tool_call>{broken}</nexo_tool_call>", setOf("web_search"))
         }
         assertEquals("LOCAL_TOOL_PROTOCOL_INVALID", malformed.code)
 
         val undeclared = assertThrows(AgentModelFailure::class.java) {
             LocalTextToolProtocol.decode(
-                "<eta_tool_call>{\"name\":\"delete_everything\",\"arguments\":{}}</eta_tool_call>",
+                "<nexo_tool_call>{\"name\":\"delete_everything\",\"arguments\":{}}</nexo_tool_call>",
                 setOf("web_search"),
             )
         }
         assertEquals("LOCAL_TOOL_NOT_AVAILABLE", undeclared.code)
 
         val incomplete = assertThrows(AgentModelFailure::class.java) {
-            LocalTextToolProtocol.decode("<eta_tool_call>{\"name\":\"web_search\"}", setOf("web_search"))
+            LocalTextToolProtocol.decode("<nexo_tool_call>{\"name\":\"web_search\"}", setOf("web_search"))
         }
         assertEquals("LOCAL_TOOL_PROTOCOL_INCOMPLETE", incomplete.code)
     }

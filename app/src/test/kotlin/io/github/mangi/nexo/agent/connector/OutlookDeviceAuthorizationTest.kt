@@ -123,10 +123,10 @@ class OutlookDeviceAuthorizationTest {
     @Test fun deviceGrantIsCommittedOnlyAfterReadOnlyMailboxCheck() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val secrets = A2ASecretStore(context) { SecretKeySpec(ByteArray(32) { 27 }, "AES") }
-        val preset = checkNotNull(EtaMailDirectory.find("outlook_mail"))
+        val preset = checkNotNull(MailDirectory.find("outlook_mail"))
         val wire = Wire(challenge(), token("fixture-refresh"), challenge(), token("fixture-refresh"))
         var checked = 0
-        val service = EtaMailConnection(context, secrets, OutlookDeviceAuthorization(wire.client, { now }) { }) { _, email, credential ->
+        val service = MailConnection(context, secrets, OutlookDeviceAuthorization(wire.client, { now }) { }) { _, email, credential ->
             checked++
             assertEquals("fixture-access", credential)
             if (email != "correct@example.com") throw AuthenticationFailedException()
@@ -137,9 +137,12 @@ class OutlookDeviceAuthorizationTest {
             service.finishOutlookAuthorization(preset, "wrong@example.com", first)
         }
         assertNull(service.account(preset))
+        assertNull(secrets.load("nexo-mail.outlook_mail"))
         val second = service.beginOutlookAuthorization(preset, "correct@example.com", clientId)
         service.finishOutlookAuthorization(preset, "correct@example.com", second)
         assertEquals("correct@example.com", service.account(preset)?.email)
+        assertTrue(secrets.load("nexo-mail.outlook_mail")?.contains("fixture-refresh") == true)
+        assertNull(secrets.load("eta-mail.outlook_mail"))
         assertEquals(2, checked)
     }
 

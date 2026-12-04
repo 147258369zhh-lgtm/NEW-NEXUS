@@ -2,6 +2,8 @@ package io.github.mangi.nexo.agent.model
 
 import java.io.InputStream
 import io.github.mangi.nexo.agent.prompt.PROMPT_INJECTION_MARKER
+import io.github.mangi.nexo.agent.approval.PluginChatAudit
+import io.github.mangi.nexo.agent.runtime.RunDataBoundary
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -13,6 +15,9 @@ import org.json.JSONTokener
 /** Provider JSON 与 Nexo 稳定会话 DTO 之间的转换；脱敏不改变普通文本与工具批次。 */
 internal object AgentConversationCodec {
 
+    const val PLUGIN_SOURCES = "_nexo_source_plugin_ids"
+    const val PLUGIN_SOURCE_REQUESTS = "_nexo_source_plugin_request_ids"
+    const val TOOL_BOUNDARY_SENSITIVE = "_nexo_boundary_sensitive"
     private const val IMAGE_OMITTED_TEXT = "[图片观察已在当前回合使用，未写入持久会话]"
     private const val SENSITIVE_TOOL_OMITTED_TEXT =
         "[敏感工具参数与原始结果仅供当前回合使用，未写入持久会话]"
@@ -43,6 +48,10 @@ internal object AgentConversationCodec {
             .put("role", message.role)
             .also { target ->
                 if (message.messageId.isNotBlank()) target.put("_nexo_message_id", message.messageId)
+                if (message.historyRunId.isNotEmpty()) target.put("_nexo_history_run", message.historyRunId)
+                message.onDeviceOnly?.let { target.put("_nexo_history_local", it) }
+                if (message.dataOrigins.isNotEmpty()) target.put(RunDataBoundary.HISTORY_ORIGINS, JSONArray(message.dataOrigins.sorted()))
+                writePluginSources(target, message.sourcePluginIds, message.sourcePluginRequestIds)
                 if (message.contextSummary) target.put("_nexo_context_summary", true)
                 if (message.compactedUserTurns > 0) target.put("_nexo_compacted_users", message.compactedUserTurns)
                 if (message.summaryThroughUserTurn > 0) target.put("_nexo_summary_through_user", message.summaryThroughUserTurn)
@@ -66,6 +75,14 @@ internal object AgentConversationCodec {
         val contentValue = message.opt("content")
         return AgentModelClient.ConversationMessage(
             messageId = message.optString("_nexo_message_id"),
+            historyRunId = message.optString("_nexo_history_run"),
+            onDeviceOnly = message.opt("_nexo_history_local") as? Boolean,
+            dataOrigins = RunDataBoundary.readOrigins(message),
+            sourcePluginIds = message.optJSONArray(PLUGIN_SOURCES)?.let { ids ->
+                (0 until ids.length()).mapNotNull { ids.opt(it) as? String }.toSet()
+            }.orEmpty(),
+            sourcePluginRequestIds = PluginChatAudit.readRequestIds(message, PLUGIN_SOURCE_REQUESTS),
+            boundarySensitive = message.opt(TOOL_BOUNDARY_SENSITIVE) as? Boolean,
             role = message.optString("role"),
             contextSummary = message.optBoolean("_nexo_context_summary"),
             compactedUserTurns = message.optInt("_nexo_compacted_users"),
@@ -89,6 +106,11 @@ internal object AgentConversationCodec {
     fun isActualUserInput(message: JSONObject): Boolean =
         message.optString("role") == "user" && !message.optBoolean(PROMPT_INJECTION_MARKER) &&
             !message.optBoolean("_nexo_observation")
+
+    fun writePluginSources(message: JSONObject, ids: Set<String>, requestIds: Set<String> = emptySet()) {
+        if (ids.isNotEmpty()) message.put(PLUGIN_SOURCES, JSONArray(ids.sorted()))
+        if (requestIds.isNotEmpty()) message.put(PLUGIN_SOURCE_REQUESTS, JSONArray(requestIds.sorted()))
+    }
 
     fun userTextMessage(text: String): JSONObject =
         JSONObject()
@@ -158,8 +180,40 @@ internal object AgentConversationCodec {
             .put("role", "tool")
             .put("tool_call_id", toolCall.id)
             .put("content", result.content)
+            .also { message -> result.boundarySensitive?.let { message.put(TOOL_BOUNDARY_SENSITIVE, it) } }
 
-    fun parseToolCalls(message: JSONObject): List<AgentModelClient.ToolCall> {
+    // Only provider responses use this path. Persisted history keeps its original tool/result pairs.
+    fun parseLiveToolCalls(message: JSONObject, endpoint: EndpointKind): List<AgentModelClient.ToolCall> {
+        val calls = parseToolCalls(message, preserveInvalidShape = true)
+        val raw = message.optJSONArray("tool_calls") ?: return calls
+        val seen = mutableMapOf<String, AgentModelClient.ToolCall>()
+        return calls.filterIndexed { index, call ->
+            val row = raw.optJSONObject(index) ?: return@filterIndexed true
+            val providerId = row.optString(PROVIDER_TOOL_CALL_ID).ifBlank { row.optString("id") }
+            if (providerId.isBlank()) return@filterIndexed true
+            val first = seen.putIfAbsent(providerId, call) ?: return@filterIndexed true
+            val sameArguments = first.argumentsJson == call.argumentsJson || run {
+                val digest = io.github.mangi.nexo.agent.capability.A2AToolCallIdentity
+                    .canonicalArgumentsDigest(first.argumentsJson)
+                digest.isNotEmpty() && digest == io.github.mangi.nexo.agent.capability.A2AToolCallIdentity
+                    .canonicalArgumentsDigest(call.argumentsJson)
+            }
+            // Stateful providers can require the exact original function call payload on continuation.
+            if (endpoint != EndpointKind.CHAT_COMPLETIONS || first.name != call.name ||
+                first.invalidArgumentShape != call.invalidArgumentShape || !sameArguments) {
+                throw AgentModelFailure("MODEL_TOOL_CALL_ID_CONFLICT", false,
+                    "模型返回了无法安全确认的重复工具调用，本批工具未执行。")
+            }
+            false
+        }
+    }
+
+    const val PROVIDER_TOOL_CALL_ID = PROVIDER_TOOL_CALL_ID_KEY
+
+    fun parseToolCalls(message: JSONObject): List<AgentModelClient.ToolCall> =
+        parseToolCalls(message, preserveInvalidShape = false)
+
+    private fun parseToolCalls(message: JSONObject, preserveInvalidShape: Boolean): List<AgentModelClient.ToolCall> {
         val rawCalls = message.optJSONArray("tool_calls") ?: return emptyList()
         val usedIds = mutableSetOf<String>()
         return buildList {
@@ -184,6 +238,8 @@ internal object AgentConversationCodec {
                             is String -> arguments.ifBlank { "{}" }
                             else -> "{}"
                         },
+                        invalidArgumentShape = preserveInvalidShape && arguments != null &&
+                            arguments != JSONObject.NULL && arguments !is String && arguments !is JSONObject,
                     )
                 )
             }

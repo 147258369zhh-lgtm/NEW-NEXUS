@@ -17,6 +17,9 @@ internal data class SpeechModelSpec(val root: File, val architecture: String, va
 
 /** Uses full upstream model bundles; a lone ONNX graph cannot replace its tokenizer/lexicon. */
 internal object SpeechModelPackage {
+    private const val MANIFEST_NAME = "nexo-speech.json"
+    private const val LEGACY_MANIFEST_NAME = "nexus-speech.json"
+    private const val MAX_MANIFEST_BYTES = 64 * 1024L
     private val required = mapOf(
         "zipformer-streaming" to listOf("encoder", "decoder", "joiner", "tokens"),
         "paraformer-streaming" to listOf("encoder", "decoder", "tokens"),
@@ -32,11 +35,22 @@ internal object SpeechModelPackage {
     private val synthesis = setOf("vits", "kokoro", "matcha")
     fun isArchive(name: String): Boolean = listOf(".zip", ".tar.bz2", ".tar.gz", ".tar.xz", ".tgz").any { name.lowercase().endsWith(it) }
 
+    /** Inspect an installed package without changing any paths included in its stored hash. */
     fun inspect(directory: File): SpeechModelSpec? {
         if (!directory.isDirectory) return null
-        val manifest = directory.resolve("nexo-speech.json").takeIf(File::isFile) ?: directory.resolve("nexus-speech.json")
+        val current = directory.resolve(MANIFEST_NAME)
+        val legacy = directory.resolve(LEGACY_MANIFEST_NAME)
+        if (legacy.isFile && current.exists()) {
+            val same = current.isFile && current.length() <= MAX_MANIFEST_BYTES && legacy.length() <= MAX_MANIFEST_BYTES &&
+                runCatching { current.readBytes().contentEquals(legacy.readBytes()) }.getOrDefault(false)
+            require(same) { "语音模型存在互相冲突的新旧清单；两个文件均已保留，请手动核对。" }
+        }
+        return inspectDirectory(directory, if (!current.isFile && legacy.isFile) legacy else current)
+    }
+
+    private fun inspectDirectory(directory: File, manifest: File): SpeechModelSpec? {
         if (manifest.isFile) {
-            require(manifest.length() <= 64 * 1024) { "语音模型清单过大" }
+            require(manifest.length() <= MAX_MANIFEST_BYTES) { "语音模型清单过大" }
             val json = JSONObject(manifest.readText())
             require(json.getInt("version") == 1) { "语音模型清单版本不支持" }
             val architecture = json.getString("architecture")
@@ -95,8 +109,16 @@ internal object SpeechModelPackage {
         return SpeechModelSpec(directory, architecture, if (architecture in synthesis) LocalSpeechKind.TTS else LocalSpeechKind.ASR, resolved, voices = names)
     }
 
-    fun findRoot(root: File): SpeechModelSpec? {
-        val candidates = root.walkTopDown().maxDepth(4).filter(File::isDirectory).mapNotNull(::inspect).take(2).toList()
+    fun findImportRoot(root: File, checkActive: () -> Unit = {}): SpeechModelSpec? {
+        root.walkTopDown().forEach { entry ->
+            checkActive()
+            require(!entry.name.equals(LEGACY_MANIFEST_NAME, ignoreCase = true)) {
+                "不支持旧版语音模型清单；请使用含当前清单的模型包。"
+            }
+        }
+        val candidates = root.walkTopDown().maxDepth(4).filter(File::isDirectory)
+            .mapNotNull { directory -> inspectDirectory(directory, directory.resolve(MANIFEST_NAME)) }
+            .take(2).toList()
         require(candidates.size <= 1) { "目录包含多个语音模型，请分别导入" }
         return candidates.singleOrNull()
     }
@@ -104,6 +126,15 @@ internal object SpeechModelPackage {
     fun extract(input: InputStream, name: String, target: File, maxBytes: Long, checkActive: () -> Unit = {}): File {
         require(maxBytes > 0 && !target.exists()) { "语音模型暂存目录不可用" }
         check(target.mkdirs())
+        try {
+            return extractInto(input, name, target, maxBytes, checkActive)
+        } catch (failure: Exception) {
+            target.deleteRecursively()
+            throw failure
+        }
+    }
+
+    private fun extractInto(input: InputStream, name: String, target: File, maxBytes: Long, checkActive: () -> Unit): File {
         val buffered = input.buffered()
         val archive: ArchiveInputStream<*> = if (name.lowercase().endsWith(".zip")) ZipArchiveInputStream(buffered)
             else TarArchiveInputStream(CompressorStreamFactory().createCompressorInputStream(buffered))
@@ -133,7 +164,7 @@ internal object SpeechModelPackage {
                 }
             }
         }
-        return findRoot(target)?.root ?: MnnModelPackage.findModelRoot(target)
+        return findImportRoot(target, checkActive)?.root ?: MnnModelPackage.findModelRoot(target)
             ?: error("模型包不完整：语音包需要完整权重与词表，MNN 需要 config.json 和 llm.mnn")
     }
 

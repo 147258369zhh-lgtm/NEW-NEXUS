@@ -13,6 +13,7 @@ class RunPolicySnapshot(
     rememberedRestriction: AgentPermissionMode = capturedMode,
 ) {
     @Volatile private var restriction = maxOf(capturedMode, rememberedRestriction, compareBy(::strictness))
+    val currentMode: AgentPermissionMode get() = restriction
     @Volatile var toolPolicy: AgentToolPolicy = toolPolicy
         private set
     @Volatile var persistRestriction: (() -> Unit)? = null

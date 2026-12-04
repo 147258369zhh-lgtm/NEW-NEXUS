@@ -41,27 +41,7 @@ internal object A2ATrustedPeerPolicy {
         if (!url.host.equals(peer.endpointHost.trimEnd('.'), ignoreCase = true)) {
             throw A2AProtocolException("A2A tunnel endpoint does not match the paired peer host")
         }
-        val localTunnelHttp = url.scheme == "http" && peer.endpointHost.isTailnetLoopbackForward()
-        if (url.scheme != "https" && !localTunnelHttp) {
-            throw A2AProtocolException("A2A tunnel endpoints require HTTPS unless explicitly paired on tailnet HTTP")
-        }
-        return A2APeerPolicy(
-            allowedHosts = setOf(url.host),
-            allowHttpForDebug = localTunnelHttp,
-            allowPrivateNetwork = true,
-        )
-    }
-
-    private fun String.isTailnetLoopbackForward(): Boolean {
-        val normalized = trim().trimEnd('.').lowercase()
-        if (normalized == "localhost") return true
-        val bytes = runCatching { java.net.InetAddress.getByName(normalized).address }.getOrNull()
-            ?: return false
-        if (bytes.size == 4) {
-            val first = bytes[0].toInt() and 0xff
-            val second = bytes[1].toInt() and 0xff
-            return first == 127 || (first == 100 && second in 64..127)
-        }
-        return bytes.size == 16 && bytes.all { it == 0.toByte() || it == 1.toByte() }
+        if (url.scheme != "https") throw A2AProtocolException("A2A tunnel endpoints require HTTPS")
+        return a2aPeerPolicyForManualEndpoint(rawUrl).also { it.validateA2AUrl(rawUrl) }
     }
 }

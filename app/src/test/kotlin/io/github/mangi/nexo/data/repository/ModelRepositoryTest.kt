@@ -44,7 +44,7 @@ class ModelRepositoryTest {
         NexoDatabase.closeForTests()
         context.deleteDatabase("nexo.db")
         SettingsDataStore.init(context)
-        ProviderRepository.init(context)
+        ProviderRepository.init(context, testProviderApiKeyCipher())
         runBlocking {
             SettingsDataStore.setSelection(providerId = null, modelId = null)
         }

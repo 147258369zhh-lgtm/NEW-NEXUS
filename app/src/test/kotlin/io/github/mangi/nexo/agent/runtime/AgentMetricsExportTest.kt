@@ -5,6 +5,8 @@ import io.github.zhh_lgtm.nexo.metrics.AgentMetricsExportResult
 import io.github.zhh_lgtm.nexo.metrics.AgentRequestUsage
 import io.github.zhh_lgtm.nexo.metrics.AgentRunMetrics
 import io.github.zhh_lgtm.nexo.metrics.AgentTokenPrice
+import io.github.zhh_lgtm.nexo.metrics.LocalRuntimeBackend
+import io.github.zhh_lgtm.nexo.metrics.LocalRuntimeMetrics
 import android.app.Application
 import android.content.Context
 import android.net.Uri
@@ -34,6 +36,8 @@ class AgentMetricsExportTest {
         AgentRunMetricsStore.flush()
         AgentMetricsDatabase.closeForTests()
         context.deleteDatabase(AgentMetricsDatabase.NAME)
+        LocalModelMetricsDatabase.closeForTests()
+        context.deleteDatabase(LocalModelMetricsDatabase.NAME)
         val record = AgentRunMetricsRecord(recordId = "run", runId = "run", ownerSession = "PRIVATE_SESSION",
             source = "meeting", operation = "chat", conversationId = "", roomId = "room", taskId = "", projectId = "",
             startedAt = 100, updatedAt = 500, completedAt = 500, durationMs = 400,
@@ -44,7 +48,7 @@ class AgentMetricsExportTest {
         db.dao().putTrace(listOf(AgentMetricTraceEntity("run", 1, 400, "succeeded", null, "", true)))
     }
 
-    @After fun teardown() { AgentRunMetricsStore.flush(); AgentMetricsDatabase.closeForTests() }
+    @After fun teardown() { AgentRunMetricsStore.flush(); AgentMetricsDatabase.closeForTests(); LocalModelMetricsDatabase.closeForTests() }
     private fun assertClean() = assertTrue(context.cacheDir.listFiles().orEmpty().none { it.name.startsWith("nexo-metrics-export-") })
 
     @Test fun selectedRecordsExportNullAndZeroDistinctlyAndReportRecordsRemovedSinceSelection() = runBlocking {
@@ -131,6 +135,13 @@ class AgentMetricsExportTest {
             price = price, priceCaptured = true,
         )))
         val target = File(context.cacheDir, "cost-metric.json")
+        val timing = LocalRuntimeMetrics(backend = LocalRuntimeBackend.GPU, modelFormat = "GGUF", modelId = "m",
+            backendDetail = "PRIVATE_BACKEND_DETAIL", loadMs = 80, observedFirstTokenMs = 137,
+            tokensPerSecond = 12.5, decodeRateSource = "engine")
+        LocalModelMetricsStore.record(context, LocalModelMetricSample("run", "root:0", "p", timing))
+        LocalModelMetricsStore.record(context, LocalModelMetricSample("other", "root:0", "p", timing.copy(observedFirstTokenMs = 999)))
+        val original = db.dao().detail("run")!!.requests.single()
+        db.dao().putRequests(listOf(original.copy(requestId = "cloud:1", requestOrder = 1, providerId = "cloud", startedElapsedMs = 1)))
         AgentMetricsExport.export(context, Uri.fromFile(target), listOf("run"))
         val json = JSONObject(target.readText())
         assertEquals(3, json.getInt("version"))
@@ -147,6 +158,14 @@ class AgentMetricsExportTest {
         assertEquals("compaction", run.getJSONArray("children").getJSONObject(0).getString("kind"))
         assertEquals(0L, models.getJSONObject(0).getJSONObject("usage").getLong("cache_read_tokens"))
         val request = run.getJSONArray("requests").getJSONObject(0)
+        val local = request.getJSONObject("local_runtime")
+        assertEquals("GPU", local.getString("backend"))
+        assertEquals(137L, local.getLong("observed_first_token_ms"))
+        assertTrue(local.has("engine_first_token_ms") && local.isNull("engine_first_token_ms"))
+        assertEquals(12.5, local.getDouble("tokens_per_second"), 0.0)
+        assertEquals("engine", local.getString("decode_rate_source"))
+        assertFalse(json.toString().contains("PRIVATE_BACKEND_DETAIL"))
+        assertTrue(run.getJSONArray("requests").getJSONObject(1).isNull("local_runtime"))
         assertEquals(200, request.getInt("http_code"))
         assertEquals(180L, request.getLong("first_text_ms"))
         assertEquals(200L, request.getJSONObject("usage").getLong("cache_read_tokens"))

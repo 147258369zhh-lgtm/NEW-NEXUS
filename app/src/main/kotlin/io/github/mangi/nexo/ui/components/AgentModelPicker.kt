@@ -55,7 +55,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
-import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.R
 import io.github.mangi.nexo.data.model.AppearanceGlassStyle
 import io.github.mangi.nexo.ui.app.LocalNexoDesignTokens
@@ -79,6 +78,7 @@ import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import io.github.mangi.nexo.ui.components.NexoWindowListPopup as WindowListPopup
+import androidx.compose.ui.unit.dp
 
 /**
  * 模型不多时用输入栏上方的轻量弹窗一次列完；模型较多时弹窗既放不下也不好找，
@@ -101,14 +101,14 @@ internal fun AgentModelPickerButton(
     }
     val currentModel = selected?.displayName ?: stringResource(R.string.model_not_selected)
     val switchModelDescription = stringResource(R.string.model_switch_current, currentModel)
-    Box(modifier = modifier.padding(horizontal = 3.dp)) {
+    Box(modifier = modifier) {
         NexoGlassIconButton(
             onClick = {
                 sheetSession += 1
                 showSheet = true
             },
             enabled = enabled,
-            size = 36.dp,
+            size = ComposerActionButtonSize,
             elevated = false,
             modifier = Modifier.semantics {
                 contentDescription = switchModelDescription
@@ -117,7 +117,7 @@ internal fun AgentModelPickerButton(
             ModelBrandMark(
                 modelId = selected?.modelId,
                 sourceType = selected?.providerSourceType,
-                size = ChatInputActionIconSize,
+                size = ComposerActionGlyphSize,
             )
         }
 
@@ -495,13 +495,17 @@ private fun ModelPickerRow(
         }
         Spacer(Modifier.width(11.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = model.displayName,
-                style = MiuixTheme.textStyles.body2,
-                color = contentColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = model.displayName,
+                    modifier = Modifier.weight(1f),
+                    style = MiuixTheme.textStyles.body2,
+                    color = contentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                ModelHealthIndicator(model.modelId, model.health)
+            }
             Text(
                 text = details,
                 style = MiuixTheme.textStyles.footnote2,

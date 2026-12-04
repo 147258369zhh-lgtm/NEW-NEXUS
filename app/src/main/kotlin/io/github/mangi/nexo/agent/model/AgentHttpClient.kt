@@ -22,21 +22,22 @@ internal object AgentHttpClient {
     private const val READ_TIMEOUT_MS = 60_000L
     private const val WRITE_TIMEOUT_MS = 30_000L
 
+    const val MODEL_READ_TIMEOUT_MS = AgentModelFailure.MODEL_READ_TIMEOUT_MS
+
     // A streaming response resets this idle timeout on every chunk. Two minutes is long
     // enough for reasoning models to start producing data, without leaving a dead provider
     // socket stalled for five minutes on every attempt.
-    const val MODEL_READ_TIMEOUT_MS = 120_000L
 
     val modelClient: OkHttpClient by lazy {
-        client.newBuilder()
-            .readTimeout(MODEL_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        ModelHttpTransport.httpsOnly(client.newBuilder())
+            .readTimeout(AgentModelFailure.MODEL_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(false)
             .build()
     }
 
     private val compactionClient: OkHttpClient by lazy {
         modelClient.newBuilder()
-            .callTimeout(MODEL_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .callTimeout(AgentModelFailure.MODEL_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .build()
     }
 
@@ -55,11 +56,12 @@ internal object AgentHttpClient {
     fun modelClient(purpose: ProviderRequestPurpose): OkHttpClient =
         when (purpose) {
             ProviderRequestPurpose.COMPACTION -> compactionClient
-            ProviderRequestPurpose.MEMORY_EXTRACTION -> memoryClient
+            ProviderRequestPurpose.MEMORY_EXTRACTION, ProviderRequestPurpose.SKILL_REVIEW -> memoryClient
             ProviderRequestPurpose.APPROVAL_REVIEW -> approvalClient
             ProviderRequestPurpose.TITLE_GENERATION -> titleClient
             ProviderRequestPurpose.CHAT, ProviderRequestPurpose.REPLY_REWRITE,
-            ProviderRequestPurpose.TRANSCRIPT_REFINE, ProviderRequestPurpose.FALLBACK -> modelClient
+            ProviderRequestPurpose.TRANSCRIPT_REFINE, ProviderRequestPurpose.PROMPT_OPTIMIZATION,
+            ProviderRequestPurpose.FALLBACK -> modelClient
         }
 
     val client: OkHttpClient by lazy {
@@ -71,6 +73,7 @@ internal object AgentHttpClient {
             .connectTimeout(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .readTimeout(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .writeTimeout(WRITE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .followSslRedirects(false)
             .build()
     }
 }

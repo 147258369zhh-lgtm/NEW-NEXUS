@@ -91,6 +91,8 @@ internal data class McpServerSetting(
     val lastHealthyAt: Long? = null,
     val lastError: String? = null,
 ) {
+    fun toolsExpired(now: Long): Boolean = toolsExpireAt?.let { it <= now } ?: (lastProtocolVersion == McpProtocolMode.LATEST)
+
     fun sameConnectionAs(other: McpServerSetting): Boolean =
         url == other.url && transportType == other.transportType && protocolMode == other.protocolMode &&
             authorizationType == other.authorizationType && stdioCommand == other.stdioCommand &&

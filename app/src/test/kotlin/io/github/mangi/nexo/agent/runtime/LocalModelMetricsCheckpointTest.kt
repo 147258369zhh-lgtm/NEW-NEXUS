@@ -59,6 +59,9 @@ class LocalModelMetricsCheckpointTest {
             modelFormat = "LITERTLM",
             modelId = "local-model",
             firstTokenMs = 120,
+            observedFirstTokenMs = 137,
+            engineFirstTokenMs = 120,
+            decodeRateSource = "estimated",
             promptTokens = 300,
             generatedTokens = 12,
             contextWindow = 4_096,
@@ -110,6 +113,7 @@ class LocalModelMetricsCheckpointTest {
             "GENERATION_FAILED",
             samples.single().metrics.failureCode,
         )
+        assertEquals(metrics, samples.single().metrics)
         assertEquals(
             "samples=${samples.map { it.metrics }}",
             12,

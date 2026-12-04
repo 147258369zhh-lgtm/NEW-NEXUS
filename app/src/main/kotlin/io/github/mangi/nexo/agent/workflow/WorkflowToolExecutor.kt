@@ -59,6 +59,20 @@ internal object WorkflowToolExecutor {
         val mutation = action !in setOf("read", "status")
         val controller = RuntimeInvocationScope.controller
         val policy = controller?.workflowPolicy
+        val isChildInvocation = controller?.executionIdentity?.runId?.value?.let { policy != null && it != policy.runId } == true
+        if (policy != null && policy.mode == RunMode.CHAT && policy.allowAutoEscalation && !isChildInvocation) {
+            when {
+                tool == "goal_manage" && action == "create" -> {
+                    check(arguments.optJSONArray("completion_criteria").stringList().isNotEmpty()) {
+                        "GOAL_ACCEPTANCE_CRITERIA_REQUIRED"
+                    }
+                    policy.escalateFromChat(RunMode.GOAL)
+                }
+                tool == "plan_manage" && action == "replace" -> {
+                    policy.escalateFromChat(RunMode.PLAN)
+                }
+            }
+        }
         if (policy?.mode == RunMode.GOAL && tool == "goal_manage" && action == "create") {
             check(arguments.optJSONArray("completion_criteria").stringList().isNotEmpty()) { "GOAL_ACCEPTANCE_CRITERIA_REQUIRED" }
         }

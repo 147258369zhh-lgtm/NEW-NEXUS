@@ -97,6 +97,17 @@ internal class DebianEnvironmentInstaller(
         }
     }
 
+    suspend fun materializeOffline(
+        onProgress: suspend (DebianInstallProgress) -> Unit = {},
+    ): DebianInstallResult {
+        installMutex.lock()
+        return try {
+            materializeOfflineLocked(onProgress)
+        } finally {
+            installMutex.unlock()
+        }
+    }
+
     suspend fun upgradeBase(onProgress: suspend (DebianInstallProgress) -> Unit = {}): DebianInstallResult {
         installMutex.lock()
         return try { withContext(Dispatchers.IO) {
@@ -109,11 +120,25 @@ internal class DebianEnvironmentInstaller(
             mkdir -p /usr/local/bin
             printf '%s\n' ${aptMirrorScriptLines(customAptMirrors())} > /usr/local/bin/nexo-apt
             chmod 0755 /usr/local/bin/nexo-apt
-            /usr/local/bin/nexo-apt upgrade
+            /usr/local/bin/nexo-apt upgrade || exit ${'$'}?
+            if command -v fdfind >/dev/null 2>&1; then ln -sf /usr/bin/fdfind /usr/local/bin/fd; fi
+            /usr/local/bin/nexo-apt install ${AGENT_PACKAGES.joinToString(" ")} || exit ${'$'}?
+            cat > /${COMMON_TOOLS_MARKER} <<'NEXO_TOOLSET_EOF'
+            debian=$DEBIAN_VERSION
+            toolset=$TOOLSET_REVISION
+            debian_toolset=$DEBIAN_TOOLSET_REVISION
+            profiles=agent
+            NEXO_TOOLSET_EOF
+            chmod 0644 /${COMMON_TOOLS_MARKER}
             """.trimIndent()
             val result = InstallerShellRunner.run(command, COMMON_TOOLS_TIMEOUT_SECONDS, TerminalEnvironment.DEBIAN, rootfs.absolutePath)
             if(result.exitCode != 0) return@withContext DebianInstallResult.Failed(DebianInstallStage.INSTALLING_TOOLS, "SYSTEM_UPGRADE_FAILED", "系统升级失败；保留现有数据与软件包，请检查软件源和包管理状态")
             val version = readInstalledVersion(rootfs) ?: return@withContext DebianInstallResult.Failed(DebianInstallStage.CHECKING, "VERSION_UNVERIFIED", "无法读取升级后的实际系统版本")
+            LinuxOfflinePackageStore.harvestFromRootfs(context, LinuxDistribution.DEBIAN, rootfs)
+            LinuxOfflinePackageStore.restoreStoreOwnership(context)
+            LinuxOfflinePackageStore.sealDebStore(context, LinuxDistribution.DEBIAN)
+            LinuxOfflinePackageStore.recordBaseInstalled(context, LinuxDistribution.DEBIAN, version, artifactForAbis(Build.SUPPORTED_ABIS.toList())?.fileName.orEmpty())
+            LinuxOfflinePackageStore.recordCommonToolsInstalled(context, LinuxDistribution.DEBIAN, DEBIAN_TOOLSET_REVISION)
             onProgress(DebianInstallProgress(DebianInstallStage.COMPLETE))
             DebianInstallResult.BaseInstalled(version)
         } } finally { installMutex.unlock() }
@@ -137,30 +162,92 @@ internal class DebianEnvironmentInstaller(
         onProgress(DebianInstallProgress(DebianInstallStage.CHECKING))
         preflightFailure()?.let { return@withContext it }
 
-        val archive = File(context.cacheDir, artifact.fileName + ".download")
+        LinuxOfflinePackageStore.prepareStoreLayout(context)
+        val archive = LinuxOfflinePackageStore.rootfsFile(context, artifact)
+        val archiveParent = archive.parentFile
+        if (archiveParent != null && !archiveParent.isDirectory) archiveParent.mkdirs()
         try {
-            onProgress(DebianInstallProgress(DebianInstallStage.DOWNLOADING))
-            val downloaded = artifactDownloader.download(artifact, archive) { downloadedBytes, totalBytes ->
-                onProgress(DebianInstallProgress(DebianInstallStage.DOWNLOADING, downloadedBytes, totalBytes))
+            if (!artifactDownloader.verify(artifact, archive)) {
+                onProgress(DebianInstallProgress(DebianInstallStage.DOWNLOADING))
+                val downloaded = artifactDownloader.download(artifact, archive) { downloadedBytes, totalBytes ->
+                    onProgress(DebianInstallProgress(DebianInstallStage.DOWNLOADING, downloadedBytes, totalBytes))
+                }
+                if (!downloaded) return@withContext DebianInstallResult.Failed(DebianInstallStage.DOWNLOADING)
+            } else {
+                onProgress(DebianInstallProgress(DebianInstallStage.DOWNLOADING, artifact.sizeBytes, artifact.sizeBytes))
             }
-            if (!downloaded) return@withContext DebianInstallResult.Failed(DebianInstallStage.DOWNLOADING)
             coroutineContext.ensureActive()
             onProgress(DebianInstallProgress(DebianInstallStage.EXTRACTING))
             if (!installRootfs(artifact, archive, rootfs)) {
                 return@withContext DebianInstallResult.Failed(DebianInstallStage.EXTRACTING)
             }
+            LinuxOfflinePackageStore.recordBaseInstalled(context, LinuxDistribution.DEBIAN, artifact.version, artifact.fileName)
+            LinuxOfflinePackageStore.restoreStoreOwnership(context)
         } catch (failure: RootlessInstallFailure) {
             return@withContext DebianInstallResult.Failed(DebianInstallStage.EXTRACTING, failure.code, failure.message)
         } catch (_: java.io.IOException) {
             return@withContext DebianInstallResult.Failed(DebianInstallStage.EXTRACTING, "INSTALL_IO_FAILED", "安装文件无法读写，请检查内部存储空间并重试")
         } catch (_: IllegalArgumentException) {
             return@withContext DebianInstallResult.Failed(DebianInstallStage.EXTRACTING, "INVALID_ARCHIVE", "环境归档无效或包含不安全路径，请重新下载后重试")
-        } finally {
-            archive.delete()
         }
 
         onProgress(DebianInstallProgress(DebianInstallStage.COMPLETE))
         DebianInstallResult.BaseInstalled(artifact.version)
+    }
+
+    /** 离线切换到新后端时，直接从本地已校验 tarball 和 .deb 仓物化 rootfs 与基础工具。 */
+    internal suspend fun materializeOfflineLocked(
+        onProgress: suspend (DebianInstallProgress) -> Unit = {},
+    ): DebianInstallResult = withContext(Dispatchers.IO) {
+        val rootfs = rootfsDir()
+        val artifact = artifactForAbis(Build.SUPPORTED_ABIS.toList())
+            ?: return@withContext DebianInstallResult.UnsupportedAbi(Build.SUPPORTED_ABIS.firstOrNull().orEmpty().ifBlank { "unknown" })
+        val archive = LinuxOfflinePackageStore.rootfsFile(context, artifact)
+        if (!artifactDownloader.verify(artifact, archive)) {
+            return@withContext DebianInstallResult.Failed(
+                DebianInstallStage.CHECKING,
+                "OFFLINE_ARCHIVE_MISSING",
+                "本地尚未保存已校验的 Debian 13 安装包（${artifact.fileName}），请先在联网状态下完成一次安装",
+            )
+        }
+        onProgress(DebianInstallProgress(DebianInstallStage.CHECKING))
+        preflightFailure()?.let { return@withContext it }
+        if (!baseRootfsReady(rootfs)) {
+            onProgress(DebianInstallProgress(DebianInstallStage.EXTRACTING))
+            try {
+                if (!installRootfs(artifact, archive, rootfs)) {
+                    return@withContext DebianInstallResult.Failed(DebianInstallStage.EXTRACTING)
+                }
+            } catch (failure: RootlessInstallFailure) {
+                return@withContext DebianInstallResult.Failed(DebianInstallStage.EXTRACTING, failure.code, failure.message)
+            } catch (_: java.io.IOException) {
+                return@withContext DebianInstallResult.Failed(DebianInstallStage.EXTRACTING, "INSTALL_IO_FAILED", "离线准备系统目录失败，请检查内部存储空间")
+            }
+        }
+        if (!commonToolsReady(rootfs)) {
+            val debReport = LinuxOfflinePackageStore.verifyDebStoreForOfflineInstall(context, LinuxDistribution.DEBIAN)
+            if (debReport.rejectedCount > 0 || debReport.verifiedCount == 0) {
+                return@withContext DebianInstallResult.Failed(
+                    DebianInstallStage.INSTALLING_TOOLS,
+                    "OFFLINE_DEBS_MISSING",
+                    if (debReport.rejectedCount > 0) "本地离线包校验未通过，为保护系统安全已中止离线安装" else "本地尚无已校验的离线系统包，请先在当前模式安装或联网一次后重试",
+                )
+            }
+            onProgress(DebianInstallProgress(DebianInstallStage.INSTALLING_TOOLS))
+            val result = installCommonTools(rootfs, offlineOnly = true)
+            if (result.exitCode != 0) {
+                return@withContext DebianInstallResult.Failed(
+                    DebianInstallStage.INSTALLING_TOOLS,
+                    "OFFLINE_APT_FAILED",
+                    "离线安装基础系统工具失败（exit=${result.exitCode}）",
+                )
+            }
+        }
+        LinuxOfflinePackageStore.restoreStoreOwnership(context)
+        LinuxOfflinePackageStore.recordBaseInstalled(context, LinuxDistribution.DEBIAN, artifact.version, artifact.fileName)
+        LinuxOfflinePackageStore.recordCommonToolsInstalled(context, LinuxDistribution.DEBIAN, DEBIAN_TOOLSET_REVISION)
+        onProgress(DebianInstallProgress(DebianInstallStage.COMPLETE))
+        DebianInstallResult.ToolsInstalled(readInstalledVersion(rootfs) ?: DEBIAN_VERSION)
     }
 
     private suspend fun installToolsLocked(
@@ -172,7 +259,7 @@ internal class DebianEnvironmentInstaller(
         onProgress(DebianInstallProgress(DebianInstallStage.CHECKING))
         preflightFailure()?.let { return@withContext it }
         onProgress(DebianInstallProgress(DebianInstallStage.INSTALLING_TOOLS))
-        val result = installCommonTools(rootfs)
+        val result = installCommonTools(rootfs, offlineOnly = false)
         if (result.exitCode != 0) {
             val (code, messageRes) = when (result.exitCode) {
                 APT_REPAIR_FAILED_EXIT_CODE -> "APT_REPAIR_FAILED" to R.string.linux_debian_repair_failed
@@ -183,6 +270,9 @@ internal class DebianEnvironmentInstaller(
                 DebianInstallStage.INSTALLING_TOOLS, code, context.getString(messageRes),
             )
         }
+        LinuxOfflinePackageStore.restoreStoreOwnership(context)
+        LinuxOfflinePackageStore.sealDebStore(context, LinuxDistribution.DEBIAN)
+        LinuxOfflinePackageStore.recordCommonToolsInstalled(context, LinuxDistribution.DEBIAN, DEBIAN_TOOLSET_REVISION)
         onProgress(DebianInstallProgress(DebianInstallStage.COMPLETE))
         DebianInstallResult.ToolsInstalled(readInstalledVersion(rootfs) ?: DEBIAN_VERSION)
     }
@@ -253,7 +343,12 @@ internal class DebianEnvironmentInstaller(
             nameserver 119.29.29.29
             nameserver 1.1.1.1
             NEXO_RESOLV_EOF
-            "${'$'}nexo_busybox" mkdir -p "${'$'}nexo_temporary/etc/apt/apt.conf.d" "${'$'}nexo_temporary/usr/local/bin"
+            "${'$'}nexo_busybox" mkdir -p "${'$'}nexo_temporary/etc/apt/apt.conf.d" "${'$'}nexo_temporary/usr/local/bin" "${'$'}nexo_temporary/usr/sbin" "${'$'}nexo_temporary${LinuxOfflinePackageStore.GUEST_STORE_PATH}"
+            cat > "${'$'}nexo_temporary/usr/sbin/policy-rc.d" <<'NEXO_POLICY_EOF'
+            #!/bin/sh
+            exit 101
+            NEXO_POLICY_EOF
+            "${'$'}nexo_busybox" chmod 0755 "${'$'}nexo_temporary/usr/sbin/policy-rc.d"
             cat > "${'$'}nexo_temporary/etc/apt/apt.conf.d/99nexo-network" <<'NEXO_APT_CONFIG_EOF'
             Acquire::Retries "2";
             Acquire::http::Pipeline-Depth "0";
@@ -278,18 +373,20 @@ internal class DebianEnvironmentInstaller(
         return result.exitCode == 0
     }
 
-    private suspend fun installCommonTools(rootfs: File): InstallerCommandResult {
+    private suspend fun installCommonTools(rootfs: File, offlineOnly: Boolean = false): InstallerCommandResult {
         val packages = AGENT_PACKAGES.joinToString(" ")
+        val aptFlag = if (offlineOnly) "--offline " else ""
         val command = """
             export DEBIAN_FRONTEND=noninteractive
             mkdir -p /usr/local/bin
             printf '%s\n' ${aptMirrorScriptLines(customAptMirrors())} > /usr/local/bin/nexo-apt || exit 70
             chmod 0755 /usr/local/bin/nexo-apt || exit 70
-            /usr/local/bin/nexo-apt install $packages || exit ${'$'}?
+            /usr/local/bin/nexo-apt install $aptFlag$packages || exit ${'$'}?
             if command -v fdfind >/dev/null 2>&1; then ln -sf /usr/bin/fdfind /usr/local/bin/fd; fi
             cat > /${COMMON_TOOLS_MARKER} <<'NEXO_TOOLSET_EOF'
             debian=$DEBIAN_VERSION
             toolset=$TOOLSET_REVISION
+            debian_toolset=$DEBIAN_TOOLSET_REVISION
             profiles=agent
             NEXO_TOOLSET_EOF
             chmod 0644 /${COMMON_TOOLS_MARKER}
@@ -301,7 +398,7 @@ internal class DebianEnvironmentInstaller(
             rootfs.absolutePath,
         )
         AndroidAgentLogger.info(
-            "Debian environment action=install_tools outcome=${if (result.exitCode == 0) "succeeded" else "failed"} " +
+            "Debian environment action=install_tools offline=$offlineOnly outcome=${if (result.exitCode == 0) "succeeded" else "failed"} " +
                 "exitCode=${result.exitCode} outputChars=${result.output.length}",
         )
         return result
@@ -312,13 +409,8 @@ internal class DebianEnvironmentInstaller(
         DebianAptMirror(it.id, it.archiveUrl, it.securityUrl ?: it.archiveUrl)
     }
 
-    private fun commonToolsReady(rootfs: File): Boolean {
-        val marker = File(rootfs, COMMON_TOOLS_MARKER)
-        if (!baseRootfsReady(rootfs) || !marker.isFile) return false
-        return runCatching {
-            marker.useLines { lines -> lines.any { it.trim() == "toolset=$TOOLSET_REVISION" } }
-        }.getOrDefault(false)
-    }
+    private fun commonToolsReady(rootfs: File): Boolean =
+        AlpineEnvironmentPaths.commonToolsReady(rootfs.absolutePath, LinuxDistribution.DEBIAN)
 
     private fun readInstalledVersion(rootfs: File): String? = runCatching {
         File(rootfs, "etc/debian_version").readText().trim().takeIf { it.matches(Regex("[0-9]+(?:\\.[0-9]+){0,2}")) }
@@ -328,6 +420,7 @@ internal class DebianEnvironmentInstaller(
         private const val DEBIAN_VERSION = "13"
         private const val COMMON_TOOLS_MARKER = ".nexo-common-tools-ready"
         private const val TOOLSET_REVISION = 1
+        internal const val DEBIAN_TOOLSET_REVISION = AlpineEnvironmentPaths.DEBIAN_TOOLSET_REVISION
         private const val COMMON_TOOLS_TIMEOUT_SECONDS = 900L
         internal const val APT_REPAIR_FAILED_EXIT_CODE = 72
         private const val PREFLIGHT_ROOT_UNAVAILABLE = 40
@@ -340,10 +433,12 @@ internal class DebianEnvironmentInstaller(
             LinuxEnvironmentPaths.rootfsReady(rootfs.absolutePath)
 
         internal val AGENT_PACKAGES = listOf(
-            "bash", "ca-certificates", "coreutils", "curl", "diffutils", "file", "findutils",
-            "gawk", "git", "grep", "gzip", "jq", "less", "openssl", "openssh-client",
-            "patch", "procps", "ripgrep", "rsync", "sed", "sqlite3", "tar", "unzip", "util-linux", "wget",
-            "xz-utils", "zip", "zstd", "fd-find",
+            "7zip", "aria2", "bash", "bc", "bind9-dnsutils", "binutils", "ca-certificates",
+            "coreutils", "curl", "diffutils", "dos2unix", "fd-find", "file", "findutils",
+            "gawk", "git", "gnupg", "grep", "gzip", "iproute2", "jq", "less", "lsof",
+            "netcat-openbsd", "openssl", "openssh-client", "patch", "patchelf", "procps",
+            "ripgrep", "rsync", "sed", "sqlite3", "tar", "tree", "unzip", "util-linux",
+            "wget", "xmlstarlet", "xxd", "xz-utils", "yq", "zip", "zstd",
         )
 
         /** 真机链路只保留一个国内镜像和官方源，避免慢镜像串行拖长安装。 */
@@ -372,11 +467,14 @@ internal class DebianEnvironmentInstaller(
                 "${mirror.id}) nexo_apt_archive=${shellQuote(mirror.archiveBaseUrl)}; " +
                     "nexo_apt_security=${shellQuote(mirror.securityBaseUrl)} ;;"
             }
+            val rebuildIndex = LinuxOfflinePackageStore.rebuildAptPackagesIndexScript()
+            val exportDebs = LinuxOfflinePackageStore.exportGuestDebsAndIndexScript()
+            val offlineRepo = "${LinuxOfflinePackageStore.GUEST_STORE_PATH}/apt/debian/debs"
             return """
                 set -u
                 export LC_ALL=C DEBIAN_FRONTEND=noninteractive
                 nexo_apt() {
-                  apt-get -o Acquire::Retries=2 -o Acquire::http::Pipeline-Depth=0 "${'$'}@"
+                  apt-get -o APT::Sandbox::User=root -o Acquire::Retries=2 -o Acquire::http::Pipeline-Depth=0 -o APT::Keep-Downloaded-Packages=true "${'$'}@"
                 }
                 nexo_apt_write_sources() {
                   case "${'$'}1" in
@@ -395,32 +493,66 @@ internal class DebianEnvironmentInstaller(
                 }
                 nexo_apt_repair() {
                   nexo_apt_healthy && return 0
-                  # 配置可能被缺失依赖阻塞，交给 APT 修复后必须再次配置并验证。
                   if dpkg --configure -a && nexo_apt_healthy; then return 0; fi
                   nexo_apt --fix-broken --no-remove install -y --no-install-recommends || return 1
                   dpkg --configure -a && nexo_apt_healthy
                 }
+                nexo_apt_install_offline() {
+                  [ -d ${shellQuote(offlineRepo)} ] || return 1
+                  $rebuildIndex
+                  [ -s ${shellQuote("$offlineRepo/Packages")} ] || return 1
+                  nexo_off_list=${'$'}(mktemp /tmp/nexo-offline-apt.XXXXXX.list)
+                  nexo_off_lists=${'$'}(mktemp -d /tmp/nexo-offline-lists.XXXXXX)
+                  mkdir -p "${'$'}nexo_off_lists/partial"
+                  printf 'deb [trusted=yes] file://%s ./\n' ${shellQuote(offlineRepo)} > "${'$'}nexo_off_list"
+                  nexo_off_rc=0
+                  nexo_apt -o Dir::Etc::sourcelist="${'$'}nexo_off_list" -o Dir::Etc::sourceparts=- -o Dir::State::lists="${'$'}nexo_off_lists" -o Acquire::Check-Valid-Until=false update || nexo_off_rc=1
+                  if [ "${'$'}nexo_off_rc" = 0 ]; then
+                    nexo_apt -o Dir::Etc::sourcelist="${'$'}nexo_off_list" -o Dir::Etc::sourceparts=- -o Dir::State::lists="${'$'}nexo_off_lists" -o Acquire::Check-Valid-Until=false --no-download --allow-unauthenticated install -y --no-install-recommends "${'$'}@" || nexo_off_rc=1
+                  fi
+                  rm -rf "${'$'}nexo_off_list" "${'$'}nexo_off_lists"
+                  [ "${'$'}nexo_off_rc" = 0 ] || return 1
+                  nexo_apt_healthy || return $APT_REPAIR_FAILED_EXIT_CODE
+                }
+                nexo_offline_only=0
                 case "${'$'}{1:-}" in
-                  install) nexo_action=install; shift; [ "${'$'}#" -gt 0 ] || exit 64 ;;
+                  install)
+                    nexo_action=install; shift
+                    if [ "${'$'}{1:-}" = "--offline" ]; then nexo_offline_only=1; shift; fi
+                    [ "${'$'}#" -gt 0 ] || exit 64
+                    ;;
                   update) nexo_action=update ;;
                   upgrade) nexo_action=upgrade ;;
-                  *) echo 'usage: nexo-apt install PACKAGE... | update' >&2; exit 64 ;;
+                  *) echo 'usage: nexo-apt install [--offline] PACKAGE... | update' >&2; exit 64 ;;
                 esac
+                if [ "${'$'}nexo_offline_only" = 1 ]; then
+                  nexo_apt_install_offline "${'$'}@" && exit 0
+                  exit 1
+                fi
                 for nexo_apt_mirror in ${mirrors.joinToString(" ") { it.id }}; do
                   nexo_apt_write_sources "${'$'}nexo_apt_mirror" || exit 65
-                  nexo_apt --error-on=any update || continue
+                  nexo_apt_ipv4=
+                  if ! nexo_apt --error-on=any update; then
+                    nexo_apt_ipv4="-o Acquire::ForceIPv4=true"
+                    nexo_apt ${'$'}nexo_apt_ipv4 --error-on=any update || continue
+                  fi
                   [ "${'$'}nexo_action" != update ] || exit 0
                   nexo_apt_repair || exit $APT_REPAIR_FAILED_EXIT_CODE
                   if [ "${'$'}nexo_action" = upgrade ]; then
-                    nexo_apt dist-upgrade --no-remove -y && nexo_apt_healthy && exit 0
-                    exit $APT_REPAIR_FAILED_EXIT_CODE
+                    nexo_apt ${'$'}nexo_apt_ipv4 dist-upgrade --no-remove -y && nexo_apt_healthy || exit $APT_REPAIR_FAILED_EXIT_CODE
+                    $exportDebs
+                    exit 0
                   fi
-                  if nexo_apt install -y --no-install-recommends "${'$'}@"; then
+                  if nexo_apt ${'$'}nexo_apt_ipv4 install -y --no-install-recommends "${'$'}@"; then
                     nexo_apt_healthy || exit $APT_REPAIR_FAILED_EXIT_CODE
+                    $exportDebs
                     exit 0
                   fi
                   nexo_apt_healthy || exit $APT_REPAIR_FAILED_EXIT_CODE
                 done
+                if [ "${'$'}nexo_action" = install ]; then
+                  nexo_apt_install_offline "${'$'}@" && exit 0
+                fi
                 exit 1
             """.trimIndent()
         }

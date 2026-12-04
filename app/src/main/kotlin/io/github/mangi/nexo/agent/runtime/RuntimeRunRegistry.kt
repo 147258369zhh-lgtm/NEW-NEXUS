@@ -2,15 +2,13 @@ package io.github.mangi.nexo.agent.runtime
 
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.agent.overlay.AgentOverlayState
+import io.github.zhh_lgtm.nexo.run.RunAdmissionRegistry
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /** 请求摄取前占位；同一会话直到终态提交完成都只有一个写入者。 */
 internal class RuntimeRunRegistry(private val capacity: Int = MAX_ACTIVE_RUNS) {
-    init {
-        require(capacity > 0)
-    }
     sealed interface Admission {
         data class Accepted(val run: Run, val replacedRuns: List<Run> = emptyList()) : Admission
         data class Duplicate(val run: Run) : Admission
@@ -90,14 +88,27 @@ internal class RuntimeRunRegistry(private val capacity: Int = MAX_ACTIVE_RUNS) {
             onRequestIngested()
         }
 
-        fun supplement(text: String, queueId: String? = null): AgentEvent.UserSupplementReceived? {
-            if (text.trim().length !in 1..12_000 || synchronized(supplementsLock) { supplements.size >= 200 }) return null
-            return session.steer(text) {
+        fun supplement(
+            text: String, queueId: String? = null, sourcePluginIds: Set<String> = emptySet(),
+            sourcePluginRequestIds: Set<String> = emptySet(),
+        ): AgentEvent.UserSupplementReceived? {
+            val prompt = text.trim()
+            if (prompt.length !in 1..12_000 || queueId != null && (queueId.isBlank() || queueId.length > 64)) return null
+            var previous: AgentUiHandoffPayload.Supplement? = null
+            return session.steer(prompt, sourcePluginIds = sourcePluginIds, sourcePluginRequestIds = sourcePluginRequestIds, existing = {
+                previous = queueId?.let { id -> supplements.firstOrNull { it.queueId == id } }
+                previous?.takeIf { it.text == prompt && it.sourcePluginIds == sourcePluginIds &&
+                    it.sourcePluginRequestIds == sourcePluginRequestIds }
+                    ?.let { AgentEvent.UserSupplementReceived(it.index, it.text, it.queueId) }
+            }, canAdmit = { previous == null && supplements.size < 200 }) {
                 synchronized(supplementsLock) {
                     val supplement = AgentUiHandoffPayload.Supplement(
                         index = nextSupplementIndex++,
-                        text = text,
+                        text = prompt,
                         createdAt = System.currentTimeMillis(),
+                        queueId = queueId,
+                        sourcePluginIds = sourcePluginIds,
+                        sourcePluginRequestIds = sourcePluginRequestIds,
                     )
                     supplements += supplement
                     AgentEvent.UserSupplementReceived(supplement.index, supplement.text, queueId)
@@ -105,17 +116,19 @@ internal class RuntimeRunRegistry(private val capacity: Int = MAX_ACTIVE_RUNS) {
             }
         }
 
-        fun snapshotRequest(request: AgentRuntimeWire.RunRequest = this.request): AgentRuntimeWire.RunRequest {
+        fun snapshotRequest(original: AgentRuntimeWire.RunRequest = this.request): AgentRuntimeWire.RunRequest {
+            val request = if (session.controller.isOnDeviceOnly) original.copy(onDeviceOnly = true) else original
             if (request.operation == AgentRuntimeWire.OP_DIRECT_MEDIA) return request.copy(directMediaArguments = null)
             val handoff = request.handoff ?: return request
             val snapshot = synchronized(supplementsLock) { supplements.toList() }
-            if (snapshot.isEmpty()) return request
+            if (snapshot.isEmpty() && !(request.onDeviceOnly && handoff.source == AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE)) return request
             if (handoff.source != AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE) {
                 val payload = AgentExternalArchivePayload.from(handoff.payload) ?: return request
                 return request.copy(handoff = handoff.copy(payload = payload.copy(supplements = snapshot).toJson()))
             }
+            val payload = AgentUiHandoffPayload.from(handoff.payload)
             return request.copy(handoff = handoff.copy(
-                payload = AgentUiHandoffPayload.from(handoff.payload).copy(supplements = snapshot).toJson(),
+                payload = payload.copy(supplements = snapshot, onDeviceOnly = if (request.onDeviceOnly) true else payload.onDeviceOnly).toJson(),
             ))
         }
 
@@ -142,69 +155,60 @@ internal class RuntimeRunRegistry(private val capacity: Int = MAX_ACTIVE_RUNS) {
         val response: AgentModelClient.ModelResponse.Text,
     )
 
-    private val lock = Any()
-    private val runs = linkedMapOf<String, Run>()
-    private val goalEdits = mutableSetOf<String>()
-
-    internal class GoalEditReservation(val run: Run?, private val release: () -> Unit) : AutoCloseable {
-        private val closed = AtomicBoolean(false)
-        override fun close() { if (closed.compareAndSet(false, true)) release() }
-    }
+    private val admission = RunAdmissionRegistry(capacity, Run::runId, Run::conversationId)
 
     /** Pin the intended run and block only this conversation's admission until the edit settles. */
-    fun reserveGoalEdit(conversationId: String, expectedRunId: String?): GoalEditReservation = synchronized(lock) {
-        check(conversationId !in goalEdits) { "GOAL_EDIT_STILL_RUNNING" }
-        val active = runs.values.filter { it.conversationId == conversationId }
-        check(active.size <= 1 && active.all { it.runId == expectedRunId &&
-            it.request.handoff?.source == AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE }) { "GOAL_EDIT_STILL_RUNNING" }
-        goalEdits.add(conversationId)
-        GoalEditReservation(active.singleOrNull()) { synchronized(lock) { goalEdits.remove(conversationId) } }
-    }
-
-    fun admit(request: AgentRuntimeWire.RunRequest, create: () -> Run): Admission = synchronized(lock) {
-        val conversationId = checkNotNull(NexoRunMapper.fromLegacy(request).request.sessionId).value
-        if (conversationId in goalEdits) {
-            return Admission.Rejected("GOAL_EDIT_IN_PROGRESS", "正在保存目标，请保存完成后再运行")
+    fun reserveGoalEdit(conversationId: String, expectedRunId: String?): RunAdmissionRegistry.GoalEditReservation<Run> =
+        admission.reserveGoalEdit(conversationId) { run ->
+            run.runId == expectedRunId && run.request.handoff?.source == AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE
         }
-        runs[request.runId]?.let { existing ->
+
+    fun admit(request: AgentRuntimeWire.RunRequest, create: () -> Run): Admission = when (val result = admission.admit(
+        runId = request.runId,
+        conversationId = { checkNotNull(NexoRunMapper.fromLegacy(request).request.sessionId).value },
+        sameCommand = { existing, conversationId ->
             val sameCommand = request.operation != AgentRuntimeWire.OP_DIRECT_MEDIA ||
                 (existing.request.operation == request.operation &&
                     existing.request.directMediaArguments == request.directMediaArguments && existing.request.handoff == request.handoff)
-            return if (sameCommand && existing.conversationId == conversationId && existing.request.handoff?.source == request.handoff?.source) {
-                Admission.Duplicate(existing)
-            } else Admission.Rejected("RUN_ID_CONFLICT", "运行标识与已有会话不一致，请重新发起任务")
-        }
-        val previous = runs.values.filter { it.conversationId == conversationId }
-        val source = request.handoff?.source
-        val replacesExternalRun = source != null && source != AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE &&
-            source != RuntimeDirectMediaActions.SOURCE &&
-            AgentExternalArchivePayload.from(request.handoff.payload) != null &&
-            previous.all { it.request.handoff?.source == source }
-        if (previous.isNotEmpty() && !replacesExternalRun) {
-            return Admission.Rejected("CONVERSATION_BUSY", "当前会话仍有任务在运行，请等待完成或停止后再试")
-        }
-        if (runs.size >= capacity) {
-            return Admission.Rejected("RUN_CAPACITY_REACHED", "同时运行的任务已达上限，请等待任务完成后再试")
-        }
-        val run = create()
-        check(run.runId == request.runId && run.conversationId == conversationId)
-        run.predecessors = previous
-        runs[run.runId] = run
-        Admission.Accepted(run, previous)
-    }
-
-    fun get(runId: String): Run? = synchronized(lock) { runs[runId] }
-
-    fun all(): List<Run> = synchronized(lock) { runs.values.toList() }
-
-    fun contains(run: Run): Boolean = synchronized(lock) { runs[run.runId] === run }
-
-    fun finish(runId: String, session: AgentRuntimeSession): Run? = synchronized(lock) {
-        runs[runId]?.takeIf { it.session === session }?.also {
-            runs.remove(runId)
-            it.finished()
+            sameCommand && existing.conversationId == conversationId && existing.request.handoff?.source == request.handoff?.source
+        },
+        mayReplace = { previous ->
+            val source = request.handoff?.source
+            source != null && source != AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE &&
+                source != RuntimeDirectMediaActions.SOURCE &&
+                AgentExternalArchivePayload.from(request.handoff.payload) != null &&
+                previous.all { it.request.handoff?.source == source }
+        },
+        onAccepted = { run, previous -> run.predecessors = previous },
+        create = create,
+    )) {
+        is RunAdmissionRegistry.Admission.Accepted -> Admission.Accepted(result.run, result.predecessors)
+        is RunAdmissionRegistry.Admission.Duplicate -> Admission.Duplicate(result.run)
+        is RunAdmissionRegistry.Admission.Rejected -> when (result.reason) {
+            RunAdmissionRegistry.Rejection.GOAL_EDIT_IN_PROGRESS ->
+                Admission.Rejected("GOAL_EDIT_IN_PROGRESS", "正在保存目标，请保存完成后再运行")
+            RunAdmissionRegistry.Rejection.RUN_ID_CONFLICT ->
+                Admission.Rejected("RUN_ID_CONFLICT", "运行标识与已有会话不一致，请重新发起任务")
+            RunAdmissionRegistry.Rejection.CONVERSATION_BUSY ->
+                Admission.Rejected("CONVERSATION_BUSY", "当前会话仍有任务在运行，请等待完成或停止后再试")
+            RunAdmissionRegistry.Rejection.CAPACITY_REACHED ->
+                Admission.Rejected("RUN_CAPACITY_REACHED", "同时运行的任务已达上限，请等待任务完成后再试")
         }
     }
+
+    fun get(runId: String): Run? = admission.get(runId)
+
+    fun all(): List<Run> = admission.all()
+
+    /** Hold the admission fence until reconciliation finishes classifying old ledger entries. */
+    fun reconcileLedger(reconcile: (Set<io.github.zhh_lgtm.nexo.kernel.api.RunId>) -> Unit) = admission.reconcile { active ->
+        reconcile(active.mapTo(hashSetOf(), NexoRunMapper::canonicalRunId))
+    }
+
+    fun contains(run: Run): Boolean = admission.contains(run)
+
+    fun finish(runId: String, session: AgentRuntimeSession): Run? =
+        admission.finish(runId, matches = { it.session === session }, onFinished = Run::finished)
 
     // 不持登记锁读取 Session 状态，终态发布回调会反向移除登记。
     fun snapshots(): List<AgentRuntimeWire.ActiveRunSnapshot> = all()

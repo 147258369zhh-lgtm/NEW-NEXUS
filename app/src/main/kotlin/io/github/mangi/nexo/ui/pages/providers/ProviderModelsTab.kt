@@ -69,7 +69,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
@@ -92,10 +91,11 @@ import io.github.mangi.nexo.data.model.catalogCapabilities
 import io.github.mangi.nexo.data.model.chatSelectionIssue
 import io.github.mangi.nexo.data.model.modelCatalogSource
 import io.github.mangi.nexo.data.repository.ModelHealthKey
+import io.github.mangi.nexo.data.repository.ModelHealthRecord
 import io.github.mangi.nexo.data.repository.ProviderConnectionHealthStore
 import io.github.mangi.nexo.data.repository.ProviderConnectionProbe
 import io.github.mangi.nexo.data.repository.connectionHealthFailure
-import io.github.mangi.nexo.ui.model.healthCheckedAt
+import io.github.mangi.nexo.ui.model.healthIsStale
 import io.github.mangi.nexo.ui.model.modelCatalogDetails
 import io.github.mangi.nexo.ui.model.modelHealthLabel
 import io.github.mangi.nexo.data.repository.RuntimeConfigRepository
@@ -104,7 +104,7 @@ import io.github.mangi.nexo.ui.components.NexoPreferenceGroupItem
 import io.github.mangi.nexo.ui.components.MiuixDialogActions
 import io.github.mangi.nexo.ui.components.StatusError
 import io.github.mangi.nexo.ui.components.StatusSuccess
-import io.github.mangi.nexo.ui.model.ModelSearchQuery
+import io.github.zhh_lgtm.nexo.ui.foundation.ModelSearchQuery
 import io.github.mangi.nexo.ui.model.formatCompactTokenCount
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -118,6 +118,7 @@ import io.github.mangi.nexo.ui.components.NexoIconButton as IconButton
 import io.github.mangi.nexo.ui.components.NexoInputField as InputField
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import io.github.mangi.nexo.ui.components.NexoSettingsSmallTitle as SmallTitle
+import io.github.mangi.nexo.ui.components.ModelHealthIndicator
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import io.github.mangi.nexo.ui.components.NexoTextButton as TextButton
@@ -131,6 +132,7 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 
 private val editableReasoningEfforts = listOf(
     ReasoningEffort.OFF,
@@ -198,6 +200,7 @@ internal fun ProviderModelsTab(
     scope: CoroutineScope,
     scrollBehavior: ScrollBehavior,
     contentSidePadding: Dp,
+    externalProbingModelId: String? = null,
 ) {
     if (!visible) return
     val context = LocalContext.current
@@ -457,13 +460,10 @@ internal fun ProviderModelsTab(
                         val health = modelHealth[ModelHealthKey(provider.id, model.id)]?.takeIf { it.wireModelId == model.modelId }
                         ModelListItem(
                             model = model,
-                            catalogDetails = modelCatalogDetails(
-                                provider.modelCatalogSource(model), model.catalogCapabilities(includeAutoTryTools = true),
-                                modelHealthLabel(health), issue,
-                            ),
-                            lastCheck = health?.let { "${healthCheckedAt(it.checkedAt)} · ${it.message}" },
-                            probing = probingModelId == model.id,
-                            onProbe = if (issue == null && probingModelId == null && !isFetching && !isMutatingModel) {
+                            health = health,
+                            issue = issue,
+                            probing = probingModelId == model.id || externalProbingModelId == model.id,
+                            onProbe = if (issue == null && probingModelId == null && externalProbingModelId == null && !isFetching && !isMutatingModel) {
                                 {
                                     if (probingModelId == null) {
                                         probingModelId = model.id
@@ -579,11 +579,8 @@ internal fun ProviderModelsTab(
                             RuntimeConfigRepository.setSelectedModelId(saved.id)
                         }
                         editingModel = null
+                        isCreatingModel = false
                         message = context.getString(R.string.provider_model_saved, saved.displayName)
-                        if (created) {
-                            editingModel = saved
-                            isCreatingModel = false
-                        }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (throwable: Throwable) {
@@ -808,8 +805,8 @@ private fun ModelDeleteBar(
 @Composable
 private fun ModelListItem(
     model: Model,
-    catalogDetails: String,
-    lastCheck: String?,
+    health: ModelHealthRecord?,
+    issue: String?,
     probing: Boolean,
     onProbe: (() -> Unit)?,
     enabled: Boolean,
@@ -822,6 +819,8 @@ private fun ModelListItem(
     onSetCurrent: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val freshHealth = health?.takeIf { it.wireModelId == model.modelId && !healthIsStale(it.checkedAt) }
+    val errorSummary = issue ?: freshHealth?.takeIf { !it.verified }?.message
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -835,44 +834,48 @@ private fun ModelListItem(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = model.displayName,
-                fontSize = MiuixTheme.textStyles.headline1.fontSize,
-                fontWeight = FontWeight.Medium,
-                color = if (isSelected && !selectionMode) {
-                    MiuixTheme.colorScheme.primary
-                } else {
-                    MiuixTheme.colorScheme.onSurface
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ModelHealthIndicator(
+                    modelId = model.modelId,
+                    health = health,
+                    probing = probing,
+                    showUnchecked = true,
+                )
+                Text(
+                    text = model.displayName,
+                    modifier = Modifier.weight(1f),
+                    fontSize = MiuixTheme.textStyles.headline1.fontSize,
+                    fontWeight = FontWeight.Medium,
+                    color = if (isSelected && !selectionMode) {
+                        MiuixTheme.colorScheme.primary
+                    } else {
+                        MiuixTheme.colorScheme.onSurface
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Text(
                 text = model.modelId,
-                style = MiuixTheme.textStyles.body2,
+                style = MiuixTheme.textStyles.footnote1,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 2.dp),
             )
-            Text(
-                text = catalogDetails,
-                style = MiuixTheme.textStyles.footnote2,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.padding(top = 3.dp),
-            )
-            lastCheck?.let {
-                Text(it, style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            errorSummary?.let { err ->
+                Text(
+                    text = err,
+                    style = MiuixTheme.textStyles.footnote2,
+                    color = StatusError,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            if (!selectionMode && (onProbe != null || probing)) {
-                TextButton(text = if (probing) "正在测试" else "测试文本调用（可能计费）",
-                    onClick = { onProbe?.invoke() }, enabled = onProbe != null && !probing,
-                    minHeight = 32.dp, minWidth = 0.dp)
-            }
-            Row(
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.padding(top = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(top = 3.dp),
             ) {
                 capabilityTags(model).forEach { tag ->
                     TagChip(text = tag)
@@ -890,12 +893,27 @@ private fun ModelListItem(
                 enabled = enabled,
             )
         } else {
-            IconButton(onClick = onEdit, enabled = enabled) {
-                Icon(
-                    imageVector = Icons.Rounded.Tune,
-                    contentDescription = stringResource(R.string.ui_edit_model_parameters_ba4864),
-                    tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (onProbe != null || probing) {
+                    TextButton(
+                        text = if (probing) "检测中" else "测通",
+                        onClick = { onProbe?.invoke() },
+                        enabled = onProbe != null && !probing,
+                        minHeight = 32.dp,
+                        minWidth = 0.dp,
+                        insideMargin = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+                IconButton(onClick = onEdit, enabled = enabled) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = stringResource(R.string.ui_edit_model_parameters_ba4864),
+                        tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                    )
+                }
             }
         }
     }
@@ -1296,14 +1314,17 @@ internal fun modelContextWindowSummary(model: Model): String {
 private fun capabilityTags(model: Model): List<String> {
     val context = LocalContext.current
     return buildList {
-    add(
-        model.effectiveContextWindow?.let { contextWindow ->
-            stringResource(
-                R.string.provider_context_tag,
-                formatCompactTokenCount(contextWindow),
-            )
-        } ?: context.getString(R.string.page_context_unknown_b6ae7b)
-    )
-    if (model.supportsReasoning) add(context.getString(R.string.page_support_thinking_5b9e4c))
+        add(
+            model.effectiveContextWindow?.let { contextWindow ->
+                stringResource(
+                    R.string.provider_context_tag,
+                    formatCompactTokenCount(contextWindow),
+                )
+            } ?: context.getString(R.string.page_context_unknown_b6ae7b),
+        )
+        if (model.supportsReasoning) add(context.getString(R.string.page_support_thinking_5b9e4c))
+        if (model.supportsTools) add("工具")
+        if (model.attachment == true) add("视觉")
+        if (model.outputModalities.any { it.equals(Model.IMAGE_MODALITY, ignoreCase = true) }) add("生图")
     }
 }

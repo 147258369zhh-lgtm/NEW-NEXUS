@@ -30,7 +30,17 @@ class A2APairingCodeTest {
         assertNull(local.bearerToken)
         val code = A2APairingCode.encode("Phone", local.agentCardUrl, null)
         org.junit.Assert.assertTrue(code.startsWith("nexo-a2a://pair?payload="))
-        assertEquals(local, A2APairingCode.decode(code.replaceFirst("nexo-a2a:", "eta-a2a:")))
+        assertEquals(local, A2APairingCode.decode(code))
+        assertThrows(IllegalArgumentException::class.java) {
+            A2APairingCode.decode(code.replaceFirst("nexo-a2a:", "eta-a2a:"))
+        }
+    }
+
+    @Test
+    fun rejectsLegacyPairingScheme() {
+        val url = "https://example.com/.well-known/agent-card.json"
+        val legacy = "eta-a2a://pair?payload=" + payloadBase64(A2A_JSON.encodeToString(A2APairingData(agentCardUrl = url)))
+        assertThrows(IllegalArgumentException::class.java) { A2APairingCode.decode(legacy) }
     }
 
     @Test
@@ -50,7 +60,7 @@ class A2APairingCodeTest {
             displayName = "Agent",
             agentCardUrl = "https://example.com/card",
         )
-        val future = "eta-a2a://pair?payload=" +
+        val future = "nexo-a2a://pair?payload=" +
             payloadBase64(A2A_JSON.encodeToString(futurePayload))
         assertThrows(A2AProtocolException::class.java) { A2APairingCode.decode(future) }
     }
@@ -59,7 +69,7 @@ class A2APairingCodeTest {
     fun rejectsMalformedAndOversizedContent() {
         assertThrows(IllegalArgumentException::class.java) { A2APairingCode.decode("") }
         assertThrows(A2AProtocolException::class.java) {
-            A2APairingCode.decode("eta-a2a://pair?payload=not-valid-base64!")
+            A2APairingCode.decode("nexo-a2a://pair?payload=not-valid-base64!")
         }
         assertThrows(IllegalArgumentException::class.java) {
             A2APairingCode.encode("x".repeat(81), "https://example.com/card", null)

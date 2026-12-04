@@ -29,9 +29,9 @@ class NexoEffectReviewTest {
         io.github.mangi.nexo.data.db.NexoDatabase.closeForTests()
     }
 
-    private fun start(store: NexoExecutionStore, runId: String): RunRequest {
+    private fun start(store: NexoExecutionStore, runId: String, parent: RunId? = null): RunRequest {
         val request = RunRequest(RunId(runId), RunSource.CHAT, RunMode.CHAT, HostId("native-android"),
-            sessionId = SessionId("session-$runId"))
+            sessionId = SessionId("session-$runId"), parentRunId = parent)
         store.create(request, 1)
         store.append(request.runId, ExecutionFact("admitted", RunEventType.RUN_ADMITTED, 2, state = RunState.ADMITTED))
         store.append(request.runId, ExecutionFact("started", RunEventType.RUN_STARTED, 3, state = RunState.RUNNING))
@@ -84,6 +84,25 @@ class NexoEffectReviewTest {
             store.resolveEffectReview(item, EffectReviewDecision.RERUN_REQUESTED, 9)
         }
         assertEquals(1, store.timeline(request.runId).count { it.event.type == RunEventType.TOOL_ITEM_STARTED })
+    }
+
+    @Test fun reconciliationProtectsLiveRunAndDescendantsUntilTheyCanSettle() {
+        val store = NexoExecutionStore.get(context)
+        val live = start(store, "live")
+        val child = start(store, "child", live.runId)
+        val orphan = start(store, "orphan")
+        val requests = listOf(live, child, orphan)
+        requests.forEach { run -> startTool(store, run.runId.value, "write_file", itemId(run.runId.value, "tool")) }
+
+        store.reconcileAbandonedRuns(10, setOf(live.runId))
+        assertEquals(RunState.VERIFYING, store.find(orphan.runId)?.state)
+        listOf(live, child).forEach { run ->
+            assertEquals(RunState.RUNNING, store.find(run.runId)?.state)
+            assertTrue(store.timeline(run.runId).none { it.event.type == RunEventType.TOOL_ITEM_COMPLETED })
+            store.append(run.runId, ExecutionFact("tool:finished", RunEventType.TOOL_ITEM_COMPLETED, 11,
+                turnId = TurnId("turn-1"), itemId = itemId(run.runId.value, "tool"), toolName = "write_file", success = true))
+            assertEquals(1, store.timeline(run.runId).count { it.event.type == RunEventType.TOOL_ITEM_COMPLETED })
+        }
     }
 
     @Test fun processRestartTurnsAnUnsettledExternalWriteIntoReviewWithoutReplay() {

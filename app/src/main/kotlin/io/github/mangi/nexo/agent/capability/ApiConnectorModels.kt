@@ -46,7 +46,9 @@ internal data class ApiConnectorAction(
     val requestBodyRequired: Boolean = false,
     val enabled: Boolean = false,
     val destructive: Boolean = true,
-)
+) {
+    val isReadOnly: Boolean get() = method == ApiHttpMethod.GET && !destructive
+}
 
 internal data class ApiConnectorDefinition(
     val id: String,

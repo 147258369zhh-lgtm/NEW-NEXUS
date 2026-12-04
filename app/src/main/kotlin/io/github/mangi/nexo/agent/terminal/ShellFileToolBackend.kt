@@ -10,12 +10,19 @@ internal class ShellFileToolBackend(
     private val cwd: String,
     private val home: String,
     private val ensureActive: () -> Unit = {},
+    private val mountedInput: MountedInput? = null,
     private val execute: (command: String, stdin: ByteArray?, maxOutputBytes: Int) -> OneShotShellResult,
 ) : FileToolBackend {
+    data class MountedInput(val androidPath: String, val mapping: TerminalInputPathMapping.Input, val rootId: String, val fileId: String)
+
     override fun checkActive() = ensureActive()
 
     override fun resolve(path: String): String {
         checkActive()
+        mountedInput?.let { input ->
+            if (path != input.androidPath) fail("LINUX_INPUT_UNMAPPED", "文件不匹配本次运行的 Android 附件")
+            return input.mapping.guestPath
+        }
         if ('\u0000' in path || path.length > 4096) fail("INVALID_PATH", "文件路径无效或过长")
         val raw = path.ifEmpty { cwd }
         val absolute = when {
@@ -40,8 +47,33 @@ internal class ShellFileToolBackend(
     }
 
     override fun stat(path: String): FileToolStat {
+        mountedInput?.let { input ->
+            requireBoundPath(path, input)
+            return statMountedInput(input.mapping, input.rootId, input.fileId)
+        }
         val result = run(statScript(shellQuote(path)), maxOutputBytes = MAX_STAT_BYTES)
         return parseStat(path, decode(result.output))
+    }
+
+    fun statMountedInput(input: TerminalInputPathMapping.Input, rootId: String, fileId: String): FileToolStat {
+        val path = shellQuote(input.guestPath)
+        val command = "${mountedInputGuard(input, rootId, fileId)}\n${statScript(path)}"
+        return parseStat(input.guestPath, decode(run(command, maxOutputBytes = MAX_STAT_BYTES).output), fileId)
+    }
+
+    private fun mountedInputGuard(input: TerminalInputPathMapping.Input, rootId: String, fileId: String): String {
+        val root = shellQuote(input.guestRoot)
+        val path = shellQuote(input.guestPath)
+        return """
+            [ "$(readlink -f -- $path)" = $path ] || exit 47
+            [ "$(stat -Lc '%d:%i' -- $root)" = ${shellQuote(rootId)} ] || exit 47
+            [ "$(stat -Lc '%d:%i' -- $path)" = ${shellQuote(fileId)} ] && [ -f $path ] || exit 47
+            [ -r $path ] || exit 43
+        """.trimIndent()
+    }
+
+    private fun requireBoundPath(path: String, input: MountedInput) {
+        if (path != input.mapping.guestPath) fail("LINUX_INPUT_UNMAPPED", "文件不匹配本次运行的 Android 附件")
     }
 
     private fun statScript(quotedPath: String): String {
@@ -56,7 +88,7 @@ internal class ShellFileToolBackend(
         """.trimIndent()
     }
 
-    private fun parseStat(path: String, output: String): FileToolStat {
+    private fun parseStat(path: String, output: String, expectedFileId: String? = null): FileToolStat {
         val fields = output.split('\n', limit = 3)
         val kind = FileToolKind.entries.firstOrNull { it.wireName == fields.firstOrNull() }
             ?: fail("FILE_METADATA_INVALID", "无法识别系统返回的文件类型")
@@ -70,6 +102,9 @@ internal class ShellFileToolBackend(
             versionFields[3].toLongOrNull() == null || versionFields[4].toLongOrNull() == null ||
             versionFields[5].isBlank() || '?' in metadata || '%' in metadata || '\n' in metadata
         ) fail("FILE_METADATA_INVALID", "系统返回的文件版本信息无效")
+        if (expectedFileId != null && (kind != FileToolKind.FILE || versionFields.take(2).joinToString(":") != expectedFileId)) {
+            fail("LINUX_INPUT_UNMAPPED", "附件的文件身份已变化，请重新选择附件")
+        }
         return FileToolStat(path, File(path).name.ifEmpty { "/" }, kind, size, digest(metadata.toByteArray()))
     }
 
@@ -79,11 +114,18 @@ internal class ShellFileToolBackend(
         val prefix = (offset % BLOCK_BYTES).toInt()
         val blocks = (prefix + limit + BLOCK_BYTES - 1) / BLOCK_BYTES
         val quoted = shellQuote(path)
-        val result = run(
-            "[ -f $quoted ] || exit 42; [ -r $quoted ] || exit 43; " +
-                "dd if=$quoted bs=$BLOCK_BYTES skip=$blockOffset count=$blocks",
-            maxOutputBytes = blocks * BLOCK_BYTES,
-        )
+        val range = "bs=$BLOCK_BYTES skip=$blockOffset count=$blocks"
+        val command = mountedInput?.let { input ->
+            requireBoundPath(path, input)
+            val guard = mountedInputGuard(input.mapping, input.rootId, input.fileId)
+            // Check the opened file before any content is sent back to the host.
+            guard + "\n" + """
+                exec 3<$quoted || exit 47
+                [ -f /proc/self/fd/3 ] && [ "$(stat -Lc '%d:%i' -- /proc/self/fd/0 <&3)" = ${shellQuote(input.fileId)} ] || exit 47
+                dd $range <&3
+            """.trimIndent()
+        } ?: "[ -f $quoted ] || exit 42; [ -r $quoted ] || exit 43; dd if=$quoted $range"
+        val result = run(command, maxOutputBytes = blocks * BLOCK_BYTES)
         val from = prefix.coerceAtMost(result.output.size)
         return result.output.copyOfRange(from, (from + limit).coerceAtMost(result.output.size))
     }
@@ -223,6 +265,7 @@ internal class ShellFileToolBackend(
     ): OneShotShellResult {
         checkActive()
         val result = execute(command, stdin, maxOutputBytes)
+        result.rootRevocation?.let { throw FileToolException(it.code, it.message, it.outcomeUnknown) }
         checkActive()
         when (result.exitCode) {
             SHELL_STDIN_FAILED_EXIT_CODE -> fail("FILE_INPUT_FAILED", "文件写入内容未能完整传输，请重新读取并确认文件状态")
@@ -235,6 +278,7 @@ internal class ShellFileToolBackend(
             44 -> fail("FILE_CHANGED", "文件内容已变化，请重新读取后编辑")
             45 -> fail("FILE_HASH_UNAVAILABLE", "当前环境无法验证文件内容版本")
             46 -> fail("DESTINATION_EXISTS", "目标位置已有同名文件或文件夹")
+            47 -> fail("LINUX_INPUT_UNMAPPED", "当前 Linux 实例未绑定该输入")
             48 -> fail("SYMLINK_UNSUPPORTED", "为避免越过工作区边界，不复制符号链接")
             0 -> Unit
             else -> if (!allowFailure || result.exitCode != 1) fail("FILE_COMMAND_FAILED", "文件操作失败（exit=${result.exitCode}）")

@@ -31,7 +31,9 @@ class McpPortableCodecTest {
 
         val decoded = McpPortableCodec.decode(json)
         assertTrue(json.contains("nexo-mcp-connections/v1"))
-        assertEquals(decoded, McpPortableCodec.decode(json.replace("nexo-mcp-connections/v1", "eta-mcp-connections/v1")))
+        assertThrows(McpPortableConfigException::class.java) {
+            McpPortableCodec.decode(json.replace("nexo-mcp-connections/v1", "eta-mcp-connections/v1"))
+        }
         assertEquals(42L, decoded.exportedAt)
         val connection = decoded.connections.single()
         assertEquals("Home MCP", connection.name)

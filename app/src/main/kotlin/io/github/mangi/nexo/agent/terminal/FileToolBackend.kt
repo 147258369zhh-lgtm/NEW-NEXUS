@@ -25,7 +25,7 @@ internal data class FileToolWriteResult(
     val atomic: Boolean,
 )
 
-internal class FileToolException(val code: String, message: String) : Exception(message)
+internal class FileToolException(val code: String, message: String, val outcomeUnknown: Boolean = false) : Exception(message)
 
 /** 参数中的路径均属于后端自身的命名空间；实现必须在每次操作时重新检查访问边界。 */
 internal interface FileToolBackend {

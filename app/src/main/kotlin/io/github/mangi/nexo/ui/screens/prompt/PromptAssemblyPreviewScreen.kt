@@ -134,7 +134,12 @@ internal fun PromptAssemblyPreviewScreen(store: PromptInjectionUiStore, onBack: 
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(fragment.templateName + " / " + fragment.title.ifBlank { "未命名块" }, style = MiuixTheme.textStyles.body1)
                         Text("来源：${fragment.source} · ${fragment.scope}\n${fragment.inheritance.title} · " +
-                            (if (fragment.position == PromptBlockPosition.SYSTEM_PREFIX) "系统前置" else "当前输入之后的临时用户提示") + "\n" + fragment.status,
+                            when (fragment.position) {
+                                PromptBlockPosition.SYSTEM_TOP -> "系统最前置"
+                                PromptBlockPosition.SYSTEM_PREFIX -> "系统规则区"
+                                PromptBlockPosition.POST_HISTORY -> "当前输入之后的临时用户提示"
+                                PromptBlockPosition.ASSISTANT_PREFILL -> "助手开场预填 (Prefill)"
+                            } + "\n" + fragment.status,
                             style = MiuixTheme.textStyles.footnote1)
                         if (fragment.content.isNotBlank()) Text(fragment.content, style = MiuixTheme.textStyles.body2)
                     }

@@ -43,7 +43,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.Dp
 import io.github.mangi.nexo.R
 import io.github.mangi.nexo.agent.browser.BrowserSessionSnapshot
 import top.yukonga.miuix.kmp.basic.DropdownImpl
@@ -54,6 +53,7 @@ import top.yukonga.miuix.kmp.basic.PopupPositionProvider
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import io.github.mangi.nexo.ui.components.NexoWindowListPopup as WindowListPopup
+import androidx.compose.ui.unit.Dp
 
 @Composable
 internal fun BrowserAddressBar(
@@ -73,6 +73,8 @@ internal fun BrowserAddressBar(
     onClearData: () -> Unit,
     onScanQr: () -> Unit,
     onFinishTakeover: () -> Unit,
+    desktopMode: Boolean = false,
+    onToggleDesktopMode: () -> Unit = {},
 ) {
     val colors = MiuixTheme.colorScheme
     val addressLabel = stringResource(R.string.browser_search_or_address)
@@ -168,6 +170,11 @@ internal fun BrowserAddressBar(
                     text = stringResource(R.string.browser_scan_qr),
                     enabled = !actionPending,
                     onClick = onScanQr,
+                ),
+                DropdownItem(
+                    text = if (desktopMode) "切换为移动版视图" else "切换为桌面版视图",
+                    enabled = !actionPending,
+                    onClick = onToggleDesktopMode,
                 ),
                 DropdownItem(
                     text = stringResource(R.string.browser_open_external),

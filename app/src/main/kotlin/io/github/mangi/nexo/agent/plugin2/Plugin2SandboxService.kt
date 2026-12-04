@@ -25,7 +25,9 @@ open class Plugin2SandboxService : Service() {
         Thread(it, "plugin2-qjs-deadline").apply { isDaemon = true }
     }
     @Volatile
-    private var activeRuntime: QuickJsNativeRuntime? = null
+    private var interruptActive: (() -> Unit)? = null
+    private val invocationLock = Any()
+    private var activeHost: IBinder? = null
 
     private val binder = object : Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
@@ -42,7 +44,10 @@ open class Plugin2SandboxService : Service() {
                     return true
                 }
                 CANCEL -> {
-                    activeRuntime?.interrupt()
+                    val target = if (data.dataAvail() > 0) data.readStrongBinder() else null
+                    synchronized(invocationLock) {
+                        if (target == null || target == activeHost) interruptActive?.invoke()
+                    }
                     return true
                 }
                 INVOKE -> {
@@ -59,7 +64,7 @@ open class Plugin2SandboxService : Service() {
                     val finished = AtomicBoolean(false)
                     val started = SystemClock.elapsedRealtime()
                     val deadlineTask = scheduler.schedule({
-                        activeRuntime?.interrupt()
+                        interruptActive?.invoke()
                         scheduler.schedule({ if (!finished.get()) Process.killProcess(Process.myPid()) }, 400, TimeUnit.MILLISECONDS)
                     }, timeoutMs, TimeUnit.MILLISECONDS)
 
@@ -71,6 +76,7 @@ open class Plugin2SandboxService : Service() {
                         val req = JSONObject(payloadBytes.toString(Charsets.UTF_8))
                         executeQuickJs(
                             sourceCode = req.getString("code"),
+                            checkAccess = req.optBoolean("check_access"),
                             handler = req.getString("handler"),
                             argsJson = req.optJSONObject("args")?.toString() ?: "{}",
                             prefsJson = req.optJSONObject("preferences")?.toString() ?: "{}",
@@ -83,7 +89,7 @@ open class Plugin2SandboxService : Service() {
                     } finally {
                         finished.set(true)
                         deadlineTask.cancel(false)
-                        activeRuntime = null
+                        synchronized(invocationLock) { interruptActive = null; activeHost = null }
                         busy.set(false)
                         runCatching { descriptor.close() }
                     }
@@ -99,7 +105,7 @@ open class Plugin2SandboxService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
-        activeRuntime?.interrupt()
+        interruptActive?.invoke()
         scheduler.shutdownNow()
         super.onDestroy()
         Process.killProcess(Process.myPid())
@@ -107,6 +113,7 @@ open class Plugin2SandboxService : Service() {
 
     private fun executeQuickJs(
         sourceCode: String,
+        checkAccess: Boolean,
         handler: String,
         argsJson: String,
         prefsJson: String,
@@ -154,15 +161,23 @@ open class Plugin2SandboxService : Service() {
             },
             memoryBytes,
         )
-        activeRuntime = runtime
+        synchronized(invocationLock) {
+            activeHost = hostBinder
+            interruptActive = { cancelled.set(true); runtime.interrupt() }
+        }
         return try {
+            if (checkAccess) check(callHost(hostBinder, CHECK_ACCESS, JSONObject()).optBoolean("ok")) { "PLUGIN2_ON_DEVICE_ONLY" }
             runtime.installCompatLayerOrThrow()
             val prelude = """
                 globalThis.__nexoP2Done = null;
                 globalThis.__nexoP2HostCall = function(method, params) {
-                  var raw = __hostInvoke('nexoPlugin2Host', JSON.stringify({ method: method, params: params || {} }));
+                  var raw = NativeInterface.nexoPlugin2Host(JSON.stringify({ method: method, params: params || {} }));
                   var parsed = JSON.parse(raw || '{}');
-                  if (!parsed.ok) throw new Error(parsed.error || 'HOST_CALL_FAILED');
+                  if (!parsed.ok) {
+                    var failure = new Error(parsed.error || 'HOST_CALL_FAILED');
+                    if (typeof parsed.code === 'string') failure.code = parsed.code;
+                    throw failure;
+                  }
                   return parsed.result;
                 };
                 globalThis.__nexoP2CreateHost = function() {
@@ -216,10 +231,12 @@ open class Plugin2SandboxService : Service() {
                     """.trimIndent(),
                 )
             }
+            check(!cancelled.get()) { "PLUGIN2_CANCELLED" }
             val evalRes = runtime.eval(combined, "plugin2-entry.js")
             check(evalRes.success) { evalRes.errorMessage ?: "PLUGIN2_JS_SYNTAX_OR_EVAL_ERROR" }
 
             while (true) {
+                check(!cancelled.get()) { "PLUGIN2_CANCELLED" }
                 check(SystemClock.elapsedRealtime() < deadlineMs) { "PLUGIN2_TIMEOUT" }
                 runtime.executePendingJobs(128)
                 val now = SystemClock.elapsedRealtime()
@@ -267,5 +284,6 @@ open class Plugin2SandboxService : Service() {
         const val INVOKE = Binder.FIRST_CALL_TRANSACTION + 1
         const val CANCEL = Binder.FIRST_CALL_TRANSACTION + 2
         const val HOST_INVOKE = Binder.FIRST_CALL_TRANSACTION
+        internal const val CHECK_ACCESS = "__nexo_check_invocation"
     }
 }

@@ -11,7 +11,7 @@ internal object PackageUiRegistration {
         val source = dialog ?: row.takeIf { it.optString("kind") in PackageExtensionKinds.ui } ?: return null
         val screen = source.opt("screen") as? String
         val expected = "${row.optString("kind")}/${row.optString("id")}/" + if (dialog != null) "dialog/screen" else "screen"
-        val screenCallback = source.optJSONObject("screen")?.let { callback -> callback.optString("nexo_callback").ifBlank { callback.optString("nexus_callback") } }?.takeIf { it == expected }
+        val screenCallback = source.optJSONObject("screen")?.let { callback -> callback.optString("nexo_callback") }?.takeIf { it == expected }
         if (screen == null && screenCallback == null) return null
         val menuId = row.getString("id").takeIf { dialog != null }
         val id = if (menuId != null) "message-dialog-$menuId" else row.getString("id")

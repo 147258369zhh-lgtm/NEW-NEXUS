@@ -45,8 +45,8 @@ class NotebookPresentationTest {
             panel.await { "完成" in panel.texts() && "录音记笔记" !in panel.descriptions() }
             panel.click("完成")
             panel.await { "录音记笔记" in panel.descriptions() }
-            panel.clickDescription("笔记助手")
-            panel.await { listOf("查找笔记", "整理与总结", "提取待办").all { it in panel.texts() } }
+            panel.clickDescription("AI 提取")
+            panel.await { listOf("笔记智能中枢", "查找笔记", "整理与总结", "提取待办").all { it in panel.texts() } }
             panel.capture("notebook-ai-narrow-dark")
         }
     }

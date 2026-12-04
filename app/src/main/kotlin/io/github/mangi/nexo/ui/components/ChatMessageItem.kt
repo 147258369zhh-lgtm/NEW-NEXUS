@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Refresh
@@ -88,7 +89,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.mangi.nexo.R
 import io.github.mangi.nexo.agent.model.AgentFileReferencePromptCodec
-import io.github.mangi.nexo.agent.overlay.toolDisplayName
 import io.github.mangi.nexo.data.model.AppearanceGlassStyle
 import io.github.mangi.nexo.ui.app.LocalNexoDesignTokens
 import io.github.mangi.nexo.ui.markdown.MarkdownTone
@@ -341,14 +341,14 @@ private fun UserMessageBubble(
         Color(0xFFE5E7EA)
     }
 
-    Row(
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(
                 horizontal = if (assistantOverlay) 16.dp else if (io.github.mangi.nexo.ui.app.LocalNexoPresentationProfile.current.id in setOf("omni", "aurora")) 16.dp else 20.dp,
                 vertical = if (assistantOverlay) 4.dp else 8.dp,
             ),
-        horizontalArrangement = Arrangement.End,
+        horizontalAlignment = Alignment.End,
     ) {
         val msgTokens = LocalNexoDesignTokens.current
         val msgGlass = msgTokens.skin.isGlass
@@ -559,6 +559,36 @@ private fun UserMessageBubble(
                         style = MiuixTheme.textStyles.body2,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+            }
+        }
+        val optimizedPrompt = message.sentOptimizedPrompt?.takeIf { !assistantOverlay && it.isNotBlank() }
+        if (optimizedPrompt != null) {
+            var expanded by remember(message.id, message.content, optimizedPrompt) { mutableStateOf(false) }
+            IconButton(
+                onClick = { expanded = !expanded },
+                minWidth = AnswerActionSize,
+                minHeight = AnswerActionSize,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ExpandMore,
+                    contentDescription = stringResource(
+                        if (expanded) R.string.conversation_optimized_prompt_collapse
+                        else R.string.conversation_optimized_prompt_expand,
+                    ),
+                    modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = if (expanded) 180f else 0f },
+                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.75f),
+                )
+            }
+            if (expanded) {
+                SelectionContainer(
+                    modifier = Modifier.widthIn(max = 320.dp).padding(horizontal = 16.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = optimizedPrompt,
+                        style = messageBodyStyle,
+                        color = MiuixTheme.colorScheme.onSurface,
                     )
                 }
             }

@@ -1,4 +1,4 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
     <string name="cloud_tools_provider_elevenlabs">ElevenLabs</string>
     <string name="cloud_tools_description_music">Generate music using the selected Eleven Music account. May incur charges.</string>
     <string name="provider_music_models">Music models</string>

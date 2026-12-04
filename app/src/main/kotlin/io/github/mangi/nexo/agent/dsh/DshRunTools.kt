@@ -24,7 +24,9 @@ internal class DshRunSnapshot(private val hosts: List<SavedConnectorConfig>, pri
                 timeoutMs = 15000, hostKind = HostKind.DSH)
         }, JSONArray(rows), DshToolExecutor(host, repository, scope), available = {
             repository.isCurrent(host) && (subjectKey?.let { subject -> runCatching { repository.conversationScope(host, subject).toString() == scope.toString() }.getOrDefault(false) } ?: true)
-        }, maxConcurrentCalls = 2, displayName = host.name)
+        }, maxConcurrentCalls = 2, displayName = host.name, recipient = {
+            JSONArray(listOf(host.endpoint, host.configurationRevision, host.credentialRevision, scope)).toString()
+        })
     }
     private fun schemas(host: SavedConnectorConfig): List<JSONObject> = listOf("catalog", "view").map { action ->
         val properties = JSONObject(); val required = JSONArray()
@@ -66,6 +68,8 @@ private class DshToolExecutor(private val host: SavedConnectorConfig, private va
                 val args = JSONObject(toolCall.argumentsJson)
                 val pkg = args.getString("pkg"); val id = args.getString("id")
                 check(catalog.plugins.any { it.pkg == pkg && it.state == "ok" && it.contributions.any { row -> row.id == id && row.surface == "panels" && row.ready } }) { "未发现已就绪的面板" }
+                if (!RuntimeInvocationScope.isEgressRecipientCurrent()) return@runBlocking JSONObject()
+                    .put("ok", false).put("code", "SENSITIVE_DATA_EGRESS_REQUIRES_APPROVAL")
                 val view = active.view(pkg, id, args.optJSONObject("scope") ?: defaultScope)
                 val data = if (args.optString("data_path").isNotBlank()) DshProtocol.binding(JSONObject().put("$", args.getString("data_path")), view.data) else view.data
                 JSONObject().put("ok", true).put("host", host.name).put("pkg", pkg).put("id", id).put("title", view.title).put("data", data ?: JSONObject.NULL)

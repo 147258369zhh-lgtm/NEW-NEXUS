@@ -2,8 +2,6 @@ package io.github.mangi.nexo.agent.overlay
 
 import android.content.res.Resources
 import androidx.annotation.StringRes
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalResources
 import io.github.mangi.nexo.R
 
 /** 浮窗只保存语义状态，文案在渲染时根据当前系统语言解析。 */
@@ -24,9 +22,6 @@ internal sealed interface AgentOverlayStatus {
     data object Stopped : AgentOverlayStatus
 }
 
-@Composable
-internal fun AgentOverlayStatus.localizedText(): String = localizedText(LocalResources.current)
-
 /** 通知等非 Compose 表面与浮层共用同一套状态文案。 */
 internal fun AgentOverlayStatus.localizedText(resources: Resources): String = when (this) {
     AgentOverlayStatus.WaitingAccessibility -> resources.getString(R.string.accessibility_wait_title)
@@ -45,9 +40,6 @@ internal fun AgentOverlayStatus.localizedText(resources: Resources): String = wh
     AgentOverlayStatus.ContinuationUnavailable -> resources.getString(R.string.overlay_continuation_unavailable)
     AgentOverlayStatus.Stopped -> resources.getString(R.string.overlay_stopped)
 }
-
-@Composable
-internal fun toolDisplayName(name: String): String = toolDisplayName(LocalResources.current, name)
 
 internal fun toolDisplayName(resources: Resources, name: String): String {
     if (name == "request_user_input") return "补充信息"

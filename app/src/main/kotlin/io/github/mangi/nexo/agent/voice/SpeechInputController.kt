@@ -18,12 +18,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.coroutineScope
 
 internal data class SpeechInputState(
     val phase: NexoSpeechPhase = NexoSpeechPhase.IDLE,
@@ -63,6 +63,9 @@ internal class SpeechInputController(
         Int,
     ) -> String = ::recognizeSpeechStream,
     private val onPreview: (String) -> Unit = {},
+    private val measurePhase: suspend (RuntimePhase, suspend () -> String) -> String = { phase, block ->
+        RuntimePhaseMetrics.measure(context, phase, block)
+    },
     private val onResult: (String) -> Unit,
 ) {
     private val mutableState = MutableStateFlow(SpeechInputState())
@@ -108,7 +111,7 @@ internal class SpeechInputController(
                 // lossless while local inference is slower than real time so the capture loop
                 // never turns transient ASR latency into a BACKPRESSURE failure.
                 val recognitionFrames = speechFrameChannel()
-                val text = RuntimePhaseMetrics.measure(context, RuntimePhase.VOICE_CAPTURE_AND_ASR) { coroutineScope {
+                val text = measurePhase(RuntimePhase.VOICE_CAPTURE_AND_ASR) { coroutineScope {
                     val frameTap = launch(Dispatchers.IO) {
                         try {
                             for (frame in audio.frames) {
@@ -190,7 +193,7 @@ internal class SpeechInputController(
                     }
                 }
                 if (generation == session) onPreview(text)
-                val final = if (config.refineTranscript) RuntimePhaseMetrics.measure(context, RuntimePhase.VOICE_REFINEMENT) {
+                val final = if (config.refineTranscript) measurePhase(RuntimePhase.VOICE_REFINEMENT) {
                     refined(session, true, text)
                 } else text
                 if (generation == session) {

@@ -1,5 +1,9 @@
 package io.github.mangi.nexo.agent.model
 
+import io.github.zhh_lgtm.nexo.run.ToolBatchSlot
+
+import io.github.zhh_lgtm.nexo.kernel.api.RunArtifactReference
+
 import io.github.zhh_lgtm.nexo.run.AgentRunBudgets
 import io.github.mangi.nexo.agent.runtime.AgentEvent
 import io.github.mangi.nexo.agent.runtime.AgentRunController
@@ -30,6 +34,7 @@ import io.github.mangi.nexo.data.provider.BuiltinProviders
 import io.github.mangi.nexo.data.provider.GeminiModelCapabilities
 import io.github.mangi.nexo.data.provider.ProviderSourceRegistry
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.json.Json
 import io.github.mangi.nexo.agent.terminal.TerminalExecutionContext
 import org.json.JSONArray
@@ -54,7 +59,7 @@ internal object AgentModelClient {
                 } else {
                     ReasoningEffort.OFF
                 }
-                return runtime.copy(
+                return runtime.forHookSnapshot().copy(
                     terminalTools = Prefs.isEnabled(Prefs.Keys.AGENT_TERMINAL_TOOLS),
                     browserTools = Prefs.isEnabled(Prefs.Keys.AGENT_BROWSER_TOOLS),
                     deviceDirectTools = Prefs.isEnabled(Prefs.Keys.AGENT_DEVICE_DIRECT_TOOLS),
@@ -119,8 +124,11 @@ internal object AgentModelClient {
         sessionId: String = java.util.UUID.randomUUID().toString(),
         compactOnly: Boolean = false,
         compactionSelection: IntRange? = null,
+        compactionSelections: List<IntRange> = emptyList(),
         operationId: String = sessionId,
         initialUserMessageId: String = "user-$operationId",
+        initialSourcePluginIds: Set<String> = emptySet(),
+        initialSourcePluginRequestIds: Set<String> = emptySet(),
         initialSupplementIndex: Int = 0,
         roleplayContext: RoleplayRunContext? = null,
         rewriteReply: Boolean = false,
@@ -131,6 +139,7 @@ internal object AgentModelClient {
         initialRound: Int = 1,
         textOnlyFallback: Boolean = false,
         resumeToolResult: Boolean = false,
+        simpleChat: Boolean = false,
         metricsScope: io.github.mangi.nexo.agent.runtime.AgentMetricScope? = null,
         promptScope: PromptRunScope = PromptRunScope(),
         runBudget: RunBudget = AgentRunBudgets.default(),
@@ -139,9 +148,22 @@ internal object AgentModelClient {
             approveHardLimit = { io.github.mangi.nexo.agent.runtime.RunBudgetConfirmation.await(runController, it) }),
         extensions: AgentRunExtensions = AgentRunExtensions.NONE,
         maxParallelAgents: Int = io.github.mangi.nexo.data.model.SubagentSettings.DEFAULT_MAX_PARALLEL_AGENTS,
-        captureModelMedia: (Int, List<ToolFile>) -> List<io.github.mangi.nexo.agent.runtime.AgentArtifactReference> = { _, _ -> emptyList() },
+        captureModelMedia: (Int, List<ToolFile>) -> List<io.github.zhh_lgtm.nexo.kernel.api.RunArtifactReference> = { _, _ -> emptyList() },
         onEvent: (AgentEvent) -> Unit = {}
     ): ModelResponse.Text {
+        runController.dataBoundary.recordTranscript(history)
+        val embedded = ProviderClientFactory.isEmbeddedClient(config, provider)
+        val projectedHistory = ChatHistoryPrivacy.project(history, embedded)
+        if (embedded && projectedHistory !== history) runController.requireOnDeviceProcessing()
+        val filtered = projectedHistory.size != history.size
+        if (filtered && (compactOnly || rewriteReply || resumeToolResult)) {
+            throw AgentModelFailure("PRIVATE_HISTORY_REQUIRES_LOCAL_MODEL", false, "此操作依赖原始历史，请使用设备上的内置模型。")
+        }
+        fun durableSnapshot(snapshot: AgentContextSnapshot?): AgentContextSnapshot? {
+            // A cloud projection's turn counts and selection offsets refer to a different history.
+            if (snapshot == null || filtered || rewriteReply) return null
+            return snapshot
+        }
         val provider = BudgetedAgentProvider.wrap(provider)
         // Signed tool responses must keep their original catalogue until the chain ends.
         // A catalogue containing only discovery tools would otherwise stay locked even
@@ -151,7 +173,7 @@ internal object AgentModelClient {
         )
         val discoveryNames = if (useLazyDiscovery) io.github.mangi.nexo.agent.capability.NexoToolDiscoveryCatalog.NAMES else emptySet()
         if (useLazyDiscovery && !compactOnly && !rewriteReply && !textOnlyFallback && config.supportsTools) {
-            lazyToolCatalog?.restoreUsedTools(history)
+            lazyToolCatalog?.restoreUsedTools(projectedHistory)
         }
         val effectiveCompactionProvider = compactionProvider ?: if (
             config.providerId == compactionConfig.providerId &&
@@ -185,11 +207,11 @@ internal object AgentModelClient {
         else resolvePromptInjection(config, promptScope, roleplayContext)
         require(initialRound > 0)
         val initialCapabilities = capabilitiesProvider()
-        val (messages, systemCount) = AgentPromptBuilder.buildInitialMessages(
+        val initial = AgentPromptBuilder.buildInitialMessages(
             config,
             prompt,
             images,
-            history,
+            projectedHistory,
             skillContext,
             memoryContext,
             rootAvailable = initialCapabilities.rootAvailable,
@@ -199,7 +221,10 @@ internal object AgentModelClient {
             lazyToolDiscovery = useLazyDiscovery && lazyToolCatalog?.enabled() == true,
             workflowModeInstruction = workflowModeInstruction,
             resumeToolResult = resumeToolResult,
+            simpleChat = simpleChat,
         )
+        val messages = initial.messages
+        val systemCount = initial.systemCount
         val currentUserIndex = (0 until messages.length()).last { index ->
             messages.optJSONObject(index)?.let(AgentConversationCodec::isActualUserInput) == true
         }
@@ -211,6 +236,9 @@ internal object AgentModelClient {
             ))
         } else if (!compactOnly && !resumeToolResult) {
             messages.getJSONObject(currentUserIndex).put("_nexo_message_id", initialUserMessageId)
+                .put("_nexo_history_run", operationId).put("_nexo_history_local", runController.isOnDeviceOnly)
+            AgentConversationCodec.writePluginSources(messages.getJSONObject(currentUserIndex),
+                initialSourcePluginIds, initialSourcePluginRequestIds)
             AssistantScreenContextProjection.attach(messages.getJSONObject(currentUserIndex), assistantScreenContext)
         }
         if (!compactOnly && !resumeToolResult && config.providerType == ProviderTypes.GEMINI) {
@@ -227,7 +255,7 @@ internal object AgentModelClient {
             }
         }.getOrDefault(false)
         fun toolsFor(capabilities: AgentToolCapabilities): JSONArray {
-            if (rewriteReply || textOnlyFallback || !config.supportsTools) return JSONArray()
+            if (simpleChat || rewriteReply || textOnlyFallback || !config.supportsTools) return JSONArray()
             val fullTools = AgentToolCatalog.build(
                 terminalTools = config.terminalTools,
                 browserTools = config.browserTools,
@@ -242,20 +270,20 @@ internal object AgentModelClient {
                 localWebSearch = !config.usesHostedWebSearch,
                 cloudTools = cloudToolsEnabled,
             )
-            var candidateTools = if (useLazyDiscovery) checkNotNull(lazyToolCatalog).localSchemas(fullTools) else fullTools
-            if (!useLazyDiscovery) {
-                for (index in 0 until additionalTools.length()) {
-                    candidateTools.put(additionalTools.opt(index))
-                }
-                candidateTools = lazyToolCatalog?.authorizedSchemas(candidateTools) ?: candidateTools
-            }
-            val policyFiltered = toolFilter?.invoke(candidateTools) ?: candidateTools
-            val withDiscovery = if (useLazyDiscovery) checkNotNull(lazyToolCatalog).appendDiscoverySchemas(policyFiltered) else policyFiltered
-            val boundaryFiltered = io.github.mangi.nexo.agent.runtime.AgentBoundaryStore.load()
-                .filterSchemas(withDiscovery, discoveryNames)
-            return AgentToolSchema.sanitizeFunctionCatalog(boundaryFiltered)
+            return ModelToolPublication.candidates(
+                built = fullTools,
+                additional = additionalTools,
+                discover = useLazyDiscovery && !runController.isOnDeviceOnly,
+                localSchemas = lazyToolCatalog?.let { it::localSchemas },
+                authorizedSchemas = lazyToolCatalog?.let { it::authorizedSchemas },
+                appendDiscovery = lazyToolCatalog?.let { it::appendDiscoverySchemas },
+                filter = toolFilter,
+                boundaryFilter = { schemas ->
+                    io.github.mangi.nexo.agent.runtime.AgentBoundaryStore.load().filterSchemas(schemas, discoveryNames)
+                },
+            )
         }
-        val tools = if (compactOnly || rewriteReply || textOnlyFallback) toolsFor(initialCapabilities)
+        val tools = if (simpleChat || compactOnly || rewriteReply || textOnlyFallback) toolsFor(initialCapabilities)
             else extensions.prepare(messages, systemCount, toolsFor(initialCapabilities))
         val auditedProvider = object : AgentProviderClient by provider {
             override fun complete(request: ProviderRequest, runController: AgentRunController, onEvent: (ProviderEvent) -> Unit): ProviderResponse {
@@ -284,7 +312,9 @@ internal object AgentModelClient {
             )
         )
         // A direct plug-in reply skips AgentLoop; it cannot settle a checklist or a goal.
-        val processorCanComplete = runController.workflowPolicy?.let { it.mode == io.github.zhh_lgtm.nexo.kernel.api.RunMode.CHAT } ?: true
+        val processorCanComplete = runController.workflowPolicy?.let {
+            it.mode in setOf(io.github.zhh_lgtm.nexo.kernel.api.RunMode.CHAT, io.github.zhh_lgtm.nexo.kernel.api.RunMode.SIMPLE)
+        } ?: true
         if (!compactOnly && !rewriteReply && !textOnlyFallback && processorCanComplete) {
             var processedTranscript = emptyList<ConversationMessage>()
             val processedStream = StringBuilder()
@@ -313,7 +343,8 @@ internal object AgentModelClient {
                     if (!processorBlockStarted) processed.chunks.forEach(::processorDelta)
                     else if (text.startsWith(processedStream.toString())) processorDelta(text.substring(processedStream.length))
                     extensions.event(AgentEvent.AssistantBlockStart(initialRound, AgentEvent.AssistantBlockKind.TEXT, 0))
-                    val completed = listOf(ConversationMessage(role = "assistant", content = text))
+                    val completed = listOf(ConversationMessage(role = "assistant", content = text,
+                        historyRunId = operationId, onDeviceOnly = runController.isOnDeviceOnly))
                     processedTranscript = completed
                     onTranscript(completed)
                     emitEvent(AgentEvent.AssistantBlockEnd(initialRound, AgentEvent.AssistantBlockKind.TEXT, 0, contentChars = text.length,
@@ -325,54 +356,43 @@ internal object AgentModelClient {
                 }
                 check(!processorBlockStarted) { "消息处理插件输出后不能撤销匹配" }
             } catch (failure: Throwable) {
-                if (processedTranscript.isEmpty() && processedStream.isNotEmpty()) processedTranscript = listOf(ConversationMessage("assistant", processedStream.toString()))
+                if (processedTranscript.isEmpty() && processedStream.isNotEmpty()) processedTranscript = listOf(
+                    ConversationMessage("assistant", processedStream.toString(), historyRunId = operationId, onDeviceOnly = runController.isOnDeviceOnly))
                 extensions.finished(false)
                 throw AgentModelExecutionException(cause = runController.abortFailure ?: failure, contextSnapshot = null,
                     reasoningContent = "", transcript = processedTranscript)
             }
         }
-        // 工具目录与系统提示都是请求前缀，按轮重算会让一次瞬时状态抖动废掉整段缓存。
-        // Root 授权真正变化时整体重建；其余能力只增不减：短暂不可用的工具仍保留，执行时自行报告错误码。
-        var promptRootAvailable = initialCapabilities.rootAvailable
-        var publishedTools = tools
-        fun toolsForRound(): JSONArray {
-            val capabilities = capabilitiesProvider()
-            if (capabilities.rootAvailable != promptRootAvailable) {
-                val systemMessages = AgentPromptBuilder.buildSystemMessages(
+        val publication = ModelToolPublication(
+            messages = messages,
+            initialSystemCount = systemCount,
+            initialRootAvailable = initialCapabilities.rootAvailable,
+            initialTools = tools,
+            hasDiscoveryCatalog = lazyToolCatalog != null,
+            rootAvailable = AgentToolCapabilities::rootAvailable,
+            buildSystemMessages = { capabilities ->
+                AgentPromptBuilder.buildSystemMessages(
                     config, skillContext, memoryContext, capabilities.rootAvailable, roleplayContext,
                     executionContext, taskPrompt = prompt, promptInjection = promptInjection,
                     lazyToolDiscovery = useLazyDiscovery && lazyToolCatalog?.enabled() == true,
                     workflowModeInstruction = workflowModeInstruction,
                 )
-                for (index in 0 until systemMessages.length()) {
-                    messages.put(index, systemMessages.getJSONObject(index))
-                }
-                promptRootAvailable = capabilities.rootAvailable
-                publishedTools = extensions.prepare(messages, systemCount, toolsFor(capabilities))
-                return publishedTools
-            }
-            if (lazyToolCatalog != null) {
-                publishedTools = extensions.tools(toolsFor(capabilities))
-                return publishedTools
-            }
-            val published = toolNames(publishedTools)
-            val added = toolsFor(capabilities).let { fresh ->
-                (0 until fresh.length()).map(fresh::getJSONObject).filter { toolName(it) !in published }
-            }
-            if (added.isNotEmpty()) {
-                publishedTools = JSONArray(publishedTools.toString()).also { merged -> added.forEach(merged::put) }
-            }
-            publishedTools = AgentToolSchema.sanitizeFunctionCatalog(
+            },
+            candidateTools = ::toolsFor,
+            prepare = extensions::prepare,
+            extensionTools = extensions::tools,
+            revalidatePublished = { schemas ->
                 io.github.mangi.nexo.agent.runtime.AgentBoundaryStore.load()
-                    .filterSchemas(toolFilter?.invoke(publishedTools) ?: publishedTools),
-            )
-            return extensions.tools(publishedTools)
-        }
+                    .filterSchemas(toolFilter?.invoke(schemas) ?: schemas)
+            },
+        )
         val loop = AgentLoop(
+            embeddedModel = embedded,
             transcript = transcript,
             systemCount = systemCount,
+            currentSystemCount = { publication.systemCount },
             operationId = operationId,
-            onContextSnapshot = if (rewriteReply) ({ _ -> }) else onContextSnapshot,
+            onContextSnapshot = { snapshot -> durableSnapshot(snapshot)?.let(onContextSnapshot) },
             onTranscript = onTranscript,
             sessionId = sessionId,
             config = config,
@@ -409,7 +429,7 @@ internal object AgentModelClient {
             roleplayContext = roleplayContext,
             initialSupplementIndex = initialSupplementIndex,
             initialRound = initialRound,
-            toolsForRound = ::toolsForRound,
+            toolsForRound = { publication.forRound(capabilitiesProvider()) },
             metricsScope = metricsScope,
             budgetGuard = budgetGuard,
             maxParallelAgents = maxParallelAgents,
@@ -419,12 +439,12 @@ internal object AgentModelClient {
             } else {
                 { _ -> ToolBatchSlot.SERIAL }
             },
-            compactionConfig = compactionConfig,
-            compactionProvider = effectiveCompactionProvider,
+            compactionConfig = if (embedded && runController.isOnDeviceOnly) config else compactionConfig,
+            compactionProvider = if (embedded && runController.isOnDeviceOnly) provider else effectiveCompactionProvider,
         )
         val result = try {
             budgetGuard.watch(runController).use {
-                (if (compactOnly) loop.compactOnly(compactionSelection) else loop.run()).also {
+                (if (compactOnly) loop.compactOnly(compactionSelection, compactionSelections) else loop.run()).also {
                     budgetGuard.checkDuration()
                     runController.throwIfCancelled()
                 }
@@ -433,7 +453,7 @@ internal object AgentModelClient {
             if (!compactOnly && !rewriteReply && !textOnlyFallback) extensions.finished(false)
             throw AgentModelExecutionException(
                 cause = runController.abortFailure ?: throwable,
-                contextSnapshot = if (rewriteReply) null else loop.contextSnapshot(),
+                contextSnapshot = durableSnapshot(loop.contextSnapshot()),
                 reasoningContent = loop.reasoningSnapshot(),
                 transcript = AgentToolBatchRecovery.completeInterrupted(AgentConversationCodec.transcript(
                     transcript,
@@ -445,7 +465,7 @@ internal object AgentModelClient {
         if (!compactOnly && !rewriteReply && !textOnlyFallback) extensions.finished(true)
         return ModelResponse.Text(
             content = result.content,
-            contextSnapshot = if (rewriteReply) null else loop.contextSnapshot(),
+            contextSnapshot = durableSnapshot(loop.contextSnapshot()),
             reasoningContent = result.reasoningContent,
             transcript = AgentConversationCodec.transcript(
                 transcript,
@@ -454,8 +474,6 @@ internal object AgentModelClient {
             ),
         )
     }
-
-    private fun toolName(tool: JSONObject): String? = tool.optJSONObject("function")?.optString("name")
 
     /** 注入只是附加内容：模型标识不完整或解析失败时保持原始提示，不能中断本次请求。 */
     private fun resolvePromptInjection(
@@ -476,9 +494,6 @@ internal object AgentModelClient {
                 }
                 .getOrElse { ResolvedPromptInjection() }
         }
-
-    private fun toolNames(tools: JSONArray): Set<String> =
-        (0 until tools.length()).mapNotNullTo(mutableSetOf()) { toolName(tools.getJSONObject(it)) }
 
     internal fun ModelConfig.validate() {
         require(baseUrl.isNotBlank()) { "请先配置 API 地址" }
@@ -567,11 +582,21 @@ internal object AgentModelClient {
         val geminiEndpointMode: String = "",
         /** True if this run started in the shared order, not at a dedicated selection. */
         val fromGlobalModelOrder: Boolean = false,
+        val supportsStructuredOutput: Boolean = false,
     ) {
         fun isEmbeddedLocalTextModel(): Boolean = providerId in setOf(
             "nexo-local-model-runtime-builtin",
             "nexo-local-model-runtime-gguf",
             "nexo-local-model-runtime-mnn",
+        )
+
+        /** Remote preferences are readable by hooks outside the app's process. */
+        fun forHookSnapshot(): ModelConfig = copy(
+            baseUrl = "",
+            apiKey = "",
+            extraBodyJson = "",
+            customHeaders = emptyList(),
+            customBody = emptyList(),
         )
 
         val usesHostedWebSearch: Boolean
@@ -605,6 +630,12 @@ internal object AgentModelClient {
         val compactedUserTurns: Int = 0,
         val summaryThroughUserTurn: Int = 0,
         val messageId: String = "",
+        val historyRunId: String = "",
+        val onDeviceOnly: Boolean? = null,
+        val dataOrigins: Set<String> = emptySet(),
+        val sourcePluginIds: Set<String> = emptySet(),
+        val sourcePluginRequestIds: Set<String> = emptySet(),
+        @SerialName("_nexo_boundary_sensitive") val boundarySensitive: Boolean? = null,
     )
 
     fun interface ToolExecutor {
@@ -616,6 +647,7 @@ internal object AgentModelClient {
         val name: String,
         val argumentsJson: String,
         val round: Int = 1,
+        val invalidArgumentShape: Boolean = false,
     )
 
     data class ToolResult(
@@ -626,10 +658,12 @@ internal object AgentModelClient {
          * 最终 assistant 自己组织的答复不受此标记影响。
          */
         val sensitive: Boolean = false,
+        /** Overrides source-based egress classification, for data-free denial receipts. */
+        val boundarySensitive: Boolean? = null,
         val command: String? = null,
         val files: List<ToolFile> = emptyList(),
         /** Verified locally captured receipts, separate from untrusted remote result JSON. */
-        val artifacts: List<io.github.mangi.nexo.agent.runtime.AgentArtifactReference> = emptyList(),
+        val artifacts: List<io.github.zhh_lgtm.nexo.kernel.api.RunArtifactReference> = emptyList(),
     )
     data class ToolFile(val name: String, val mediaType: String, val bytes: ByteArray)
 

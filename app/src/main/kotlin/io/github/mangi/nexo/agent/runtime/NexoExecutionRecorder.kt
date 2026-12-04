@@ -225,7 +225,7 @@ internal class NexoExecutionRecorder(
         store.saveCheckpoint(request.runId,run.lastSequence,body,now())
     }
 
-    @Synchronized fun finish(result: AgentRuntimeWire.RunResult, cancelled: Boolean) {
+    @Synchronized fun finish(result: AgentRuntimeWire.RunResult, cancelled: Boolean, receiptReference: String? = null) {
         if(finished) return
         if (!cancelled && result.ok && hasPendingEffectReview()) {
             try { throw EffectReviewPendingException() } finally {
@@ -243,7 +243,8 @@ internal class NexoExecutionRecorder(
             RunState.SUCCEEDED -> RunEventType.RUN_SUCCEEDED
             else -> RunEventType.RUN_FAILED
         }, now(), state = state, errorCode = if (!result.ok && !cancelled) result.failureCode
-            ?.takeIf { it.matches(Regex("[A-Za-z0-9_.:-]{1,128}")) } ?: "RUNTIME_FAILED" else null))) }
+            ?.takeIf { it.matches(Regex("[A-Za-z0-9_.:-]{1,128}")) } ?: "RUNTIME_FAILED" else null,
+            payloadRef = receiptReference))) }
         finally {
             finished=true
             approvalBinding?.close()

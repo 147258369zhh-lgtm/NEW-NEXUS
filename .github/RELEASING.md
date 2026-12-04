@@ -28,7 +28,7 @@ gh secret set NEXO_RELEASE_KEY_PASSWORD
 ## PR 检查
 
 指向 `main` 的 Pull Request 会触发 `PR Check`，依次执行 Lint、单元测试和 Debug 构建，
-失败时上传检查报告。该工作流不读取任何 Secrets，来自 fork 的 PR 需要维护者在 PR 页面
+Debug APK 还须通过严格品牌扫描。失败时上传检查报告。该工作流不读取任何 Secrets，来自 fork 的 PR 需要维护者在 PR 页面
 批准后才会运行，批准前请重点检查 `.github/` 下的改动。
 
 `main` 分支通过仓库规则集要求 `Lint / Test / Debug Build` 检查通过后才能合并。
@@ -44,7 +44,14 @@ gh secret set NEXO_RELEASE_KEY_PASSWORD
 - 在 GitHub 的 `Actions > Nexo Build` 中手动运行
 
 同一工作流会并行执行 Lint 与单元测试。检查失败不影响 APK 上传，但推送标签时不会创建
-Release 草稿。
+Release 草稿。APK 本身的身份、签名或严格品牌扫描失败时，APK 不会上传；已有的
+验证报告仍作为 `apk-verification-reports` 保存。`brand.json` 记录所检查安装包的 SHA-256、
+严格审查结果与不透明二进制扫描范围；遇到未知命中，应核查具体来源及用途，再决定是否登记精确例外。
+
+Windows `scripts/verify-development-apks.ps1`（Debug/Performance）和
+`scripts/verify-release.ps1`（Release）执行相同的严格品牌扫描。两者在同一 APK 的验证目录里
+保存 `brand.json`；审查失败也保留该报告。只有报告与 APK 的 SHA-256 一致，且全部检查通过后，
+才生成 `verification.json`。`scripts/build-release.ps1` 另核对准备交付文件的 SHA-256。
 
 非标签构建会在版本名后追加 SemVer 构建元数据 `+<短提交号>`，例如 `Nexo-v3.2.0+a1b2c3d.apk`，
 用于区分同一版本号下的不同构建；只有标签构建产出不带后缀的正式版本名。Actions Artifact
@@ -69,4 +76,10 @@ git push origin v2.2.2
 2. 改写发布说明。
 3. 检查版本、说明和附件后，由维护者手动发布。
 
-现有仓库使用的 `NEXUS_RELEASE_*` Secrets 继续作为兼容后备；新配置使用 `NEXO_RELEASE_*`。两组均存在时优先使用 Nexo 配置。
+## 版本说明中的格式变更
+
+首次发布包含本次格式收口的版本时，发布说明应明确以下兼容范围：
+
+- 完整备份和迁移包仅接受当前 Nexo 支持的格式与来源。旧应用的完整归档、加密文件头和凭据条目不再导入；失败不会覆盖现有数据。
+- 旧应用专用的 MCP 连接配置、A2A 配对信息、Skill 目录或展示名字段、提示词配置及 Markdown 标记、语音模型清单和插件包元数据不再接受。旧调用引用留为普通文本；旧工具调用标记、插件桥接方法与 Linux 安装输出不会被当成成功结果或执行入口。现有支持的通用与第三方格式不受这项变更影响。
+- 当前 Nexo 安装已保存的会话、凭据、授权、MCP 服务器 ID、插件与语音模型仍按各自升级路径读取或迁移。旧格式导入的拒绝不等于删除本机数据，也不影响上游正式 MCP 协议版本协商。请用当前 Nexo 导出文件重新导入，或按当前格式重新准备外部包。

@@ -78,6 +78,22 @@ class A2ARunHostsTest {
                 assertFalse(hosts.isAvailable(send))
                 assertEquals("HOST_TOOL_UNAVAILABLE", JSONObject(hosts.execute(AgentModelClient.ToolCall("later", send, """{"message":"again"}""")).content).getString("code"))
                 assertEquals(3, calls.get())
+                assertEquals(0, JSONArray().also(A2ARunSnapshot.load(context)::appendModelTools).length())
+                dao.setAgentEnabled(peer.id, true, System.currentTimeMillis())
+                assertTrue(hosts.isAvailable(send))
+                assertEquals(3, JSONArray().also(A2ARunSnapshot.load(context)::appendModelTools).length())
+                assertTrue(JSONObject(hosts.execute(AgentModelClient.ToolCall("restored", status, args)).content).getBoolean("ok"))
+                assertEquals(4, calls.get())
+
+                // A card-only edit changes the capabilities presented to the model.
+                dao.upsertAgent(peer.copy(cardJson = """{"description":"Updated source"}"""))
+                assertFalse(hosts.isAvailable(send))
+                assertEquals("HOST_TOOL_UNAVAILABLE", JSONObject(hosts.execute(call).content).getString("code"))
+                NexoRunHosts(InMemoryCapabilityDirectory(emptyList()), A2ARunSnapshot.load(context).bindings(context)).use { refreshed ->
+                    assertTrue(refreshed.describe(send)!!.modelDescription.contains("Updated source"))
+                    assertTrue(JSONObject(refreshed.execute(AgentModelClient.ToolCall("new-status", status, args)).content).getBoolean("ok"))
+                }
+                assertEquals(5, calls.get())
             }
         } finally { server.stop(0) }
     }

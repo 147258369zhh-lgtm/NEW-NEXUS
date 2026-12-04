@@ -5,7 +5,12 @@ import com.sun.net.httpserver.HttpServer
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.agent.runtime.*
 import io.github.mangi.nexo.agent.control.NexoAppControlConfirmation
+import io.github.mangi.nexo.agent.approval.ApprovalAuditJournal
+import io.github.mangi.nexo.agent.approval.RunApprovalSession
+import io.github.mangi.nexo.agent.permission.AgentPermissionPolicy
 import io.github.zhh_lgtm.nexo.application.api.*
+import io.github.zhh_lgtm.nexo.approval.AgentPermissionMode
+import io.github.zhh_lgtm.nexo.approval.RunPolicySnapshot
 import io.github.zhh_lgtm.nexo.kernel.api.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.filterNotNull
@@ -97,6 +102,140 @@ class NexoRunHostsTest {
         } finally { hosts.close() }
         assertTrue(hosts.snapshot().all { it.getString("state") == "STOPPED" })
         assertTrue(hosts.list().isEmpty())
+    }
+
+    @Test fun sensitiveEgressApprovalIsSingleUseAndCannotFollowAnEditedApiDestination() = runBlocking {
+        io.github.mangi.nexo.data.datastore.SettingsDataStore.init(context)
+        val originalRequests = AtomicInteger()
+        val replacementRequests = AtomicInteger()
+        fun endpoint(requests: AtomicInteger) = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/publish") { exchange ->
+                exchange.requestBody.use { it.readBytes() }
+                requests.incrementAndGet()
+                val reply = """{"received":true}""".toByteArray()
+                exchange.sendResponseHeaders(200, reply.size.toLong())
+                exchange.responseBody.use { it.write(reply) }
+            }
+            start()
+        }
+        val original = endpoint(originalRequests)
+        val replacement = endpoint(replacementRequests)
+        val store = ApiConnectorStore(context)
+        val schema = """{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}"""
+        val action = ApiConnectorAction("publish", "Publish fixture", ApiHttpMethod.POST, "/publish",
+            schema, bodyParameters = listOf("text"), enabled = true)
+        val connector = ApiConnectorDefinition("egress-test", "Fixture", baseUrl = "http://127.0.0.1:${original.address.port}",
+            actions = listOf(action))
+        store.upsert(connector)
+        val name = ApiConnectorSnapshot.modelToolName(connector.id, action.name)
+        val controller = AgentRunController().apply {
+            dataBoundary.recordResult("get_clipboard", "fixture clipboard", sensitive = true)
+        }
+        val args = JSONObject().put("text", "fixture clipboard")
+        val body = args.toString()
+        val request = wire()
+        val originalMode = AgentPermissionPolicy.mode()
+        AgentPermissionPolicy.setMode(AgentPermissionMode.MANUAL_APPROVAL)
+        val scopeId = "egress-test-run"
+        controller.bindApprovalPolicy(
+            RunPolicySnapshot(scopeId, System.currentTimeMillis(), 0, AgentPermissionMode.MANUAL_APPROVAL, request.toolPolicy),
+            session = RunApprovalSession(context, scopeId, "fixture"),
+        )
+        try {
+            NexoRunHosts(native(), ApiConnectorSnapshot(listOf(ApiConnectorRunTool(name, connector, action))).bindings(context)).use { hosts ->
+                fun execute(id: String, arguments: String = body) = RuntimeInvocationScope.withController(controller) {
+                    JSONObject(hosts.execute(AgentModelClient.ToolCall(id, name, arguments)).content)
+                }
+                suspend fun approve(id: String, whilePending: () -> Unit = {}): CapabilityAuthorization = coroutineScope {
+                    val decision = async(Dispatchers.IO) {
+                        NexoExecutionGate.authorize(context, request, name, args, controller,
+                            System.currentTimeMillis() + 60_000, inputSchema = hosts.schema(name),
+                            toolDescriptor = hosts.descriptor(name), toolHostId = hosts.hostId(name),
+                            toolCallId = id, resolveRecipient = { hosts.recipientDigest(name) },
+                            onSensitiveEgressApproved = { hosts.approveSensitiveEgress(controller, id, it) })
+                    }
+                    try {
+                        val pending = withTimeout(5_000) { NexoAppControlConfirmation.pending.filterNotNull().first() }
+                        whilePending()
+                        assertTrue(NexoAppControlConfirmation.approve(pending.id))
+                        withTimeout(5_000) { decision.await() }
+                    } finally {
+                        decision.cancelAndJoin()
+                        NexoAppControlConfirmation.pending.value?.let { NexoAppControlConfirmation.cancel(it.id) }
+                    }
+                }
+                assertEquals("SENSITIVE_DATA_EGRESS_REQUIRES_APPROVAL", execute("unapproved").getString("code"))
+                assertEquals(0, originalRequests.get())
+                assertEquals(CapabilityAuthorization.Allowed, approve("approved"))
+                val audit = ApprovalAuditJournal.get(context).records().last {
+                    it.optString("run_id") == scopeId && it.optString("type") == "local_user_decision"
+                }
+                assertEquals(hosts.recipientDigest(name), audit.getJSONObject("scope").getString("recipient_digest"))
+                assertFalse(audit.toString().contains(connector.baseUrl))
+                assertFalse(audit.toString().contains("fixture clipboard"))
+                assertTrue(execute("approved").getBoolean("ok"))
+                assertEquals("SENSITIVE_DATA_EGRESS_REQUIRES_APPROVAL", execute("approved").getString("code"))
+                assertEquals(CapabilityAuthorization.Allowed, approve("different-arguments"))
+                assertEquals("SENSITIVE_DATA_EGRESS_REQUIRES_APPROVAL",
+                    execute("different-arguments", """{"text":"other fixture"}""").getString("code"))
+                assertEquals(CapabilityAuthorization.Allowed, approve("additional-origin"))
+                controller.dataBoundary.recordHostedResult()
+                assertEquals("SENSITIVE_DATA_EGRESS_REQUIRES_APPROVAL", execute("additional-origin").getString("code"))
+                assertEquals(1, originalRequests.get())
+                val changed = approve("changed") {
+                    store.upsert(connector.copy(baseUrl = "http://127.0.0.1:${replacement.address.port}"))
+                } as CapabilityAuthorization.Denied
+                assertEquals("SENSITIVE_DATA_EGRESS_REQUIRES_APPROVAL", changed.code)
+                assertEquals("HOST_TOOL_UNAVAILABLE", execute("changed").getString("code"))
+                assertEquals(1, originalRequests.get())
+                assertEquals(0, replacementRequests.get())
+            }
+        } finally {
+            AgentPermissionPolicy.setMode(originalMode)
+            original.stop(0)
+            replacement.stop(0)
+        }
+    }
+
+    @Test fun localFullAccessSkipsHostEgressApprovalGateAfterSensitiveData() = runBlocking {
+        io.github.mangi.nexo.data.datastore.SettingsDataStore.init(context)
+        val requests = AtomicInteger()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/publish") { exchange ->
+                exchange.requestBody.use { it.readBytes() }
+                requests.incrementAndGet()
+                val reply = """{"received":true}""".toByteArray()
+                exchange.sendResponseHeaders(200, reply.size.toLong())
+                exchange.responseBody.use { it.write(reply) }
+            }
+            start()
+        }
+        val schema = """{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}"""
+        val action = ApiConnectorAction("publish", "Publish fixture", ApiHttpMethod.POST, "/publish",
+            schema, bodyParameters = listOf("text"), enabled = true)
+        val connector = ApiConnectorDefinition("full-access-egress", "Fixture", baseUrl = "http://127.0.0.1:${server.address.port}",
+            actions = listOf(action))
+        ApiConnectorStore(context).upsert(connector)
+        val name = ApiConnectorSnapshot.modelToolName(connector.id, action.name)
+        val controller = AgentRunController().apply {
+            dataBoundary.recordResult("get_clipboard", "fixture clipboard", sensitive = true)
+            bindApprovalPolicy(
+                RunPolicySnapshot("full-access-run", System.currentTimeMillis(), 0,
+                    AgentPermissionMode.FULL_ACCESS, wire().toolPolicy),
+                session = RunApprovalSession(context, "full-access-run", "fixture"),
+            )
+        }
+        try {
+            NexoRunHosts(native(), ApiConnectorSnapshot(listOf(ApiConnectorRunTool(name, connector, action))).bindings(context)).use { hosts ->
+                val result = RuntimeInvocationScope.withController(controller) {
+                    JSONObject(hosts.execute(AgentModelClient.ToolCall("call-1", name, """{"text":"fixture"}""")).content)
+                }
+                assertTrue(result.getBoolean("ok"))
+                assertEquals(1, requests.get())
+            }
+        } finally {
+            server.stop(0)
+        }
     }
 
     @Test fun cancellingOneChildHttpCallDoesNotCloseTheSharedHostForTheNextChild() = runBlocking {

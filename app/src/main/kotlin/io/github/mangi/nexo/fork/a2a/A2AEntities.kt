@@ -23,7 +23,13 @@ internal data class A2AAgentEntity(
     val enabled: Boolean,
     val discoveredAt: Long,
     val updatedAt: Long,
-)
+) {
+    /** Toggling the same pairing back on may restore it; edited schemas or credentials require rediscovery. */
+    fun acceptsBinding(bound: A2AAgentEntity): Boolean = enabled && id == bound.id &&
+        endpointUrl == bound.endpointUrl && tenant == bound.tenant && protocolVersion == bound.protocolVersion &&
+        authSecretAlias == bound.authSecretAlias && trustState == bound.trustState && cardUrl == bound.cardUrl &&
+        cardJson == bound.cardJson && displayName == bound.displayName
+}
 
 @Entity(
     tableName = "a2a_tasks",

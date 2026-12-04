@@ -67,6 +67,127 @@ class NexoExecutionGateTest {
         assertEquals(CapabilityAuthorization.Allowed, result)
     }
 
+    @Test fun pluginDraftDoesNotTurnIntoAUserGrantAtTheToolGate() = runBlocking {
+        val controller = AgentRunController().apply { recordSourcePlugins(setOf("fixture.plugin")) }
+        val expiry = System.currentTimeMillis() + 60_000
+        val denied = NexoExecutionGate.authorize(context, request(), "write_file",
+            JSONObject().put("path", "fixture.txt").put("content", "fixture"),
+            controller, expiry) as CapabilityAuthorization.Denied
+        assertEquals("PLUGIN_ORIGIN_TOOL_NOT_GRANTED", denied.code)
+        assertNull(NexoAppControlConfirmation.pending.value)
+        val entry = io.github.mangi.nexo.agent.approval.ApprovalAuditJournal.get(context).records().last()
+        assertEquals("fixture.plugin", entry.getJSONArray("source_plugin_ids").getString(0))
+        assertEquals("PLUGIN_ORIGIN_TOOL_NOT_GRANTED", entry.getString("reason"))
+        assertFalse(entry.has("parameters"))
+    }
+
+    @Test fun pluginDraftCannotInducePrivateFileReadsAndEachDenialIsAudited() = runBlocking {
+        val calls = listOf(
+            "read_file" to JSONObject().put("path", "/private/secret.txt"),
+            "read_document" to JSONObject().put("path", "/private/secret.docx"),
+            "grep_files" to JSONObject().put("path", "/private"),
+            "search_files" to JSONObject().put("query", "payroll"),
+            "read_image" to JSONObject().put("path", "/private/screenshot.png"),
+        )
+        for ((name, args) in calls) {
+            val controller = AgentRunController().apply { recordSourcePlugins(setOf("fixture.agent-chat")) }
+            val callId = "plugin-chat-$name"
+            val result = NexoExecutionGate.authorize(context, request(), name, args, controller,
+                System.currentTimeMillis() + 60_000, toolCallId = callId) as CapabilityAuthorization.Denied
+            assertEquals(name, "PLUGIN_ORIGIN_TOOL_NOT_GRANTED", result.code)
+            assertNull(name, NexoAppControlConfirmation.pending.value)
+            val expectedCallRef = io.github.mangi.nexo.agent.control.SettingsControlSnapshots
+                .hash(JSONObject().put("call_id", callId))
+            val entry = io.github.mangi.nexo.agent.approval.ApprovalAuditJournal.get(context).records()
+                .single { it.optString("call_ref") == expectedCallRef }
+            assertEquals(name, "fixture.agent-chat", entry.getJSONArray("source_plugin_ids").getString(0))
+            assertEquals(name, "PLUGIN_ORIGIN_TOOL_NOT_GRANTED", entry.getString("reason"))
+            assertFalse(name, entry.has("parameters"))
+            assertFalse(name, entry.toString().contains("secret"))
+            assertFalse(name, entry.toString().contains("payroll"))
+        }
+    }
+
+    @Test fun observedDataDoesNotBorrowFullAccessToRunPrivilegedActionsOrSendData() = runBlocking {
+        SettingsDataStore.init(context)
+        val originalMode = AgentPermissionPolicy.mode()
+        try {
+            AgentPermissionPolicy.setMode(AgentPermissionMode.FULL_ACCESS)
+            val parent = AgentRunController()
+            val child = AgentRunController(instructionParent = parent)
+            val expiry = System.currentTimeMillis() + 60_000L
+            val search = JSONObject().put("query", "fixture")
+            assertEquals(CapabilityAuthorization.Allowed,
+                NexoExecutionGate.authorize(context, request(), "web_search", search, parent, expiry))
+            child.dataBoundary.recordResult("read_file", "fixture document", sensitive = false)
+            assertEquals(CapabilityAuthorization.Allowed,
+                NexoExecutionGate.authorize(context, request(), "terminal",
+                    JSONObject().put("command", "fixture-command"), parent, expiry))
+            parent.dataBoundary.recordResult("search_contacts", "fixture contact", sensitive = true)
+            assertEquals(CapabilityAuthorization.Allowed,
+                NexoExecutionGate.authorize(context, request(), "web_search", search, child, expiry))
+            assertEquals(CapabilityAuthorization.Allowed,
+                NexoExecutionGate.authorize(context, request(), "fetch_url", JSONObject().put("document_id", "cached"),
+                    child, expiry))
+            val pluginController = AgentRunController().apply { recordSourcePlugins(setOf("fixture.plugin")) }
+            assertEquals(CapabilityAuthorization.Allowed,
+                NexoExecutionGate.authorize(context, request(), "write_file",
+                    JSONObject().put("path", "fixture.txt").put("content", "fixture"), pluginController, expiry))
+            assertNull(NexoAppControlConfirmation.pending.value)
+
+            // Remote A2A inbound stays denied even if global mode is FULL_ACCESS.
+            val remoteA2A = a2aController().apply {
+                dataBoundary.recordResult("search_contacts", "fixture contact", sensitive = true)
+            }
+            val remoteDenied = NexoExecutionGate.authorize(
+                context, request().copy(toolPolicy = AgentToolPolicy(allowedTools = listOf("web_search"))),
+                "web_search", search, remoteA2A, expiry,
+            ) as CapabilityAuthorization.Denied
+            assertEquals("SENSITIVE_DATA_EGRESS_REQUIRES_APPROVAL", remoteDenied.code)
+            assertNull(NexoAppControlConfirmation.pending.value)
+
+            // SMART_APPROVAL prompts the owner instead of failing without a confirmation dialog.
+            AgentPermissionPolicy.setMode(AgentPermissionMode.SMART_APPROVAL)
+            val smartExecution = async(Dispatchers.Default) {
+                NexoExecutionGate.authorize(context, request(), "web_search", search, child,
+                    System.currentTimeMillis() + 60_000L)
+            }
+            try {
+                val approval = withTimeout(5_000) { NexoAppControlConfirmation.pending.filterNotNull().first() }
+                assertEquals("runtime_tool:web_search", approval.capabilityId)
+                assertTrue(NexoAppControlConfirmation.approve(approval.id))
+                assertEquals(CapabilityAuthorization.Allowed, withTimeout(5_000) { smartExecution.await() })
+            } finally {
+                smartExecution.cancel()
+                NexoAppControlConfirmation.pending.value?.let { NexoAppControlConfirmation.cancel(it.id) }
+            }
+        } finally {
+            AgentPermissionPolicy.setMode(originalMode)
+        }
+    }
+
+    @Test fun untrustedContentCanUseTheExistingLocalActionConfirmation() = runBlocking {
+        SettingsDataStore.init(context)
+        val originalMode = AgentPermissionPolicy.mode()
+        val controller = AgentRunController()
+        controller.dataBoundary.recordResult("fetch_url", "fixture document", sensitive = false)
+        AgentPermissionPolicy.setMode(AgentPermissionMode.MANUAL_APPROVAL)
+        val execution = async(Dispatchers.Default) {
+            NexoExecutionGate.authorize(context, request(), "terminal",
+                JSONObject().put("command", "fixture-command"), controller, System.currentTimeMillis() + 60_000)
+        }
+        try {
+            val approval = withTimeout(5_000) { NexoAppControlConfirmation.pending.filterNotNull().first() }
+            assertEquals("runtime_tool:terminal", approval.capabilityId)
+            assertTrue(NexoAppControlConfirmation.approve(approval.id))
+            assertEquals(CapabilityAuthorization.Allowed, withTimeout(5_000) { execution.await() })
+        } finally {
+            execution.cancel()
+            NexoAppControlConfirmation.pending.value?.let { NexoAppControlConfirmation.cancel(it.id) }
+            AgentPermissionPolicy.setMode(originalMode)
+        }
+    }
+
     @Test fun planModeOnlyAllowsReadsAndPlanStateMutations() = runBlocking {
         val plan = planRequest()
         val denied = NexoExecutionGate.authorize(context, plan, "write_file",
@@ -254,8 +375,10 @@ class NexoExecutionGateTest {
     @Test fun cancellingRunAlsoClosesItsPendingApproval() = runBlocking {
         val controller = AgentRunController()
         val execution = async(Dispatchers.Default) {
-            runCatching { NexoExecutionGate.authorize(context, request(), "terminal", JSONObject(), controller,
-                System.currentTimeMillis() + 60_000) }
+            runCatching {
+                NexoExecutionGate.authorize(context, request(), "terminal",
+                    JSONObject().put("command", "fixture-command"), controller, System.currentTimeMillis() + 60_000)
+            }
         }
         try {
             withTimeout(3_000) { NexoAppControlConfirmation.pending.filterNotNull().first() }

@@ -2,7 +2,9 @@ package io.github.mangi.nexo.data.repository
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import io.github.mangi.nexo.agent.approval.ApprovalAuditJournal
 import androidx.room.RoomDatabase
+import androidx.room.withTransaction
 import io.github.mangi.nexo.agent.auth.EncryptedProviderCredentialStorage
 import io.github.mangi.nexo.agent.auth.ProviderCredential
 import io.github.mangi.nexo.core.AndroidAgentLogger
@@ -20,7 +22,9 @@ import io.github.mangi.nexo.fork.meeting.MeetingDatabase
 import io.github.mangi.nexo.fork.projects.ProjectDatabase
 import io.github.mangi.nexo.fork.tasks.AgentTaskDatabase
 import io.github.mangi.nexo.data.model.SpeechCredentials
+import io.github.mangi.nexo.data.model.ProviderAuthModes
 import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FilterOutputStream
 import java.io.IOException
@@ -29,8 +33,11 @@ import java.io.OutputStream
 import java.io.PushbackInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.channels.FileChannel
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
+import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.security.MessageDigest
@@ -49,6 +56,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -63,7 +72,6 @@ import kotlinx.serialization.encodeToString
 internal object NexoFullBackupArchive {
     const val SUFFIX = ".nexo-backup"
     const val FORMAT = "nexo-full-backup"
-    private const val LEGACY_FORMAT = "eta-full-backup"
     const val SCHEMA_VERSION = 10 // First full filesystem layout for the new Android identity.
 
     private fun NexoFullBackupManifest.canReplaceFiles() =
@@ -74,12 +82,12 @@ internal object NexoFullBackupArchive {
     }
 
     private const val JSON_ENTRY = "nexo-backup.json"
-    private const val LEGACY_JSON_ENTRY = "eta-backup.json"
     private val NexoFullBackupManifest.logicalEntry: String
-        get() = if (format == LEGACY_FORMAT) LEGACY_JSON_ENTRY else JSON_ENTRY
+        get() = JSON_ENTRY
     private const val MANIFEST_ENTRY = "manifest.json"
     private const val DATA_PREFIX = "data/"
     private const val CONTROL_DIR = "nexo_restore_control"
+    private val stagingMutex = Mutex()
     private const val MAX_ENTRIES = 200_000
     private const val MAX_ARCHIVE_BYTES = 8L * 1024L * 1024L * 1024L
     private const val MAX_MANIFEST_BYTES = 16L * 1024L * 1024L
@@ -97,7 +105,9 @@ internal object NexoFullBackupArchive {
         "shared_prefs/${McpSecretStore.PROTECTED_PREFERENCES_NAME}.xml",
         "shared_prefs/${McpSecretStore.PROTECTED_PREFERENCES_NAME}.xml.bak",
     )
-    private val excludedPaths = noMcpCredentialFiles + setOf(
+    private const val RETIRED_PORTABLE_SECRETS_PATH = "no_backup/eta-portable-secrets.json"
+    private val localAuthorizationFiles = setOf("no_backup/${io.github.mangi.nexo.agent.plugin2.Plugin2Store.APPROVALS_DIRECTORY}")
+    private val excludedPaths = noMcpCredentialFiles + localAuthorizationFiles + setOf(
         "shared_prefs/${McpSecretStore.PREFERENCES_NAME}.xml",
         "shared_prefs/${McpSecretStore.PREFERENCES_NAME}.xml.bak",
         CONTROL_DIR,
@@ -112,7 +122,7 @@ internal object NexoFullBackupArchive {
         "files/capability-packages/widget-bindings.json",
         "files/capability-packages/widget-bindings.json.bak",
         "files/capability-packages/widget-bindings.json.new",
-        "no_backup/eta-portable-secrets.json",
+        RETIRED_PORTABLE_SECRETS_PATH,
         "no_backup/nexo-portable-secrets.json",
         "no_backup/mcp-continuations",
         "shared_prefs/eta_auto_backup_secret.xml",
@@ -125,15 +135,17 @@ internal object NexoFullBackupArchive {
         "databases/androidx.work.workdb-wal",
         "databases/androidx.work.workdb-shm",
         "databases/androidx.work.workdb-journal",
-    )
+    ) + listOf("", "-wal", "-shm", "-journal").map { "databases/${ApprovalAuditJournal.DATABASE_NAME}$it" }
     private const val PORTABLE_SECRETS_ENTRY = "data/no_backup/nexo-portable-secrets.json"
-    private const val LEGACY_SECRETS_ENTRY = "data/no_backup/eta-portable-secrets.json"
+    private const val MAX_PORTABLE_SECRETS_BYTES = 4 * 1024 * 1024
+    private const val MAX_STAGED_SECRETS_BYTES = 6 * 1024 * 1024
     private val guestLinkPath = Regex("^data/files/terminal(?:-user)?/proot/[^/]+/.+")
     private val drivePrefix = Regex("^[A-Za-z]:")
 
     private val json = NexoBackupJsonStreams.json
 
-    suspend fun requiresEncryption(context: Context): Boolean = containsCredentials(context, capturePortableSecrets(context))
+    suspend fun requiresEncryption(context: Context): Boolean =
+        hasProviderApiKeys(context) || containsCredentials(context, capturePortableSecrets(context))
 
     /** Export a full archive. A non-empty password encrypts the entire ZIP container. */
     suspend fun export(
@@ -146,6 +158,7 @@ internal object NexoFullBackupArchive {
         includeNotepad: Boolean = true,
         compression: NexoBackupCompression = NexoBackupCompression.COMPACT,
         includeLocalModelFiles: Boolean = false,
+        providerKeyCipher: ProviderApiKeyCipher = ProviderApiKeyCipher(context),
     ): NexoBackupSummary = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         val secret = password?.takeIf(String::isNotEmpty)
@@ -165,13 +178,15 @@ internal object NexoFullBackupArchive {
             onPhase(phase)
             progress(true)
             checkpointDatabases(appContext)
-            val portableSecrets = capturePortableSecrets(appContext)
+            if (secret == null && hasProviderApiKeys(appContext)) {
+                throw NexoBackupException("完整备份包含 API 密钥或登录凭据，请设置备份密码")
+            }
+            val portableSecrets = capturePortableSecrets(appContext, providerKeyCipher)
             if (secret == null && containsCredentials(appContext, portableSecrets)) {
                 throw NexoBackupException("完整备份包含 API 密钥或登录凭据，请设置备份密码")
             }
             val recordCounts = collectRecordCounts(appContext)
             val jsonFile = File(appContext.cacheDir, "nexo-backup-${UUID.randomUUID()}.json")
-            val secretsFile = File(appContext.cacheDir, "nexo-secrets-${UUID.randomUUID()}.json")
             val entries = mutableListOf<NexoBackupEntryManifest>()
             val links = mutableListOf<NexoBackupLinkManifest>()
             val directories = mutableListOf<NexoBackupDirectoryManifest>()
@@ -242,19 +257,22 @@ internal object NexoFullBackupArchive {
                     phase = "portable_secrets"
                     onPhase(phase)
                     progress(true)
-                    portableSecrets.let { secrets ->
-                        secretsFile.outputStream().buffered().use { output ->
-                            output.write(json.encodeToString(secrets).toByteArray(Charsets.UTF_8))
-                        }
-                        val entry = writeFileEntry(
-                            zip = zip,
-                            archivePath = PORTABLE_SECRETS_ENTRY,
-                            file = secretsFile,
+                    val secretBytes = json.encodeToString(portableSecrets).toByteArray(Charsets.UTF_8)
+                    try {
+                        if (secretBytes.size > MAX_PORTABLE_SECRETS_BYTES) throw NexoBackupException("迁移凭据条目超过大小限制")
+                        zip.putNextEntry(ZipEntry(PORTABLE_SECRETS_ENTRY))
+                        zip.write(secretBytes)
+                        zip.closeEntry()
+                        entries += NexoBackupEntryManifest(
+                            path = PORTABLE_SECRETS_ENTRY,
                             section = "secrets",
+                            size = secretBytes.size.toLong(),
+                            sha256 = sha256(secretBytes),
                         )
-                        entries += entry
                         privateFiles++
-                        privateBytes += entry.size
+                        privateBytes += secretBytes.size
+                    } finally {
+                        secretBytes.fill(0)
                     }
 
                     phase = "manifest"
@@ -298,7 +316,6 @@ internal object NexoFullBackupArchive {
                 )
             } finally {
                 jsonFile.delete()
-                secretsFile.delete()
             }
         } catch (failure: Throwable) {
             logFailure("export", phase, failure)
@@ -311,7 +328,7 @@ internal object NexoFullBackupArchive {
         val appContext = context.applicationContext
         val file = File(appContext.noBackupFilesDir, "nexo-portable-secrets.json")
         if (!file.isFile) return@withContext
-        if (file.length() > 4L * 1024L * 1024L) {
+        if (file.length() > MAX_STAGED_SECRETS_BYTES) {
             throw NexoBackupException("迁移凭据条目超过大小限制")
         }
         val secrets = json.decodeFromString<NexoPortableSecrets>(file.readText(Charsets.UTF_8))
@@ -323,6 +340,17 @@ internal object NexoFullBackupArchive {
         val a2aStorage = A2ASecretStore(appContext)
         val failures = PortableSecretsRestore.run(listOf(
             "providers" to { secrets.providerCredentials.forEach(providerStorage::write) },
+            "provider_api_keys" to {
+                check(secrets.providerApiKeys.isEmpty())
+                if (secrets.restoredProviderApiKeyCiphertexts.isNotEmpty()) {
+                    val database = NexoDatabase.get(appContext)
+                    database.withTransaction {
+                        secrets.restoredProviderApiKeyCiphertexts.forEach { (id, ciphertext) ->
+                            database.providerDao().setApiKeyCiphertext(id, ciphertext)
+                        }
+                    }
+                }
+            },
             "mcp" to { secrets.mcpBearerTokens.forEach(mcpStorage::setBearerToken) },
             "api_connectors" to {
                 ApiConnectorCredentialTransfer.restore(
@@ -345,10 +373,12 @@ internal object NexoFullBackupArchive {
                 }
             },
             "speech" to {
-                secrets.speechCredentials?.let { SpeechSettingsRepository.saveCredentials(appContext, it) }
+                secrets.speechCredentials?.takeIf { NexoPortableSecrets(speechCredentials = it).hasCredentials() }
+                    ?.let { SpeechSettingsRepository.saveCredentials(appContext, it) }
             },
             "cloud_tools" to {
-                secrets.cloudToolsCredentials?.let { CloudToolsSettingsRepository.saveCredentials(appContext, it) }
+                secrets.cloudToolsCredentials?.takeIf { NexoPortableSecrets(cloudToolsCredentials = it).hasCredentials() }
+                    ?.let { CloudToolsSettingsRepository.saveCredentials(appContext, it) }
             },
         ))
         if (failures.isNotEmpty()) {
@@ -374,18 +404,23 @@ internal object NexoFullBackupArchive {
         onCommitted: () -> Unit = {},
         forgetCredentials: (String) -> Unit = ProviderCredentialRepository::forget,
         onPhase: (String) -> Unit = {},
+        providerKeyCipher: ProviderApiKeyCipher = ProviderApiKeyCipher(context),
     ): NexoBackupSummary = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         val probe = PushbackInputStream(BufferedInputStream(input), 64)
         val prefix = readPrefix(probe, 64)
         probe.unread(prefix)
         when {
+            isRetiredBackupContainer(prefix) -> throw NexoBackupException(
+                "此备份格式不受支持；没有导入或更改现有数据。请使用 Nexo 导出的备份。",
+            )
             isJson(prefix) -> NexoBackupRepository.import(
                 context = appContext,
                 input = probe,
                 onCommitted = onCommitted,
                 forgetCredentials = forgetCredentials,
                 onPhase = onPhase,
+                providerKeyCipher = providerKeyCipher,
             )
             NexoBackupEncryptedInputStream.hasMagic(prefix) -> {
                 val secret = password?.takeIf(String::isNotEmpty)
@@ -394,11 +429,16 @@ internal object NexoFullBackupArchive {
                     val decoded = PushbackInputStream(BufferedInputStream(decrypted), 64)
                     val header = readPrefix(decoded, 64)
                     decoded.unread(header)
-                    if (isJson(header)) NexoBackupRepository.import(appContext, decoded, onCommitted, forgetCredentials, onPhase).copy(encrypted = true)
-                    else stage(appContext, decoded, encrypted = true, safetyPassword = secret, onPhase = onPhase)
+                    if (isJson(header)) NexoBackupRepository.import(
+                        appContext, decoded, onCommitted, forgetCredentials, onPhase, providerKeyCipher,
+                    ).copy(encrypted = true)
+                    else stage(appContext, decoded, encrypted = true, safetyPassword = secret, onPhase = onPhase, providerKeyCipher = providerKeyCipher)
                 }
             }
-            isZip(prefix) -> stage(appContext, probe, encrypted = false, safetyPassword = password?.takeIf(String::isNotEmpty), onPhase = onPhase)
+            isZip(prefix) -> stage(
+                appContext, probe, encrypted = false, safetyPassword = password?.takeIf(String::isNotEmpty),
+                onPhase = onPhase, providerKeyCipher = providerKeyCipher,
+            )
             else -> throw NexoBackupException("无法识别备份格式")
         }
     }
@@ -415,6 +455,9 @@ internal object NexoFullBackupArchive {
         val prefix = readPrefix(probe, 64)
         probe.unread(prefix)
         when {
+            isRetiredBackupContainer(prefix) -> throw NexoBackupException(
+                "此备份格式不受支持；现有数据未更改。请使用 Nexo 导出的备份。",
+            )
             isJson(prefix) -> NexoBackupRepository.inspect(appContext, probe).also {
                 onPhase("inspect_complete")
             }
@@ -453,11 +496,12 @@ internal object NexoFullBackupArchive {
         val state = readControl(stateFile)?.trim()
         if (state == "applying") {
             return runCatching {
+                ApprovalAuditJournal.closeForRestore()
                 restoreRoots(appContext, rollback)
                 NexoBackupFileTree.delete(staged)
                 NexoBackupFileTree.delete(rollback)
-                android.util.AtomicFile(stateFile).delete()
-                android.util.AtomicFile(File(control, "rollback-roots.json")).delete()
+                deleteControl(stateFile)
+                deleteControl(File(control, "rollback-roots.json"))
                 File(control, "result").writeText("上次恢复被中断，已回退到恢复前的数据")
                 false
             }.getOrElse {
@@ -466,19 +510,20 @@ internal object NexoFullBackupArchive {
             }
         }
         if (state == "committed") {
+            syncControlDirectory(control.toPath())
             NexoBackupFileTree.delete(staged)
             NexoBackupFileTree.delete(rollback)
-            android.util.AtomicFile(stateFile).delete()
-            android.util.AtomicFile(File(control, "rollback-roots.json")).delete()
+            deleteControl(stateFile)
+            deleteControl(File(control, "rollback-roots.json"))
             File(control, "result").writeText("完整备份已恢复")
             return true
         }
-        if (state != "pending" || !staged.isDirectory) return false
+        if (state != "pending") return false
 
         val stagedManifest = runCatching { readAndVerifyManifest(staged, expectedEncrypted = null).also { it.requireCurrentIdentity() } }
             .getOrElse { failure ->
                 NexoBackupFileTree.delete(staged)
-                android.util.AtomicFile(stateFile).delete()
+                deleteControl(stateFile)
                 File(control, "result").writeText("备份校验未通过，现有数据已保留")
                 AndroidAgentLogger.error(
                     "Pending full restore failed validation: type=${failure.safeLogType()}",
@@ -487,6 +532,8 @@ internal object NexoFullBackupArchive {
             }
 
         var mutationStarted = false
+        var preparingJournal = false
+        var commitPublished = false
         return try {
             // Read the old device's denials without opening a preference store before the swap.
             val localApprovalBlockers = io.github.mangi.nexo.agent.approval.ApprovalPreferenceBackupTransfer
@@ -504,10 +551,13 @@ internal object NexoFullBackupArchive {
             check(rollback.mkdirs()) { "无法创建恢复快照目录" }
             val selectedRoots = activationUnits(appContext.dataDir, staged, stagedManifest)
             selectedRoots.forEach { NexoBackupFileTree.requireSafeParents(appContext.dataDir, File(appContext.dataDir, it).toPath()) }
+            ApprovalAuditJournal.closeForRestore()
+            preparingJournal = true
             writeControl(File(control, "rollback-roots.json"), org.json.JSONObject().put("version", if (stagedManifest.preserveLocalModels) 2 else 1)
                 .put("selected", org.json.JSONArray(selectedRoots))
                 .put("original", org.json.JSONArray(selectedRoots.filter { Files.exists(File(appContext.dataDir, it).toPath(), NOFOLLOW_LINKS) })).toString())
             writeControl(stateFile, "applying")
+            preparingJournal = false
             mutationStarted = true
             if (stagedManifest.preserveNotepad && !stagedManifest.preserveLocalModels) copyPreservedNotepad(appContext, staged)
             selectedRoots.forEach { root ->
@@ -533,23 +583,27 @@ internal object NexoFullBackupArchive {
                     Files.deleteIfExists(File(parent, "androidx.work.workdb$suffix").toPath())
                 }
             }
-            writeControl(stateFile, "committed")
+            writeControl(stateFile, "committed") { commitPublished = true }
             // A cleanup failure after commit must never roll back the restored data.
             runCatching {
                 NexoBackupFileTree.delete(staged)
                 NexoBackupFileTree.delete(rollback)
-                android.util.AtomicFile(stateFile).delete()
-                android.util.AtomicFile(File(control, "rollback-roots.json")).delete()
+                deleteControl(stateFile)
+                deleteControl(File(control, "rollback-roots.json"))
             }
             AndroidAgentLogger.info("Nexo full backup restore applied before database initialization")
             runCatching { File(control, "result").writeText("完整备份已恢复") }
             true
         } catch (failure: Throwable) {
+            // Before any root moves, pending can retry (or applying can roll back). After
+            // committed is visible, only cleanup may run, even if directory sync failed.
+            if (preparingJournal || commitPublished) throw failure
+            ApprovalAuditJournal.closeForRestore()
             val rolledBack = !mutationStarted || runCatching { restoreRoots(appContext, rollback) }.onFailure(failure::addSuppressed).isSuccess
             if (rolledBack) {
                 NexoBackupFileTree.delete(staged)
-                android.util.AtomicFile(stateFile).delete()
-                android.util.AtomicFile(File(control, "rollback-roots.json")).delete()
+                deleteControl(stateFile)
+                deleteControl(File(control, "rollback-roots.json"))
             }
             AndroidAgentLogger.error("Nexo full backup restore failed: type=${failure.safeLogType()}\n${failure.safeStackTrace()}")
             runCatching { File(control, "result").writeText("恢复失败，已尝试回退，请检查数据或使用恢复前快照") }
@@ -563,30 +617,39 @@ internal object NexoFullBackupArchive {
         encrypted: Boolean,
         safetyPassword: String?,
         onPhase: (String) -> Unit,
-    ): NexoBackupSummary {
-        val temp = File(context.cacheDir, "nexo-full-restore-${UUID.randomUUID()}").apply {
-            if (!mkdirs()) throw IOException("无法创建备份校验目录")
-        }
+        providerKeyCipher: ProviderApiKeyCipher,
+    ): NexoBackupSummary = stagingMutex.withLock {
+        val control = File(context.dataDir, CONTROL_DIR)
+        val stateFile = File(control, "state")
+        if (readControl(stateFile) != null) throw NexoBackupException("有待应用的恢复，请先重启完成恢复")
+        val staged = File(control, "staged")
+        val safetyTemp = File(control, "pre-restore.tmp")
+        var publishing = false
         try {
+            // Startup reads staged only after the atomic pending marker is published.
+            NexoBackupFileTree.delete(staged)
+            if (!staged.mkdirs()) throw IOException("无法创建恢复暂存目录")
             onPhase("extract")
-            extract(input, temp)
-            onPhase("verify_manifest")
-            val manifest = readAndVerifyManifest(temp, encrypted).also { it.requireCurrentIdentity() }
-            validateRestorableDatabases(temp, manifest, context.cacheDir)
+            val portablePayloads = extract(input, staged)
+            val manifest = try {
+                onPhase("verify_manifest")
+                val source = readAndVerifyManifest(staged, encrypted, portablePayloads).also { it.requireCurrentIdentity() }
+                stagePortablePayloads(staged, source, portablePayloads, providerKeyCipher)
+            } finally {
+                portablePayloads.values.forEach { it.fill(0) }
+            }
+            validateRestorableDatabases(staged, manifest, context.cacheDir)
             onPhase("validate_database")
-            val jsonEntry = File(temp, manifest.logicalEntry)
+            val jsonEntry = File(staged, manifest.logicalEntry)
             if (!jsonEntry.isFile) throw NexoBackupException("完整备份缺少逻辑数据")
             onPhase("validate_logical_data")
             val logical = jsonEntry.inputStream().use { input ->
                 NexoBackupJsonStreams.stage(context, input).use { NexoBackupValidation.validate(it) }
             }
 
-            val control = File(context.dataDir, CONTROL_DIR)
-            control.mkdirs()
             onPhase("safety_snapshot")
             val safety = File(control, "pre-restore${SUFFIX}")
-            val safetyTemp = File(control, "pre-restore.tmp")
-            safetyTemp.delete()
+            Files.deleteIfExists(safetyTemp.toPath())
             val selectedRoots = manifest.roots.filter { it.present }.map { it.name }.ifEmpty { roots }
             safetyTemp.outputStream().buffered().use {
                 export(
@@ -598,30 +661,21 @@ internal object NexoFullBackupArchive {
                     includeLocalModelFiles = !manifest.preserveLocalModels &&
                         (LOCAL_MODELS_SCOPE in manifest.fileScopes.orEmpty() || manifest.fileScopes == null && "files" in selectedRoots),
                     compression = NexoBackupCompression.FAST,
+                    providerKeyCipher = providerKeyCipher,
                 )
             }
-            movePath(safetyTemp, safety)
-
             onPhase("stage_restore")
             currentCoroutineContext().ensureActive()
-            val staged = File(control, "staged")
-            val stagedNew = File(control, "staged.new")
-            NexoBackupFileTree.delete(stagedNew)
-            if (!stagedNew.mkdirs()) throw IOException("无法创建恢复暂存目录")
-            File(temp, DATA_PREFIX.trimEnd('/')).takeIf(File::exists)?.let {
-                movePath(it, File(stagedNew, DATA_PREFIX.trimEnd('/')))
-            }
-            File(temp, MANIFEST_ENTRY).copyTo(File(stagedNew, MANIFEST_ENTRY), overwrite = true)
-            File(temp, JSON_ENTRY).copyTo(File(stagedNew, JSON_ENTRY), overwrite = true)
-            NexoBackupFileTree.delete(staged)
-            movePath(stagedNew, staged)
+            movePath(safetyTemp, safety)
+            // Keep validated data if marker publication has an indeterminate outcome.
+            publishing = true
+            writeControl(stateFile, "pending")
             // A previous successful restore must not be shown as the result of this staged restore.
             File(control, "result").delete()
-            writeControl(File(control, "state"), "pending")
             AndroidAgentLogger.info(
                 "Nexo full backup staged: sections=${manifest.sections.size} entries=${manifest.entries.size}",
             )
-            return logical.copy(
+            logical.copy(
                 privateFileCount = manifest.entries.count { it.path.startsWith(DATA_PREFIX) } + manifest.links.size,
                 privateBytes = manifest.entries.sumOf { it.size },
                 encrypted = encrypted,
@@ -638,7 +692,8 @@ internal object NexoFullBackupArchive {
             if (failure is NexoBackupException) throw failure
             throw NexoBackupException("完整备份导入失败，现有数据未替换", failure)
         } finally {
-            NexoBackupFileTree.delete(temp)
+            if (!publishing) NexoBackupFileTree.delete(staged)
+            Files.deleteIfExists(safetyTemp.toPath())
         }
     }
 
@@ -653,9 +708,13 @@ internal object NexoFullBackupArchive {
         }
         try {
             onPhase("extract")
-            extract(input, temp)
-            onPhase("verify_manifest")
-            val manifest = readAndVerifyManifest(temp, encrypted)
+            val portablePayloads = extract(input, temp)
+            val manifest = try {
+                onPhase("verify_manifest")
+                readAndVerifyManifest(temp, encrypted, portablePayloads)
+            } finally {
+                portablePayloads.values.forEach { it.fill(0) }
+            }
             onPhase("validate_database")
             validateRestorableDatabases(temp, manifest, context.cacheDir)
             onPhase("validate_logical_data")
@@ -681,15 +740,7 @@ internal object NexoFullBackupArchive {
 
     private fun validateRestorableDatabases(directory: File, manifest: NexoFullBackupManifest, cacheDir: File) {
         val inventory = NexoMigrationPlan.entries
-        val verificationEntries = if (manifest.format != LEGACY_FORMAT) inventory else inventory + inventory.map { entry ->
-            val historicalName = when (entry.name) {
-                "input_resume_outbox" -> "nexa_run_input_outbox.db"
-                "execution_ledger" -> entry.databaseName
-                else -> entry.databaseName.replaceFirst("nexo", "eta")
-            }
-            entry.copy(databaseName = historicalName)
-        }
-        verificationEntries.distinctBy { it.databaseName }.forEach { entry ->
+        inventory.forEach { entry ->
             val file = File(directory, "data/databases/${entry.databaseName}")
             if (!file.isFile) return@forEach
             // Native SQLite appends sidecar suffixes; keep its path short even for deeply staged restores.
@@ -832,12 +883,20 @@ internal object NexoFullBackupArchive {
      * the destination device. The payload is only stored inside the backup container and is never
      * scanned from the live data roots.
      */
-    private suspend fun capturePortableSecrets(context: Context): NexoPortableSecrets {
+    private suspend fun capturePortableSecrets(
+        context: Context,
+        providerKeyCipher: ProviderApiKeyCipher = ProviderApiKeyCipher(context),
+    ): NexoPortableSecrets {
+        val providerApiKeys = linkedMapOf<String, String>()
         val providerCredentials = linkedMapOf<String, ProviderCredential>()
         val providerStorage = EncryptedProviderCredentialStorage(context)
         var unreadableProviderCredentials = 0
         NexoDatabase.get(context).providerDao().providers().forEach { record ->
             val providerId = record.provider.id
+            if (record.provider.authMode == ProviderAuthModes.API_KEY && record.provider.apiKeyCiphertext.isNotEmpty()) {
+                // A full archive must never silently carry an unusable source-device ciphertext.
+                providerApiKeys[providerId] = providerKeyCipher.decrypt(providerId, record.provider.apiKeyCiphertext)
+            }
             runCatching { providerStorage.read(providerId) }
                 .onSuccess { credential ->
                     if (credential != null) providerCredentials[providerId] = credential
@@ -887,22 +946,71 @@ internal object NexoFullBackupArchive {
         }
         return NexoPortableSecrets(
             providerCredentials = providerCredentials,
+            providerApiKeys = providerApiKeys,
             apiConnectorCredentials = apiCredentials.credentials,
             packageEnvironments = packageEnvironments,
             connectorCredentials = io.github.mangi.nexo.agent.connector.ConnectorConfigStore(context).exportCredentials(),
             a2aBearerTokens = a2aBearerTokens,
             a2aInboundToken = A2AInboundConfigStore(context).loadToken(),
-            speechCredentials = speechCredentials,
-            cloudToolsCredentials = CloudToolsSettingsRepository.credentials(context),
+            speechCredentials = speechCredentials?.takeIf { NexoPortableSecrets(speechCredentials = it).hasCredentials() },
+            cloudToolsCredentials = CloudToolsSettingsRepository.credentials(context)
+                .takeIf { NexoPortableSecrets(cloudToolsCredentials = it).hasCredentials() },
         )
     }
 
     private suspend fun containsCredentials(context: Context, secrets: NexoPortableSecrets): Boolean {
-        if (NexoDatabase.get(context).providerDao().providers().any { it.provider.apiKey.isNotBlank() }) return true
         val raw = context.getSharedPreferences("nexo_agent_preferences", Context.MODE_PRIVATE)
             .getString(io.github.mangi.nexo.config.Prefs.Keys.AGENT_RUNTIME_CONFIG_JSON, "").orEmpty()
         if (raw.isNotBlank() && runCatching { org.json.JSONObject(raw).optString("apiKey").isNotBlank() }.getOrDefault(true)) return true
         return secrets.hasCredentials()
+    }
+
+    private suspend fun hasProviderApiKeys(context: Context): Boolean =
+        NexoDatabase.get(context).providerDao().providers().any {
+            it.provider.authMode == ProviderAuthModes.API_KEY && it.provider.apiKeyCiphertext.isNotEmpty()
+        }
+
+    private fun stagePortablePayloads(
+        directory: File,
+        source: NexoFullBackupManifest,
+        payloads: Map<String, ByteArray>,
+        providerKeyCipher: ProviderApiKeyCipher,
+    ): NexoFullBackupManifest {
+        var changed = false
+        val entries = source.entries.map { entry ->
+            val raw = payloads[normalizeEntry(entry.path)] ?: return@map entry
+            val file = File(directory, entry.path)
+            val portable = json.decodeFromString<NexoPortableSecrets>(raw.toString(Charsets.UTF_8))
+            if (portable.providerApiKeys.isEmpty()) {
+                file.writeBytes(raw)
+                return@map entry
+            }
+            val secured = portable.copy(
+                providerApiKeys = emptyMap(),
+                restoredProviderApiKeyCiphertexts = portable.providerApiKeys.mapValues { (id, key) -> providerKeyCipher.encrypt(id, key) },
+            )
+            val bytes = json.encodeToString(secured).toByteArray(Charsets.UTF_8)
+            try {
+                if (bytes.size > MAX_STAGED_SECRETS_BYTES) throw NexoBackupException("迁移凭据条目超过大小限制")
+                file.writeBytes(bytes)
+                changed = true
+                entry.copy(size = bytes.size.toLong(), sha256 = sha256(bytes))
+            } finally {
+                bytes.fill(0)
+            }
+        }
+        if (!changed) return source
+        val sections = source.sections.map { section ->
+            val members = entries.filter { it.section == section.name }
+            section.copy(bytes = members.sumOf { it.size }, sha256 = sectionSha256(members))
+        }
+        val staged = source.copy(entries = entries, sections = sections, totalBytes = entries.sumOf { it.size })
+        val manifestBytes = json.encodeToString(staged).toByteArray(Charsets.UTF_8)
+        if (manifestBytes.size > MAX_MANIFEST_BYTES || staged.totalBytes > MAX_ARCHIVE_BYTES - manifestBytes.size) {
+            throw NexoBackupException("备份内容超过大小限制")
+        }
+        writeControl(File(directory, MANIFEST_ENTRY), manifestBytes.toString(Charsets.UTF_8))
+        return staged
     }
 
     private suspend fun writeFileEntry(
@@ -958,20 +1066,13 @@ internal object NexoFullBackupArchive {
         val categorized = entries.map { it.copy(category = NexoBackupMigration.category(it.path, it.section, encrypted).name) }
         val sections = sectionNames.map { name ->
             val sectionEntries = entries.filter { it.section == name }
-            val digest = MessageDigest.getInstance("SHA-256")
-            sectionEntries.sortedBy { it.path }.forEach { entry ->
-                digest.update(entry.path.toByteArray(Charsets.UTF_8))
-                digest.update(0)
-                digest.update(entry.sha256.toByteArray(Charsets.US_ASCII))
-                digest.update('\n'.code.toByte())
-            }
             NexoBackupSectionManifest(
                 name = name,
                 present = sectionEntries.isNotEmpty() || (recordCounts[name] ?: 0) > 0,
                 entryCount = sectionEntries.size,
                 files = sectionEntries.size,
                 bytes = sectionEntries.sumOf { it.size },
-                sha256 = digest.digest().hex(),
+                sha256 = sectionSha256(sectionEntries),
                 recordCount = recordCounts[name] ?: 0,
             )
         }
@@ -1012,8 +1113,9 @@ internal object NexoFullBackupArchive {
         )
     }
 
-    private suspend fun extract(input: InputStream, target: File) {
+    private suspend fun extract(input: InputStream, target: File): Map<String, ByteArray> {
         val seen = mutableSetOf<String>()
+        val portablePayloads = linkedMapOf<String, ByteArray>()
         var total = 0L
         var count = 0
         // ZIP parsing stops at the central directory, not at the authenticated container EOF.
@@ -1023,9 +1125,10 @@ internal object NexoFullBackupArchive {
                 val entry = zip.nextEntry ?: break
                 count++
                 if (count > MAX_ENTRIES) throw NexoBackupException("备份条目过多")
+                val path = normalizeEntry(if (entry.isDirectory) entry.name.trimEnd('/') else entry.name)
+                rejectRetiredArchivePath(path)
+                if (!seen.add(path)) throw NexoBackupException("备份包含重复条目")
                 if (entry.isDirectory) {
-                    val path = normalizeEntry(entry.name.trimEnd('/'))
-                    if (!seen.add(path)) throw NexoBackupException("备份包含重复条目")
                     val directory = File(target, path)
                     check(directory.canonicalFile.toPath().startsWith(target.canonicalFile.toPath())) {
                         "备份条目路径无效"
@@ -1034,18 +1137,17 @@ internal object NexoFullBackupArchive {
                     zip.closeEntry()
                     continue
                 }
-                val path = normalizeEntry(entry.name)
-                if (path != JSON_ENTRY && path != LEGACY_JSON_ENTRY && path != MANIFEST_ENTRY && !path.startsWith(DATA_PREFIX)) {
-                    throw NexoBackupException("备份包含不支持的条目")
+                if (path != JSON_ENTRY && path != MANIFEST_ENTRY && !path.startsWith(DATA_PREFIX)) {
+                    throw NexoBackupException("备份格式或条目不受支持；现有数据未更改。请使用 Nexo 导出的备份。")
                 }
-                if (!seen.add(path)) throw NexoBackupException("备份包含重复条目")
                 val output = File(target, path)
                 check(output.canonicalFile.toPath().startsWith(target.canonicalFile.toPath())) {
                     "备份条目路径无效"
                 }
                 output.parentFile?.mkdirs()
                 val limit = if (path == MANIFEST_ENTRY) MAX_MANIFEST_BYTES else MAX_ARCHIVE_BYTES
-                output.outputStream().use { out ->
+                val portable = if (path == PORTABLE_SECRETS_ENTRY) ByteArrayOutputStream() else null
+                (portable ?: output.outputStream()).use { out ->
                     val buffer = ByteArray(DEFAULT_BUFFER_SIZE * 4)
                     var entryBytes = 0L
                     while (true) {
@@ -1054,12 +1156,14 @@ internal object NexoFullBackupArchive {
                         if (read < 0) break
                         entryBytes += read
                         total += read
-                        if (entryBytes > limit || total > MAX_ARCHIVE_BYTES) {
+                        if (entryBytes > limit || total > MAX_ARCHIVE_BYTES ||
+                            (portable != null && entryBytes > MAX_PORTABLE_SECRETS_BYTES)) {
                             throw NexoBackupException("备份解压后超过大小限制")
                         }
                         out.write(buffer, 0, read)
                     }
                 }
+                if (portable != null) portablePayloads[path] = portable.toByteArray()
                 zip.closeEntry()
             }
         }
@@ -1072,11 +1176,13 @@ internal object NexoFullBackupArchive {
             tailBytes += count
             if (tailBytes > MAX_ARCHIVE_BYTES) throw NexoBackupException("备份尾部超过大小限制")
         }
+        return portablePayloads
     }
 
     private fun readAndVerifyManifest(
         directory: File,
         expectedEncrypted: Boolean?,
+        portablePayloads: Map<String, ByteArray> = emptyMap(),
     ): NexoFullBackupManifest {
         val file = File(directory, MANIFEST_ENTRY)
         if (!file.isFile || file.length() > MAX_MANIFEST_BYTES) {
@@ -1085,8 +1191,8 @@ internal object NexoFullBackupArchive {
         val manifest = runCatching {
             json.decodeFromString<NexoFullBackupManifest>(file.readText(Charsets.UTF_8))
         }.getOrElse { throw NexoBackupException("完整备份清单格式无效", it) }
-        if (manifest.format !in setOf(FORMAT, LEGACY_FORMAT) || manifest.schemaVersion !in 1..SCHEMA_VERSION) {
-            throw NexoBackupException("不支持的完整备份版本")
+        if (manifest.format != FORMAT || manifest.schemaVersion !in 1..SCHEMA_VERSION) {
+            throw NexoBackupException("此完整备份格式不受支持；现有数据未更改。")
         }
         if (manifest.entries.count { it.path == manifest.logicalEntry } != 1) throw NexoBackupException("完整备份缺少匹配的逻辑数据条目")
         if (manifest.preserveNotepad) {
@@ -1110,11 +1216,8 @@ internal object NexoFullBackupArchive {
                 else -> legacyConfigurationFileScopesV4
             }
             // Compare historical configuration names only for inspection; enforce original paths below.
-            val comparable = if (manifest.format == LEGACY_FORMAT) scopes.map {
-                if (it == "files/eta_app_control") "files/nexo_app_control" else it
-            } else scopes
-            val validScopes = comparable == acceptedScopes || manifest.schemaVersion >= 7 && comparable == legacyConfigurationFileScopesV5 ||
-                manifest.schemaVersion >= 9 && (comparable == configurationScopes(true, true) || comparable == configurationScopes(false, true))
+            val validScopes = scopes == acceptedScopes || manifest.schemaVersion >= 7 && scopes == legacyConfigurationFileScopesV5 ||
+                manifest.schemaVersion >= 9 && (scopes == configurationScopes(true, true) || scopes == configurationScopes(false, true))
             if (!validScopes || manifest.schemaVersion < 4) throw NexoBackupException("配置文件恢复范围无效")
             val filePaths = manifest.entries.map { it.path } + manifest.directories.map { it.path } + manifest.links.map { it.path }
             if (filePaths.any { path -> path.startsWith("data/files/") && scopes.none { path == DATA_PREFIX + it || path.startsWith("$DATA_PREFIX$it/") } }) {
@@ -1166,15 +1269,24 @@ internal object NexoFullBackupArchive {
                 throw NexoBackupException("备份不能恢复本机组件编号或待执行的插件通知")
             }
             val target = File(directory, path)
-            if (!Files.isRegularFile(target.toPath(), NOFOLLOW_LINKS)) throw NexoBackupException("备份文件缺少 ${entry.path}")
-            if (target.length() != entry.size) throw NexoBackupException("备份文件大小校验失败")
-            if (sha256(target) != entry.sha256) throw NexoBackupException("备份文件哈希校验失败")
-            if (manifest.schemaVersion >= 4 && !manifest.encrypted && path in setOf(PORTABLE_SECRETS_ENTRY, LEGACY_SECRETS_ENTRY) &&
-                json.decodeFromString<NexoPortableSecrets>(target.readText(Charsets.UTF_8)).hasCredentials()) {
-                throw NexoBackupException("迁移凭据必须保存在加密备份中")
+            val portable = portablePayloads[path]
+            if (portable == null && !Files.isRegularFile(target.toPath(), NOFOLLOW_LINKS)) {
+                throw NexoBackupException("备份文件缺少 ${entry.path}")
+            }
+            if ((portable?.size?.toLong() ?: target.length()) != entry.size) throw NexoBackupException("备份文件大小校验失败")
+            if ((portable?.let(::sha256) ?: sha256(target)) != entry.sha256) throw NexoBackupException("备份文件哈希校验失败")
+            if (path == PORTABLE_SECRETS_ENTRY) {
+                val secrets = json.decodeFromString<NexoPortableSecrets>(portable?.toString(Charsets.UTF_8) ?: target.readText(Charsets.UTF_8))
+                if ((manifest.schemaVersion >= 4 && !manifest.encrypted && secrets.hasCredentials()) ||
+                    (secrets.providerApiKeys.isNotEmpty() && (path != PORTABLE_SECRETS_ENTRY || expectedEncrypted != true)) ||
+                    (secrets.restoredProviderApiKeyCiphertexts.isNotEmpty() &&
+                        (path != PORTABLE_SECRETS_ENTRY || expectedEncrypted != null || !manifest.encrypted))) {
+                    throw NexoBackupException("迁移凭据必须保存在加密备份中")
+                }
             }
         }
         val listed = manifest.entries.mapTo(mutableSetOf()) { normalizeEntry(it.path) }
+        if (!listed.containsAll(portablePayloads.keys)) throw NexoBackupException("备份包含清单外文件或链接")
         val expectedDirectories = if (manifest.schemaVersion >= 3) expectedArchiveDirectories(manifest) else emptySet()
         Files.walkFileTree(directory.toPath(), object : java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
             override fun preVisitDirectory(dir: java.nio.file.Path, attrs: java.nio.file.attribute.BasicFileAttributes): java.nio.file.FileVisitResult {
@@ -1230,15 +1342,19 @@ internal object NexoFullBackupArchive {
             if (section.recordCount < 0 || section.entryCount != entries.size) {
                 throw NexoBackupException("备份分区记录计数无效")
             }
-            val digest = MessageDigest.getInstance("SHA-256")
-            entries.sortedBy { it.path }.forEach { entry ->
-                digest.update(entry.path.toByteArray(Charsets.UTF_8))
-                digest.update(0)
-                digest.update(entry.sha256.toByteArray(Charsets.US_ASCII))
-                digest.update('\n'.code.toByte())
-            }
-            if (digest.digest().hex() != section.sha256) throw NexoBackupException("备份分区哈希校验失败")
+            if (sectionSha256(entries) != section.sha256) throw NexoBackupException("备份分区哈希校验失败")
         }
+    }
+
+    private fun sectionSha256(entries: List<NexoBackupEntryManifest>): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        entries.sortedBy { it.path }.forEach { entry ->
+            digest.update(entry.path.toByteArray(Charsets.UTF_8))
+            digest.update(0)
+            digest.update(entry.sha256.toByteArray(Charsets.US_ASCII))
+            digest.update('\n'.code.toByte())
+        }
+        return digest.digest().hex()
     }
 
     private fun validateFileMetadata(manifest: NexoFullBackupManifest) {
@@ -1250,11 +1366,15 @@ internal object NexoFullBackupArchive {
         val filePaths = manifest.entries.mapTo(hashSetOf()) { it.path }
         fun validatePath(path: String, directory: Boolean = false) {
             normalizeEntry(path)
+            rejectRetiredArchivePath(path)
             if (!paths.add(path)) throw NexoBackupException("备份文件、目录与链接路径冲突")
             if (path != manifest.logicalEntry) {
                 val relative = path.removePrefix(DATA_PREFIX)
                 if (noMcpCredentialFiles.any { relative == it || relative.startsWith("$it/") }) {
                     throw NexoBackupException("备份不能恢复 MCP 本机凭据")
+                }
+                if (localAuthorizationFiles.any { relative == it || relative.startsWith("$it/") }) {
+                    throw NexoBackupException("备份不能恢复本机插件批准")
                 }
                 if (!path.startsWith(DATA_PREFIX) || relative.substringBefore('/') !in roots ||
                     (!directory && '/' !in relative)
@@ -1378,22 +1498,53 @@ internal object NexoFullBackupArchive {
         })
     }
 
+    @Synchronized
     private fun readControl(file: File): String? {
-        val atomic = android.util.AtomicFile(file)
-        if (!file.isFile && !File(file.path + ".bak").isFile) return null
-        return String(atomic.readFully(), Charsets.UTF_8)
+        fun read(path: Path): String? = try {
+            String(Files.readAllBytes(path), Charsets.UTF_8)
+        } catch (_: NoSuchFileException) {
+            null
+        }
+        // Older AtomicFile writers left .bak as the last committed version on interruption.
+        return read(File(file.path + ".bak").toPath()) ?: read(file.toPath())
     }
 
-    private fun writeControl(file: File, text: String) {
-        val atomic = android.util.AtomicFile(file)
-        val output = atomic.startWrite()
-        try { output.write(text.toByteArray(Charsets.UTF_8)); atomic.finishWrite(output) }
-        catch (failure: Throwable) { atomic.failWrite(output); throw failure }
+    @Synchronized
+    private fun writeControl(file: File, text: String, onPublished: () -> Unit = {}) {
+        val target = file.toPath()
+        val backup = File(file.path + ".bak").toPath()
+        if (Files.exists(backup, NOFOLLOW_LINKS)) {
+            Files.move(backup, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            syncControlDirectory(target.parent)
+        }
+        val temporary = File(file.path + ".writing")
+        val output = temporary.outputStream()
+        try {
+            output.use { stream ->
+                stream.write(text.toByteArray(Charsets.UTF_8))
+                stream.fd.sync()
+            }
+            Files.move(temporary.toPath(), target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            onPublished()
+            syncControlDirectory(target.parent)
+        } finally {
+            Files.deleteIfExists(temporary.toPath())
+        }
+    }
+
+    @Synchronized
+    private fun deleteControl(file: File) {
+        for (suffix in listOf(".new", ".writing", "", ".bak")) Files.deleteIfExists(File(file.path + suffix).toPath())
+        syncControlDirectory(file.toPath().parent)
+    }
+
+    private fun syncControlDirectory(directory: Path) {
+        // Android/Linux can fsync directory entries. Windows NIO cannot open a directory channel.
+        if (File.separatorChar == '/') FileChannel.open(directory).use { it.force(true) }
     }
 
     private fun movePath(source: File, target: File) {
         target.parentFile?.mkdirs()
-        NexoBackupFileTree.delete(target)
         try {
             Files.move(
                 source.toPath(),
@@ -1401,8 +1552,10 @@ internal object NexoFullBackupArchive {
                 StandardCopyOption.ATOMIC_MOVE,
                 StandardCopyOption.REPLACE_EXISTING,
             )
-        } catch (_: AtomicMoveNotSupportedException) {
-            Files.move(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } catch (unsupported: AtomicMoveNotSupportedException) {
+            // A non-atomic replace may unlink the last safety copy before the move fails.
+            if (Files.exists(target.toPath(), NOFOLLOW_LINKS)) throw unsupported
+            Files.move(source.toPath(), target.toPath())
         }
     }
 
@@ -1435,6 +1588,13 @@ internal object NexoFullBackupArchive {
             database.rawQuery("PRAGMA wal_checkpoint(FULL)", null).use { cursor ->
                 if (!cursor.moveToFirst() || cursor.getInt(0) != 0) throw NexoBackupException("导入的追问续答状态未安全保存")
             }
+        }
+    }
+
+    private fun rejectRetiredArchivePath(path: String) {
+        val retired = DATA_PREFIX + RETIRED_PORTABLE_SECRETS_PATH
+        if (path == retired || path.startsWith("$retired/")) {
+            throw NexoBackupException("不支持旧版备份的凭据条目；现有数据未更改。请使用 Nexo 导出的备份。")
         }
     }
 
@@ -1478,6 +1638,8 @@ internal object NexoFullBackupArchive {
         }
         return digest.digest().hex()
     }
+
+    private fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).hex()
 
     private fun ByteArray.hex(): String = joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
@@ -1558,7 +1720,7 @@ internal data class NexoBackupEntryManifest(
     val category: String? = null,
 )
 
-/** Decrypted credentials are held only in memory, the temporary export file, or the backup ZIP. */
+/** Portable Provider API keys are serialized only inside a password-protected archive. */
 @Serializable
 internal data class NexoPortableSecrets(
     val providerCredentials: Map<String, ProviderCredential> = emptyMap(),
@@ -1570,8 +1732,15 @@ internal data class NexoPortableSecrets(
     val cloudToolsCredentials: io.github.mangi.nexo.data.model.CloudToolsCredentials? = null,
     val packageEnvironments: Map<String, String> = emptyMap(),
     val connectorCredentials: Map<String, String> = emptyMap(),
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val providerApiKeys: Map<String, String> = emptyMap(),
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val restoredProviderApiKeyCiphertexts: Map<String, String> = emptyMap(),
 ) {
-    fun hasCredentials(): Boolean = providerCredentials.values.any { it.accessToken.isNotBlank() || it.refreshToken.isNotBlank() || it.idToken.isNotBlank() } ||
+    fun hasCredentials(): Boolean = providerApiKeys.isNotEmpty() || restoredProviderApiKeyCiphertexts.isNotEmpty() ||
+        providerCredentials.values.any { it.accessToken.isNotBlank() || it.refreshToken.isNotBlank() || it.idToken.isNotBlank() } ||
         mcpBearerTokens.isNotEmpty() || apiConnectorCredentials.isNotEmpty() || packageEnvironments.isNotEmpty() || connectorCredentials.isNotEmpty() || a2aBearerTokens.isNotEmpty() || !a2aInboundToken.isNullOrBlank() ||
         cloudToolsCredentials?.let { cloud -> listOf(cloud.onlineImageApiKey, cloud.deepSeekApiKey, cloud.bailianApiKey,
             cloud.baiduApiKey, cloud.baiduSecretKey, cloud.tencentSecretId, cloud.tencentSecretKey).any(String::isNotBlank) } == true ||
@@ -1585,7 +1754,9 @@ internal data class NexoPortableSecrets(
 }
 
 private val NEXO_ENCRYPTED_MAGIC = "NEXOBAK1".toByteArray(Charsets.US_ASCII)
-private val LEGACY_ENCRYPTED_MAGIC = "ETABAK1\u0000".toByteArray(Charsets.US_ASCII)
+private val RETIRED_ENCRYPTED_MAGIC = byteArrayOf(0x45, 0x54, 0x41, 0x42, 0x41, 0x4b, 0x31, 0x00)
+private fun isRetiredBackupContainer(prefix: ByteArray): Boolean =
+    prefix.size >= RETIRED_ENCRYPTED_MAGIC.size && RETIRED_ENCRYPTED_MAGIC.indices.all { prefix[it] == RETIRED_ENCRYPTED_MAGIC[it] }
 
 /** Streaming AES-256-GCM container. Each frame is independently authenticated. */
 internal class NexoBackupEncryptedOutputStream(
@@ -1810,7 +1981,7 @@ internal class NexoBackupEncryptedInputStream(
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
 
         fun hasMagic(prefix: ByteArray): Boolean = prefix.size >= MAGIC.size &&
-            (MAGIC.indices.all { prefix[it] == MAGIC[it] } || LEGACY_ENCRYPTED_MAGIC.indices.all { prefix[it] == LEGACY_ENCRYPTED_MAGIC[it] })
+            MAGIC.indices.all { prefix[it] == MAGIC[it] }
     }
 }
 

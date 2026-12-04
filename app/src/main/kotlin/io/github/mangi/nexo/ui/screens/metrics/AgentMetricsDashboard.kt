@@ -59,6 +59,99 @@ import java.text.DateFormat
 import java.util.Date
 
 @Composable
+internal fun AgentUnifiedOverviewDeck(
+    records: List<MetricRun>,
+    models: List<MetricModel>,
+    metrics: List<AgentRunMetrics>,
+    approvalMetrics: List<AgentRunMetrics>? = records.map { it.metrics },
+    costAvailable: Boolean,
+    requests: List<MetricRequest> = emptyList(),
+) {
+    fun total(field: (AgentRunMetrics) -> Long?) = metricKnownSum(metrics, field)
+    fun number(value: Long?) = value?.let(::compactMetric) ?: "—"
+    val readTokens = total { it.cacheReadTokens ?: it.cachedTokens }
+    val cacheRate = metricCacheHitRate(metrics)?.let { "%.1f%%".format(it) } ?: "—"
+    val paired = requests.filter { it.totalMs != null && it.totalMs!! > 0 && it.usage.outputTokens != null }
+    val speed = if (paired.isNotEmpty()) "%.1f tok/s".format(paired.sumOf { it.usage.outputTokens ?: 0L } * 1000.0 / paired.sumOf { it.totalMs!! }) else "—"
+    val metricsByRecord = models.groupBy { it.recordId }
+    val timedUsage = records.mapNotNull { run ->
+        if (run.durationMs <= 0) null else metricKnownSum(metricsByRecord[run.recordId]?.map { it.metrics } ?: listOf(run.metrics)) {
+            it.billableOutputTokens ?: it.outputTokens
+        }?.let { it to run.durationMs }
+    }
+    val runSpeed = if (timedUsage.isEmpty()) "—" else "%.1f tok/s".format(timedUsage.sumOf { it.first } * 1000.0 / timedUsage.sumOf { it.second })
+    val approvals = approvalMetrics?.sumOf { it.approvalRequests }
+    val priceCoverage = models.count { it.price != null }
+    val referenceCoverage = models.count { it.price?.revision?.startsWith("models.dev:") == true }
+    val money = if (costAvailable) CnyMetricCostText(models) ?: "费用未知" else "暂不可用"
+
+    MetricStatGrid(listOf(
+        MetricStat(
+            if (requests.isEmpty()) "运行吞吐" else "请求吞吐",
+            if (requests.isEmpty()) runSpeed else speed,
+            "输出效率估算",
+            Icons.Rounded.Speed,
+        ),
+        MetricStat(
+            "请求与重试",
+            metrics.sumOf { it.requestAttempts }.toString(),
+            "重试 ${metrics.sumOf { it.retries }} 次",
+            Icons.Rounded.Replay,
+        ),
+        MetricStat(
+            "工具执行",
+            metrics.sumOf { it.toolCalls }.toString(),
+            "未结算 ${metrics.sumOf { it.unresolvedTools }} 项",
+            Icons.Rounded.Bolt,
+        ),
+        MetricStat(
+            "审批请求",
+            approvals?.toString() ?: "—",
+            if (approvals == null) "当前筛选不可归属" else "整次运行计数",
+            Icons.Rounded.Tune,
+        ),
+    ))
+
+    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
+                NexoIconTile(Icons.Rounded.Cached, tone = io.github.mangi.nexo.ui.components.NexoIconTone.MODEL, accentColor = metricAccent(4), size = 28.dp, glyphSize = 16.dp)
+                Text("缓存命中 $cacheRate · 读取 ${number(readTokens)} · 写入 ${number(total { it.cacheWriteTokens })}", style = MiuixTheme.textStyles.footnote1, modifier = Modifier.weight(1f))
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
+                NexoIconTile(Icons.Rounded.DataUsage, tone = io.github.mangi.nexo.ui.components.NexoIconTone.MODEL, accentColor = metricAccent(0), size = 28.dp, glyphSize = 16.dp)
+                Text("${models.map { it.providerId to it.modelId }.distinct().size} 个模型 · 用量完整 ${metrics.count { it.usageComplete }}/${metrics.size} · 压缩 ${metrics.sumOf { it.completedCompactions }} 次 · 预估 $money ($priceCoverage/${models.size} · 公开 $referenceCoverage)", style = MiuixTheme.textStyles.footnote1, modifier = Modifier.weight(1f))
+            }
+        }
+    }
+
+    val success = records.count { it.status == AgentMetricStatus.SUCCEEDED }
+    val failure = records.count { it.status == AgentMetricStatus.FAILED }
+    val active = records.count { it.status == AgentMetricStatus.RUNNING }
+    MonitoringBreakdown("运行状态", listOf(
+        Triple("成功", success, Color(0xFF18C895)), Triple("失败", failure, Color(0xFFF45C76)),
+        Triple("运行中", active, Color(0xFF338BFF)),
+        Triple("取消", records.count { it.status == AgentMetricStatus.CANCELLED }, Color(0xFFFFA044)),
+        Triple("中断", records.count { it.status == AgentMetricStatus.INTERRUPTED }, Color(0xFF9A76EE)),
+    ), "执行成功与用户目标是否达成分别看待")
+    MonitoringBreakdown("工具结果", listOf(
+        Triple("成功", metrics.sumOf { it.succeededTools }, Color(0xFF18C895)),
+        Triple("失败", metrics.sumOf { it.failedTools }, Color(0xFFF45C76)),
+        Triple("未结算", metrics.sumOf { it.unresolvedTools }, Color(0xFFFFA044)),
+    ), "仅已结算结果参与工具成功率")
+    if (approvalMetrics != null) MonitoringBreakdown("审批结果", listOf(
+        Triple("通过", approvalMetrics.sumOf { it.approvalsApproved }, Color(0xFF18C895)),
+        Triple("拒绝", approvalMetrics.sumOf { it.approvalsRejected }, Color(0xFFF45C76)),
+        Triple("超时", approvalMetrics.sumOf { it.approvalsTimedOut }, Color(0xFFFFA044)),
+        Triple("取消", approvalMetrics.sumOf { it.approvalsCancelled }, Color(0xFF9A76EE)),
+        Triple("记录失败", approvalMetrics.sumOf { it.approvalsFailed }, Color(0xFFEC6E97)),
+        Triple("待处理", (approvalMetrics.sumOf { it.approvalRequests } - approvalMetrics.sumOf {
+            it.approvalsApproved + it.approvalsRejected + it.approvalsTimedOut + it.approvalsCancelled + it.approvalsFailed
+        }).coerceAtLeast(0), Color(0xFF338BFF)),
+    ), "请求、通过、拒绝与等待保留各自含义")
+}
+
+@Composable
 internal fun AgentMetricsOverview(records: List<MetricRun>, models: List<MetricModel>,
     metrics: List<AgentRunMetrics>, costAvailable: Boolean,
     requests: List<MetricRequest> = emptyList()) {
@@ -160,11 +253,13 @@ internal data class MetricStat(val label: String, val value: String, val detail:
 
 @Composable
 internal fun MetricStatGrid(stats: List<MetricStat>) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        stats.chunked(2).forEachIndexed { row, cells -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            cells.forEachIndexed { index, stat -> MetricTile(stat, metricAccent(row * 2 + index), Modifier.weight(1f)) }
-            if (cells.size == 1) Spacer(Modifier.weight(1f))
-        } }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        stats.chunked(2).forEachIndexed { row, cells ->
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                cells.forEachIndexed { index, stat -> MetricTile(stat, metricAccent(row * 2 + index), Modifier.weight(1f).fillMaxHeight()) }
+                if (cells.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
     }
 }
 
@@ -172,15 +267,23 @@ internal fun MetricStatGrid(stats: List<MetricStat>) {
 private fun MetricTile(stat: MetricStat, accent: Color, modifier: Modifier) {
     val colors = MiuixTheme.colorScheme
     Card(modifier) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                NexoIconTile(stat.icon, tone = io.github.mangi.nexo.ui.components.NexoIconTone.MODEL,
-                    accentColor = accent, size = 28.dp, glyphSize = 16.dp)
-                Text(stat.label, style = MiuixTheme.textStyles.footnote1, color = colors.onSurfaceVariantSummary)
+        Column(
+            Modifier.fillMaxSize().padding(14.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NexoIconTile(stat.icon, tone = io.github.mangi.nexo.ui.components.NexoIconTone.MODEL,
+                        accentColor = accent, size = 26.dp, glyphSize = 15.dp)
+                    Text(stat.label, style = MiuixTheme.textStyles.footnote1, color = colors.onSurfaceVariantSummary,
+                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                }
+                Text(stat.value, style = MiuixTheme.textStyles.body1.copy(fontSize = if (stat.value.length > 10) 17.sp else 20.sp, lineHeight = 25.sp), fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
-            Text(stat.value, style = MiuixTheme.textStyles.body1.copy(fontSize = if (stat.value.length > 10) 18.sp else 21.sp, lineHeight = 27.sp), fontWeight = FontWeight.SemiBold,
-                maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            Text(stat.detail, style = MiuixTheme.textStyles.footnote2, color = colors.onSurfaceVariantSummary, maxLines = 2)
+            Text(stat.detail, style = MiuixTheme.textStyles.footnote2, color = colors.onSurfaceVariantSummary,
+                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 4.dp))
         }
     }
 }

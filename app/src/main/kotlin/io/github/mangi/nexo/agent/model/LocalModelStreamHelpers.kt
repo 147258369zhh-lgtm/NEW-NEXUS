@@ -115,6 +115,10 @@ internal class LocalThinkingStreamSplitter(
 
     fun accept(chunk: String) {
         if (chunk.isEmpty()) return
+        if (pending.isEmpty() && '<' !in chunk) {
+            onBlock(if (insideThinking) AssistantBlockKind.THINKING else AssistantBlockKind.TEXT, chunk)
+            return
+        }
         pending.append(chunk)
         drain(finalFlush = false)
     }
@@ -185,16 +189,25 @@ internal class LocalThinkingStreamSplitter(
  * gaps when native backends do not report exact prefill/decode counts or TTFT.
  */
 internal object LocalRuntimeMetricsEstimator {
-    fun estimateTokens(text: String): Int {
-        if (text.isBlank()) return 0
-        var cjk = 0
-        var other = 0
-        for (ch in text) {
-            if (ch.code >= 0x4E00) cjk++ else if (!ch.isWhitespace()) other++
+    /** One counter per generation. All three runtime managers append to the same response buffer. */
+    internal class AppendOnlyTokenEstimate {
+        private var counted = 0
+        private var cjk = 0
+        private var other = 0
+
+        fun count(buffer: CharSequence): Int {
+            val end = buffer.length
+            for (index in counted until end) {
+                val ch = buffer[index]
+                if (ch.code >= 0x4E00) cjk++ else if (!ch.isWhitespace()) other++
+            }
+            counted = end
+            if (cjk == 0 && other == 0) return 0
+            return (cjk * 0.72 + other * 0.28 + 0.5).roundToInt().coerceAtLeast(1)
         }
-        val estimated = (cjk * 0.72 + other * 0.28 + 0.5).roundToInt()
-        return estimated.coerceAtLeast(1)
     }
+
+    fun estimateTokens(text: CharSequence): Int = AppendOnlyTokenEstimate().count(text)
 
     fun computeRate(tokens: Int?, durationMs: Long?): Double? {
         val t = tokens?.takeIf { it > 0 } ?: return null
@@ -207,13 +220,14 @@ internal object LocalRuntimeMetricsEstimator {
         backendName: String,
         loadedAt: Long?,
         generationStartedAt: Long,
-    ): (renderedText: String, firstTokenAt: Long?) -> Unit {
+    ): (renderedText: CharSequence, firstTokenAt: Long?) -> Unit {
         var lastPublishAt = 0L
+        val tokensSoFar = AppendOnlyTokenEstimate()
         return { renderedText, firstTokenAt ->
             val now = SystemClock.elapsedRealtime()
             if (firstTokenAt != null && (lastPublishAt == 0L || now - lastPublishAt >= 350L)) {
                 lastPublishAt = now
-                val tokens = estimateTokens(renderedText)
+                val tokens = tokensSoFar.count(renderedText)
                 val decodeElapsed = (now - firstTokenAt).coerceAtLeast(1L)
                 val rate = if (decodeElapsed >= 120L) tokens * 1_000.0 / decodeElapsed else null
                 LocalModelRepository.publishRuntimeSnapshot(
@@ -266,7 +280,8 @@ internal object LocalRuntimeMetricsEstimator {
             ?: firstTokenMs?.let { (totalMs - it).coerceAtLeast(1L) }
             ?: totalMs
         val prefillMs = nativePrefillMs?.takeIf { it > 0L } ?: firstTokenMs
-        val rate = nativeDecodeRate?.takeIf { it > 0.0 } ?: computeRate(generatedTokens, decodeMs)
+        val engineRate = nativeDecodeRate?.takeIf { it.isFinite() && it > 0.0 }
+        val rate = engineRate ?: computeRate(generatedTokens, decodeMs)
         return LocalRuntimeMetrics(
             backend = backend,
             modelFormat = modelFormat,
@@ -274,6 +289,13 @@ internal object LocalRuntimeMetricsEstimator {
             backendDetail = backendDetail,
             loadMs = loadMs,
             firstTokenMs = firstTokenMs,
+            observedFirstTokenMs = measuredFirstTokenMs,
+            engineFirstTokenMs = nativeFirstTokenMs?.takeIf { it > 0L },
+            decodeRateSource = when {
+                rate == null -> null
+                engineRate != null -> "engine"
+                else -> "estimated"
+            },
             promptTokens = promptTokens,
             generatedTokens = generatedTokens,
             tokensPerSecond = rate,

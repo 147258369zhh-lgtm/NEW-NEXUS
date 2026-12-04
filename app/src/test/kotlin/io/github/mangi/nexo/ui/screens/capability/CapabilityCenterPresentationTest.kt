@@ -81,9 +81,11 @@ class CapabilityCenterPresentationTest {
             assertFalse(panel.texts().any { it in listOf("能力仪表盘", "接入管理", "内置工具") })
             panel.capture("capability-${skin.persistedValue}-skills")
             panel.clickDescription("Skill 管理")
-            panel.click("内置工具")
-            panel.click("前往内置工具设置")
-            assertEquals(1, openedTools)
+            panel.await { "能力诊断" in panel.texts() }
+            assertFalse("内置工具" in panel.texts())
+            assertFalse("Linux 能力包" in panel.texts())
+            panel.click("能力诊断")
+            assertEquals(0, openedTools)
             back()
             panel.await { "Skill 工坊" in panel.texts() && "Skill 管理" in panel.descriptions() }
             tab("MCP 工坊")
@@ -100,7 +102,7 @@ class CapabilityCenterPresentationTest {
             panel.await { "连接诊断" in panel.texts() }
             back()
             tab("插件工坊")
-            panel.await { "插件管理" in panel.descriptions() }
+            panel.await { "导入 .zip 插件包" in panel.descriptions() }
             assertFalse(panel.texts().any { it == "制作流程插件" || it == "创建插件" })
             assertEquals(0, closed)
         }

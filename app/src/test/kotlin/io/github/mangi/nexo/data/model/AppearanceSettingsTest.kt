@@ -89,11 +89,11 @@ class AppearanceSettingsTest {
             homeModeSwipeThresholdDp = 150f,
         ).normalized()
 
-        assertEquals(0.65f, lower.glassOpacityMultiplier, 0f)
-        assertEquals(0.5f, lower.glassBlurMultiplier, 0f)
+        assertEquals(0.20f, lower.glassOpacityMultiplier, 0f)
+        assertEquals(0f, lower.glassBlurMultiplier, 0f)
         assertEquals(32f, lower.homeModeSwipeThresholdDp, 0f)
-        assertEquals(1.25f, upper.glassOpacityMultiplier, 0f)
-        assertEquals(2f, upper.glassBlurMultiplier, 0f)
+        assertEquals(1.80f, upper.glassOpacityMultiplier, 0f)
+        assertEquals(2.2f, upper.glassBlurMultiplier, 0f)
         assertEquals(96f, upper.homeModeSwipeThresholdDp, 0f)
         assertEquals(lower, lower.normalized())
         assertEquals(upper, upper.normalized())

@@ -37,7 +37,7 @@ class AgentMetricsMigrationTest {
         createV1()
         val db = AgentMetricsDatabase.get(context)
         val detail = requireNotNull(db.dao().detail("old")) // Room validates migrated tables, keys and indices.
-        assertEquals(4, db.openHelper.readableDatabase.version)
+        assertEquals(6, db.openHelper.readableDatabase.version)
         assertEquals(10L, detail.run.metrics.inputTokens)
         assertEquals(2L, detail.models.single().metrics.outputTokens)
         assertEquals("read_file", detail.trace.single().label)

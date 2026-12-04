@@ -86,12 +86,16 @@ class Relay:
 
     def exchange(self, form):
         row = self.upstream('/openapi/v2/token', form=dict(form, client_id=self.client_id, client_secret=self.secret))
-        access, refresh, expiry, scope = (row.get(key) for key in ('access_token','refresh_token','expires_in','scope'))
+        access, expiry = row.get('access_token'), row.get('expires_in')
+        # A refresh need not rotate its token or repeat the previously authorized scope.
+        refreshing = form.get('grant_type') == 'refresh_token'
+        refresh = row.get('refresh_token', form.get('refresh_token') if refreshing else None)
+        scope = row.get('scope', SCOPES if refreshing else None)
         if not isinstance(access, str) or not 0 < len(access) <= 8192 or not access.isascii() or not access.isprintable() or ' ' in access or row.get('token_type','').lower() != 'bearer':
             raise ValueError('invalid access token')
         if type(expiry) is not int or not 1 <= expiry <= 86400 * 7 or not isinstance(scope, str) or not set(SCOPES.split()).issubset(scope.split()):
             raise ValueError('invalid grant')
-        if refresh is not None and (not isinstance(refresh, str) or not 0 < len(refresh) <= 8192 or not refresh.isascii() or not refresh.isprintable()):
+        if ('refresh_token' in row or refresh is not None) and (not isinstance(refresh, str) or not 0 < len(refresh) <= 8192 or not refresh.isascii() or not refresh.isprintable()):
             raise ValueError('invalid refresh token')
         return {'access': access, 'refresh': refresh, 'expires': int(self.now()) + expiry}
 
@@ -112,7 +116,7 @@ class Relay:
             if error:
                 raise ValueError('denied')
             grant = self.exchange({'grant_type':'authorization_code', 'code':code, 'redirect_uri':self.redirect})
-            self.upstream('/openapi/v2/tasks?page=1&size=1', token=grant['access'])
+            self.list_tasks(grant['access'], 1)
             with self.db() as db:
                 return db.execute("UPDATE auth SET status='ready',grant=? WHERE state=? AND expires>?",
                                   (json.dumps(grant), hashed, self.now())).rowcount == 1
@@ -165,6 +169,13 @@ class Relay:
             raise ValueError('invalid task')
         return {'id':tid, 'status':status[:40], 'name':name[:120]}
 
+    def list_tasks(self, access_token, size):
+        result = self.upstream(f'/openapi/v2/tasks?page=1&size={size}', token=access_token)
+        tasks = result.get('tasks')
+        if not isinstance(tasks, list):
+            raise ValueError('invalid task list')
+        return [self.task(item) for item in tasks[:size]]
+
 
 def handler(relay):
     class Handler(BaseHTTPRequestHandler):
@@ -216,8 +227,7 @@ def handler(relay):
                 if url.path == '/v1/tasks':
                     token = relay.access(session)
                     if self.command == 'GET':
-                        result = relay.upstream('/openapi/v2/tasks?page=1&size=10', token=token)
-                        return self.reply(200, {'tasks':[relay.task(x) for x in result['tasks'][:10]]})
+                        return self.reply(200, {'tasks': relay.list_tasks(token, 10)})
                     task = data.get('prompt')
                     if not isinstance(task, str) or not 1 <= len(task.strip()) <= 2000:
                         raise ValueError('invalid prompt')

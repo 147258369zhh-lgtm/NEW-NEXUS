@@ -1,5 +1,7 @@
 package io.github.mangi.nexo.agent.model
 
+import io.github.zhh_lgtm.nexo.kernel.api.RunArtifactReference
+
 import io.github.zhh_lgtm.nexo.run.AgentRunBudgets
 import io.github.zhh_lgtm.nexo.kernel.api.RunMode
 import io.github.mangi.nexo.agent.capability.NexoToolEffectClassifier
@@ -8,17 +10,23 @@ import io.github.mangi.nexo.agent.runtime.AgentEvent
 import io.github.mangi.nexo.agent.runtime.AgentRunController
 import io.github.mangi.nexo.agent.roleplay.RoleplayRunContext
 import io.github.mangi.nexo.agent.subagent.AgentSubagentToolCatalog
-import io.github.mangi.nexo.agent.subagent.SubagentConcurrencyGate
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.supervisorScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
-import java.util.concurrent.atomic.AtomicInteger
+import io.github.mangi.nexo.agent.workflow.WorkflowRunPolicy
+import io.github.zhh_lgtm.nexo.run.AgentTurnDriver
+import io.github.zhh_lgtm.nexo.run.ParallelToolBatch
+import io.github.zhh_lgtm.nexo.run.RunModelRound
+import io.github.zhh_lgtm.nexo.run.RunSubagentGate
+import io.github.zhh_lgtm.nexo.run.RunTurnContinuation
+import io.github.zhh_lgtm.nexo.run.SubagentConcurrencyGate
+import io.github.zhh_lgtm.nexo.run.ToolBatchDispatch
+import io.github.zhh_lgtm.nexo.run.ToolBatchSlot
 import org.json.JSONArray
 import org.json.JSONObject
+
+internal fun deferredForSteering(call: AgentModelClient.ToolCall) = AgentModelClient.ToolResult(
+    JSONObject().put("ok", false).put("status", "not_executed").put("code", "USER_UPDATED_TASK")
+        .put("message", "用户已补充要求，本次调用未执行。请结合最新要求和已有结果继续。").toString(),
+    sensitive = AgentSensitiveToolPolicy.isSensitive(call.name),
+)
 
 /**
  * 单次 Agent run 的纯编排循环。
@@ -37,10 +45,11 @@ internal class AgentLoop(
     private val onEvent: (AgentEvent) -> Unit,
     private val toolsForRound: (() -> JSONArray)? = null,
     private val lazyDiscovery: Boolean = false,
+    private val embeddedModel: Boolean = false,
     private val modelRetry: AgentModelRetry = AgentModelRetry(),
     private val sessionId: String = java.util.UUID.randomUUID().toString(),
     private val transcript: JSONArray = JSONArray(),
-    private val systemCount: Int = 0,
+    systemCount: Int = 0,
     private val operationId: String = sessionId,
     private val onContextSnapshot: (AgentContextSnapshot) -> Unit = {},
     private val onTranscript: (List<AgentModelClient.ConversationMessage>) -> Unit = {},
@@ -55,7 +64,8 @@ internal class AgentLoop(
     private val toolBatchSlot: (String) -> ToolBatchSlot = { ToolBatchSlot.SERIAL },
     private val compactionConfig: AgentModelClient.ModelConfig = config,
     private val compactionProvider: AgentProviderClient = provider,
-    private val captureModelMedia: (Int, List<AgentModelClient.ToolFile>) -> List<io.github.mangi.nexo.agent.runtime.AgentArtifactReference> = { _, _ -> emptyList() },
+    private val captureModelMedia: (Int, List<AgentModelClient.ToolFile>) -> List<io.github.zhh_lgtm.nexo.kernel.api.RunArtifactReference> = { _, _ -> emptyList() },
+    private val currentSystemCount: () -> Int = { systemCount },
 ) {
     data class Result(
         val content: String,
@@ -73,8 +83,7 @@ internal class AgentLoop(
     private val sensitiveToolCallIds = linkedSetOf<String>()
     private val toolBatchLock = Any()
     private var pendingToolImageMessage: JSONObject? = null
-    private var sideEffectfulToolStarted = false
-    private var overflowCompactionAttempted = false
+    private val modelRound = RunModelRound()
     private val context = AgentContextSession(
         config, messages, systemCount, operationId, provider, runController,
         { sensitiveToolCallIds }, onEvent, onContextSnapshot, { transcript.length() },
@@ -82,23 +91,39 @@ internal class AgentLoop(
         metricsScope = metricsScope,
         compactionConfig = compactionConfig,
         compactionProvider = compactionProvider,
+        currentSystemCount = currentSystemCount,
     )
     private var supplementIndex = initialSupplementIndex
+
+    init {
+        runController.dataBoundary.recordHistory(messages)
+    }
 
     /** Capture the submitted assistant call before entering a potentially blocking input tool. */
     private fun executeWithInvocation(call: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
         val captured = if (call.name == "request_user_input" || call.name.startsWith("mcp_")) synchronized(toolBatchLock) {
-            AgentConversationCodec.encodeTranscriptForStorage(AgentConversationCodec.transcript(messages, systemCount, sensitiveToolCallIds))
+            AgentConversationCodec.encodeTranscriptForStorage(AgentConversationCodec.transcript(messages, currentSystemCount(), sensitiveToolCallIds))
         } else ""
         return io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope.withToolInvocation(
             io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope.ToolInvocation(call.id, call.name, config.providerId, config.model, captured,
-                hasLazyDiscovery = lazyDiscovery && availableToolNames.containsAll(NexoToolDiscoveryCatalog.NAMES)),
-        ) { toolExecutor.execute(call) }
+                hasLazyDiscovery = lazyDiscovery && availableToolNames.containsAll(NexoToolDiscoveryCatalog.NAMES),
+                embeddedModel = embeddedModel, operationId = operationId),
+        ) {
+            // Recheck after any subagent admission wait, immediately before dispatch.
+            if (steeringPending()) deferredForSteering(call) else toolExecutor.execute(call)
+        }
     }
+
+    private fun steeringPending() = purpose.acceptsSteering && runController.instructionsPending
 
     fun contextSnapshot(): AgentContextSnapshot? = context.snapshot()
 
     private fun appendMessage(message: JSONObject) {
+        message.put("_nexo_history_run", operationId).put("_nexo_history_local", runController.isOnDeviceOnly)
+        if (message.optString("role") in setOf("assistant", "tool")) {
+            val origins = runController.dataBoundary.originNames()
+            if (origins.isNotEmpty()) message.put(io.github.mangi.nexo.agent.runtime.RunDataBoundary.HISTORY_ORIGINS, JSONArray(origins.sorted()))
+        }
         messages.put(message)
         transcript.put(message)
     }
@@ -111,8 +136,8 @@ internal class AgentLoop(
         publishedTranscriptSize = transcript.length()
     }
 
-    fun compactOnly(selection: IntRange? = null): Result {
-        context.compact(force = true, selection = selection)
+    fun compactOnly(selection: IntRange? = null, selections: List<IntRange> = emptyList()): Result {
+        context.compact(force = true, selection = selection, selections = selections)
         return Result("", "", emptySet())
     }
 
@@ -120,268 +145,268 @@ internal class AgentLoop(
 
     fun sensitiveToolCallIdsSnapshot(): Set<String> = sensitiveToolCallIds.toSet()
 
+    private data class TurnBody(
+        val response: ProviderResponse,
+        val artifacts: List<RunArtifactReference>,
+        val reasoning: String,
+        val tools: JSONArray,
+    )
+
     fun run(): Result {
-        var round = initialRound
-        var precedingTools: JSONArray? = null
         val workflow = runController.workflowPolicy?.takeIf { policy ->
             purpose.allowsTools && runController.executionIdentity?.runId?.value.let { it == null || it == policy.runId }
         }
+        return AgentTurnDriver.run(
+            initialRound = initialRound,
+            acceptsSteering = purpose.acceptsSteering,
+            trackFileChecks = purpose == ProviderRequestPurpose.CHAT && (workflow == null || workflow.mode == RunMode.CHAT),
+            host = object : AgentTurnDriver.Host<TurnBody, AgentModelClient.ToolCall, ToolOutcome, Result> {
+                private var precedingTools: JSONArray? = null
 
-        while (true) {
-            runController.throwIfCancelled()
-            budgetGuard.checkRound(round)
-            if (purpose.acceptsSteering) appendPendingSteeringMessage()
-            var responseOutputStarted = false
-            val workflowRound = workflow?.beginModelRound()
-            val presentReply = workflowRound?.presentReply != false
-            val roundConfig = if (config.hostedWebSearchEnabled && workflowRound?.hostedRead == false) {
-                config.copy(hostedWebSearchEnabled = false)
-            } else config
-
-            // 带签名的工具链沿用发出调用时的请求前缀，工具链完成后再刷新目录。
-            val roundTools = if (SignedToolContext.hasPendingResponse(messages)) {
-                precedingTools ?: tools
-            } else if (purpose.allowsTools) {
-                val candidates = toolsForRound?.invoke() ?: tools
-                if (workflow == null || workflow.mode == RunMode.CHAT) candidates else JSONArray().also { visible ->
-                    for (index in 0 until candidates.length()) {
-                        val schema = candidates.optJSONObject(index) ?: continue
-                        val name = schema.optJSONObject("function")?.optString("name") ?: continue
-                        // Discovery's metadata and activation do not grant or run the underlying tool.
-                        if (name in NexoToolDiscoveryCatalog.NAMES || workflow.visible(name, NexoToolEffectClassifier.classify(name))) {
-                            visible.put(schema)
-                        }
+                override fun beforeRound(round: Int) {
+                    runController.throwIfCancelled()
+                    if (runController.delegationOutdated) {
+                        throw AgentModelFailure("PARENT_TASK_UPDATED", false, "主任务已收到新要求，请结合已返回的结果重新分工。")
                     }
+                    budgetGuard.checkRound(round)
                 }
-            } else {
-                JSONArray()
-            }
-            precedingTools = roundTools
-            availableToolNames = (0 until roundTools.length()).mapNotNullTo(mutableSetOf()) { index ->
-                roundTools.optJSONObject(index)?.optJSONObject("function")?.optString("name")
-            }
-            publishTranscript()
-            if (purpose.allowsTools) context.compact(tools = roundTools)
-            var roundInputTokens: Int? = null
-            val reasoningLengthBeforeRound = accumulatedReasoning.length
-            var completedRound: AgentModelRetry.Result? = null
-            try {
-                while (completedRound == null) {
-                    val requestMessages = AssistantScreenContextProjection.project(
-                        roleplayContext?.projectMessages(messages) ?: messages,
-                    )
-                    var hostedToolStarted = false
-                    try {
-                        completedRound = modelRetry.complete(
-                            initialRound = round,
-                            request = ProviderRequest(roundConfig, requestMessages, roundTools, sessionId, purpose,
-                                // Reserve room while compacting input without turning that estimate into a
-                                // generation limit for interactive replies. Explicit budgets still apply.
-                                contextOutputTokenCeiling = if (purpose.acceptsSteering) null else
-                                    ContextBudgetPolicy.forCompaction(config.knownContextWindow).outputReserveTokens),
-                            provider = provider,
-                            controller = runController,
-                            onEvent = { event ->
-                                if (event is AgentEvent.RoundStarted) {
-                                    budgetGuard.checkRound(event.round)
-                                    roundInputTokens = null
-                                }
-                                onEvent(event)
-                            },
-                            onProviderEvent = { attemptRound, providerEvent ->
-                                if (
-                                    providerEvent is ProviderEvent.BlockDelta ||
-                                    providerEvent is ProviderEvent.HostedToolStarted ||
-                                    providerEvent is ProviderEvent.SearchSuggestions
-                                ) {
-                                    // A block header is emitted before several providers have sent
-                                    // the request or finished prefill. It does not prove that model
-                                    // output reached the user, so context overflow after this point
-                                    // may still be compacted and retried safely.
-                                    responseOutputStarted = true
-                                }
-                                if (providerEvent is ProviderEvent.HostedToolStarted) {
-                                    hostedToolStarted = true
-                                    budgetGuard.beforeHostedToolCall()
-                                    if (workflowRound?.hostedRead == false) {
-                                        throw AgentModelFailure("WORKFLOW_HOSTED_TOOL_UNEXPECTED", false,
-                                            "模型在工作流准备阶段启动了未开放的托管工具，本轮未采纳其结果。")
-                                    }
-                                }
-                                if (!purpose.allowsTools && (providerEvent is ProviderEvent.HostedToolStarted ||
-                                        providerEvent is ProviderEvent.SearchSuggestions ||
-                                        providerEvent is ProviderEvent.BlockStart && providerEvent.kind == AssistantBlockKind.TOOL_CALL)) {
-                                    throw unexpectedToolFailure()
-                                }
-                                if (providerEvent is ProviderEvent.Usage) {
-                                    roundInputTokens = providerEvent.contextInputTokens ?: roundInputTokens
-                                }
-                                if (providerEvent is ProviderEvent.BlockDelta &&
-                                    providerEvent.kind == AssistantBlockKind.THINKING
-                                ) {
-                                    accumulatedReasoning.append(providerEvent.delta)
-                                }
-                                if (presentReply || !providerEvent.isReplyContent()) {
-                                    providerEvent.toAgentEvent(attemptRound)?.let(onEvent)
-                                }
-                            },
-                            discardAttemptReasoning = { accumulatedReasoning.setLength(reasoningLengthBeforeRound) },
-                        ).also { response ->
-                            rejectContentFilter(response.response)
-                            if (purpose.acceptsSteering) validateChatResponse(response.response)
-                        }
-                    } catch (failure: Exception) {
-                        val classified = AgentModelFailure.transport(failure) ?: throw failure
-                        if (
-                            classified.code == "CONTEXT_OVERFLOW" &&
-                            purpose.allowsTools &&
-                            !overflowCompactionAttempted &&
-                            !responseOutputStarted &&
-                            !sideEffectfulToolStarted &&
-                            !hostedToolStarted
-                        ) {
-                            overflowCompactionAttempted = true
-                            accumulatedReasoning.setLength(reasoningLengthBeforeRound)
-                            roundInputTokens = null
-                            context.compact(force = true, tools = roundTools)
-                            round += 1
-                            continue
-                        }
-                        throw failure
-                    }
-                }
-            } finally {
-                // 同一回合的重试仍需原始观察；整个回合结束后才移除截图。
-                discardPendingToolImageMessage()
-            }
-            val successfulRound = checkNotNull(completedRound)
-            context.observeInputTokens(roundInputTokens)
-            round = successfulRound.round
-            val providerResponse = successfulRound.response
 
-            runController.throwIfCancelled()
-            val assistantMessage = providerResponse.assistantMessage
-            val toolCalls = AgentConversationCodec.parseToolCalls(assistantMessage)
-            if (!purpose.allowsTools && toolCalls.isNotEmpty()) {
-                throw unexpectedToolFailure()
-            }
-            if (purpose == ProviderRequestPurpose.REPLY_REWRITE && providerResponse.stopReason != AssistantStopReason.END_TURN) {
-                throw AgentModelFailure("REPLY_REWRITE_INCOMPLETE", false, "模型未返回完整的改写回复；原回复未改变。")
-            }
-            if (purpose in setOf(ProviderRequestPurpose.MEMORY_EXTRACTION, ProviderRequestPurpose.TRANSCRIPT_REFINE) &&
-                providerResponse.stopReason != AssistantStopReason.END_TURN) {
-                throw AgentModelFailure("MODEL_TASK_INCOMPLETE", false, "整理模型未完整返回，原始内容已保留。")
-            }
-            val assistantReasoning = assistantMessage.optString("reasoning_content")
-            val media = ProviderMediaOutput.takeFiles(assistantMessage)
-            val modelArtifacts = if (media.isEmpty() || !presentReply) emptyList() else captureModelMedia(round, media)
-            if (presentReply && media.isNotEmpty() && modelArtifacts.isEmpty() && assistantMessage.optString("content").isBlank() && toolCalls.isEmpty()) {
-                throw AgentModelFailure("MODEL_MEDIA_CAPTURE_FAILED", false, "模型返回的媒体未能保存，请重试。")
-            }
-            if (modelArtifacts.isNotEmpty() && assistantMessage.optString("content").isBlank() && toolCalls.isEmpty()) {
-                // Keep a readable transcript and terminal result for a media-only response.
-                assistantMessage.put("content", modelArtifacts.joinToString("\n") { it.name })
-            }
-            if (
-                assistantReasoning.isNotBlank() &&
-                accumulatedReasoning.length == reasoningLengthBeforeRound
-            ) {
-                accumulatedReasoning.append(assistantReasoning)
-            }
+                override fun consumeSteering() = appendPendingSteeringMessage()
+                override fun consumeSteeringOrSeal() = appendPendingSteeringOrSeal()
+                override fun advanceWorkflow() = workflow?.nextInstruction()?.let(::appendWorkflowInstruction) != null
 
-            if (!presentReply && toolCalls.isEmpty()) {
-                if (purpose.acceptsSteering && appendPendingSteeringMessage()) {
-                    round += 1
-                    continue
+                override fun requestModel(round: Int) = requestTurn(round, precedingTools, workflow).also {
+                    precedingTools = it.body.tools
                 }
-                val instruction = workflow.nextInstruction() ?: throw AgentModelFailure(
-                    "WORKFLOW_SETUP_INCOMPLETE", false, "运行尚未建立有效的计划或目标，未提交模型输出。",
+
+                override fun publishAssistant(reply: AgentTurnDriver.Reply<TurnBody, AgentModelClient.ToolCall>) =
+                    acceptAssistant(reply)
+
+                override fun publishTranscript() = this@AgentLoop.publishTranscript()
+
+                override fun executeTools(reply: AgentTurnDriver.Reply<TurnBody, AgentModelClient.ToolCall>, onReceipt: (ToolOutcome) -> Unit) =
+                    executeToolBatch(reply.round, reply.calls, reply.body.response.stopReason, onReceipt)
+
+                override fun recordReceipt(receipt: ToolOutcome) = appendToolReceipt(receipt)
+
+                override fun attachToolObservations(round: Int, receipts: List<ToolOutcome>) = appendToolImages(round, receipts)
+
+                override fun unanswered(receipt: ToolOutcome) = UserDecisionBarrier.isUnanswered(receipt.call, receipt.result)
+                override fun fileCheck(receipt: ToolOutcome) = this@AgentLoop.fileCheck(receipt)
+                override fun checkStopped() = runController.throwIfStopped()
+
+                override fun guideOnUnchangedFiles() = appendWorkflowInstruction(
+                    "连续检查了同一文件，元数据和版本均未变化。请根据已有回执交付；若任务还有未完成的步骤，请推进该步骤。",
                 )
-                appendWorkflowInstruction(instruction)
-                round += 1
-                continue
-            }
 
-            appendMessage(
-                AgentConversationCodec.assistantHistoryMessage(
-                    source = assistantMessage,
-                    toolCalls = toolCalls,
-                ).apply {
-                    if (!presentReply) put("content", JSONObject.NULL)
-                    put("_nexo_message_id", "assistant-$operationId-$round")
-                }
-            )
-            onEvent(
-                AgentEvent.AssistantReceived(
-                    round = round,
-                    contentChars = if (presentReply) assistantMessage.optString("content").length else 0,
-                    reasoningContent = assistantReasoning,
-                    toolNames = toolCalls.map { it.name },
-                    artifacts = modelArtifacts,
-                )
-            )
-
-            if (toolCalls.isNotEmpty()) {
-                // A batch can stop on a local approval gate. Publish the assistant tool call before
-                // executing anything so a paused run can persist what it asked for and what already
-                // happened, instead of replaying finished work after approval.
-                publishTranscript()
-                val outcomes = executeToolBatch(round, toolCalls, providerResponse.stopReason) { outcome ->
-                    val receipt = runController.workflowPolicy?.takeIf { purpose.allowsTools }?.receiptLabel(outcome.call.id)
-                    val result = receipt?.let { receiptId ->
-                        val content = runCatching { JSONObject(outcome.result.content) }.getOrNull()
-                            ?.put("nexo_receipt", receiptId)?.toString()
-                            ?: (outcome.result.content + "\n[Nexo 工具回执: $receiptId]")
-                        outcome.result.copy(content = content)
-                    } ?: outcome.result
-                    appendMessage(AgentConversationCodec.toolResultMessage(outcome.call, result))
-                    publishTranscript()
-                }
-                publishTranscript()
-                appendToolImages(round, outcomes)
-                publishTranscript()
-                if (outcomes.any { outcome -> UserDecisionBarrier.isUnanswered(outcome.call, outcome.result) }) {
-                    throw AgentModelFailure("WORKFLOW_INPUT_UNANSWERED", false,
+                override fun fail(reason: AgentTurnDriver.Failure): Nothing = throw when (reason) {
+                    AgentTurnDriver.Failure.WORKFLOW_SETUP_INCOMPLETE -> AgentModelFailure(reason.name, false,
+                        "运行尚未建立有效的计划或目标，未提交模型输出。")
+                    AgentTurnDriver.Failure.WORKFLOW_INPUT_UNANSWERED -> AgentModelFailure(reason.name, false,
                         "没有收到所需的决定，任务已停止等待；可以在会话中补充决定后继续。")
+                    AgentTurnDriver.Failure.FILE_CHECKS_NO_PROGRESS -> AgentModelFailure(reason.name, false,
+                        "连续检查同一文件后仍无新结果。已保留本次工具回执，可继续未完成的步骤。")
                 }
-                round += 1
-                continue
-            }
 
-            publishTranscript()
+                override fun enforceWorkflowCompletion() {
+                    workflow?.incompleteOutcome()?.let { throw it }
+                }
 
-            // assistant 已自然结束时再检查 steering。这样补充消息不会丢掉刚完成的回答。
-            if (purpose.acceptsSteering && appendPendingSteeringMessage()) {
-                round += 1
-                continue
-            }
-            val workflowNext = workflow?.nextInstruction()
-            if (workflowNext != null) {
-                appendWorkflowInstruction(workflowNext)
-                round += 1
-                continue
-            }
-            if (purpose.acceptsSteering && appendPendingSteeringOrSeal()) {
-                round += 1
-                continue
-            }
+                override fun terminalContent(reply: AgentTurnDriver.Reply<TurnBody, AgentModelClient.ToolCall>): String {
+                    val message = reply.body.response.assistantMessage
+                    val content = message.optString("content").trim()
+                    if ((content.isBlank() || content == "null") && reply.body.artifacts.isEmpty()) {
+                        val finishReason = message.optString("finish_reason")
+                        error("模型接口第 ${reply.round} 轮返回为空${finishReason.takeIf { it.isNotBlank() }?.let { "：$it" }.orEmpty()}")
+                    }
+                    return content
+                }
 
-            workflow?.incompleteOutcome()?.let { throw it }
-            val content = assistantMessage.optString("content").trim()
-            if ((content.isBlank() || content == "null") && modelArtifacts.isEmpty()) {
-                val finishReason = assistantMessage.optString("finish_reason")
-                error("模型接口第 $round 轮返回为空${finishReason.takeIf { it.isNotBlank() }?.let { "：$it" }.orEmpty()}")
-            }
+                override fun finish(reply: AgentTurnDriver.Reply<TurnBody, AgentModelClient.ToolCall>, content: String): Result {
+                    if (purpose.allowsTools) context.compact(final = true, tools = reply.body.tools)
+                    onEvent(AgentEvent.RunFinished(round = reply.round, contentChars = content.length))
+                    return Result(content, reasoningSnapshot(), sensitiveToolCallIds.toSet())
+                }
+            },
+        )
+    }
 
-            publishTranscript()
-            if (purpose.allowsTools) context.compact(final = true, tools = roundTools)
-            onEvent(AgentEvent.RunFinished(round = round, contentChars = content.length))
-            return Result(
-                content = content,
-                reasoningContent = reasoningSnapshot(),
-                sensitiveToolCallIds = sensitiveToolCallIds.toSet(),
-            )
+    private fun requestTurn(
+        initialRound: Int,
+        precedingTools: JSONArray?,
+        workflow: WorkflowRunPolicy?,
+    ): AgentTurnDriver.Reply<TurnBody, AgentModelClient.ToolCall> {
+        val workflowRound = workflow?.beginModelRound()
+        val presentReply = workflowRound?.presentReply != false
+        val roundConfig = if (config.hostedWebSearchEnabled &&
+            (runController.isOnDeviceOnly || (!runController.isLocalFullAccess && runController.dataBoundary.containsSensitiveData()) ||
+                workflowRound?.hostedRead == false)) {
+            config.copy(hostedWebSearchEnabled = false)
+        } else config
+
+        // 带签名的工具链沿用发出调用时的请求前缀，工具链完成后再刷新目录。
+        val candidatesForRound = if (SignedToolContext.hasPendingResponse(messages)) {
+            precedingTools ?: tools
+        } else if (purpose.allowsTools) {
+            val candidates = toolsForRound?.invoke() ?: tools
+            if (workflow == null || workflow.mode == RunMode.CHAT) candidates else JSONArray().also { visible ->
+                for (index in 0 until candidates.length()) {
+                    val schema = candidates.optJSONObject(index) ?: continue
+                    val name = schema.optJSONObject("function")?.optString("name") ?: continue
+                    // Discovery's metadata and activation do not grant or run the underlying tool.
+                    if (name in NexoToolDiscoveryCatalog.NAMES || workflow.visible(name, NexoToolEffectClassifier.classify(name))) {
+                        visible.put(schema)
+                    }
+                }
+            }
+        } else {
+            JSONArray()
         }
+        val roundTools = io.github.mangi.nexo.agent.runtime.OnDeviceToolBoundary.filterPublished(candidatesForRound, runController)
+        availableToolNames = (0 until roundTools.length()).mapNotNullTo(mutableSetOf()) { index ->
+            roundTools.optJSONObject(index)?.optJSONObject("function")?.optString("name")
+        }
+        publishTranscript()
+        if (purpose.allowsTools) context.compact(tools = roundTools)
+        val reasoningLengthBeforeRound = accumulatedReasoning.length
+        val discardAttemptReasoning = { accumulatedReasoning.setLength(reasoningLengthBeforeRound) }
+        val completion = modelRound.complete(
+            initialRound = initialRound,
+            allowsContextRecovery = purpose.allowsTools,
+            prepare = {
+                AssistantScreenContextProjection.project(roleplayContext?.projectMessages(messages) ?: messages)
+            },
+            attempt = { requestRound, requestMessages, observations ->
+                modelRetry.complete(
+                    initialRound = requestRound,
+                    request = ProviderRequest(roundConfig, requestMessages, roundTools, sessionId, purpose,
+                        // Reserve room while compacting without imposing an output limit on interactive replies.
+                        contextOutputTokenCeiling = if (purpose.acceptsSteering) null else
+                            ContextBudgetPolicy.forCompaction(config.knownContextWindow).outputReserveTokens),
+                    provider = provider,
+                    controller = runController,
+                    onEvent = { event ->
+                        if (event is AgentEvent.RoundStarted) {
+                            budgetGuard.checkRound(event.round)
+                            observations.attemptStarted()
+                        }
+                        onEvent(event)
+                    },
+                    onProviderEvent = { attemptRound, providerEvent ->
+                        if (providerEvent is ProviderEvent.BlockDelta || providerEvent is ProviderEvent.HostedToolStarted ||
+                            providerEvent is ProviderEvent.SearchSuggestions
+                        ) {
+                            // A block header can precede the request or prefill and does not prove output.
+                            observations.modelOutputStarted()
+                        }
+                        if (providerEvent is ProviderEvent.HostedToolStarted) {
+                            observations.hostedToolStarted()
+                            budgetGuard.beforeHostedToolCall()
+                            if (workflowRound?.hostedRead == false) {
+                                throw AgentModelFailure("WORKFLOW_HOSTED_TOOL_UNEXPECTED", false,
+                                    "模型在工作流准备阶段启动了未开放的托管工具，本轮未采纳其结果。")
+                            }
+                        }
+                        ModelReplyValidation.checkEvent(purpose, providerEvent)
+                        if (providerEvent is ProviderEvent.HostedToolFinished && providerEvent.success) {
+                            runController.dataBoundary.recordHostedResult()
+                        }
+                        if (providerEvent is ProviderEvent.Usage) observations.observeInputTokens(providerEvent.contextInputTokens)
+                        if (providerEvent is ProviderEvent.BlockDelta && providerEvent.kind == AssistantBlockKind.THINKING) {
+                            accumulatedReasoning.append(providerEvent.delta)
+                        }
+                        if (presentReply || !providerEvent.isReplyContent()) {
+                            providerEvent.toAgentEvent(attemptRound)?.let(onEvent)
+                        }
+                    },
+                    discardAttemptReasoning = discardAttemptReasoning,
+                ).also { response ->
+                    ModelReplyValidation.checkResponse(purpose, response.response)
+                }
+            },
+            isContextOverflow = { AgentModelFailure.transport(it)?.code == "CONTEXT_OVERFLOW" },
+            discardAttemptReasoning = discardAttemptReasoning,
+            compact = { context.compact(force = true, tools = roundTools) },
+            discardTransientObservation = ::discardPendingToolImageMessage,
+        )
+        context.observeInputTokens(completion.inputTokens)
+        val round = completion.response.round
+        val providerResponse = completion.response.response
+
+        runController.throwIfCancelled()
+        val assistantMessage = providerResponse.assistantMessage
+        val toolCalls = AgentConversationCodec.parseLiveToolCalls(assistantMessage, provider.capabilities.endpoint)
+        ModelReplyValidation.checkDecoded(purpose, providerResponse.stopReason, toolCalls.isNotEmpty())
+        val assistantReasoning = assistantMessage.optString("reasoning_content")
+        val media = ProviderMediaOutput.takeFiles(assistantMessage)
+        val modelArtifacts = if (media.isEmpty() || !presentReply) emptyList() else captureModelMedia(round, media)
+        if (presentReply && media.isNotEmpty() && modelArtifacts.isEmpty() && assistantMessage.optString("content").isBlank() && toolCalls.isEmpty()) {
+            throw AgentModelFailure("MODEL_MEDIA_CAPTURE_FAILED", false, "模型返回的媒体未能保存，请重试。")
+        }
+        if (modelArtifacts.isNotEmpty() && assistantMessage.optString("content").isBlank() && toolCalls.isEmpty()) {
+            // Keep a readable transcript and terminal result for a media-only response.
+            assistantMessage.put("content", modelArtifacts.joinToString("\n") { it.name })
+        }
+        if (
+            assistantReasoning.isNotBlank() &&
+            accumulatedReasoning.length == reasoningLengthBeforeRound
+        ) {
+            accumulatedReasoning.append(assistantReasoning)
+        }
+        return AgentTurnDriver.Reply(round, presentReply, TurnBody(providerResponse, modelArtifacts, assistantReasoning, roundTools), toolCalls)
+    }
+
+    private fun acceptAssistant(reply: AgentTurnDriver.Reply<TurnBody, AgentModelClient.ToolCall>) {
+        val round = reply.round
+        val presentReply = reply.present
+        val toolCalls = reply.calls
+        val assistantMessage = reply.body.response.assistantMessage
+        val assistantReasoning = reply.body.reasoning
+        val modelArtifacts = reply.body.artifacts
+        appendMessage(
+            AgentConversationCodec.assistantHistoryMessage(
+                source = assistantMessage,
+                toolCalls = toolCalls,
+            ).apply {
+                if (!presentReply) put("content", JSONObject.NULL)
+                put("_nexo_message_id", "assistant-$operationId-$round")
+            }
+        )
+        onEvent(
+            AgentEvent.AssistantReceived(
+                round = round,
+                contentChars = if (presentReply) assistantMessage.optString("content").length else 0,
+                reasoningContent = assistantReasoning,
+                toolNames = toolCalls.map { it.name },
+                artifacts = modelArtifacts,
+            )
+        )
+    }
+
+    private fun appendToolReceipt(outcome: ToolOutcome) {
+        runController.dataBoundary.recordResult(outcome.call.name, outcome.result)
+        val receipt = runController.workflowPolicy?.takeIf { purpose.allowsTools }?.receiptLabel(outcome.call.id)
+        val result = receipt?.let { receiptId ->
+            val content = runCatching { JSONObject(outcome.result.content) }.getOrNull()
+                ?.put("nexo_receipt", receiptId)?.toString()
+                ?: (outcome.result.content + "\n[Nexo 工具回执: $receiptId]")
+            outcome.result.copy(content = content)
+        } ?: outcome.result
+        appendMessage(AgentConversationCodec.toolResultMessage(outcome.call, result))
+    }
+
+    /** Only settled stat_file receipts without an error can prove unchanged file work. */
+    private fun fileCheck(outcome: ToolOutcome): RunTurnContinuation.FileCheck? {
+        val (call, result) = outcome
+        if (call.name != "stat_file") return null
+        val receipt = runCatching { JSONObject(result.content) }.getOrNull() ?: return null
+        if (receipt.opt("ok") != true) return null
+        val file = receipt.optJSONObject("file") ?: return null
+        val path = file.optString("path")
+        val revision = file.optString("revision")
+        val arguments = io.github.mangi.nexo.agent.capability.A2AToolCallIdentity.canonicalArgumentsDigest(call.argumentsJson)
+        if (path.isBlank() || revision.isBlank() || arguments.isBlank()) return null
+        return RunTurnContinuation.FileCheck(arguments, path, revision)
     }
 
     private fun appendWorkflowInstruction(instruction: String) {
@@ -398,57 +423,13 @@ internal class AgentLoop(
         else -> false
     }
 
-    private fun unexpectedToolFailure() = if (purpose == ProviderRequestPurpose.FALLBACK) {
-        AgentModelFailure("FALLBACK_TOOLS_DISABLED", false, "备用模型请求了工具，已停止；本次未执行工具。")
-    } else if (purpose == ProviderRequestPurpose.REPLY_REWRITE) {
-        AgentModelFailure("REPLY_REWRITE_TOOL_CALL", false, "改写回复时模型请求了工具，已停止；原回复未改变。")
-    } else {
-        AgentModelFailure("MODEL_TASK_TOOL_CALL", false, "整理模型请求了工具，已停止；本次未执行工具。")
-    }
-
-    /**
-     * 拒答或过滤会在流中途截断回复，半截正文、思考块和工具调用都不能进入上下文：
-     * 带着被截断的签名块继续请求会被上游判定为改动了 thinking 块，同一会话随后每轮都会 400。
-     * 因此不写入 history、不执行工具，直接结束本次运行，由用户改写请求或换模型。
-     */
-    private fun rejectContentFilter(response: ProviderResponse) {
-        if (response.stopReason != AssistantStopReason.CONTENT_FILTER) return
-        val explanation = response.assistantMessage.optJSONObject("stop_details")
-            ?.let { details -> details.optString("explanation").takeUnless { details.isNull("explanation") } }
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-        throw AgentModelFailure(
-            "MODEL_CONTENT_FILTER",
-            false,
-            buildString {
-                append("模型服务商拦截了本次回复，未完成的内容已丢弃。")
-                explanation?.let { append("服务商说明：").append(it) }
-                append("请修改或删除触发拦截的请求后重试，或换用其他模型。")
-            },
-        )
-    }
-
-    private fun validateChatResponse(response: ProviderResponse) {
-        val message = response.assistantMessage
-        val toolCalls = message.optJSONArray("tool_calls")
-        if (response.stopReason == AssistantStopReason.OUTPUT_LIMIT && toolCalls != null && toolCalls.length() > 0) {
-            throw AgentModelFailure("MODEL_OUTPUT_LIMIT", false, "模型输出额度已耗尽但未生成正文，请检查输出上限或降低思考强度。")
-        }
-        if (AgentConversationCodec.parseToolCalls(message).isNotEmpty()) return
-        if (ProviderMediaOutput.hasFiles(message)) return
-        val content = message.optString("content").trim()
-        if (content.isNotBlank() && content != "null") return
-        throw when (response.stopReason) {
-            AssistantStopReason.OUTPUT_LIMIT ->
-                AgentModelFailure("MODEL_OUTPUT_LIMIT", false, "模型输出额度已耗尽但未生成正文，请检查输出上限或降低思考强度。")
-            else -> AgentModelFailure("MODEL_EMPTY_RESPONSE", false, "模型未返回正文或工具调用，请检查服务商状态。")
-        }
-    }
-
     private fun appendPendingSteeringMessage(): Boolean {
-        val supplement = runController.pollSteeringMessage() ?: return false
-        appendMessage(steeringMessage(supplement))
-        context.userAppended()
+        var supplement = runController.pollSteeringMessage() ?: return false
+        while (true) {
+            appendMessage(steeringMessage(supplement))
+            context.userAppended()
+            supplement = runController.pollSteeringMessage() ?: break
+        }
         return true
     }
 
@@ -462,86 +443,55 @@ internal class AgentLoop(
     private fun steeringPrompt(supplement: String): String =
         "用户补充指令：$supplement\n\n请基于当前任务上下文继续执行，不要从头重复已经完成或已经验证过的操作。"
 
-    private fun steeringMessage(supplement: String): JSONObject =
-        AgentConversationCodec.userTextMessage(steeringPrompt(supplement))
+    private fun steeringMessage(supplement: AgentRunController.SteeringMessage): JSONObject =
+        AgentConversationCodec.userTextMessage(steeringPrompt(supplement.text))
             .put("_nexo_message_id", "user-$operationId-supplement-${++supplementIndex}")
+            .also { AgentConversationCodec.writePluginSources(it, supplement.sourcePluginIds, supplement.sourcePluginRequestIds) }
 
     private fun executeToolBatch(
         round: Int,
         toolCalls: List<AgentModelClient.ToolCall>,
         stopReason: AssistantStopReason,
         onOutcome: (ToolOutcome) -> Unit,
-    ): List<ToolOutcome> {
-        if (stopReason != AssistantStopReason.TOOL_USE) {
-            return toolCalls.map { call ->
-                when (stopReason) {
-                    AssistantStopReason.OUTPUT_LIMIT -> rejectedToolOutcome(
-                        round, call, "TRUNCATED_TOOL_CALL",
-                        "模型输出达到长度上限，工具参数可能不完整；本次调用未执行，请重新提交完整参数。",
-                    )
-                    else -> rejectedToolOutcome(
-                        round, call, "UNEXPECTED_TOOL_CALL",
-                        "模型在 ${stopReason.name} 终止状态下返回了工具调用；本批调用未执行，请重新规划。",
-                    )
-                }.also(onOutcome)
-            }
-        }
-
-        UserDecisionBarrier.isolate(toolCalls)?.let { decision ->
-            // Record skipped siblings before asking so exact recovery knows they did not run.
-            // Even after an answer, existing sibling arguments predate the user's decision.
-            val skipped = decision.deferred.map { call ->
-                val result = JSONObject().put("ok", false).put("code", "INPUT_DECISION_REQUIRED")
-                    .put("status", "not_executed")
-                    .put("message", "本轮须先取得用户决定；收到答案后再决定是否调用。")
-                val sensitive = AgentSensitiveToolPolicy.isSensitive(call.name)
-                if (sensitive) sensitiveToolCallIds += call.id
-                ToolOutcome(call.copy(round = round), AgentModelClient.ToolResult(result.toString(), sensitive = sensitive)).also(onOutcome)
-            }
-            return skipped + executeTool(round, decision.question.copy(round = round), onOutcome)
-        }
-
-        val outcomes = mutableListOf<ToolOutcome>()
-        var index = 0
-        while (index < toolCalls.size) {
-            val current = toolCalls[index]
-            if (current.name == AgentSubagentToolCatalog.TOOL_NAME && current.name in availableToolNames) {
-                val parallelBatch = mutableListOf<AgentModelClient.ToolCall>()
-                while (
-                    index < toolCalls.size &&
-                    toolCalls[index].name == AgentSubagentToolCatalog.TOOL_NAME &&
-                    toolCalls[index].name in availableToolNames
-                ) {
-                    parallelBatch += toolCalls[index].copy(round = round)
-                    index += 1
-                }
-                if (parallelBatch.size == 1) {
-                    outcomes += executeTool(round, parallelBatch.single(), onOutcome)
-                } else {
-                    outcomes += executeParallelSubagents(round, parallelBatch, onOutcome)
-                }
-            } else {
-                val readRun = ToolBatchScheduler.parallelReadRun(
-                    calls = toolCalls,
-                    start = index,
-                    isAvailable = { it in availableToolNames },
-                    slotOf = toolBatchSlot,
+    ): List<ToolOutcome> = ToolBatchDispatch.execute(
+        calls = toolCalls,
+        acceptsToolCalls = stopReason == AssistantStopReason.TOOL_USE,
+        nameOf = AgentModelClient.ToolCall::name,
+        decisionTool = UserDecisionBarrier.TOOL_NAME,
+        subagentTool = AgentSubagentToolCatalog.TOOL_NAME,
+        steeringPending = ::steeringPending,
+        isAvailable = { it in availableToolNames },
+        slotOf = toolBatchSlot,
+        rejectInvalidStop = { call ->
+            when (stopReason) {
+                AssistantStopReason.OUTPUT_LIMIT -> rejectedToolOutcome(
+                    round, call, "TRUNCATED_TOOL_CALL",
+                    "模型输出达到长度上限，工具参数可能不完整；本次调用未执行，请重新提交完整参数。",
                 )
-                if (readRun == null) {
-                    outcomes += executeTool(round, current.copy(round = round), onOutcome)
-                    index += 1
-                } else {
-                    outcomes += executeParallelReadTools(
-                        round,
-                        readRun.map { toolCalls[it].copy(round = round) },
-                        onOutcome,
-                    )
-                    index = readRun.last + 1
-                }
-            }
-        }
-        return outcomes
-    }
+                else -> rejectedToolOutcome(
+                    round, call, "UNEXPECTED_TOOL_CALL",
+                    "模型在 ${stopReason.name} 终止状态下返回了工具调用；本批调用未执行，请重新规划。",
+                )
+            }.also(onOutcome)
+        },
+        deferForDecision = { call ->
+            val result = JSONObject().put("ok", false).put("code", "INPUT_DECISION_REQUIRED")
+                .put("status", "not_executed")
+                .put("message", "本轮须先取得用户决定；收到答案后再决定是否调用。")
+            val sensitive = AgentSensitiveToolPolicy.isSensitive(call.name)
+            if (sensitive) sensitiveToolCallIds += call.id
+            ToolOutcome(call.copy(round = round), AgentModelClient.ToolResult(result.toString(), sensitive = sensitive)).also(onOutcome)
+        },
+        deferForSteering = { call ->
+            val roundCall = call.copy(round = round)
+            val result = deferredForSteering(roundCall)
+            if (result.sensitive) sensitiveToolCallIds += roundCall.id
+            ToolOutcome(roundCall, result).also(onOutcome)
+        },
+        executeOne = { executeTool(round, it.copy(round = round), onOutcome) },
+        executeSubagents = { batch -> executeParallelSubagents(round, batch.map { it.copy(round = round) }, onOutcome) },
+        executeReaders = { batch -> executeParallelReadTools(round, batch.map { it.copy(round = round) }, onOutcome) },
+    )
 
     private fun executeParallelSubagents(
         round: Int,
@@ -550,116 +500,47 @@ internal class AgentLoop(
     ): List<ToolOutcome> {
         runController.throwIfCancelled()
         budgetGuard.reserveToolCalls(calls.size)
-        if (calls.isNotEmpty()) sideEffectfulToolStarted = true
-        calls.forEach { toolCall ->
-            synchronized(toolBatchLock) {
-                onEvent(
-                    AgentEvent.ToolStarted(
-                        round = round,
-                        toolCallId = toolCall.id,
-                        name = toolCall.name,
-                        argsPreview = traceFormatter.summarizeArguments(toolCall),
-                        command = traceFormatter.displayCommand(toolCall),
-                    ),
-                )
+        if (calls.isNotEmpty()) modelRound.localEffectStarted()
+        calls.forEach { emitParallelToolStarted(round, it) }
+        val gate = RunSubagentGate(maxParallelAgents)
+        val outcomes = ParallelToolBatch.execute(calls, { finishParallelTool(round, it) }, onOutcome) { call ->
+            val result = try {
+                gate.withPermit(
+                    onQueued = { position ->
+                        onEvent(AgentEvent.SubagentQueued(round, call.id, subagentType(call), gate.limit, position))
+                    },
+                    onAdmitted = { waitedMillis ->
+                        onEvent(AgentEvent.SubagentAdmitted(round, call.id, subagentType(call), waitedMillis))
+                    },
+                ) { executeAdmittedSubagent(round, call) }
+            } catch (failure: Exception) {
+                if (runController.isCancelled) {
+                    AgentModelClient.ToolResult(
+                        JSONObject().put("ok", false).put("code", "SUBAGENT_CANCELLED").put("message", "已停止").toString(),
+                    )
+                } else {
+                    failedToolResult(failure)
+                }
             }
-        }
-        val completed = java.util.concurrent.atomic.AtomicReferenceArray<ToolOutcome?>(calls.size)
-        val limit = maxParallelAgents.coerceIn(1, 8)
-        val permits = Semaphore(limit)
-        val waiting = AtomicInteger(0)
-        val outcomes = try { runBlocking(Dispatchers.IO) {
-            supervisorScope {
-                calls.mapIndexed { index, toolCall ->
-                    async {
-                        val waitsForPermit = permits.availablePermits <= 0
-                        if (waitsForPermit) {
-                            val queuePosition = waiting.incrementAndGet()
-                            val type = runCatching { JSONObject(toolCall.argumentsJson).optString("subagent_type") }
-                                .getOrDefault("").ifBlank { "subagent" }
-                            onEvent(AgentEvent.SubagentQueued(round, toolCall.id, type, limit, queuePosition))
-                        }
-                        val waitStarted = System.nanoTime()
-                        var holdsQueuedSlot = waitsForPermit
-                        val result = try {
-                            permits.withPermit {
-                                if (holdsQueuedSlot) {
-                                    holdsQueuedSlot = false
-                                    waiting.decrementAndGet()
-                                }
-                                val waitedMillis = if (waitsForPermit) (System.nanoTime() - waitStarted) / 1_000_000 else 0L
-                                if (waitsForPermit) {
-                                    val type = runCatching { JSONObject(toolCall.argumentsJson).optString("subagent_type") }
-                                        .getOrDefault("").ifBlank { "subagent" }
-                                    onEvent(AgentEvent.SubagentAdmitted(round, toolCall.id, type, waitedMillis))
-                                }
-                                SubagentConcurrencyGate.shared.withPermit(
-                                    controller = runController,
-                                    onQueued = { position ->
-                                        onEvent(AgentEvent.SubagentQueued(
-                                            round, toolCall.id, subagentType(toolCall),
-                                            SubagentConcurrencyGate.DEFAULT_GLOBAL_LIMIT, position,
-                                        ))
-                                    },
-                                    onAdmitted = { waitedMillis ->
-                                        onEvent(AgentEvent.SubagentAdmitted(
-                                            round, toolCall.id, subagentType(toolCall), waitedMillis,
-                                        ))
-                                    },
-                                ) { executeWithInvocation(toolCall) }
-                            }
-                        } catch (throwable: Exception) {
-                            if (runController.isCancelled) {
-                                AgentModelClient.ToolResult(
-                                    content = JSONObject()
-                                        .put("ok", false)
-                                        .put("code", "SUBAGENT_CANCELLED")
-                                        .put("message", "已停止")
-                                        .toString(),
-                                )
-                            } else {
-                                AgentModelClient.ToolResult(
-                                    content = JSONObject()
-                                        .put("ok", false)
-                                        .put("code", "TOOL_ERROR")
-                                        .put("message", throwable.message ?: throwable.javaClass.simpleName)
-                                        .toString(),
-                                )
-                            }
-                        } finally {
-                            // 取消或异常时排队位置必须回收，迟到调用不会让后续排队序号一直虚高。
-                            if (holdsQueuedSlot) {
-                                holdsQueuedSlot = false
-                                waiting.decrementAndGet()
-                            }
-                        }
-                        val outcome = ToolOutcome(toolCall, result)
-                        completed.set(index, outcome)
-                        synchronized(toolBatchLock) {
-                            if (result.sensitive || AgentSensitiveToolPolicy.isSensitive(toolCall.name)) {
-                                sensitiveToolCallIds += toolCall.id
-                            }
-                            if (!runController.isCancelled) {
-                                emitToolFinished(round, toolCall, result)
-                            }
-                        }
-                        outcome
-                    }
-                }.awaitAll()
-            }
-        } } finally {
-            // Retain settled results even if another child or cancellation terminates the batch.
-            for (index in calls.indices) completed.get(index)?.let(onOutcome)
+            ToolOutcome(call, result)
         }
         runController.throwIfCancelled()
         return outcomes
     }
 
-    /**
-     * 只读工具按本地并发键同时执行：不同资源键的调用可以重叠，结果仍按模型给出的顺序
-     * 写回 transcript。已结算的结果先落账；取消后尚未启动的调用只留下显式回执，
-     * 不会在执行器之外静默丢失，也不会再次执行。
-     */
+    private fun executeAdmittedSubagent(round: Int, call: AgentModelClient.ToolCall): AgentModelClient.ToolResult =
+        SubagentConcurrencyGate.shared.withPermit(
+            checkActive = runController::throwIfCancelled,
+            onQueued = { position ->
+                onEvent(AgentEvent.SubagentQueued(
+                    round, call.id, subagentType(call), SubagentConcurrencyGate.DEFAULT_GLOBAL_LIMIT, position,
+                ))
+            },
+            onAdmitted = { waitedMillis ->
+                onEvent(AgentEvent.SubagentAdmitted(round, call.id, subagentType(call), waitedMillis))
+            },
+        ) { executeWithInvocation(call) }
+
     private fun executeParallelReadTools(
         round: Int,
         calls: List<AgentModelClient.ToolCall>,
@@ -667,68 +548,52 @@ internal class AgentLoop(
     ): List<ToolOutcome> {
         runController.throwIfCancelled()
         budgetGuard.reserveToolCalls(calls.size)
-        calls.forEach { toolCall ->
-            synchronized(toolBatchLock) {
-                onEvent(
-                    AgentEvent.ToolStarted(
-                        round = round,
-                        toolCallId = toolCall.id,
-                        name = toolCall.name,
-                        argsPreview = traceFormatter.summarizeArguments(toolCall),
-                        command = traceFormatter.displayCommand(toolCall),
-                    ),
-                )
-            }
-        }
-        val completed = java.util.concurrent.atomic.AtomicReferenceArray<ToolOutcome?>(calls.size)
-        val outcomes = try {
-            runBlocking(Dispatchers.IO) {
-                supervisorScope {
-                    calls.mapIndexed { index, toolCall ->
-                        async {
-                            val result = if (runController.isCancelled) {
-                                cancelledToolResult()
-                            } else {
-                                try {
-                                    executeWithInvocation(toolCall)
-                                } catch (throwable: Exception) {
-                                    if (runController.isCancelled ||
-                                        throwable is kotlin.coroutines.cancellation.CancellationException
-                                    ) {
-                                        cancelledToolResult()
-                                    } else {
-                                        AgentModelClient.ToolResult(
-                                            content = JSONObject()
-                                                .put("ok", false)
-                                                .put("code", "TOOL_ERROR")
-                                                .put("message", throwable.message ?: throwable.javaClass.simpleName)
-                                                .toString(),
-                                        )
-                                    }
-                                }
-                            }
-                            val outcome = ToolOutcome(toolCall, result)
-                            completed.set(index, outcome)
-                            synchronized(toolBatchLock) {
-                                if (result.sensitive || AgentSensitiveToolPolicy.isSensitive(toolCall.name)) {
-                                    sensitiveToolCallIds += toolCall.id
-                                }
-                                if (!runController.isCancelled) {
-                                    emitToolFinished(round, toolCall, result)
-                                }
-                            }
-                            outcome
-                        }
-                    }.awaitAll()
+        calls.forEach { emitParallelToolStarted(round, it) }
+        val outcomes = ParallelToolBatch.execute(calls, { finishParallelTool(round, it) }, onOutcome) { call ->
+            val result = if (runController.isCancelled) {
+                cancelledToolResult()
+            } else {
+                try {
+                    executeWithInvocation(call)
+                } catch (failure: Exception) {
+                    if (runController.isCancelled || failure is kotlin.coroutines.cancellation.CancellationException) {
+                        cancelledToolResult()
+                    } else {
+                        failedToolResult(failure)
+                    }
                 }
             }
-        } finally {
-            // 与子 Agent 批次一致：中断时已结算的只读结果仍按原顺序进入 transcript。
-            for (index in calls.indices) completed.get(index)?.let(onOutcome)
+            ToolOutcome(call, result)
         }
         runController.throwIfCancelled()
         return outcomes
     }
+
+    private fun emitParallelToolStarted(round: Int, call: AgentModelClient.ToolCall) {
+        synchronized(toolBatchLock) {
+            onEvent(AgentEvent.ToolStarted(
+                round = round,
+                toolCallId = call.id,
+                name = call.name,
+                argsPreview = traceFormatter.summarizeArguments(call),
+                command = traceFormatter.displayCommand(call),
+            ))
+        }
+    }
+
+    private fun finishParallelTool(round: Int, outcome: ToolOutcome) {
+        synchronized(toolBatchLock) {
+            val (call, result) = outcome
+            if (result.sensitive || AgentSensitiveToolPolicy.isSensitive(call.name)) sensitiveToolCallIds += call.id
+            if (!runController.isCancelled) emitToolFinished(round, call, result)
+        }
+    }
+
+    private fun failedToolResult(failure: Exception): AgentModelClient.ToolResult =
+        AgentModelClient.ToolResult(
+            JSONObject().put("ok", false).put("code", "TOOL_ERROR")
+                .put("message", failure.message ?: failure.javaClass.simpleName).toString(),
+        )
 
     private fun cancelledToolResult(): AgentModelClient.ToolResult = AgentModelClient.ToolResult(
         content = JSONObject()
@@ -754,8 +619,12 @@ internal class AgentLoop(
         }
         val roundCall = if (toolCall.round == round) toolCall else toolCall.copy(round = round)
         budgetGuard.beforeToolCall()
-        // 即使工具随后失败，也可能已经产生外部副作用；后续模型溢出不得自动重放。
-        sideEffectfulToolStarted = true
+        // Discovery only changes this run's catalogue. Unknown and effectful tools keep the
+        // conservative recovery fence, even if the call later fails.
+        if (roundCall.name !in NexoToolDiscoveryCatalog.NAMES &&
+            NexoToolEffectClassifier.classify(roundCall.name) != io.github.zhh_lgtm.nexo.kernel.api.EffectClass.READ) {
+            modelRound.localEffectStarted()
+        }
         onEvent(
             AgentEvent.ToolStarted(
                 round = round,
@@ -768,20 +637,7 @@ internal class AgentLoop(
 
         val result = try {
             if (roundCall.name == AgentSubagentToolCatalog.TOOL_NAME) {
-                SubagentConcurrencyGate.shared.withPermit(
-                    controller = runController,
-                    onQueued = { position ->
-                        onEvent(AgentEvent.SubagentQueued(
-                            round, roundCall.id, subagentType(roundCall),
-                            SubagentConcurrencyGate.DEFAULT_GLOBAL_LIMIT, position,
-                        ))
-                    },
-                    onAdmitted = { waitedMillis ->
-                        onEvent(AgentEvent.SubagentAdmitted(
-                            round, roundCall.id, subagentType(roundCall), waitedMillis,
-                        ))
-                    },
-                ) { executeWithInvocation(roundCall) }
+                executeAdmittedSubagent(round, roundCall)
             } else {
                 executeWithInvocation(roundCall)
             }
@@ -800,6 +656,16 @@ internal class AgentLoop(
         }
 
         val outcome = ToolOutcome(roundCall, result)
+        if (roundCall.name == NexoToolDiscoveryCatalog.ACTIVATE) {
+            runCatching { JSONObject(result.content) }.getOrNull()?.takeIf { it.optBoolean("ok") }?.let { json ->
+                val newlyAvailable = linkedSetOf<String>()
+                json.optString("tool_id").takeIf(String::isNotBlank)?.let(newlyAvailable::add)
+                json.optJSONArray("activated_tools")?.let { arr ->
+                    for (i in 0 until arr.length()) arr.optString(i).takeIf(String::isNotBlank)?.let(newlyAvailable::add)
+                }
+                if (newlyAvailable.isNotEmpty()) availableToolNames = availableToolNames + newlyAvailable
+            }
+        }
         try { emitToolFinished(round, roundCall, result) }
         finally { onOutcome(outcome) }
         return outcome
@@ -846,14 +712,14 @@ internal class AgentLoop(
             .getOrNull()?.takeIf { it.optBoolean("ok") && it.optString("artifact_id").matches(Regex("[A-Za-z0-9][A-Za-z0-9._:-]{0,255}")) }
             else null
         val artifacts = result.artifacts.ifEmpty { artifact?.let {
-            listOf(io.github.mangi.nexo.agent.runtime.AgentArtifactReference(it.getString("artifact_id"),
+            listOf(io.github.zhh_lgtm.nexo.kernel.api.RunArtifactReference(it.getString("artifact_id"),
                 it.optString("path").substringAfterLast('/').substringAfterLast('\\').take(255).ifBlank { "文件" },
                 io.github.mangi.nexo.data.repository.NexoArtifactMedia.mimeType(it.optString("mime_type"), it.optString("path"))))
         }.orEmpty() }
         val workflow = if (toolCall.name in setOf("plan_manage", "goal_manage", "notepad_manage"))
             runCatching { JSONObject(result.content) }.getOrNull()?.takeIf { it.optBoolean("ok") }
                 ?.optString("execution_reference")?.takeIf {
-                    it.matches(Regex("(?:nexo|nexus)-workflow://[a-f0-9]{64}/(?:plan|goal|notepad)/[a-f0-9]{64}"))
+                    it.matches(Regex("nexo-workflow://[a-f0-9]{64}/(?:plan|goal|notepad)/[a-f0-9]{64}"))
                 } else null
         val finished = AgentEvent.ToolFinished(
                 round = round,
@@ -871,6 +737,10 @@ internal class AgentLoop(
                 artifacts = artifacts,
                 workflowReference = workflow,
                 verifiedGuiDisplay = traceFormatter.verifiedGuiDisplay(toolCall.name, result),
+                confirmedForSkill = io.github.mangi.nexo.agent.skill.SkillRunQuality.confirmedResult(result),
+                verifiedCsvTotals = toolCall.name == "read_file" && result.content.length <= 32_768 &&
+                    runCatching { JSONObject(toolCall.argumentsJson).optJSONObject("csv_summary") != null &&
+                        AgentFileResultFormatter.balancedCsvSummary(JSONObject(result.content)) }.getOrDefault(false),
             )
         onEvent(finished)
         runController.workflowPolicy?.takeIf { it.runId == runController.executionIdentity?.runId?.value }

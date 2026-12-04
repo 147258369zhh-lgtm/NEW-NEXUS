@@ -26,6 +26,8 @@ internal data class RuntimeToolSnapshots(
     companion object {
         fun load(appContext: Context, request: AgentRuntimeWire.RunRequest, runController: AgentRunController,
             conversationId: String?, meetingId: String?): RuntimeToolSnapshots = trace("Nexo/runtime external tools") {
+            if (runController.isOnDeviceOnly) return@trace RuntimeToolSnapshots(McpRunSnapshot.EMPTY,
+                ApiConnectorSnapshot.EMPTY, A2ARunSnapshot.EMPTY, PackageRunSnapshot.EMPTY, DshRunSnapshot.EMPTY)
             val mcpSnapshot = RuntimeInvocationScope.withController(runController) { runBlocking(RuntimeInvocationScope.coroutineContext()) {
                 runCatching { McpRunSnapshot.load() }.getOrElse { throwable ->
                     if (throwable is kotlinx.coroutines.CancellationException || throwable is AgentRunCancelledException ||

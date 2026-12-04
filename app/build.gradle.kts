@@ -70,7 +70,9 @@ val buildEmbeddedMagpie = tasks.register<Exec>("buildEmbeddedMagpie") {
 
 // Android source sets consume the directory paths, not the producer of a FileCollection.
 tasks.configureEach {
-    if (name.startsWith("merge") && (name.endsWith("Assets") || name.endsWith("JniLibFolders"))) {
+    if ((name.startsWith("merge") && (name.endsWith("Assets") || name.endsWith("JniLibFolders"))) ||
+        name.contains("lint", ignoreCase = true)
+    ) {
         dependsOn(buildEmbeddedMagpie)
     }
 }
@@ -89,8 +91,9 @@ android {
         applicationId = "io.github.zhh_lgtm.nexo"
         minSdk = 33
         targetSdk = 37
-        versionCode = 2026112715
-        versionName = "0.7.23"
+        versionCode = 2026120303
+        versionName = "0.7.24"
+        testInstrumentationRunner = "io.github.mangi.nexo.agent.plugin2.QuickJsInstallProbe"
         buildConfigField("String", "WORKBUDDY_BROKER_ORIGIN", "\"$workBuddyBrokerOrigin\"")
         buildConfigField("String", "OUTLOOK_CLIENT_ID", "\"$outlookClientId\"")
         buildConfigField("String", "DRIVE_115_APP_ID", "\"$drive115AppId\"")
@@ -158,6 +161,7 @@ android {
     }
 
     buildFeatures {
+        aidl = true
         buildConfig = true
         compose = true
     }
@@ -248,11 +252,22 @@ dependencies {
     implementation(project(":kernel-api"))
     implementation(project(":application-api"))
     implementation(project(":run-metrics"))
+    implementation(project(":ui-metrics"))
+    implementation(project(":ui-foundation"))
+    implementation(project(":ui-plugins"))
+    implementation(project(":ui-chat"))
+    implementation(project(":ui-providers"))
+    implementation(project(":ui-automation"))
+    implementation(project(":ui-terminal"))
+    implementation(project(":ui-capabilities"))
     implementation(project(":agent-memory"))
     implementation(project(":agent-voice"))
     implementation(project(":agent-run"))
     implementation(project(":agent-approval"))
     implementation(project(":tool-permissions"))
+    implementation(project(":agent-android"))
+    implementation(project(":agent-browser"))
+    implementation(project(":agent-model"))
     implementation(project(":plugin-runtime"))
     coreLibraryDesugaring(libs.desugar.jdk.libs.nio)
     implementation(libs.jsoup)
@@ -274,6 +289,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.activity.compose)
     implementation(libs.androidx.core)
+    implementation(libs.androidx.webkit)
     // 只使用 GFM 解析器；聊天渲染层由 ui/markdown 自建，按块冻结并接入逐字显现。
     implementation(libs.intellij.markdown)
     implementation(libs.media3.exoplayer)
@@ -308,6 +324,7 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.nimbus.jose.jwt)
     implementation(libs.okhttp.sse)
+    implementation(libs.conscrypt.android)
 
     // Kotlinx Serialization：Provider 设置与运行时配置 JSON
     implementation(libs.kotlinx.serialization.json)
@@ -326,6 +343,19 @@ dependencies {
     testImplementation(libs.json)
     testImplementation(libs.room.testing)
     testImplementation(libs.robolectric)
+    testRuntimeOnly(libs.conscrypt.openjdk.uber)
+}
+
+configurations.matching { it.name.endsWith("UnitTestRuntimeClasspath") }.configureEach {
+    exclude(group = "org.conscrypt", module = "conscrypt-android")
+}
+
+// AGP 9.4 fingerprints merged host-test assets by contents. Catalog paths are part
+// of the AssetManager contract, including renames that keep the exact same bytes.
+tasks.matching { it.name.startsWith("package") && it.name.endsWith("UnitTestForUnitTest") }.configureEach {
+    inputs.dir(layout.projectDirectory.dir("src/main/assets/catalog"))
+        .withPropertyName("catalogAssetPaths")
+        .withPathSensitivity(org.gradle.api.tasks.PathSensitivity.RELATIVE)
 }
 
 val sherpaVerifiedArtifact = configurations.detachedConfiguration(

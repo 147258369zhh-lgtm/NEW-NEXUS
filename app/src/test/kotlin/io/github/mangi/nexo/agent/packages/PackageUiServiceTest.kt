@@ -37,7 +37,7 @@ class PackageUiServiceTest {
         }
         val record = store.install(store.stage(Uri.fromFile(archive)))
         val registrations = JSONArray().put(if (messageDialog) JSONObject().put("kind", "ChatMessageMenuItem").put("id", "translate")
-            .put("title", "翻译消息").put("function", JSONObject().put("nexus_callback", "ChatMessageMenuItem/translate/function"))
+            .put("title", "翻译消息").put("function", JSONObject().put("nexo_callback", "ChatMessageMenuItem/translate/function"))
             .put("dialog", JSONObject().put("screen", "ui/panel.js").put("title", "翻译消息"))
         else JSONObject().put("kind", "UiRoute").put("id", "settings").put("title", "插件设置").put("route", "settings").put("screen", "ui/panel.js"))
         if (secondRoute) registrations.put(JSONObject().put("kind", "UiRoute").put("id", "details").put("title", "插件详情").put("screen", "ui/panel.js"))

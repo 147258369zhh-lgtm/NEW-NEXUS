@@ -189,6 +189,9 @@ class ConversationBranchSetupTest {
         db.execSQL("DROP TABLE conversation_branch_setups")
         // Reconstruct schema 25, removing columns the intervening migrations will add.
         db.execSQL("ALTER TABLE conversation_messages DROP COLUMN content_parts_json")
+        db.execSQL("ALTER TABLE conversation_messages DROP COLUMN prompt_optimized_content")
+        db.execSQL("ALTER TABLE conversation_messages DROP COLUMN prompt_optimization_attempted")
+        db.execSQL("ALTER TABLE conversation_messages DROP COLUMN prompt_optimization_pending_run_id")
         db.execSQL("ALTER TABLE runtime_results DROP COLUMN pause_json")
         db.execSQL("ALTER TABLE mcp_servers DROP COLUMN execution_target")
         db.execSQL("ALTER TABLE mcp_servers DROP COLUMN linux_backend")

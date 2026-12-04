@@ -7,7 +7,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import io.github.mangi.nexo.agent.plugin2.Plugin2Store
 import io.github.mangi.nexo.agent.plugin2.Plugin2StyleTokens
@@ -25,16 +24,4 @@ internal fun ProvidePlugin2UiStyle(
     val rev by store.revisionFlow().collectAsState()
     val tokens = remember(store, rev) { store.activeStyleTokens() }
     CompositionLocalProvider(LocalPlugin2UiStyle provides tokens, content = content)
-}
-
-internal fun parsePlugin2Color(spec: String?, primary: Color, surface: Color, onSurface: Color): Color? {
-    val s = spec?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    return when (s) {
-        "primary" -> primary
-        "surface", "cardSurface", "pageBackground", "mutedSurface" -> surface
-        "onSurface", "subtleText" -> onSurface
-        else -> if (s.startsWith("#")) {
-            runCatching { Color(android.graphics.Color.parseColor(s)) }.getOrNull()
-        } else null
-    }
 }

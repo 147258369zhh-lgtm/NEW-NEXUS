@@ -376,12 +376,58 @@ class AgentLocalSkillInstallIntegrationTest {
         tools.close()
     }
 
-    private fun githubClient(requestedUrls: MutableList<String>): OkHttpClient =
+    @Test
+    fun inspectRecognizesPluginAtPinnedBlobWithoutMakingItSkillInstallable() {
+        val dir = temporaryFolder.newFolder("style")
+        io.github.mangi.nexo.agent.plugin2.Plugin2Scaffold.create(dir, "demo.style", "Style", "style-mod")
+        val manifest = java.io.File(dir, "plugin.json").readText()
+        val calls = mutableListOf<String>()
+        val client = githubClient(calls, manifest)
+        val context = RuntimeEnvironment.getApplication() as Context
+        val source = PublicGitHubSkillSource(temporaryFolder.newFolder("plugin-cache"), client)
+        AgentLocalTools(context = context, logger = NoOpLogger, githubSkillSource = source).use { tools ->
+            fun call(name: String, args: JSONObject) =
+                JSONObject(tools.execute(AgentModelClient.ToolCall(name, name, args.toString())).content)
+            val args = JSONObject().put("repository", "example/skills").put("ref", "main")
+            val checked = call("skills_inspect_github", args)
+            assertEquals(COMMIT_SHA, checked.getString("commitSha"))
+            assertEquals(2, checked.getInt("count"))
+            val item = checked.getJSONArray("plugin_manifests").getJSONObject(0)
+            assertEquals(".", item.getString("path"))
+            assertEquals("nexo_plugin_manifest", item.getString("status"))
+            assertEquals("demo.style", item.getString("id"))
+            assertEquals("1.0.0", item.getString("version"))
+            val result = call("skills_install_from_github", args.put("paths", JSONArray().put(".")))
+            assertEquals("INVALID_SKILL_SELECTION", result.getString("code"))
+            assertEquals(1, calls.count { "/git/blobs/$PLUGIN_SHA" in it })
+            assertFalse(calls.any { "codeload" in it })
+        }
+    }
+
+    @Test
+    fun unrelatedPluginJsonDoesNotIdentifyANexoPlugin() {
+        val calls = mutableListOf<String>()
+        val client = githubClient(calls, """{"name":"foreign-plugin","version":"1.0.0"}""")
+        val source = PublicGitHubSkillSource(temporaryFolder.newFolder("foreign-plugin-cache"), client)
+        AgentLocalTools(context = RuntimeEnvironment.getApplication(), logger = NoOpLogger, githubSkillSource = source).use { tools ->
+            val args = JSONObject().put("repository", "https://github.com/example/skills/blob/main/plugin.json")
+            val result = JSONObject(tools.execute(AgentModelClient.ToolCall("inspect", "skills_inspect_github", args.toString())).content)
+            val item = result.getJSONArray("plugin_manifests").getJSONObject(0)
+            assertEquals("unrecognized_manifest", item.getString("status"))
+            assertFalse(item.has("id"))
+        }
+    }
+
+    private fun githubClient(requestedUrls: MutableList<String>, pluginManifest: String? = null): OkHttpClient =
         OkHttpClient.Builder()
             .addInterceptor { chain ->
                 val request = chain.request()
                 requestedUrls += request.url.toString()
                 val body = when {
+                    "/git/blobs/$PLUGIN_SHA" in request.url.encodedPath && pluginManifest != null ->
+                        JSONObject().put("sha", PLUGIN_SHA).put("encoding", "base64")
+                            .put("content", java.util.Base64.getEncoder().encodeToString(pluginManifest.toByteArray()))
+                            .toString().toResponseBody("application/json".toMediaType())
                     request.url.host != "api.github.com" ->
                         repositoryZip().toResponseBody("application/zip".toMediaType())
                     "/git/trees/" in request.url.encodedPath ->
@@ -397,7 +443,10 @@ class AgentLocalSkillInstallIntegrationTest {
                                     JSONObject()
                                         .put("type", "blob")
                                         .put("path", "skills/other/SKILL.md"),
-                                ),
+                                ).apply {
+                                    if (pluginManifest != null) put(JSONObject().put("type", "blob").put("mode", "100644")
+                                        .put("path", "plugin.json").put("sha", PLUGIN_SHA))
+                                },
                             )
                             .toString()
                             .toResponseBody("application/json".toMediaType())
@@ -452,6 +501,7 @@ class AgentLocalSkillInstallIntegrationTest {
     }
 
     private companion object {
+        const val PLUGIN_SHA = "3333333333333333333333333333333333333333"
         const val COMMIT_SHA = "1111111111111111111111111111111111111111"
         const val TREE_SHA = "2222222222222222222222222222222222222222"
     }

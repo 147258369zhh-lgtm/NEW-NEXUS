@@ -134,17 +134,19 @@ class LocalModelFoundationTest {
     }
 
     @Test
-    fun localServiceEndpointAllowsLoopbackAndPrivateLanOnly() {
+    fun localServiceEndpointAllowsLoopbackHttpAndRequiresTlsForPrivateLan() {
         listOf(
             "http://127.0.0.1:11434/v1",
             "http://localhost:1234/v1/",
-            "http://192.168.1.8:8080/v1",
-            "http://eta-box.local/v1",
+            "https://192.168.1.8:8080/v1",
+            "https://eta-box.local/v1",
         ).forEach { endpoint ->
             assertEquals(endpoint.trimEnd('/'), LocalModelRepository.validateServiceEndpoint(endpoint))
         }
         listOf(
             "https://api.openai.com/v1",
+            "http://192.168.1.8:8080/v1",
+            "http://eta-box.local/v1",
             "file:///sdcard/model.gguf",
             "http://"
         ).forEach { invalid ->

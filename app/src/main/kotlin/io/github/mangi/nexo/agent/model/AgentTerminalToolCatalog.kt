@@ -6,6 +6,24 @@ import org.json.JSONObject
 internal object AgentTerminalToolCatalog {
     val names = setOf("terminal", "terminal_job", "terminal_daemon")
 
+    private val requiredTextByAction = mapOf(
+        "terminal" to mapOf("exec" to "command", "close" to "session_id"),
+        "terminal_job" to mapOf("start" to "command", "read" to "job_id", "wait" to "job_id", "stop" to "job_id"),
+        "terminal_daemon" to mapOf("start" to "command", "logs" to "task_id", "stop" to "task_id"),
+    )
+
+    fun missingActionParameter(toolName: String, arguments: JSONObject): String? {
+        val requirements = requiredTextByAction[toolName] ?: return null
+        val action = arguments.optString("action", if (toolName == "terminal") "exec" else "").lowercase()
+        val required = requirements[action] ?: return null
+        return required.takeUnless { (arguments.opt(it) as? String)?.isNotBlank() == true }
+    }
+
+    private fun actionRequirements(toolName: String): String =
+        requiredTextByAction.getValue(toolName).entries.joinToString("；", postfix = "。") { (action, field) ->
+            "$action 必须提供非空的 $field"
+        }
+
     fun appendTo(tools: JSONArray) {
         tools.put(
             AgentToolSchema.function(
@@ -18,7 +36,8 @@ internal object AgentTerminalToolCatalog {
                 parameters = parameters(
                     commandProperties()
                         .put("action", action("exec", "open", "close", "check_root", "ffmpeg_info")
-                            .put("description", "默认 exec 执行命令；open 创建持久 Shell；close 关闭会话；check_root 用固定的 su -c 'id -u' 检测并更新 Root 授权，不需要 command，可能显示系统授权请求。"))
+                            .put("description", "默认 exec 执行命令；open 创建持久 Shell；close 关闭会话；check_root 用固定的 su -c 'id -u' 检测并更新 Root 授权，不需要 command，可能显示系统授权请求。" +
+                                actionRequirements("terminal")))
                         .put("session_id", text("open 返回的会话 ID。exec 沿用会话的目录、环境和身份；切换目录请在会话中执行 cd。")),
                 ),
             ),
@@ -32,7 +51,8 @@ internal object AgentTerminalToolCatalog {
                     "后台命令使用独立 Shell；不继承 terminal 会话。启动后可继续其他工作或回复用户，不必轮询等待。",
                 parameters = parameters(
                     executionProperties()
-                        .put("action", action("start", "list", "read", "wait", "stop"))
+                        .put("action", action("start", "list", "read", "wait", "stop")
+                            .put("description", actionRequirements("terminal_job")))
                         .put("command", text("start 要执行的完整命令。"))
                         .put("description", text("可选的简短任务说明，用于列表和完成通知。"))
                         .put("timeout_ms", integer("start 的命令运行上限，默认 600000 毫秒；0 表示不设超时。"))
@@ -52,7 +72,8 @@ internal object AgentTerminalToolCatalog {
                     "但仍可能因进程退出、系统回收、权限变化或设备重启而终止。",
                 parameters = parameters(
                     executionProperties()
-                        .put("action", action("start", "list", "logs", "stop"))
+                        .put("action", action("start", "list", "logs", "stop")
+                            .put("description", actionRequirements("terminal_daemon")))
                         .put("command", text("start 要执行的命令，使用实际环境支持的 Shell 语法。"))
                         .put("task_id", text("start 或 list 返回的任务 ID；logs、stop 使用。")),
                     "action",

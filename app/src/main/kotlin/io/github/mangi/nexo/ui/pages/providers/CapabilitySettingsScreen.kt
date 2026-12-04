@@ -1,5 +1,11 @@
 package io.github.mangi.nexo.ui.pages.providers
 
+import io.github.mangi.nexo.ui.rememberProviderConfiguration
+import io.github.mangi.nexo.data.model.ProviderModel
+import io.github.mangi.nexo.agent.cloud.OnlineImageGeneration
+import io.github.mangi.nexo.agent.cloud.OnlineVideoGeneration
+import io.github.mangi.nexo.agent.cloud.OnlineMusicGeneration
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.imePadding
@@ -43,8 +49,6 @@ import io.github.mangi.nexo.data.repository.*
 import io.github.mangi.nexo.ui.components.*
 import io.github.mangi.nexo.ui.navigation.AppRoute
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Icon
 
@@ -54,11 +58,23 @@ private enum class CapabilityTab(val title: String) {
 
 @Composable
 internal fun CapabilitySettingsScreen(onBack: () -> Unit, onNavigate: (AppRoute) -> Unit) {
-    val providers by remember { ProviderRepository.providersFlow() }.collectAsState(initial = emptyList())
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var tabIndex by rememberSaveable { mutableIntStateOf(0) }
     val tab = CapabilityTab.entries.getOrElse(tabIndex) { CapabilityTab.MEDIA }
+    val media = if (tab == CapabilityTab.MEDIA) {
+        val options by rememberProviderConfiguration(MediaSettingsOptions()) { providers ->
+            fun List<ProviderModel>.display() = map { ModelSettingsOption(it.provider.id, it.provider.name, it.model) }
+            MediaSettingsOptions(
+                OnlineImageGeneration.candidates(providers).filter(OnlineImageGeneration::candidateValid).display(),
+                OnlineImageGeneration.candidates(providers, edit = true).filter(OnlineImageGeneration::candidateValid).display(),
+                OnlineVideoGeneration.candidates(providers, fromImage = false).display(),
+                OnlineVideoGeneration.candidates(providers, fromImage = true).display(),
+                OnlineMusicGeneration.candidates(providers).display(),
+            )
+        }
+        options
+    } else MediaSettingsOptions()
     val listStates = listOf(rememberLazyListState(), rememberLazyListState(), rememberLazyListState(), rememberLazyListState())
     var info by rememberSaveable { mutableStateOf(false) }
     var advanced by rememberSaveable { mutableStateOf(false) }
@@ -107,7 +123,11 @@ internal fun CapabilitySettingsScreen(onBack: () -> Unit, onNavigate: (AppRoute)
                     leave { onNavigate(route) }
                 }
                 Column {
-                    NexoSettingsArrowPreference(title = "服务账户与凭据", onClick = { open(AppRoute.ModelProviders) })
+                    NexoSettingsArrowPreference(
+                        title = "服务账户与凭据",
+                        summary = "仅管理未共用模型提供商的独立服务凭据",
+                        onClick = { open(AppRoute.ServiceConnections()) },
+                    )
                     NexoSettingsArrowPreference(title = "自定义网页接口", onClick = {
                         advanced = false
                         openWeb = true
@@ -142,9 +162,21 @@ internal fun CapabilitySettingsScreen(onBack: () -> Unit, onNavigate: (AppRoute)
     ) {
         when (tab) {
             CapabilityTab.MEDIA -> {
-                item("image_defaults") { ImageModelPreferences(providers) }
-                item("video_defaults") { VideoModelPreferences(providers) }
-                item("music_defaults") { MusicModelPreferences(providers) }
+                item("media_overview") {
+                    val imageCount = media.image.size
+                    val videoCount = media.textVideo.size
+                    val musicCount = media.music.size
+                    ProviderSection("已接入能力概览") {
+                        NexoSettingsArrowPreference(
+                            title = "管理已配置模型提供商",
+                            summary = "生图可用 $imageCount 个 · 视频可用 $videoCount 个 · 音乐可用 $musicCount 个",
+                            onClick = { leave { onNavigate(AppRoute.ModelProviders) } },
+                        )
+                    }
+                }
+                item("image_defaults") { ImageModelPreferences(media.image, media.imageEdit) }
+                item("video_defaults") { VideoModelPreferences(media.textVideo, media.imageVideo) }
+                item("music_defaults") { MusicModelPreferences(media.music) }
             }
             CapabilityTab.SPEECH -> speech(this)
             CapabilityTab.WEB -> if (web != null) {
@@ -229,35 +261,43 @@ private fun CloudRoutingSettings(store: CloudToolsSettingsStore, onProvider: (St
     }
 }
 
+internal data class ModelSettingsOption(val providerId: String, val providerName: String, val modelId: String, val modelName: String) {
+    constructor(providerId: String, providerName: String, model: io.github.mangi.nexo.data.model.Model) :
+        this(providerId, providerName, model.id, model.displayName)
+}
+
+private data class MediaSettingsOptions(
+    val image: List<ModelSettingsOption> = emptyList(),
+    val imageEdit: List<ModelSettingsOption> = emptyList(),
+    val textVideo: List<ModelSettingsOption> = emptyList(),
+    val imageVideo: List<ModelSettingsOption> = emptyList(),
+    val music: List<ModelSettingsOption> = emptyList(),
+)
+
 @Composable
 private fun ConnectedCapabilitiesDialog(onClose: () -> Unit) {
     val context = LocalContext.current.applicationContext
-    val providers by remember { ProviderRepository.providersFlow() }.collectAsState(initial = null)
     val cloud by remember { CloudToolsSettingsRepository.settingsFlow() }.collectAsState(initial = null)
     val speech by remember { SpeechSettingsRepository.settingsFlow() }.collectAsState(initial = null)
     val web by remember { WebToolsSettingsRepository.settingsFlow() }.collectAsState(initial = null)
     val revision by ServiceConnectionsRepository.changes.collectAsState()
-    val accounts by produceState<Result<List<ConfiguredCapabilities.Account>>?>(null, providers, cloud, speech, web, revision) {
-        value = null
-        val rows = providers ?: return@produceState
-        val cloudSettings = cloud ?: return@produceState
-        val speechSettings = speech ?: return@produceState
-        val webSettings = web ?: return@produceState
-        value = withContext(Dispatchers.IO) {
-            try {
-                val credentials = try { SpeechSettingsRepository.credentials(context) }
-                    catch (_: SpeechCredentialsUnavailable) { null }
-                val asr = ConfiguredCapabilities.speechChoices(speechSettings, credentials, rows, null, false, false)
-                val tts = ConfiguredCapabilities.speechChoices(speechSettings, credentials, rows, null, true, false)
-                Result.success(ConfiguredCapabilities.accountOverview(rows, cloudSettings, webSettings, asr, tts) { provider ->
-                    if (ProviderAuthModes.isOAuth(provider.authMode)) {
-                        runCatching { ProviderCredentialRepository.account(provider.id, provider.authMode) }
-                            .getOrNull()?.let { !it.needsReauthentication && it.planEnabled } == true
-                    } else provider.hasUsableConnection() && provider.apiKey.isNotBlank()
-                })
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { Result.failure(failure) }
-        }
+    val accounts by rememberProviderConfiguration<Result<List<ConfiguredCapabilities.Account>>?>(null, cloud, speech, web, revision) { rows ->
+        val cloudSettings = cloud ?: return@rememberProviderConfiguration null
+        val speechSettings = speech ?: return@rememberProviderConfiguration null
+        val webSettings = web ?: return@rememberProviderConfiguration null
+        try {
+            val credentials = try { SpeechSettingsRepository.credentials(context) }
+                catch (_: SpeechCredentialsUnavailable) { null }
+            val asr = ConfiguredCapabilities.speechChoices(speechSettings, credentials, rows, null, false, false)
+            val tts = ConfiguredCapabilities.speechChoices(speechSettings, credentials, rows, null, true, false)
+            Result.success(ConfiguredCapabilities.accountOverview(rows, cloudSettings, webSettings, asr, tts) { provider ->
+                if (ProviderAuthModes.isOAuth(provider.authMode)) {
+                    runCatching { ProviderCredentialRepository.account(provider.id, provider.authMode) }
+                        .getOrNull()?.let { !it.needsReauthentication && it.planEnabled } == true
+                } else provider.hasUsableConnection() && provider.apiKey.isNotBlank()
+            })
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) { Result.failure(failure) }
     }
     NexoWindowDialog(show = true, title = "服务商能力", summary = "根据当前配置判断，未发起实际调用。", onDismissRequest = onClose) {
         LazyColumn(Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

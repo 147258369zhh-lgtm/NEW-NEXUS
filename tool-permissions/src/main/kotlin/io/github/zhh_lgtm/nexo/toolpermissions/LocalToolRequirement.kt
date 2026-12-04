@@ -15,4 +15,5 @@ data class LocalToolRequirement(
     val freshObservation: Boolean = false,
     /** Android permission strings checked at run time; declaration alone is insufficient. */
     val androidPermissions: Set<String> = emptySet(),
+    val wirelessAdbFallback: Boolean = false,
 )

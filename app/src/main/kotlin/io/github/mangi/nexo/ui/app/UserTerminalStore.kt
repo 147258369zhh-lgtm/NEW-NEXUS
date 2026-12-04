@@ -12,7 +12,6 @@ import io.github.mangi.nexo.agent.terminal.TerminalEnvironment
 import io.github.mangi.nexo.agent.terminal.TerminalRuntime
 import io.github.mangi.nexo.agent.terminal.UserTerminalController
 import io.github.mangi.nexo.agent.terminal.isLinux
-import io.github.mangi.nexo.agent.terminal.terminalEnvironment
 import io.github.mangi.nexo.core.AndroidAgentLogger
 import io.github.mangi.nexo.agent.terminal.LinuxEnvironmentSettingsRepository
 import io.github.mangi.nexo.ui.components.ansiPlainText
@@ -25,6 +24,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import io.github.mangi.nexo.agent.terminal.terminalEnvironment
 
 @Immutable
 internal data class TerminalBlockUi(

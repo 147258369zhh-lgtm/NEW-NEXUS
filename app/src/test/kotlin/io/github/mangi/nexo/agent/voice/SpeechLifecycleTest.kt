@@ -3,6 +3,7 @@ package io.github.mangi.nexo.agent.voice
 import io.github.zhh_lgtm.nexo.voice.SpeechAudioCapture
 import android.app.Application
 import android.os.Looper
+import io.github.mangi.nexo.agent.runtime.RuntimePhase
 import io.github.mangi.nexo.data.model.AsrProvider
 import io.github.mangi.nexo.data.model.SpeechCredentials
 import io.github.mangi.nexo.data.model.SpeechSettings
@@ -28,6 +29,7 @@ class SpeechLifecycleTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val results = mutableListOf<String>()
     private val sessions = mutableListOf<FakeStreamSession>()
+    private val phases = mutableListOf<RuntimePhase>()
     private lateinit var controller: SpeechInputController
 
     @Before fun setup() {
@@ -49,6 +51,7 @@ class SpeechLifecycleTest {
             scope = scope,
             automaticEndpoint = automaticEndpoint,
             refiner = refiner,
+            measurePhase = { phase, block -> phases += phase; block() },
             createRecorder = { FakeStreamSession().also { pending = it; sessions += it } },
             recognizeStream = { _, _, _, onReady, onPreview, onEndpoint, endpointSilenceMs ->
                 val session = checkNotNull(pending)
@@ -65,13 +68,20 @@ class SpeechLifecycleTest {
         settings: SpeechSettings = SpeechSettings(),
         holdToTalk: Boolean = false,
     ): FakeStreamSession {
+        val previousSessionCount = sessions.size
         target.start(
             settings = settings,
             credentials = SpeechCredentials(qwenAsr = "test-key", doubaoAsr = "test-key"),
             holdToTalk = holdToTalk,
         )
+        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5)
+        while (sessions.size == previousSessionCount && System.nanoTime() < deadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
         shadowOf(Looper.getMainLooper()).idle()
-        return sessions.last()
+        return sessions.getOrNull(previousSessionCount)
+            ?: error("Speech recognition session was not created: ${target.state.value}")
     }
 
     @Test fun dictationWaitsForUserConfirmationBeforeSubmitting() {
@@ -85,6 +95,7 @@ class SpeechLifecycleTest {
         session.complete("可编辑的草稿")
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals(listOf("可编辑的草稿"), results)
+        assertTrue(RuntimePhase.VOICE_CAPTURE_AND_ASR in phases)
         assertFalse(controller.state.value.active)
     }
 
@@ -125,7 +136,8 @@ class SpeechLifecycleTest {
         }
     }
 
-    @Test fun leaseCloseRemovesOwnerEvenWhenReceiverUnregisterFails() {
+    @Test
+    fun leaseCloseRemovesOwnerEvenWhenReceiverUnregisterFails() {
         val app = RuntimeEnvironment.getApplication()
         val lease = SpeechAudioLease(app) {}
         lease.acquire(playback = false)
@@ -143,8 +155,7 @@ class SpeechLifecycleTest {
     }
 
     @Test fun inputCancelResetsStateWhenLeaseCloseThrows() {
-        controller.start(settings = SpeechSettings(), credentials = SpeechCredentials(qwenAsr = "test-key"))
-        shadowOf(Looper.getMainLooper()).idle()
+        start()
         val leaseField = SpeechInputController::class.java.getDeclaredField("lease").apply { isAccessible = true }
         val lease = leaseField.get(controller) as SpeechAudioLease
         val receiverField = SpeechAudioLease::class.java.getDeclaredField("receiver").apply { isAccessible = true }
@@ -172,6 +183,7 @@ class SpeechLifecycleTest {
             context = RuntimeEnvironment.getApplication(),
             scope = scope,
             beforeCapture = { beforeCapture++ },
+            measurePhase = { phase, block -> phases += phase; block() },
             afterCapture = { afterCapture++ },
             createRecorder = { FailingFrameCapture().also { recorder = it } },
             recognizeStream = { _, _, frames, onReady, _, _, _ ->

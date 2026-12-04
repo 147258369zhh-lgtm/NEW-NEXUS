@@ -1,5 +1,11 @@
 package io.github.mangi.nexo.agent.terminal
 
+private const val UNSUPPORTED_INSTALL_PROTOCOL = "旧版 Linux 安装输出协议不受支持，请更新 Nexo Linux 环境。"
+
+internal fun isLegacyLinuxPackageLine(raw: String): Boolean =
+    raw.contains("NEXA_", ignoreCase = true) &&
+        linuxPackageDiagnosticText(raw, Int.MAX_VALUE).startsWith("NEXA_", ignoreCase = true)
+
 /** Package-manager output is evidence, not an estimate based on how long a task has run. */
 internal class LinuxPackageProgressParser(private val profileId: String, initialStage: PackageProfileInstallStage = PackageProfileInstallStage.CHECKING) {
     var stage: PackageProfileInstallStage = initialStage
@@ -8,8 +14,14 @@ internal class LinuxPackageProgressParser(private val profileId: String, initial
     fun parse(raw: String): PackageProfileInstallProgress? {
         val line = linuxPackageDiagnosticText(raw, 320)
         if (line.isBlank()) return null
-        // Earlier install logs used the previous prefix; never emit it.
-        if (line.startsWith("NEXO_STAGE=") || line.startsWith("NEXA_STAGE=")) {
+        if (isLegacyLinuxPackageLine(raw)) {
+            return PackageProfileInstallProgress(
+                stage,
+                profileId = profileId,
+                detail = UNSUPPORTED_INSTALL_PROTOCOL,
+            )
+        }
+        if (line.startsWith("NEXO_STAGE=")) {
             stage = runCatching { PackageProfileInstallStage.valueOf(line.substringAfter('=')) }.getOrNull() ?: return null
             return PackageProfileInstallProgress(stage, profileId = profileId)
         }
@@ -49,8 +61,11 @@ internal fun linuxPackageDiagnosticText(value: String, limit: Int = 1200): Strin
     .trim().takeLast(limit)
 
 internal fun linuxPackageFailureReason(result: InstallerCommandResult): String {
-    val lines = result.output.lineSequence().map { linuxPackageDiagnosticText(it.removePrefix("NEXO_ERROR=").removePrefix("NEXA_ERROR="), 400) }
-        .filter { it.isNotBlank() && !it.startsWith("NEXA_") && !it.startsWith("NEXO_") }.toList()
+    if (result.output.lineSequence().any(::isLegacyLinuxPackageLine)) {
+        return UNSUPPORTED_INSTALL_PROTOCOL
+    }
+    val rawLines = result.output.lineSequence().map { linuxPackageDiagnosticText(it, 400) }.filter(String::isNotBlank).toList()
+    val lines = rawLines.map { it.removePrefix("NEXO_ERROR=") }.filterNot { it.startsWith("NEXO_") }
     val errors = lines.filter { line ->
         Regex("(?i)(error|failed|unable|cannot|no space|permission denied|not found|unsatisfiable|breaks:|conflicts:|requires:|missing|not available)").containsMatchIn(line)
     }
@@ -64,6 +79,7 @@ internal fun linuxPackageInstallScript(
     force: Boolean,
     mirrorScript: String,
     repair: Boolean = false,
+    offlineOnly: Boolean = false,
 ): String = buildString {
     val alpine = distribution == LinuxDistribution.ALPINE
     val helper = if (alpine) "/usr/local/bin/nexo-apk" else "/usr/local/bin/nexo-apt"
@@ -74,6 +90,7 @@ internal fun linuxPackageInstallScript(
     if (alpine && repair) appendLine("nexo_before=${'$'}(apk list --manifest)")
     append("printf 'NEXO_STAGE=DOWNLOADING\\n'\n")
     append(helper).append(" install ")
+    if (!alpine && offlineOnly) append("--offline ")
     if (force && alpine) append("--upgrade ")
     if (!alpine && (force || repair)) append("--reinstall ")
     if (alpine) append("--progress-fd 2 ") else append("-o Dpkg::Use-Pty=0 -o APT::Status-Fd=2 ")

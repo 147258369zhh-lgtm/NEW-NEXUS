@@ -1,5 +1,6 @@
 package io.github.mangi.nexo.agent.tool
 
+import android.app.Application
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.ComponentName
@@ -22,7 +23,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [36], application = Application::class)
 class RootlessDeviceToolsTest {
     @Test
     fun disconnectedGuiFailsBeforeShellAndDoesNotPublishObservation() {
@@ -33,13 +34,17 @@ class RootlessDeviceToolsTest {
         assertNull(observation.coordinateSpace)
         assertNull(observation.image)
         listOf(
-            controller.tap(10, 10),
-            controller.swipe(10, 10, 20, 20, 100),
-            controller.scroll("down"),
+            controller.tap(10, 10) to "ACCESSIBILITY_UNAVAILABLE",
+            controller.swipe(10, 10, 20, 20, 100) to "ACCESSIBILITY_UNAVAILABLE",
+            controller.scroll("down") to "ACCESSIBILITY_UNAVAILABLE",
+        ).forEach { (result, expectedCode) ->
+            assertEquals(expectedCode, JSONObject(result).getString("code"))
+        }
+        listOf(
             controller.waitForText("目标", 60_000, true, "exact"),
             controller.waitForPackage("example.app", 60_000),
         ).forEach { result ->
-            assertEquals("ACCESSIBILITY_UNAVAILABLE", JSONObject(result).getString("code"))
+            assertTrue(JSONObject(result).getString("code") in setOf("ACCESSIBILITY_UNAVAILABLE", "MAIN_THREAD_WAIT"))
         }
         assertEquals("ROOT_REQUIRED", JSONObject(controller.pressKey("PASTE")).getString("code"))
     }

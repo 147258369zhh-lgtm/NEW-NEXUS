@@ -1,6 +1,7 @@
 package io.github.mangi.nexo.agent.capability
 
 import android.content.Context
+import io.github.mangi.nexo.agent.approval.linkToolCall
 import io.github.mangi.nexo.agent.control.NexoAppControlConfirmation
 import io.github.mangi.nexo.agent.control.NexoControlCapabilityInfo
 import io.github.mangi.nexo.agent.control.NexoControlDanger
@@ -8,6 +9,8 @@ import io.github.mangi.nexo.agent.permission.AgentPermissionPolicy
 import io.github.mangi.nexo.agent.runtime.AgentRuntimeWire
 import io.github.mangi.nexo.agent.runtime.AgentRunController
 import io.github.mangi.nexo.agent.runtime.NexoRunMapper
+import io.github.mangi.nexo.agent.runtime.RunDataBoundary
+import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
 import io.github.mangi.nexo.agent.tool.AgentToolCapabilities
 import io.github.mangi.nexo.agent.workflow.GoalPlanNotepadStore
 import io.github.zhh_lgtm.nexo.application.api.CapabilityAuthorization
@@ -32,6 +35,9 @@ internal object NexoExecutionGate {
         toolDescriptor: ToolDescriptor? = null,
         toolHostId: io.github.zhh_lgtm.nexo.kernel.api.HostId? = null,
         workflowScopeId: String? = null,
+        toolCallId: String? = RuntimeInvocationScope.toolInvocation?.callId,
+        resolveRecipient: () -> String? = { null },
+        onSensitiveEgressApproved: (SensitiveEgressApproval) -> Unit = {},
     ): CapabilityAuthorization {
         controller.throwIfCancelled()
         if (!toolName.matches(Regex("[A-Za-z0-9][A-Za-z0-9_./:-]{0,127}"))) {
@@ -130,30 +136,99 @@ internal object NexoExecutionGate {
         } catch (invalid: io.github.mangi.nexo.agent.control.NexoControlException) {
             return CapabilityAuthorization.Denied("INVALID_TOOL_ARGUMENT", invalid.message)
         }
+        io.github.mangi.nexo.agent.model.AgentTerminalToolCatalog.missingActionParameter(toolName, arguments)?.let { field ->
+            return CapabilityAuthorization.Denied("INVALID_TOOL_ARGUMENT", "当前终端动作需要非空参数 $field。")
+        }
         val permissionMode = AgentPermissionPolicy.effectiveMode(controller)
+        val fullAccessLocal = permissionMode == io.github.zhh_lgtm.nexo.approval.AgentPermissionMode.FULL_ACCESS &&
+            !controller.isRemoteA2AInbound
         val capabilities = AgentToolCapabilities.capture(context)
         val rootAvailable = capabilities.rootAvailable
         val rootIdentityTool = toolName in ROOT_IDENTITY_TOOLS
         val explicitUserIdentity = arguments.optString("identity").equals("user", ignoreCase = true)
-        val actionScope = io.github.mangi.nexo.agent.approval.ActionScope(
-            toolName, toolHostId?.value ?: "native-android",
-            io.github.mangi.nexo.agent.control.SettingsControlSnapshots.hash(schema), effectiveDescriptor.effectClass,
-            controller.executionIdentity?.projectId ?: "conversation:${controller.conversationId ?: workflowScopeId.orEmpty()}",
-            io.github.mangi.nexo.agent.capability.A2AToolCallIdentity.canonicalArgumentsDigest(arguments),
-            // External connections without a trusted account/version identity never learn reuse.
-            (toolHostId == null || toolHostId.value == "native-android") && verifiedLearningScope(toolName, arguments),
-            targetLabel = if (toolName in LEARNABLE_EXACT_FILE_TOOLS) listOf("environment", "identity", "path", "source", "destination")
-                .mapNotNull { key -> arguments.optString(key).takeIf(String::isNotBlank)?.let { "$key=$it" } }
-                .joinToString(" · ").take(1_000) else "",
-        )
-        val requiresApproval = !delegatedNexoControl && AgentPermissionPolicy.requiresManualApproval(
+        val protectedRoot = rootIdentityTool && !explicitUserIdentity &&
+            (rootAvailable || arguments.optString("identity").equals("root", ignoreCase = true))
+        val normalApproval = !delegatedNexoControl && AgentPermissionPolicy.requiresManualApproval(
             mode = permissionMode,
             effect = effectiveDescriptor.effectClass,
             toolName = toolName,
             arguments = arguments,
             protectedRootRequest = rootAvailable && rootIdentityTool && !explicitUserIdentity,
         )
-        val approved = if (requiresApproval) {
+        fun dataAuthorization(): RunDataBoundary.Reason? = if (fullAccessLocal) null else controller.dataBoundary.requiredAuthorization(
+            toolName, arguments, workflowEffect, effectiveDescriptor.hostKind, protectedRoot,
+        )
+        fun denyDataAction(reason: RunDataBoundary.Reason): CapabilityAuthorization.Denied {
+            try {
+                io.github.mangi.nexo.agent.approval.ApprovalAuditJournal.get(context).append(
+                    JSONObject().put("type", "data_boundary_denied").put("reason", reason.code)
+                        .put("run_id", controller.executionIdentity?.runId?.value ?: request.runId)
+                        .linkToolCall(toolCallId)
+                        .put("host_id", toolHostId?.value ?: effectiveDescriptor.hostKind.name)
+                        .put("origins", org.json.JSONArray(controller.dataBoundary.snapshot().map { it.name }.sorted()))
+                        .put("tool", toolName).put("effect", workflowEffect.name)
+                        .put("arguments_digest", A2AToolCallIdentity.canonicalArgumentsDigest(arguments))
+                        .put("at", System.currentTimeMillis()), legacyAudit = null,
+                )
+            } catch (_: android.database.sqlite.SQLiteException) {
+                io.github.mangi.nexo.core.AndroidAgentLogger.warn("Data boundary denial audit unavailable")
+            }
+            return CapabilityAuthorization.Denied(reason.code, reason.explanation)
+        }
+        fun pluginBoundaryDenial(): CapabilityAuthorization.Denied? {
+            if (fullAccessLocal) return null
+            val sources = controller.sourcePluginIds
+            if (sources.isEmpty()) return null
+            val effect = if (localDescriptor.effectClass == EffectClass.READ) effectiveDescriptor.effectClass
+                else localDescriptor.effectClass
+            val protected = effect != EffectClass.READ || rootIdentityTool && !explicitUserIdentity ||
+                io.github.mangi.nexo.agent.model.AgentSensitiveToolPolicy.isSensitive(toolName) ||
+                toolName in PLUGIN_PROTECTED_READS
+            if (!protected) return null
+            val code = "PLUGIN_ORIGIN_TOOL_NOT_GRANTED"
+            try {
+                io.github.mangi.nexo.agent.approval.ApprovalAuditJournal.get(context).append(
+                    JSONObject().put("type", "plugin_tool_denied").put("reason", code)
+                        .put("run_id", controller.executionIdentity?.runId?.value ?: request.runId)
+                        .linkToolCall(toolCallId)
+                        .put("host_id", toolHostId?.value ?: effectiveDescriptor.hostKind.name)
+                        .put("source_plugin_ids", org.json.JSONArray(sources.sorted()))
+                        .put("tool", toolName).put("effect", effect.name)
+                        .put("arguments", A2AToolCallIdentity.canonicalArgumentsDigest(arguments))
+                        .put("at", System.currentTimeMillis()),
+                    legacyAudit = null,
+                )
+            } catch (failure: android.database.sqlite.SQLiteException) {
+                io.github.mangi.nexo.core.AndroidAgentLogger.warn("Plugin-origin tool denied; audit unavailable")
+            }
+            return CapabilityAuthorization.Denied(code, "插件来源的消息未获得本次工具操作的独立授权")
+        }
+        pluginBoundaryDenial()?.let { return it }
+        val dataReason = dataAuthorization()
+        if (dataReason != null && controller.isRemoteA2AInbound) return denyDataAction(dataReason)
+        val reviewedOrigins = controller.dataBoundary.snapshot()
+        val argumentsDigest = A2AToolCallIdentity.canonicalArgumentsDigest(arguments)
+        val externalEgressHost = effectiveDescriptor.hostKind in setOf(
+            HostKind.MCP, HostKind.DSH, HostKind.A2A, HostKind.CONNECTOR, HostKind.PLUGIN,
+        )
+        val recipientDigest = if (dataReason == RunDataBoundary.Reason.SENSITIVE_EGRESS && externalEgressHost) {
+            if (argumentsDigest.isEmpty() || toolCallId.isNullOrBlank()) return denyDataAction(dataReason)
+            resolveRecipient() ?: return denyDataAction(dataReason)
+        } else null
+        val actionScope = io.github.mangi.nexo.agent.approval.ActionScope(
+            toolName, toolHostId?.value ?: "native-android",
+            io.github.mangi.nexo.agent.control.SettingsControlSnapshots.hash(schema), effectiveDescriptor.effectClass,
+            controller.executionIdentity?.projectId ?: "conversation:${controller.conversationId ?: workflowScopeId.orEmpty()}",
+            argumentsDigest,
+            // External connections without a trusted account/version identity never learn reuse.
+            dataReason == null && (toolHostId == null || toolHostId.value == "native-android") && verifiedLearningScope(toolName, arguments),
+            targetLabel = if (toolName in LEARNABLE_EXACT_FILE_TOOLS) listOf("environment", "identity", "path", "source", "destination")
+                .mapNotNull { key -> arguments.optString(key).takeIf(String::isNotBlank)?.let { "$key=$it" } }
+                .joinToString(" · ").take(1_000) else "",
+            recipientDigest = recipientDigest,
+        )
+        val requiresConfirmation = normalApproval || (dataReason != null && !fullAccessLocal)
+        val approved = if (requiresConfirmation) {
             val details = JSONObject().put("tool", toolName).put("host_id", toolHostId?.value ?: descriptor.hostKind.name)
                 .put("effect", descriptor.effectClass.name).put("expires_at", grantExpiresAt)
                 .put("approval_mode", permissionMode.wireValue)
@@ -173,18 +248,26 @@ internal object NexoExecutionGate {
                 effect = effectiveDescriptor.effectClass,
                 // Bind the owner approval to the real call arguments. The details envelope also
                 // carries run, host and expiry fields that change between pause and resume.
-                argumentsDigest =
-                    io.github.mangi.nexo.agent.capability.A2AToolCallIdentity.canonicalArgumentsDigest(arguments),
+                argumentsDigest = argumentsDigest,
                 controller = controller,
                 actionScope = actionScope,
+                ownerDecisionOnly = dataReason != null,
+                toolCallId = toolCallId,
             )
         } else {
             controller.approvalSession?.store?.auditDecision(actionScope,
                 controller.executionIdentity?.runId?.value ?: request.runId, "allow",
-                if (permissionMode == io.github.zhh_lgtm.nexo.approval.AgentPermissionMode.FULL_ACCESS) "run_full_access" else "within_run_scope")
+                if (permissionMode == io.github.zhh_lgtm.nexo.approval.AgentPermissionMode.FULL_ACCESS) "run_full_access" else "within_run_scope",
+                callId = toolCallId)
             true
         }
         controller.throwIfCancelled()
+        pluginBoundaryDenial()?.let { return it }
+        dataAuthorization()?.let { current ->
+            if (current != dataReason || controller.dataBoundary.snapshot() != reviewedOrigins) {
+                return denyDataAction(current)
+            }
+        }
         // The goal may have been paused while a local approval or tool preparation was pending.
         pausedDenial()?.let { return it }
         if (workflowPolicy != null && !workflowPolicy.allows(toolName, workflowEffect, arguments,
@@ -197,7 +280,8 @@ internal object NexoExecutionGate {
                 rootAvailable && rootIdentityTool && !explicitUserIdentity,
             ) && !delegatedNexoControl) {
             return authorize(context, request, toolName, arguments, controller, grantExpiresAt,
-                approvalTimeoutMillis, inputSchema, toolDescriptor, toolHostId, workflowScopeId)
+                approvalTimeoutMillis, inputSchema, toolDescriptor, toolHostId, workflowScopeId, toolCallId,
+                resolveRecipient, onSensitiveEgressApproved)
         }
         if (!request.toolPolicy.isAllowed(toolName) ||
             controller.approvalPolicy?.toolPolicy?.isAllowed(toolName) == false ||
@@ -206,6 +290,9 @@ internal object NexoExecutionGate {
         }
         if (!approved) {
             return CapabilityAuthorization.Denied("LOCAL_CONFIRMATION_DENIED", "用户未批准高风险工具")
+        }
+        if (recipientDigest != null && resolveRecipient() != recipientDigest) {
+            return denyDataAction(RunDataBoundary.Reason.SENSITIVE_EGRESS)
         }
         val now = System.currentTimeMillis()
         return NexoCapabilityPolicyAdapter.authorize(
@@ -218,7 +305,12 @@ internal object NexoExecutionGate {
             allowedTools = setOf(toolName),
             allowedEffects = setOf(effectiveDescriptor.effectClass),
             resolvedHostId = toolHostId,
-        )
+        ).also { decision ->
+            if (decision is CapabilityAuthorization.Allowed && recipientDigest != null) {
+                onSensitiveEgressApproved(SensitiveEgressApproval(toolName, argumentsDigest, recipientDigest,
+                    reviewedOrigins, grantExpiresAt))
+            }
+        }
     }
 
     private fun externalDescriptor(toolName: String): ToolDescriptor {
@@ -297,6 +389,10 @@ internal object NexoExecutionGate {
         "terminal", "terminal_job", "terminal_daemon",
         "read_file", "file_sha256", "write_file", "edit_file", "copy_file", "move_file", "delete_file",
         "make_directory", "list_directory", "stat_file", "glob_files", "grep_files",
+    )
+    private val PLUGIN_PROTECTED_READS = setOf(
+        "get_clipboard", "observe_screen", "conversation_history",
+        "read_file", "read_document", "grep_files", "search_files", "read_image",
     )
     private val NEXO_CONTROL_READ_ACTIONS = setOf("list", "search", "get", "audit")
     private val LEARNABLE_EXACT_FILE_TOOLS = setOf("delete_file", "write_file", "edit_file", "copy_file", "move_file", "make_directory")

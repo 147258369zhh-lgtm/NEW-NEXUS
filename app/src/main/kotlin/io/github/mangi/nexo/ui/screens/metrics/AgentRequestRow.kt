@@ -25,6 +25,8 @@ import androidx.compose.ui.unit.sp
 import io.github.mangi.nexo.R
 import io.github.zhh_lgtm.nexo.metrics.AgentRequestUsage
 import io.github.zhh_lgtm.nexo.metrics.MetricRequest
+import io.github.mangi.nexo.ui.screens.metrics.metricDuration
+import io.github.mangi.nexo.ui.screens.metrics.requestOutputSpeed
 import io.github.zhh_lgtm.nexo.metrics.AgentMetricStatus
 import io.github.zhh_lgtm.nexo.metrics.AgentTokenCostEstimator
 import io.github.mangi.nexo.ui.components.PreferenceIcon
@@ -213,19 +215,4 @@ internal fun requestUsageSummary(usage: AgentRequestUsage): String {
         metricNumber(usage.cacheReadTokens ?: usage.cachedTokens),
         metricNumber(usage.cacheWriteTokens),
     )
-}
-
-internal fun requestOutputSpeed(usage: AgentRequestUsage, firstTextMs: Long?, totalMs: Long?): String? {
-    val tokens = usage.billableOutputTokens ?: usage.outputTokens ?: return null
-    val finished = totalMs ?: return null
-    val streamingMs = (finished - (firstTextMs ?: 0L)).coerceAtLeast(0L)
-    val durationMs = if (streamingMs > 0L) streamingMs else finished
-    if (durationMs <= 0L) return null
-    return java.text.NumberFormat.getNumberInstance().apply { maximumFractionDigits = 1 }
-        .format(tokens * 1_000.0 / durationMs)
-}
-
-internal fun metricDuration(value: Long?): String {
-    if (value == null) return "—"
-    return if (value < 1_000L) "${value} ms" else "%.2fs".format(value / 1_000.0)
 }

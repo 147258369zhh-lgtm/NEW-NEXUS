@@ -98,6 +98,8 @@ import io.github.mangi.nexo.ui.model.TailOverlayList
 import io.github.mangi.nexo.ui.components.AnswerActionSize
 import io.github.mangi.nexo.ui.components.ChatInputActionIconSize
 import io.github.mangi.nexo.ui.components.ChatInputActionSize
+import io.github.mangi.nexo.ui.components.ComposerActionButtonSize
+import io.github.mangi.nexo.ui.components.ComposerActionGlyphSize
 import io.github.mangi.nexo.ui.components.NexoSculptedIcon
 import io.github.mangi.nexo.ui.components.StatusError
 import io.github.mangi.nexo.ui.components.nexoPressScale
@@ -181,12 +183,12 @@ internal fun SpeechDictationButton(
     io.github.mangi.nexo.ui.components.NexoGlassIconButton(
         onClick = { if (state.active) onFinish() else { io.github.mangi.nexo.agent.dsh.DshMediaController.stopForInput(context); request() } },
         enabled = enabled && state.phase != NexoSpeechPhase.RECOGNIZING,
-        size = 36.dp,
+        size = ComposerActionButtonSize,
         accent = activeAccent,
         selected = false,
         elevated = false,
         shadowElevation = 0.dp,
-        modifier = modifier.padding(horizontal = 2.dp),
+        modifier = modifier,
     ) {
         AnimatedContent(
             targetState = state.active,
@@ -203,7 +205,7 @@ internal fun SpeechDictationButton(
                 contentDescription = stringResource(
                     if (active) R.string.speech_dictation_finish else R.string.speech_dictation,
                 ),
-                size = 20.dp,
+                size = ComposerActionGlyphSize,
                 tint = if (active) {
                     activeAccent
                 } else {

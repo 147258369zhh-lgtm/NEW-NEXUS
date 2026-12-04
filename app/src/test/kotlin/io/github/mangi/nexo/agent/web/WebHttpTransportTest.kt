@@ -50,6 +50,17 @@ class WebHttpTransportTest {
         }
     }
 
+    @Test fun redirectDisabledDoesNotRequestTheNextLocation() {
+        WebFixtureServer { WebFixtureResponse(302, headers = mapOf("Location" to "/next")) }.use { server ->
+            WebHttpTransport(OkHttpClient()).use { transport ->
+                val response = transport.request(server.url("/start"), followRedirects = false)
+                assertEquals(302, response.status)
+                assertEquals(1, server.requests.size)
+                assertTrue(response.bytes.isEmpty())
+            }
+        }
+    }
+
     @Test fun httpFailureDoesNotReturnRemoteErrorBody() {
         WebFixtureServer { WebFixtureResponse(403, body = "credential=private-server-echo".toByteArray()) }.use { server ->
             WebHttpTransport(OkHttpClient()).use { transport ->

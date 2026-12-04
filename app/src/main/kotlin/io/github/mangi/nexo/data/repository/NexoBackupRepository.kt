@@ -67,7 +67,6 @@ internal data class NexoBackupDocument(
 ) {
     companion object {
         const val FORMAT = "nexo-backup"
-        const val LEGACY_FORMAT = "eta-backup"
         // 旧版会把未知原生 Provider 当作 OpenAI-compatible，必须通过备份版本阻止错误恢复。
         const val SCHEMA_VERSION = 9
     }
@@ -115,9 +114,14 @@ internal object NexoBackupRepository {
     suspend fun export(context: Context, output: OutputStream,
         contents: Set<NexoBackupContent> = NexoBackupContent.entries.toSet(),
         includeApprovalEvidence: Boolean = false,
+        includeProviderApiKeys: Boolean = false,
+        providerKeyCipher: ProviderApiKeyCipher = ProviderApiKeyCipher(context),
         onProgress: (NexoBackupProgress) -> Unit = {},
     ): NexoBackupSummary = withContext(Dispatchers.IO) {
         require(contents.isNotEmpty()) { "请至少选择一种备份内容" }
+        require(!includeProviderApiKeys || output is NexoBackupEncryptedOutputStream) {
+            "Provider API keys require encrypted backup output"
+        }
         var phase = "prepare_export"
         var records = 0L
         var lastProgressAt = 0L
@@ -137,11 +141,17 @@ internal object NexoBackupRepository {
             val modelRoles = if (NexoBackupContent.MODELS in contents) SettingsDataStore.modelRoleSettings() else null
             val catalogRevision = SettingsDataStore.officialModelCatalogRevision()
             val approvalEvidence = if (includeApprovalEvidence) ApprovalLearningStore(appContext).exportEvidence() else null
-            val summary = NexoBackupJsonStreams.export(appContext, output, onPhase = { phase = it }) { writer ->
+            val summary = NexoBackupJsonStreams.export(
+                appContext, output, onPhase = { phase = it }, stageOnDisk = !includeProviderApiKeys,
+            ) { writer ->
                 database.withTransaction {
                     val dao = database.conversationDao()
                     val providers = if (NexoBackupContent.MODELS in contents) database.providerDao().providers().map {
-                        NexoBackupProvider(it.provider.withoutOAuthSecrets(), it.models)
+                        val provider = it.provider
+                        val key = if (includeProviderApiKeys && provider.authMode == ProviderAuthModes.API_KEY) {
+                            providerKeyCipher.decrypt(provider.id, provider.apiKeyCiphertext)
+                        } else ""
+                        NexoBackupProvider(provider.copy(apiKey = key, apiKeyCiphertext = ""), it.models)
                     } else emptyList()
                     records += providers.size + providers.sumOf { it.models.size }
                     reportProgress(force = true)
@@ -247,6 +257,7 @@ internal object NexoBackupRepository {
         onCommitted: () -> Unit = {},
         forgetCredentials: (String) -> Unit = ProviderCredentialRepository::forget,
         onPhase: (String) -> Unit = {},
+        providerKeyCipher: ProviderApiKeyCipher = ProviderApiKeyCipher(context),
     ): NexoBackupSummary = withContext(Dispatchers.IO) {
         var phase: String by kotlin.properties.Delegates.observable("stage_import") { _, _, value -> onPhase(value) }
         onPhase(phase)
@@ -260,6 +271,9 @@ internal object NexoBackupRepository {
                 val restoreChats = NexoBackupContent.CHATS in document.includedContents
                 val restoreMemory = NexoBackupContent.MEMORY in document.includedContents
                 val database = NexoDatabase.get(appContext)
+                val providerSeeds = if (restoreModels) document.providers.map {
+                    ProviderWithModelsSeed(it.provider.forDatabaseRestore(providerKeyCipher), it.models)
+                } else emptyList()
                 val memoryDatabase = if (restoreMemory) LearningDatabase.get(appContext) else null
                 val previousMemory = if (restoreMemory) AgentMemoryRepository.snapshot().content else null
                 val previousEntries = memoryDatabase?.memoryDao()?.entries().orEmpty()
@@ -286,9 +300,7 @@ internal object NexoBackupRepository {
                             phase = "restore_providers"
                             if (restoreModels) {
                             credentialIds += database.providerDao().providers().map { it.provider.id }
-                            database.providerDao().replaceAll(document.providers.map {
-                                ProviderWithModelsSeed(it.provider.awaitingCredentialCleanup(), it.models)
-                            })
+                            database.providerDao().replaceAll(providerSeeds)
                             }
                             val dao = database.conversationDao()
                             if (restoreChats) {
@@ -452,14 +464,14 @@ internal object NexoBackupRepository {
         }
     }
 
-    private fun ProviderEntity.withoutOAuthSecrets(): ProviderEntity =
-        if (authMode == ProviderAuthModes.API_KEY) this else copy(apiKey = "")
-
-    private fun ProviderEntity.awaitingCredentialCleanup(): ProviderEntity =
+    private fun ProviderEntity.forDatabaseRestore(cipher: ProviderApiKeyCipher): ProviderEntity =
         if (ProviderAuthModes.isOAuth(authMode)) {
             // 即使提交后进程中断，导入的相同 ID 也不能接上设备中尚未清除的旧授权。
-            copy(authMode = ProviderAuthModes.API_KEY, apiKey = "", isEnabled = false)
-        } else withoutOAuthSecrets()
+            copy(authMode = ProviderAuthModes.API_KEY, apiKey = "", apiKeyCiphertext = "", isEnabled = false)
+        } else copy(
+            apiKey = "",
+            apiKeyCiphertext = if (authMode == ProviderAuthModes.API_KEY) cipher.encrypt(id, apiKey) else "",
+        )
 
     private fun logFailure(operation: String, phase: String, failure: Throwable) {
         if (failure is CancellationException) return

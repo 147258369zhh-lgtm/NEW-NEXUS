@@ -1,5 +1,7 @@
 package io.github.mangi.nexo.ui.screens.meeting
 
+import io.github.zhh_lgtm.nexo.kernel.api.RunArtifactReference
+
 import io.github.mangi.nexo.agent.accessibility.AccessibilityWaitPhase
 import io.github.mangi.nexo.fork.meeting.*
 import io.github.mangi.nexo.ui.components.ConversationAuthorRole
@@ -8,7 +10,6 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import io.github.mangi.nexo.agent.runtime.AgentEvent
-import io.github.mangi.nexo.agent.runtime.AgentArtifactReference
 
 class MeetingConversationTimelineTest {
     private val room = MeetingRoomEntity("room", "Room", "lead", MeetingRoomStatus.RUNNING, 1, 1)
@@ -23,8 +24,8 @@ class MeetingConversationTimelineTest {
 
     @Test fun meetingKeepsEveryToolAttachmentAndSettledModelMediaWithItsNativeMime() {
         val artifacts = listOf(
-            AgentArtifactReference("audio", "音频成果", "audio/ogg"),
-            AgentArtifactReference("video", "视频成果", "video/mp4"),
+            RunArtifactReference("audio", "音频成果", "audio/ogg"),
+            RunArtifactReference("video", "视频成果", "video/mp4"),
         )
         val tool = MeetingToolActivity("run", 1, "call", false, "mcp_media", MeetingToolPhase.SUCCESS,
             artifacts = artifacts)

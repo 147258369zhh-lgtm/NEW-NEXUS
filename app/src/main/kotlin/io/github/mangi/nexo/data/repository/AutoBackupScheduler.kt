@@ -10,7 +10,6 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import androidx.core.app.NotificationCompat
 import io.github.mangi.nexo.agent.memory.MemoryAutomationCapture
@@ -25,6 +24,7 @@ import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZonedDateTime
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.flow.flow
 
 internal object NexoBackupOperations {
     private val mutex = Mutex()
@@ -47,7 +47,7 @@ internal object NexoBackupOperations {
         progress: (NexoBackupProgress) -> Unit): NexoBackupSummary {
         val validated = options.validated()
         if (password.isNullOrEmpty() && NexoBackupContent.MODELS in validated.contents &&
-            io.github.mangi.nexo.data.db.NexoDatabase.get(context).providerDao().providers().any { it.provider.apiKey.isNotBlank() }) {
+            hasProviderApiKeys(context)) {
             throw NexoBackupException("模型配置包含 API 密钥，请设置备份密码")
         }
         if (validated.format == NexoBackupFormat.FULL) return NexoFullBackupArchive.export(
@@ -66,6 +66,7 @@ internal object NexoBackupOperations {
             context = context,
             output = encrypted ?: output,
             contents = validated.contents,
+            includeProviderApiKeys = encrypted != null && NexoBackupContent.MODELS in validated.contents,
             onProgress = progress,
         )
         encrypted?.finish()
@@ -75,9 +76,14 @@ internal object NexoBackupOperations {
 
     suspend fun requiresPassword(context: Context, options: NexoBackupOptions): Boolean = withContext(Dispatchers.IO) {
         if (options.format == NexoBackupFormat.FULL) NexoFullBackupArchive.requiresEncryption(context)
-        else NexoBackupContent.MODELS in options.contents && io.github.mangi.nexo.data.db.NexoDatabase.get(context)
-            .providerDao().providers().any { it.provider.apiKey.isNotBlank() }
+        else NexoBackupContent.MODELS in options.contents && hasProviderApiKeys(context)
     }
+
+    private suspend fun hasProviderApiKeys(context: Context): Boolean =
+        io.github.mangi.nexo.data.db.NexoDatabase.get(context).providerDao().providers().any {
+            it.provider.authMode == io.github.mangi.nexo.data.model.ProviderAuthModes.API_KEY &&
+                it.provider.apiKeyCiphertext.isNotEmpty()
+        }
 }
 
 internal class NexoBackupBusyException : IllegalStateException("备份、恢复或记忆整理正在进行，请稍后再试")
@@ -169,8 +175,11 @@ internal object AutoBackupScheduler {
     }.flowOn(Dispatchers.IO)
     fun sync(context: Context) {
         val settings = AutoBackupStore.read(context)
+        val archive = GeneratedFilesArchiveSettingsStore.read(context)
+        val hasTarget = settings.tree.isNotBlank() ||
+            (archive.enabled && archive.configured && archive.syncBackups && GeneratedFilesArchiveSettingsStore.hasWriteAccess(context, archive))
         val manager = WorkManager.getInstance(context)
-        if (!settings.enabled || settings.tree.isBlank()) { manager.cancelUniqueWork(PERIODIC); return }
+        if (!settings.enabled || !hasTarget) { manager.cancelUniqueWork(PERIODIC); return }
         val now = ZonedDateTime.now()
         val lastSuccess = AutoBackupStore.lastSuccess(context)
         val next = AutoBackupSchedule.nextAttempt(settings, lastSuccess, now)

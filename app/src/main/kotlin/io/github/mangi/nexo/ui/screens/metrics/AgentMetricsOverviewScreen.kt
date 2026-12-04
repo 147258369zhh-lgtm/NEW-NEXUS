@@ -31,6 +31,12 @@ import io.github.mangi.nexo.application.metrics.RunMetricsActions
 import io.github.mangi.nexo.agent.runtime.*
 import io.github.mangi.nexo.data.repository.ProviderRepository
 import io.github.mangi.nexo.ui.components.*
+import io.github.mangi.nexo.ui.metrics.FailureAttributionCard
+import io.github.mangi.nexo.ui.metrics.ModelEfficiencyComparisonCard
+import io.github.mangi.nexo.ui.metrics.UnifiedKpiSummaryCard
+import io.github.mangi.nexo.ui.metrics.aggregateFailureAttributions
+import io.github.mangi.nexo.ui.metrics.aggregateModelEfficiency
+import io.github.mangi.nexo.ui.metrics.buildUnifiedKpiSummary
 import java.text.DateFormat
 import java.text.NumberFormat
 import java.time.LocalDate
@@ -82,6 +88,7 @@ internal fun AgentMetricsScreen(onBack: () -> Unit, onOpenRun: (String) -> Unit,
     var confirmClear by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var trendTokenMode by rememberSaveable { mutableStateOf(true) }
     LaunchedEffect(selectedTab) { if (selectedTab !in 0..2) selectedTab = 0 }
     val overviewListState = rememberLazyListState()
     val historyListState = rememberLazyListState()
@@ -168,6 +175,12 @@ internal fun AgentMetricsScreen(onBack: () -> Unit, onOpenRun: (String) -> Unit,
     val filteredLocalSamples = remember(localSamples, ids, projectionReady) {
         if (!projectionReady) localSamples else localSamples.filter { it.runId in ids }
     }
+    val failureAttributions = remember(modelRequestStatistics) {
+        aggregateFailureAttributions(modelRequestStatistics)
+    }
+    val modelEfficiencyRows = remember(selectedModels, modelRequestStatistics) {
+        aggregateModelEfficiency(selectedModels, modelRequestStatistics)
+    }
 
     MiuixScaffoldPage(title = stringResource(R.string.route_agent_metrics), onBack = onBack,
         listState = when (selectedTab) {
@@ -178,7 +191,7 @@ internal fun AgentMetricsScreen(onBack: () -> Unit, onOpenRun: (String) -> Unit,
         aboveContent = {
             NexoSegmentedTabs(
                 tabs = listOf(
-                    "运行统计", "运行监测", "管理",
+                    "全局概览", "运行记录", "计价与管理",
                 ),
                 selectedTabIndex = selectedTab.coerceIn(0, 2),
                 onTabSelected = { selectedTab = it },
@@ -252,32 +265,6 @@ internal fun AgentMetricsScreen(onBack: () -> Unit, onOpenRun: (String) -> Unit,
                 })
             }
         }) {
-        if (selectedTab == 0) item("overview") {
-            AgentMetricsOverview(filtered, selectedModels, usages, costAvailable = projectionReady)
-        }
-        if (selectedTab == 0) item("request_timing") {
-            val timing = remember(timingSummaries, ids, provider, model) {
-                timingSummaries.filter { it.recordId in ids && (provider == null || it.providerId == provider) && (model == null || "${it.providerId}:${it.modelId}" == model) }
-            }
-            AgentRequestTimingCard(timing)
-        }
-        if (selectedTab == 0 && phaseStats.isNotEmpty() && activeFilters == 0) item("phase_timing") {
-            AgentRuntimePhaseCard(phaseStats)
-        }
-        if (selectedTab == 1) item("monitoring") {
-            AgentMetricsMonitoring(filtered, usages, approvalUsages)
-            LocalModelHardwareMetricsCard(
-                samples = filteredLocalSamples,
-                liveRuntime = liveLocalRuntime,
-                title = "本地大模型性能与实时监测",
-                showSampleList = true,
-            )
-        }
-        item("load_status") {
-            if (loading || projection == null && !failed) BasicComponent(title = "正在加载运行记录")
-            if (failed) ArrowPreference(title = "记录加载失败，点击重试", onClick = { loading = true; reload++ })
-            if (activeFilters > 0) ArrowPreference(title = "已启用 $activeFilters 项筛选", onClick = { filtersOpen = true })
-        }
         if (selectedTab != 2) {
             item("range") {
                 MetricsRangeSelector(period) { period = it; selectedDay = null; selectedEndDay = null; selectedWindowStart = null; selectedWindowEnd = null }
@@ -299,10 +286,78 @@ internal fun AgentMetricsScreen(onBack: () -> Unit, onOpenRun: (String) -> Unit,
                 }
             }
         }
+        item("load_status") {
+            if (loading || projection == null && !failed) BasicComponent(title = "正在加载运行记录")
+            if (failed) ArrowPreference(title = "记录加载失败，点击重试", onClick = { loading = true; reload++ })
+            if (activeFilters > 0) ArrowPreference(title = "已启用 $activeFilters 项筛选", onClick = { filtersOpen = true })
+        }
         if (selectedTab == 0) {
-            item("activity_heatmap") { AgentMetricsHeatmap(timeline, tokenMode = true) { start, end ->
-                selectedWindowStart = start; selectedWindowEnd = end; selectedTab = 1
-            } }
+            item("unified_kpi_summary") {
+                val kpi = remember(filtered, usages) { buildUnifiedKpiSummary(filtered, usages) }
+                val costText = if (projectionReady) CnyMetricCostText(selectedModels) else null
+                UnifiedKpiSummaryCard(
+                    summary = kpi,
+                    costLabel = costText,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
+            item("unified_overview_deck") {
+                AgentUnifiedOverviewDeck(
+                    records = filtered,
+                    models = selectedModels,
+                    metrics = usages,
+                    approvalMetrics = approvalUsages,
+                    costAvailable = projectionReady,
+                )
+            }
+            if (failureAttributions.isNotEmpty()) {
+                item("failure_attribution") {
+                    FailureAttributionCard(
+                        items = failureAttributions,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                }
+            }
+            if (modelEfficiencyRows.isNotEmpty()) {
+                item("model_efficiency") {
+                    ModelEfficiencyComparisonCard(
+                        rows = modelEfficiencyRows,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                }
+            }
+            item("local_runtime_monitoring") {
+                LocalModelHardwareMetricsCard(
+                    samples = filteredLocalSamples,
+                    liveRuntime = liveLocalRuntime,
+                    title = "本地大模型性能与实时监测",
+                    showSampleList = true,
+                )
+            }
+            item("request_timing") {
+                val timing = remember(timingSummaries, ids, provider, model) {
+                    timingSummaries.filter { it.recordId in ids && (provider == null || it.providerId == provider) && (model == null || "${it.providerId}:${it.modelId}" == model) }
+                }
+                AgentRequestTimingCard(timing)
+            }
+            if (phaseStats.isNotEmpty() && activeFilters == 0) item("phase_timing") {
+                AgentRuntimePhaseCard(phaseStats)
+            }
+            item("switchable_trend_and_heatmap") {
+                SmallTitle("趋势与活跃分布")
+                NexoSegmentedTabs(
+                    tabs = listOf("Token 统计", "运行频次"),
+                    selectedTabIndex = if (trendTokenMode) 0 else 1,
+                    onTabSelected = { trendTokenMode = (it == 0) },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+                AgentAdaptiveTrendCard(timeline, tokenMode = trendTokenMode, onSelectWindow = { start, end ->
+                    selectedWindowStart = start; selectedWindowEnd = end; selectedTab = 1
+                })
+                AgentMetricsHeatmap(timeline, tokenMode = trendTokenMode) { start, end ->
+                    selectedWindowStart = start; selectedWindowEnd = end; selectedTab = 1
+                }
+            }
             item("distribution") {
                 SmallTitle("使用分布")
                 Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -310,28 +365,16 @@ internal fun AgentMetricsScreen(onBack: () -> Unit, onOpenRun: (String) -> Unit,
                     AgentMetricDistributionCard("来源 Token 分布", sourceDistribution)
                 }
             }
-            item("trends") {
-                SmallTitle("使用趋势")
-                AgentAdaptiveTrendCard(timeline, tokenMode = true, onSelectWindow = { start, end ->
-                    selectedWindowStart = start; selectedWindowEnd = end; selectedTab = 1
-                })
-            }
-        }
-        if (modelRequestStatistics.isNotEmpty()) {
-            item("model_request_statistics_title") { SmallTitle("模型请求表现") }
-            items(modelRequestStatistics, key = {
-                "model-request:${it.key.providerId.length}:${it.key.providerId}${it.key.modelId}"
-            }) { stats ->
-                AgentModelRequestStatisticsCard(stats, providerName(stats.key.providerId))
+            if (modelRequestStatistics.isNotEmpty()) {
+                item("model_request_statistics_title") { SmallTitle("模型请求表现") }
+                items(modelRequestStatistics, key = {
+                    "model-request:${it.key.providerId.length}:${it.key.providerId}${it.key.modelId}"
+                }) { stats ->
+                    AgentModelRequestStatisticsCard(stats, providerName(stats.key.providerId))
+                }
             }
         }
         if (selectedTab == 1) {
-            item("monitoring_heatmap") { AgentMetricsHeatmap(timeline) { start, end ->
-                selectedWindowStart = start; selectedWindowEnd = end
-            } }
-            item("run_timeline") {
-                AgentAdaptiveTrendCard(timeline, tokenMode = false, onSelectWindow = { start, end -> selectedWindowStart = start; selectedWindowEnd = end })
-            }
             item("history") {
                 SmallTitle(if(selectedWindowStart != null && selectedWindowEnd != null) {
                     val format = java.time.format.DateTimeFormatter.ofPattern("M/d HH:mm")

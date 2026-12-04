@@ -3,9 +3,7 @@ package io.github.mangi.nexo.agent.model
 import android.content.Context
 import android.os.PowerManager
 import android.os.SystemClock
-import com.iris.localai.engine.llama.LlamaNative
-import com.iris.localai.engine.llama.LoadProgressListener
-import com.iris.localai.engine.llama.PieceSink
+import android.os.DeadObjectException
 import io.github.mangi.nexo.agent.runtime.AgentRunController
 import io.github.mangi.nexo.agent.runtime.AgentRunCancelledException
 import io.github.zhh_lgtm.nexo.metrics.LocalRuntimeBackend
@@ -21,7 +19,6 @@ import io.github.mangi.nexo.data.repository.LocalRuntimePowerPolicy
 import io.github.mangi.nexo.data.repository.LocalRuntimeThermalPolicy
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -97,13 +94,7 @@ internal object LlamaCppRuntimeManager {
         outputTokenCeiling: Int? = null,
         onDelta: (String) -> Unit,
     ): LocalRuntimeCompletion = runBlocking(inferenceDispatcher) {
-        mutex.withLock {
-            checkResources(recordId)
-            val runtime = acquire(
-                recordId = recordId,
-                forceReload = false,
-                launchKind = NativeLaunchKind.USER,
-            )
+        withGenerationRuntime(recordId, runController) { runtime ->
             val parsedTurns = parseTurns(messages, systemPrompt)
             require(parsedTurns.any { it.role == "user" }) { "本地模型请求中没有用户消息" }
             val outputBudget = runtime.settings.generationOutputBudget(outputTokenCeiling)
@@ -167,16 +158,18 @@ internal object LlamaCppRuntimeManager {
                             )
                         }
                         rendered.append(delta)
-                        livePublisher(rendered.toString(), firstTokenAt)
+                        livePublisher(rendered, firstTokenAt)
                         onDelta(delta)
                     }
                 } catch (failure: Throwable) {
-                    if (failure is AgentRunCancelledException) throw failure
+                    runController.throwIfCancelled()
+                    if (failure is CancellationException || failure is AgentRunCancelledException) throw failure
                     firstFailure = failure
                     null
                 }
                 val finalResult = if (result == null && rendered.isEmpty() && firstFailure != null &&
-                    runtime.backendPolicy == LocalRuntimeBackendPolicy.AUTO && runtime.backendName.startsWith("GPU")
+                    runtime.requestedSettings.backend == LocalRuntimeBackendPolicy.AUTO &&
+                    runtime.backendPolicy == LocalRuntimeBackendPolicy.GPU
                 ) {
                     // A driver can accept engine initialization and then fail on the first GPU graph.
                     // Retry once on CPU only when no token has been emitted, avoiding duplicated output.
@@ -188,6 +181,11 @@ internal object LlamaCppRuntimeManager {
                         overrideSettings = cpuSettings,
                         forceReload = true,
                         launchKind = NativeLaunchKind.USER,
+                        runController = runController,
+                    )
+                    cpuRuntime.requestedSettings = runtime.requestedSettings
+                    val cpuPublisher = LocalRuntimeMetricsEstimator.createLivePublisher(
+                        recordId, cpuRuntime.backendName, cpuRuntime.loadedAt, generationStartedAt,
                     )
                     generate(cpuRuntime, roles, contents, floats, ints, runController) { delta ->
                         if (firstTokenAt == null) {
@@ -197,7 +195,7 @@ internal object LlamaCppRuntimeManager {
                             )
                         }
                         rendered.append(delta)
-                        livePublisher(rendered.toString(), firstTokenAt)
+                        cpuPublisher(rendered, firstTokenAt)
                         onDelta(delta)
                     }
                 } else {
@@ -237,7 +235,7 @@ internal object LlamaCppRuntimeManager {
                     loadMs = activeRuntime.loadDurationMs,
                     generationStartedAt = generationStartedAt,
                     firstTokenAt = firstTokenAt,
-                    nativeFirstTokenMs = firstTokenAt?.let { it - generationStartedAt },
+                    nativeFirstTokenMs = null,
                     nativePromptTokens = nativePromptTokens,
                     nativeGeneratedTokens = nativeOutputTokens,
                     nativeDecodeRate = nativeRate,
@@ -261,7 +259,6 @@ internal object LlamaCppRuntimeManager {
                     elapsedMs = metrics.totalMs ?: (SystemClock.elapsedRealtime() - generationStartedAt),
                     stop = finalResult.optInt("stop", 1).toString(),
                 )
-                scheduleIdleUnload(recordId, activeRuntime)
                 LocalModelRepository.publishRuntimeSnapshot(
                     LocalModelRuntimeSnapshot(
                         recordId = recordId,
@@ -309,16 +306,33 @@ internal object LlamaCppRuntimeManager {
         }
     }
 
+    private suspend fun <T> withGenerationRuntime(
+        recordId: String, controller: AgentRunController, block: suspend (ActiveRuntime) -> T,
+    ): T = mutex.withLock {
+        checkResources(recordId)
+        val runtime = acquire(recordId, false, NativeLaunchKind.USER, controller)
+        try {
+            block(runtime)
+        } finally {
+            active?.takeIf { it.session.alive }?.let { current ->
+                LocalModelRepository.finishRuntimeGeneration(current.recordId, current.backendName, current.loadedAt)
+                scheduleIdleUnload(current.recordId, current)
+            }
+        }
+    }
+
     private suspend fun acquire(
         recordId: String,
         forceReload: Boolean,
         launchKind: NativeLaunchKind,
+        runController: AgentRunController? = null,
     ): ActiveRuntime =
         acquireWithSettings(
             recordId = recordId,
             overrideSettings = null,
             forceReload = forceReload,
             launchKind = launchKind,
+            runController = runController,
         )
 
     private suspend fun acquireWithSettings(
@@ -326,6 +340,7 @@ internal object LlamaCppRuntimeManager {
         overrideSettings: LocalModelRuntimeSettings?,
         forceReload: Boolean,
         launchKind: NativeLaunchKind,
+        runController: AgentRunController?,
     ): ActiveRuntime {
         val context = requireNotNull(appContext) { "本地模型运行时尚未初始化" }
         val descriptor = requireNotNull(LocalModelRepository.ggufDescriptor(recordId)) {
@@ -334,7 +349,7 @@ internal object LlamaCppRuntimeManager {
         val requestedSettings = (overrideSettings ?: descriptor.settings).validated()
         active?.let { current ->
             if (!forceReload && current.recordId == recordId &&
-                !current.requestedSettings.requiresNativeEngineReload(requestedSettings) && current.loaded
+                !current.requestedSettings.requiresNativeEngineReload(requestedSettings) && current.session.alive
             ) {
                 current.requestedSettings = requestedSettings
                 current.settings = requestedSettings.withLoadedNativeConstraints(current.settings)
@@ -354,7 +369,6 @@ internal object LlamaCppRuntimeManager {
                 message = "正在加载 GGUF 模型",
             ),
         ) { startup ->
-            LlamaNative.unavailableReason?.let { startup.fail(it) }
             require(descriptor.file.isFile) { "模型文件已丢失，请重新导入或下载" }
             // Revalidate legacy imports as well. A file extension cannot identify a tokenizer,
             // chat template, split shard or multimodal projection.
@@ -407,51 +421,40 @@ internal object LlamaCppRuntimeManager {
                 currentCoroutineContext().ensureActive()
                 val loadContext = currentCoroutineContext()
                 val backendId = if (candidate == LocalRuntimeBackendPolicy.GPU) "gpu" else "cpu-${effectiveSettings.threads}"
-                val attempt = LocalModelNativeCrashGuard.beginAttempt(
-                    record = descriptor.record,
-                    engine = NativeModelEngine.LLAMA_CPP,
-                    backend = backendId,
-                    phase = "native-create",
-                    launchKind = launchKind,
-                )
-                var handle = 0L
-                try {
-                    handle = LlamaNative.nativeCreate()
-                    check(handle != 0L) { "无法创建 GGUF 引擎实例" }
-                    val gpu = candidate == LocalRuntimeBackendPolicy.GPU
-                    var lastProgress = -1
-                    LocalModelNativeCrashGuard.phase(attempt, "native-load")
-                    val loadError = LlamaNative.nativeLoad(
-                        handle = handle,
-                        pathUtf8 = descriptor.file.absolutePath.toByteArray(Charsets.UTF_8),
-                        nCtx = effectiveSettings.contextWindow,
-                        nThreads = effectiveSettings.threads,
-                        nBatch = 512,
-                        flashAttn = true,
-                        nGpuLayers = if (gpu) GPU_ALL_LAYERS else 0,
-                        kvType = 1,
-                        useMmap = true,
-                        listener = LoadProgressListener { rawProgress ->
-                            if (!loadContext.isActive) return@LoadProgressListener false
-                            val percent = (rawProgress.coerceIn(0f, 1f) * 100f).roundToInt()
-                            // Native loading can report very densely. Publish only visible 5% steps so
-                            // Compose does not recompose faster than a person can read the state.
-                            if (percent >= lastProgress + 5 || percent == 100) {
-                                lastProgress = percent
-                                startup.publish(
-                                    LocalModelRuntimeSnapshot(
-                                        recordId = recordId,
-                                        state = LocalModelRuntimeState.STARTING,
-                                        message = "正在加载 GGUF 模型 · $percent%",
-                                    ),
-                                )
-                            }
-                            true
-                        },
+                runController?.throwIfCancelled()
+                val session = GgufRemoteSession.bind(context, ::onHostDisconnected)
+                val attempt = try {
+                    LocalModelNativeCrashGuard.beginAttempt(
+                        record = descriptor.record,
+                        engine = NativeModelEngine.LLAMA_CPP,
+                        backend = backendId,
+                        phase = "native-create",
+                        launchKind = launchKind,
+                        processId = session.pid,
+                        processName = "${context.packageName}:gguf",
                     )
+                } catch (failure: Throwable) {
+                    runCatching { session.close() }
+                    throw failure
+                }
+                val cancellation = runController?.register { runCatching { session.engine.cancel() } }
+                try {
+                    runController?.throwIfCancelled()
+                    val gpu = candidate == LocalRuntimeBackendPolicy.GPU
+                    LocalModelNativeCrashGuard.phase(attempt, "native-load")
+                    val metadata = session.load(descriptor.file.absolutePath, effectiveSettings.contextWindow,
+                        effectiveSettings.threads, if (gpu) GPU_ALL_LAYERS else 0) { percent ->
+                        if (!loadContext.isActive || runController?.isCancelled == true) return@load false
+                        startup.publish(LocalModelRuntimeSnapshot(
+                            recordId = recordId,
+                            state = LocalModelRuntimeState.STARTING,
+                            message = "正在加载 GGUF 模型 · $percent%",
+                        ))
+                        true
+                    }
                     currentCoroutineContext().ensureActive()
-                    if (!loadError.isNullOrBlank()) throw IllegalStateException(loadError)
-                    val meta = runCatching { JSONObject(LlamaNative.nativeMeta(handle)) }.getOrDefault(JSONObject())
+                    runController?.throwIfCancelled()
+                    val meta = JSONObject(metadata)
                     if (modelMetadata.isMiniCpm) {
                         check(meta.optBoolean("hasChatTemplate", false)) {
                             "内置引擎未识别此 MiniCPM 的聊天模板，请更换兼容的纯文本 GGUF"
@@ -468,7 +471,7 @@ internal object LlamaCppRuntimeManager {
                     }
                     val loaded = ActiveRuntime(
                         recordId = recordId,
-                        handle = handle,
+                        session = session,
                         settings = effectiveSettings,
                         requestedSettings = requestedSettings,
                         backendId = backendId,
@@ -477,9 +480,15 @@ internal object LlamaCppRuntimeManager {
                         loadedAt = System.currentTimeMillis(),
                         loadDurationMs = SystemClock.elapsedRealtime() - loadStartedAt,
                     )
-                    // The first graph build is materially slower than later requests. Generate one
-                    // greedy token and discard it, matching the proven llama.cpp warm-up strategy.
-                    warmLoadedRuntime(loaded, attempt)
+                    // Skip redundant token prefill warmup on automatic re-loads of an already-verified model.
+                    if (descriptor.record.lastVerifiedAt != null && launchKind == NativeLaunchKind.AUTOMATIC) {
+                        LocalModelNativeCrashGuard.phase(attempt, "warmup-skipped")
+                        check(loaded.session.alive) { "GGUF 引擎在预热时退出" }
+                        attempt.completed()
+                    } else {
+                        warmLoadedRuntime(loaded, attempt, runController)
+                    }
+                    runController?.throwIfCancelled()
                     active = loaded
                     startup.publish(
                         LocalModelRuntimeSnapshot(
@@ -490,14 +499,15 @@ internal object LlamaCppRuntimeManager {
                             loadedAt = loaded.loadedAt,
                         ),
                     )
-                    scheduleIdleUnload(recordId, loaded)
                     return@trackRuntimeStartup loaded
                 } catch (failure: Throwable) {
-                    LocalModelNativeCrashGuard.failed(attempt)
-                    runCatching { LlamaNative.nativeUnload(handle) }
-                    runCatching { LlamaNative.nativeDestroy(handle) }
+                    finishFailedAttempt(attempt, session, failure)
+                    runCatching { session.close() }
+                    runController?.throwIfCancelled()
                     if (failure is CancellationException) throw failure
                     lastFailure = failure
+                } finally {
+                    cancellation?.close()
                 }
             }
             startup.fail("GGUF 模型加载失败：${lastFailure?.message ?: lastFailure?.javaClass?.simpleName.orEmpty()}")
@@ -513,8 +523,6 @@ internal object LlamaCppRuntimeManager {
         runController: AgentRunController,
         onDelta: (String) -> Unit,
     ): JSONObject {
-        require(runtime.handle != 0L && runtime.loaded) { "GGUF 引擎尚未加载" }
-        LlamaNative.nativeClearCancel(runtime.handle)
         if (runController.isCancelled) throw AgentRunCancelledException()
         val record = requireNotNull(LocalModelRepository.ggufDescriptor(runtime.recordId)).record
         val attempt = LocalModelNativeCrashGuard.beginTurnAttempt(
@@ -522,9 +530,11 @@ internal object LlamaCppRuntimeManager {
             engine = NativeModelEngine.LLAMA_CPP,
             backend = runtime.backendId,
             phase = "generation",
+            processId = runtime.session.pid,
+            processName = "${requireNotNull(appContext).packageName}:gguf",
         )
-        val sink = PieceSink { bytes ->
-            if (runController.isCancelled) return@PieceSink false
+        val sink: (ByteArray) -> Boolean = sink@{ bytes ->
+            if (runController.isCancelled) return@sink false
             val text = bytes.toString(Charsets.UTF_8)
             if (text.isNotEmpty()) {
                 attempt.firstTokenReceived()
@@ -534,8 +544,10 @@ internal object LlamaCppRuntimeManager {
         }
         var nativeStats: JSONObject? = null
         try {
+            runtime.session.engine.clearCancel()
+            runController.throwIfCancelled()
             val result = JSONObject(
-                LlamaNative.nativeGenerate(runtime.handle, roles, contents, floats, ints, sink),
+                runtime.session.generate(roles, contents, floats, ints, sink),
             ).also { nativeStats = it }
             val stop = result.optInt("stop", 3)
             val error = result.optString("error").trim()
@@ -548,7 +560,7 @@ internal object LlamaCppRuntimeManager {
             attempt.completed()
             return result
         } catch (failure: Throwable) {
-            LocalModelNativeCrashGuard.failed(attempt)
+            finishFailedAttempt(attempt, runtime.session, failure)
             throw LlamaNativeGenerationFailure(
                 stats = nativeStats,
                 cause = LocalRuntimePromptBudget.failure("llama.cpp", runtime.recordId, failure),
@@ -561,7 +573,9 @@ internal object LlamaCppRuntimeManager {
      * so a watchdog cancels it from a separate dispatcher when initialisation or the first graph
      * stalls. A failed warm-up is not allowed to destroy an otherwise usable model.
      */
-    private suspend fun warmLoadedRuntime(runtime: ActiveRuntime, attempt: NativeAttemptLease) {
+    private suspend fun warmLoadedRuntime(
+        runtime: ActiveRuntime, attempt: NativeAttemptLease, runController: AgentRunController?,
+    ) {
         val timedOut = AtomicBoolean(false)
         val produced = AtomicBoolean(false)
         val caller = currentCoroutineContext()
@@ -572,17 +586,17 @@ internal object LlamaCppRuntimeManager {
             nativeCancel(runtime)
         }
         try {
-            LlamaNative.nativeClearCancel(runtime.handle)
+            runtime.session.engine.clearCancel()
+            runController?.throwIfCancelled()
             LocalModelNativeCrashGuard.phase(attempt, "warmup-generate")
             val result = JSONObject(
-                LlamaNative.nativeGenerate(
-                    runtime.handle,
+                runtime.session.generate(
                     arrayOf("user".toByteArray(Charsets.UTF_8)),
                     arrayOf("你好".toByteArray(Charsets.UTF_8)),
                     floatArrayOf(0f, 1f, 0f, 1f, 0f, 0f),
                     intArrayOf(1, 64, 1, -1, 1, 1, 0, 4),
-                    PieceSink { bytes ->
-                        if (!caller.isActive) return@PieceSink false
+                    { bytes ->
+                        if (!caller.isActive || runController?.isCancelled == true) return@generate false
                         if (bytes.isNotEmpty()) {
                             produced.set(true)
                             attempt.firstTokenReceived()
@@ -599,19 +613,42 @@ internal object LlamaCppRuntimeManager {
             }
             check(produced.get()) { "GGUF 预热没有产生 token" }
             healthy = true
-        } catch (failure: Throwable) {
-            LocalModelNativeCrashGuard.failed(attempt)
-            throw failure
         } finally {
             watchdog.cancel()
-            runCatching { LlamaNative.nativeClearCancel(runtime.handle) }
-            runCatching { LlamaNative.nativeReset(runtime.handle) }
+            runCatching { runtime.session.engine.clearCancel() }
+            runCatching { runtime.session.engine.reset() }
         }
+        check(runtime.session.alive) { "GGUF 引擎在预热时退出" }
         if (healthy) attempt.completed()
     }
 
     private fun nativeCancel(runtime: ActiveRuntime) {
-        if (runtime.handle != 0L) runCatching { LlamaNative.nativeCancel(runtime.handle) }
+        runCatching { runtime.session.engine.cancel() }
+    }
+
+    private fun finishFailedAttempt(attempt: NativeAttemptLease, session: GgufRemoteSession, failure: Throwable) {
+        if (failure is DeadObjectException || !session.alive) {
+            LocalModelNativeCrashGuard.hostDisconnected(attempt)
+        } else {
+            LocalModelNativeCrashGuard.failed(attempt)
+        }
+    }
+
+    private fun onHostDisconnected() {
+        scope.launch {
+            mutex.withLock {
+                val current = active ?: return@withLock
+                if (current.session.alive) return@withLock
+                active = null
+                idleJob?.cancel()
+                idleJob = null
+                closeRuntime(current)
+                LocalModelRepository.publishRuntimeSnapshot(LocalModelRuntimeSnapshot(
+                    recordId = current.recordId, state = LocalModelRuntimeState.FAILED,
+                    message = "GGUF 引擎已退出，下次使用时将重新连接",
+                ))
+            }
+        }
     }
 
     private fun checkResources(recordId: String) {
@@ -642,8 +679,15 @@ internal object LlamaCppRuntimeManager {
         idleJob?.cancel()
         idleJob = scope.launch {
             delay(runtime.settings.idleUnloadMinutes.coerceIn(1, 120) * 60_000L)
-            idleJob = null
-            stop(recordId)
+            mutex.withLock {
+                if (active !== runtime || idleJob !== currentCoroutineContext()[Job]) return@withLock
+                idleJob = null
+                active = null
+                closeRuntime(runtime)
+                LocalModelRepository.publishRuntimeSnapshot(
+                    LocalModelRuntimeSnapshot(recordId = recordId, state = LocalModelRuntimeState.STOPPED),
+                )
+            }
         }
     }
 
@@ -672,10 +716,7 @@ internal object LlamaCppRuntimeManager {
     }
 
     private fun closeRuntime(runtime: ActiveRuntime) {
-        if (runtime.handle != 0L) runCatching { LlamaNative.nativeUnload(runtime.handle) }
-        if (runtime.handle != 0L) runCatching { LlamaNative.nativeDestroy(runtime.handle) }
-        runtime.handle = 0L
-        runtime.loaded = false
+        runCatching { runtime.session.close() }
     }
 
     private fun fail(recordId: String, message: String): Nothing {
@@ -724,7 +765,7 @@ internal object LlamaCppRuntimeManager {
 
     private data class ActiveRuntime(
         val recordId: String,
-        var handle: Long,
+        val session: GgufRemoteSession,
         /** Settings constrained by the native allocation; used for the active prompt/generation. */
         var settings: LocalModelRuntimeSettings,
         /** Last validated user request, used to decide whether a native reload is necessary. */
@@ -734,7 +775,6 @@ internal object LlamaCppRuntimeManager {
         val backendName: String,
         val loadedAt: Long,
         val loadDurationMs: Long,
-        var loaded: Boolean = true,
     )
 
     private const val GPU_ALL_LAYERS = 999

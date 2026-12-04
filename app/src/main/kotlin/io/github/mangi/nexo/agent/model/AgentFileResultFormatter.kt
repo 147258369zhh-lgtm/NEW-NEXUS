@@ -5,6 +5,23 @@ import org.json.JSONObject
 
 /** 文件轨迹只保留操作结果与规模，不把路径、正文或搜索条件带入持久摘要。 */
 internal object AgentFileResultFormatter {
+    /** Check the totals on-device. Only the Boolean reaches the learning record. */
+    fun balancedCsvSummary(json: JSONObject): Boolean {
+        if (json.opt("ok") != true || json.optString("tool") != "read_file" || json.optString("mode") != "csv_summary") return false
+        val rows = json.nonNegativeLong("rows") ?: return false
+        val groups = json.optJSONObject("by_group") ?: return false
+        if (groups.length() !in 1..512 || groups.length() > rows) return false
+        fun amount(raw: Any?): java.math.BigDecimal? {
+            val text = raw as? String ?: return null
+            if (text.length !in 1..16000 || 'e' in text.lowercase()) return null
+            return text.toBigDecimalOrNull()
+        }
+        val total = amount(json.opt("total")) ?: return false
+        var sum = java.math.BigDecimal.ZERO
+        for (key in groups.keys()) sum += amount(groups.opt(key)) ?: return false
+        return sum.compareTo(total) == 0
+    }
+
     fun summarize(toolName: String, json: JSONObject): String? = when (toolName) {
         "write_file" -> summarizeWrite(json)
         "deliver_file" -> json.nonNegativeLong("bytes")?.let { "已交付 ${formatBytes(it)}" }
@@ -32,6 +49,11 @@ internal object AgentFileResultFormatter {
     }
 
     private fun summarizeRead(json: JSONObject): String? {
+        if (json.optString("mode") == "csv_summary") {
+            val rows = json.nonNegativeLong("rows") ?: return null
+            val groups = json.optJSONObject("by_group") ?: return null
+            return "已完成 CSV 整表求和 · ${rows} 条明细，${groups.length()} 个分类"
+        }
         val bytes = json.nonNegativeLong("bytes_read") ?: return null
         if (json.opt("start_line_reached") == false) {
             return when (json.opt("truncated") as? Boolean) {

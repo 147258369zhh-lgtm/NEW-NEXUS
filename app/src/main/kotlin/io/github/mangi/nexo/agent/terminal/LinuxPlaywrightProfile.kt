@@ -8,16 +8,16 @@ internal object LinuxPlaywrightProfile {
         LinuxPackageProfile(
             id = "playwright_browser",
             markerName = ".nexo-profile-playwright-browser-ready",
-            revision = 1,
+            revision = 2,
             specs = mapOf(LinuxDistribution.DEBIAN to LinuxPackageSpec(
                 packages = listOf("chromium", "ca-certificates", "fonts-noto-core"),
                 setupScript = """
                     install -d /opt/nexo/playwright /usr/local/bin
-                    npm install --registry=https://registry.npmjs.org --prefix /opt/nexo/playwright --ignore-scripts --no-audit --no-fund $PACKAGE
+                    npm install --prefix /opt/nexo/playwright --ignore-scripts --no-audit --no-fund $PACKAGE
                     cat > /opt/nexo/playwright/smoke.cjs <<'NEXO_PLAYWRIGHT_SMOKE'
                     const { chromium } = require('playwright');
                     (async () => {
-                      const browser = await chromium.launch({ executablePath: '/usr/bin/chromium', headless: true, timeout: 20000 });
+                      const browser = await chromium.launch({ executablePath: '/usr/bin/chromium', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'], timeout: 25000 });
                       try {
                         const page = await browser.newPage();
                         await page.goto('data:text/html,<title>Nexo</title>', { timeout: 10000 });
@@ -31,7 +31,7 @@ internal object LinuxPlaywrightProfile {
                     if [ "${'$'}{1:-}" = --version ]; then
                         exec node /opt/nexo/playwright/node_modules/@playwright/mcp/cli.js --version
                     fi
-                    exec node /opt/nexo/playwright/node_modules/@playwright/mcp/cli.js --headless --isolated --executable-path /usr/bin/chromium
+                    exec node /opt/nexo/playwright/node_modules/@playwright/mcp/cli.js --headless --isolated --no-sandbox --executable-path /usr/bin/chromium
                     NEXO_PLAYWRIGHT
                     chmod 0755 /usr/local/bin/$COMMAND
                 """.trimIndent(),

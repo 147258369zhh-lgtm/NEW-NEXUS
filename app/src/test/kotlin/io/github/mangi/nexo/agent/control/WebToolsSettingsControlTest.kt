@@ -24,7 +24,7 @@ class WebToolsSettingsControlTest {
     private val plane get() = NexoSettingsControlPlane.get(context)
     private val secrets = WebToolsCredentials()
     @Before fun setup() = runBlocking {
-        SettingsDataStore.init(context); ProviderRepository.init(context)
+        SettingsDataStore.init(context); ProviderRepository.init(context, testProviderApiKeyCipher())
         SettingsDataStore.setWebToolsSettings(WebToolsSettings())
     }
     @After fun close() = NexoDatabase.closeForTests()

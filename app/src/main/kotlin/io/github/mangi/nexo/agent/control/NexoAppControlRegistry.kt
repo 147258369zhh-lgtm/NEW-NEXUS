@@ -1,6 +1,9 @@
 package io.github.mangi.nexo.agent.control
 
 import io.github.mangi.nexo.application.metrics.RunMetricsActions
+import io.github.zhh_lgtm.nexo.application.api.AppControlCapabilityCatalog
+import io.github.zhh_lgtm.nexo.application.api.AppControlNavigation
+import io.github.zhh_lgtm.nexo.run.ControlMutationSettlement
 import android.content.Context
 import android.os.SystemClock
 import io.github.mangi.nexo.agent.prompt.PromptInjectionStore
@@ -129,10 +132,11 @@ internal object NexoAppControlRegistry {
         val execute: suspend (Context, JSONObject) -> JSONObject,
     )
 
-    private val lock = Any()
     private val settingsMutationLock = Mutex()
-    private val definitions = linkedMapOf<String, Definition>()
-    private val installedProviders = linkedSetOf<String>()
+    private val catalog = AppControlCapabilityCatalog<Definition> { definition ->
+        val info = definition.info
+        AppControlCapabilityCatalog.Key(info.id, info.category, info.title, info.summary)
+    }
 
     init {
         registerNavigation()
@@ -140,6 +144,7 @@ internal object NexoAppControlRegistry {
         registerStructuredSettings()
         registerProvider(io.github.mangi.nexo.agent.packages.PackageControlProvider)
         registerProvider(io.github.mangi.nexo.agent.packages.PackageWorkshopControlProvider)
+        registerProvider(io.github.mangi.nexo.agent.plugin2.Plugin2ControlProvider)
         registerProvider(io.github.mangi.nexo.agent.terminal.LinuxResourceControlProvider)
         registerProvider(BackupSettingsControlProvider)
         registerProvider(FileArchiveSettingsControlProvider)
@@ -168,48 +173,17 @@ internal object NexoAppControlRegistry {
      * application startup; duplicate provider ids are ignored and duplicate capability ids fail
      * closed so two modules cannot silently overwrite each other's public contract.
      */
-    fun registerProvider(provider: NexoControlProvider) {
-        require(provider.providerId.matches(Regex("[a-z][a-z0-9_.-]{1,63}"))) {
-            "Invalid app control provider id: ${provider.providerId}"
-        }
-        synchronized(lock) {
-            if (!installedProviders.add(provider.providerId)) return
-        }
-        provider.capabilities().forEach { registration ->
-            register(
-                Definition(
-                    info = registration.info,
-                    read = registration.read,
-                    snapshot = registration.snapshot,
-                    rollback = registration.rollback,
-                    execute = registration.execute,
-                ),
-            )
+    fun registerProvider(provider: NexoControlProvider) = catalog.registerProvider(provider.providerId) {
+        provider.capabilities().map { registration ->
+            Definition(registration.info, registration.read, registration.snapshot, registration.rollback, registration.execute)
         }
     }
 
-    fun list(category: String = ""): List<NexoControlCapabilityInfo> = synchronized(lock) {
-        definitions.values
-            .map(Definition::info)
-            .filter { category.isBlank() || it.category.equals(category.trim(), ignoreCase = true) }
-            .sortedWith(compareBy(NexoControlCapabilityInfo::category, NexoControlCapabilityInfo::title))
-    }
+    fun list(category: String = ""): List<NexoControlCapabilityInfo> = catalog.list(category).map(Definition::info)
 
-    fun search(query: String): List<NexoControlCapabilityInfo> {
-        val needle = query.trim()
-        if (needle.isEmpty()) return list()
-        return synchronized(lock) {
-            definitions.values
-                .map(Definition::info)
-                .filter { info ->
-                    listOf(info.id, info.title, info.category, info.summary)
-                        .any { it.contains(needle, ignoreCase = true) }
-                }
-                .sortedBy(NexoControlCapabilityInfo::title)
-        }
-    }
+    fun search(query: String): List<NexoControlCapabilityInfo> = catalog.search(query).map(Definition::info)
 
-    fun canUndo(id: String): Boolean = synchronized(lock) { definitions[id.trim()]?.rollback != null }
+    fun canUndo(id: String): Boolean = catalog.find(id)?.rollback != null
 
     suspend fun updateAppearance(context: Context, transform: (AppearanceSettings) -> AppearanceSettings): JSONObject =
         settingsMutationLock.withLock {
@@ -335,48 +309,46 @@ internal object NexoAppControlRegistry {
         origin: SettingsControlOrigin?, durable: Boolean, approvedMode: AgentPermissionMode): JSONObject = withContext(Dispatchers.IO) {
         val startedAt = SystemClock.elapsedRealtime()
         val auditStore = NexoAppControlAuditStore(context)
-        var pendingId: String? = null
-        var executionEntered = false
-        try {
-            requireLiveSettingsGrant(context, origin)
-            val before = snapshotOrRead(definition, context, parameters)
-            if (durable) {
-                check(definition.rollback == null || before != null) { "SETTINGS_SNAPSHOT_UNAVAILABLE" }
-                pendingId = auditStore.append("execute", definition.info.id, parameters, false, durationMs = 0,
+        ControlMutationSettlement.execute(
+            durable = durable,
+            reversible = definition.rollback != null,
+            requireLiveGrant = { requireLiveSettingsGrant(context, origin) },
+            requireUnchangedApproval = {
+                if (AgentPermissionPolicy.effectiveMode() != approvedMode) {
+                    throw NexoControlException("APPROVAL_POLICY_CHANGED", "等待期间审批规则已收紧，请按当前规则重新请求")
+                }
+            },
+            snapshot = { snapshotOrRead(definition, context, parameters) },
+            appendPending = { before ->
+                auditStore.append("execute", definition.info.id, parameters, false, durationMs = 0,
                     before = before, origin = origin, phase = "PENDING").getString("id")
-            }
-            requireLiveSettingsGrant(context, origin)
-            if (AgentPermissionPolicy.effectiveMode() != approvedMode) {
-                throw NexoControlException("APPROVAL_POLICY_CHANGED", "等待期间审批规则已收紧，请按当前规则重新请求")
-            }
-            executionEntered = true
-            val result = definition.execute(context.applicationContext, parameters)
-            if (result.has("ok") && !result.optBoolean("ok")) {
-                throw NexoControlException(result.optString("code", "CAPABILITY_FAILED"), result.optString("message", "设置未保存"))
-            }
-            result.put("ok", true).put("id", definition.info.id)
-            val after = snapshotOrRead(definition, context, parameters)
-            before?.let { result.put("before", it) }
-            after?.let { result.put("after", it) }
-            if (durable) {
-                check(definition.rollback == null || after != null) { "SETTINGS_RESULT_UNVERIFIED" }
-                val skipped = result.optBoolean("warmupSkipped") &&
-                    currentCoroutineContext()[SettingsWarmupRevision]?.settingId == definition.info.id
-                val changed = !skipped && (before == null || after == null || !SettingsControlSnapshots.equal(before, after))
-                withContext(NonCancellable) { auditStore.settleMutation(checkNotNull(pendingId),
-                    if (changed) "APPLIED" else "NO_CHANGE",
-                    after.takeUnless { skipped }, SystemClock.elapsedRealtime() - startedAt) }
-                result.put("auditId", pendingId).put("changed", changed)
-            } else audit(context, "execute", definition.info.id, parameters, startedAt, before = before, after = after)
-                ?.let { result.put("auditId", it) }
-            result
-        } catch (failure: Throwable) {
-            if (pendingId != null) withContext(NonCancellable) { runCatching {
-                auditStore.settleMutation(pendingId, if (executionEntered) "UNCERTAIN" else "FAILED",
-                    snapshotOrRead(definition, context, parameters), SystemClock.elapsedRealtime() - startedAt, failure.auditCode())
-            } } else audit(context, "execute", definition.info.id, parameters, startedAt, failure.auditCode())
-            throw failure
-        }
+            },
+            effect = { definition.execute(context.applicationContext, parameters) },
+            normalizeResult = { result ->
+                if (result.has("ok") && !result.optBoolean("ok")) {
+                    throw NexoControlException(result.optString("code", "CAPABILITY_FAILED"), result.optString("message", "设置未保存"))
+                }
+                result.put("ok", true).put("id", definition.info.id)
+            },
+            decoration = { result, before, after ->
+                before?.let { result.put("before", it) }
+                after?.let { result.put("after", it) }
+            },
+            skipChange = { result -> result.optBoolean("warmupSkipped") &&
+                currentCoroutineContext()[SettingsWarmupRevision]?.settingId == definition.info.id },
+            equalSnapshots = SettingsControlSnapshots::equal,
+            settle = { record ->
+                auditStore.settleMutation(record.auditId, record.phase.name, record.observed,
+                    SystemClock.elapsedRealtime() - startedAt, record.failure?.auditCode().orEmpty())
+            },
+            appendAudit = { before, after, failure ->
+                audit(context, "execute", definition.info.id, parameters, startedAt, failure?.auditCode().orEmpty(), before, after)
+            },
+            addAuditResult = { result, id, changed ->
+                result.put("auditId", id)
+                changed?.let { result.put("changed", it) }
+            },
+        )
     }
 
     suspend fun audit(context: Context, limit: Int = 50): JSONObject = withContext(Dispatchers.IO) {
@@ -496,22 +468,12 @@ internal object NexoAppControlRegistry {
         else -> "CAPABILITY_FAILED"
     }
 
-    private fun definition(id: String): Definition = synchronized(lock) {
-        definitions[id.trim()] ?: throw NexoControlException(
-            "UNKNOWN_CAPABILITY",
-            "未知软件能力：${id.trim().ifBlank { "(empty)" }}",
-        )
-    }
+    private fun definition(id: String): Definition = catalog.find(id) ?: throw NexoControlException(
+        "UNKNOWN_CAPABILITY",
+        "未知软件能力：${id.trim().ifBlank { "(empty)" }}",
+    )
 
-    private fun register(definition: Definition) {
-        val id = definition.info.id
-        require(id.matches(Regex("[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+"))) {
-            "Invalid app control capability id: $id"
-        }
-        synchronized(lock) {
-            check(definitions.put(id, definition) == null) { "Duplicate app control capability: $id" }
-        }
-    }
+    private fun register(definition: Definition) = catalog.register(definition)
 
     private fun registerReadOnly(
         id: String,
@@ -540,111 +502,22 @@ internal object NexoAppControlRegistry {
     }
 
     private fun registerNavigation() {
-        fun navigation(id: String, title: String, category: String, summary: String, routeKey: String) {
-            register(
-                Definition(
-                    info = NexoControlCapabilityInfo(
-                        id = id,
-                        title = title,
-                        category = category,
-                        summary = summary,
-                        danger = NexoControlDanger.SAFE,
-                        parameters = JSONObject(),
-                        canRead = false,
-                    ),
-                    execute = { _, _ ->
-                        NexoAppControlEvents.navigate(routeKey)
-                        JSONObject().put("routeKey", routeKey).put("opened", true)
-                    },
-                ),
-            )
+        for (page in AppControlNavigation.pages) {
+            val parameter = page.parameter
+            val schema = JSONObject()
+            if (parameter != null) schema.put("type", "object")
+                .put("properties", JSONObject().put(parameter, JSONObject().put("type", "string")))
+                .put("required", JSONArray().put(parameter))
+            register(Definition(
+                info = NexoControlCapabilityInfo(id = page.id, title = page.title, category = page.category,
+                    summary = page.summary, danger = NexoControlDanger.SAFE, parameters = schema, canRead = false),
+                execute = { _, parameters ->
+                    val route = page.route(parameter?.let { parameters.optString(it) })
+                    NexoAppControlEvents.navigate(route)
+                    JSONObject().put("routeKey", route).put("opened", true)
+                },
+            ))
         }
-
-        fun dynamicNavigation(
-            id: String,
-            title: String,
-            category: String,
-            summary: String,
-            parameter: String,
-            routeKey: (String) -> String,
-        ) {
-            register(
-                Definition(
-                    info = NexoControlCapabilityInfo(
-                        id = id,
-                        title = title,
-                        category = category,
-                        summary = summary,
-                        danger = NexoControlDanger.SAFE,
-                        parameters = JSONObject()
-                            .put("type", "object")
-                            .put(
-                                "properties",
-                                JSONObject().put(parameter, JSONObject().put("type", "string")),
-                            )
-                            .put("required", JSONArray().put(parameter)),
-                        canRead = false,
-                    ),
-                    execute = { _, parameters ->
-                        val value = parameters.optString(parameter).trim()
-                        require(value.isNotEmpty() && value.length <= 256 && value.none(Char::isISOControl)) {
-                            "$parameter 无效"
-                        }
-                        val key = routeKey(value)
-                        NexoAppControlEvents.navigate(key)
-                        JSONObject().put("routeKey", key).put("opened", true)
-                    },
-                ),
-            )
-        }
-
-        navigation("navigation.home", "返回对话", "导航", "打开主对话页面", "home")
-        navigation("navigation.models", "模型提供商", "模型", "管理在线模型、备用模型和提供商", "models")
-        navigation("navigation.local_models", "本地模型", "模型", "打开本地文本、视觉、语音和向量模型中心", "local_models")
-        navigation("navigation.memory", "记忆与自学习", "智能", "查看分层记忆、整理候选与自学习策略", "memory")
-        navigation("navigation.capabilities", "能力中心", "智能", "管理 Skill、MCP、连接器和工具边界", "capabilities")
-        navigation("navigation.skills", "Skills", "智能", "管理已安装 Skill", "skills")
-        navigation("navigation.mcp", "MCP 服务", "智能", "管理 MCP 服务及工具授权", "mcp")
-        navigation("navigation.prompt_injection", "提示词注入", "智能", "管理全局、Agent、会话与会议室提示词", "prompt_injection")
-        navigation("navigation.api_connectors", "REST API 连接", "智能", "管理 OAuth 与 REST API 外部能力", "api_connectors")
-        navigation("navigation.automations", "自动任务", "自动化", "创建和查看自动任务及运行记录", "automations")
-        navigation("navigation.subagents", "子 Agent", "智能", "管理子 Agent、角色指令和工具权限", "subagents")
-        navigation("navigation.learning", "自学习策略", "智能", "打开分层记忆与整理策略；做事方法由能力中心的 Skill 进化管理", "learning")
-        navigation("navigation.a2a", "A2A Agent", "自动化", "连接其他设备或 Agent", "a2a")
-        navigation("navigation.metrics", "运行统计", "统计", "查看 Token、工具执行与运行轨迹", "metrics")
-        navigation("navigation.permissions", "权限与边界", "系统", "检查无障碍、Root、悬浮窗和工具权限", "permissions")
-        navigation("navigation.speech", "语音设置", "语音", "设置语音识别、合成与自动朗读", "speech")
-        navigation("navigation.speech_recognition", "语音识别", "语音", "设置识别模型、唤醒词与声纹", "speech_recognition")
-        navigation("navigation.speech_synthesis", "语音合成", "语音", "设置合成模型、音色与播放", "speech_synthesis")
-        navigation("navigation.system_enhance", "系统增强", "系统", "管理接管、无障碍与系统增强能力", "system_enhance")
-        navigation("navigation.characters", "角色", "智能", "管理角色、人设与剧情记忆", "characters")
-        navigation("navigation.workspace", "项目文件", "文件", "打开项目文件与共享目录", "workspace")
-        navigation("navigation.projects", "项目", "文件", "管理项目专属文件夹", "projects")
-        navigation("navigation.shared_folders", "共享文件夹", "文件", "管理 Android 与 Linux 工作区共享目录", "shared_folders")
-        navigation("navigation.backup", "数据备份", "系统", "导出、导入、自动备份与恢复", "backup")
-        navigation("navigation.terminal", "终端", "系统", "打开设备或 Linux 终端", "terminal")
-        navigation("navigation.settings", "设置", "系统", "打开全部软件设置", "settings")
-        dynamicNavigation(
-            id = "navigation.model_provider",
-            title = "打开模型提供商",
-            category = "模型",
-            summary = "按提供商 ID 打开模型提供商详情",
-            parameter = "providerId",
-        ) { "model_provider:$it" }
-        dynamicNavigation(
-            id = "navigation.mcp_server",
-            title = "打开 MCP 服务",
-            category = "智能",
-            summary = "按服务 ID 打开 MCP 详情与工具目录",
-            parameter = "serverId",
-        ) { "mcp_server:$it" }
-        dynamicNavigation(
-            id = "navigation.meeting_room",
-            title = "打开会议室",
-            category = "智能",
-            summary = "按会议室 ID 打开对话空间",
-            parameter = "roomId",
-        ) { "meeting_room:$it" }
     }
 
     private fun registerSettings() {
@@ -972,6 +845,12 @@ internal object NexoAppControlRegistry {
                                 .put("learningModelId", JSONObject().put("type", JSONArray().put("string").put("null")))
                                 .put("transcriptProviderId", JSONObject().put("type", JSONArray().put("string").put("null")))
                                 .put("transcriptModelId", JSONObject().put("type", JSONArray().put("string").put("null")))
+                                .put("promptOptimizationProviderId", JSONObject().put("type", JSONArray().put("string").put("null")))
+                                .put("promptOptimizationModelId", JSONObject().put("type", JSONArray().put("string").put("null")))
+                                .put("longMessageOptimizationEnabled", JSONObject().put("type", "boolean"))
+                                .put("longMessageOptimizationThreshold", JSONObject().put("type", "integer")
+                                    .put("minimum", ModelRoleSettings.MIN_LONG_MESSAGE_THRESHOLD)
+                                    .put("maximum", ModelRoleSettings.MAX_LONG_MESSAGE_THRESHOLD))
                                 .put("floatingAssistantEffort", JSONObject().put("type", JSONArray().put("string").put("null")))
                                 .apply {
                                     EntryTextModelRole.entries.forEach { role ->
@@ -1009,6 +888,8 @@ internal object NexoAppControlRegistry {
                     validate(settings.memoryModelId, settings.memoryProviderId, before.memoryModelId, before.memoryProviderId, "记忆")
                     validate(settings.learningModelId, settings.learningProviderId, before.learningModelId, before.learningProviderId, "自学习")
                     validate(settings.transcriptModelId, settings.transcriptProviderId, before.transcriptModelId, before.transcriptProviderId, "语音整理")
+                    validate(settings.promptOptimizationModelId, settings.promptOptimizationProviderId,
+                        before.promptOptimizationModelId, before.promptOptimizationProviderId, "提示词优化")
                     EntryTextModelRole.entries.forEach { role ->
                         val binding = settings.entryBinding(role) ?: return@forEach
                         if (binding != before.entryBinding(role)) {
@@ -2375,6 +2256,10 @@ internal object NexoAppControlRegistry {
         .put("learningModelId", learningModelId ?: JSONObject.NULL)
         .put("transcriptProviderId", transcriptProviderId ?: JSONObject.NULL)
         .put("transcriptModelId", transcriptModelId ?: JSONObject.NULL)
+        .put("promptOptimizationProviderId", promptOptimizationProviderId ?: JSONObject.NULL)
+        .put("promptOptimizationModelId", promptOptimizationModelId ?: JSONObject.NULL)
+        .put("longMessageOptimizationEnabled", longMessageOptimizationEnabled)
+        .put("longMessageOptimizationThreshold", longMessageOptimizationThreshold)
         .put("floatingAssistantEffort", floatingAssistantEffort ?: JSONObject.NULL)
         .apply {
             EntryTextModelRole.entries.forEach { role ->
@@ -2398,6 +2283,10 @@ internal object NexoAppControlRegistry {
         learningModelId = optionalModelRoleId("learningModelId"),
         transcriptProviderId = optionalModelRoleId("transcriptProviderId"),
         transcriptModelId = optionalModelRoleId("transcriptModelId"),
+        promptOptimizationProviderId = optionalModelRoleId("promptOptimizationProviderId"),
+        promptOptimizationModelId = optionalModelRoleId("promptOptimizationModelId"),
+        longMessageOptimizationEnabled = optBoolean("longMessageOptimizationEnabled", true),
+        longMessageOptimizationThreshold = optInt("longMessageOptimizationThreshold", ModelRoleSettings.DEFAULT_LONG_MESSAGE_THRESHOLD),
         notebookProviderId = optionalModelRoleId(EntryTextModelRole.NOTEBOOK.providerKey),
         notebookModelId = optionalModelRoleId(EntryTextModelRole.NOTEBOOK.modelKey),
         appManagerProviderId = optionalModelRoleId(EntryTextModelRole.APP_MANAGER.providerKey),

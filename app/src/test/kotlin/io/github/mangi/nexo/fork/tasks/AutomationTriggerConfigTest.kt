@@ -1,11 +1,11 @@
 package io.github.mangi.nexo.fork.tasks
 
 import io.github.mangi.nexo.ui.screens.tasks.AutomationTriggerGroup
-import io.github.mangi.nexo.ui.screens.tasks.automationTriggerGroup
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import io.github.mangi.nexo.ui.screens.tasks.automationTriggerGroup
 
 class AutomationTriggerConfigTest {
     @Test fun location_round_trip_preserves_region() {

@@ -1,9 +1,39 @@
 package io.github.mangi.nexo.fork.meeting
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 
 class MeetingPlanSchedulerTest {
+    @Test fun dependentStartsAsSoonAsItsInputsFinishWhileIndependentTaskIsStillRunning() = runBlocking {
+        val slowStarted = CompletableDeferred<Unit>()
+        val releaseSlow = CompletableDeferred<Unit>()
+        val dependentInputs = CompletableDeferred<Map<String, String>>()
+        val results = async {
+            MeetingPlanScheduler.execute<String>(
+                mapOf("a" to emptyList(), "b" to emptyList(), "c" to listOf("a")),
+                maxParallel = 2,
+            ) { name, inputs ->
+                when (name) {
+                    "a" -> slowStarted.await()
+                    "b" -> { slowStarted.complete(Unit); releaseSlow.await() }
+                    "c" -> dependentInputs.complete(inputs)
+                }
+                name
+            }
+        }
+        try {
+            assertEquals(mapOf("a" to "a"), withTimeout(5_000) { dependentInputs.await() })
+            assertFalse(results.isCompleted)
+        } finally {
+            releaseSlow.complete(Unit)
+        }
+        assertEquals(listOf("a", "b", "c"), results.await())
+    }
+
     @Test fun dependencyValidationRejectsMissingRepeatedAndCyclicEdges() {
         assertFalse(MeetingPlanScheduler.validDependencies(mapOf("a" to listOf("missing"))))
         assertFalse(MeetingPlanScheduler.validDependencies(mapOf("a" to listOf("b", "b"), "b" to emptyList())))

@@ -35,6 +35,24 @@ class RuntimeModelTasksTest {
     private fun request(kind: RuntimeModelTaskKind = RuntimeModelTaskKind.SKILL) =
         RuntimeModelTasks.request(kind, config, "extract-only", "private-source-data", "source-1")
 
+    @Test fun privateMaintenanceRejectsRemoteConfigFromEitherSideOfTheHandoff() {
+        val restricted = AgentRunController().apply { requireOnDeviceProcessing() }
+        for ((request, controller) in listOf(request() to restricted, request().copy(onDeviceOnly = true) to AgentRunController())) {
+            val failure = assertThrows(AgentModelFailure::class.java) { RuntimeModelTasks.run(context, request, controller) }
+            assertEquals("ON_DEVICE_MODEL_REQUIRED", failure.code)
+        }
+    }
+
+    @Test fun titleReceivesRuntimeLocalityAndCanRecognizeOldResults() {
+        for (locality in listOf(true, false, null)) {
+            val result = AgentRuntimeWire.RunResult("title", true, "synthetic", onDeviceOnly = locality)
+            val bundle = AgentRuntimeWire.toBundle(result)
+            assertEquals(locality, AgentRuntimeWire.runResultFromBundle(bundle).onDeviceOnly)
+            bundle.remove("complete_result_json")
+            assertEquals(locality, AgentRuntimeWire.runResultFromBundle(bundle).onDeviceOnly)
+        }
+    }
+
     @Test fun onlyVisionEnabledNotepadTasksAcceptImages() {
         val image = AgentModelClient.ModelImage(reference = "data:image/png;base64,AQ==", mimeType = "image/png", bytes = 1, source = "notepad_attachment")
         val accepted = RuntimeModelTasks.request(RuntimeModelTaskKind.NOTEPAD, config.copy(supportsImageInput = true),
@@ -91,7 +109,10 @@ class RuntimeModelTasksTest {
             val saved = store.find(id)!!
             assertEquals(RunState.SUCCEEDED, saved.state)
             assertEquals(kind.timeoutMs, saved.request.budget.hardDurationMs)
-            val interactive = kind in setOf(RuntimeModelTaskKind.TRANSCRIPT, RuntimeModelTaskKind.SKILL_TRANSLATION)
+            val interactive = kind in setOf(
+                RuntimeModelTaskKind.TRANSCRIPT, RuntimeModelTaskKind.PROMPT_OPTIMIZATION,
+                RuntimeModelTaskKind.SKILL_TRANSLATION,
+            )
             assertEquals(if (interactive) RunSource.CHAT else RunSource.NOTE_CONSOLIDATION, saved.request.source)
             if (kind == RuntimeModelTaskKind.SKILL_TRANSLATION) assertEquals(1, saved.request.budget.hardRounds)
             assertEquals(1L, store.modelBudgetTotals(id).requests)

@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpServer
 import io.github.mangi.nexo.agent.runtime.AgentRunController
 import java.io.OutputStream
 import java.net.InetSocketAddress
+import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -18,6 +19,62 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OpenAiChatCompletionsProviderTest {
+    @Test
+    fun jsonModeIsScopedToSkillReviewForModelsThatAdvertiseIt() {
+        val requests = Collections.synchronizedList(mutableListOf<JSONObject>())
+        val body = sseChunk(JSONObject().put("content", """{"reusable":false}"""), finishReason = "stop") +
+            "data: [DONE]\n\n"
+        withSseServer(body, onRequest = { requests.add(JSONObject(it)) }) { baseUrl ->
+            val supported = providerRequest(baseUrl) { it.copy(supportsStructuredOutput = true) }
+            val review = supported.copy(purpose = ProviderRequestPurpose.SKILL_REVIEW)
+            for (request in listOf(review, supported, review.copy(config = review.config.copy(supportsStructuredOutput = false)))) {
+                val response = OpenAiChatCompletionsProvider.complete(request, AgentRunController())
+                assertEquals("""{"reusable":false}""", response.assistantMessage.getString("content"))
+            }
+        }
+        assertEquals(3, requests.size)
+        assertEquals("json_object", requests[0].getJSONObject("response_format").getString("type"))
+        assertTrue(requests.drop(1).none { it.has("response_format") })
+    }
+
+    @Test
+    fun explicitJsonModeRejectionRetriesWithoutEnablingToolsOrChangingInput() {
+        val requests = Collections.synchronizedList(mutableListOf<JSONObject>())
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/chat/completions") { exchange ->
+            val request = JSONObject(exchange.requestBody.bufferedReader(Charsets.UTF_8).use { it.readText() })
+            requests.add(request)
+            val rejected = request.has("response_format")
+            val body = if (rejected) {
+                """{"error":{"param":"response_format.type","code":"unsupported_value","message":"This model supports text only"}}"""
+            } else {
+                """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"reusable\":false}"}}]}"""
+            }.toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(if (rejected) 400 else 200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            val request = providerRequest("http://127.0.0.1:${server.address.port}") {
+                it.copy(supportsStructuredOutput = true)
+            }.copy(purpose = ProviderRequestPurpose.SKILL_REVIEW)
+            val response = OpenAiChatCompletionsProvider.complete(request, AgentRunController())
+            assertEquals("""{"reusable":false}""", response.assistantMessage.getString("content"))
+            assertEquals(2, requests.size)
+            assertEquals("json_object", requests[0].getJSONObject("response_format").getString("type"))
+            assertTrue(requests.none { it.has("tools") || it.has("tool_choice") })
+            val original = requests[0]
+            val fallback = requests[1]
+            assertEquals(original.keys().asSequence().toSet() - "response_format", fallback.keys().asSequence().toSet())
+            for (key in fallback.keys()) {
+                assertEquals(key, original.get(key).toString(), fallback.get(key).toString())
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
+
     @Test
     fun emptyStreamRetriesOnceAsNonStreamingJson() {
         val requests = mutableListOf<JSONObject>()

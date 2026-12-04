@@ -27,7 +27,7 @@ class PackageEventRecoveryTest {
     private fun record() = CapabilityPackage("fixture.events", "Events", "", "1", "plugin", "a".repeat(64), listOf(tool), true,
         allowedTools = setOf("read_file", "write_file"), mainEntry = "main.js", enabledExtensions = setOf("AppLifecycleHook"),
         registrations = JSONArray().put(JSONObject().put("kind", "AppLifecycleHook").put("id", "foreground").put("event", "application_on_foreground")
-            .put("function", JSONObject().put("nexus_callback", tool.callbackKey))).toString())
+            .put("function", JSONObject().put("nexo_callback", tool.callbackKey))).toString())
     private fun delivery(record: CapabilityPackage = record(), text: String = "private body") = PackageEventDispatcher.select(listOf(record),
         "AppLifecycleHook", "application_on_foreground", JSONObject().put("text", text), ConversationSubject.meeting("meeting-original")).single()
 

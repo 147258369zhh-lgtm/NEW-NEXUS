@@ -1,0 +1,205 @@
+package io.github.mangi.nexo.fork.conversations
+
+import android.content.Context
+import io.github.mangi.nexo.agent.model.AgentModelClient
+import io.github.mangi.nexo.agent.model.AgentProviderClient
+import io.github.mangi.nexo.agent.model.AssistantStopReason
+import io.github.mangi.nexo.agent.model.ConversationArchiveClassification
+import io.github.mangi.nexo.agent.model.ConversationArchiveDecision
+import io.github.mangi.nexo.agent.model.ProviderClientFactory
+import io.github.mangi.nexo.agent.model.ProviderRequest
+import io.github.mangi.nexo.agent.model.ProviderRequestPurpose
+import io.github.mangi.nexo.agent.model.SemanticArchiveCategory
+import io.github.mangi.nexo.agent.packages.PackageAiRegistry
+import io.github.mangi.nexo.agent.runtime.AgentRunController
+import io.github.mangi.nexo.data.model.EmbeddedMagpieConnection
+import io.github.mangi.nexo.data.model.ReasoningEffort
+import io.github.mangi.nexo.data.repository.RuntimeConfigRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Lightweight stateless classifier assigning conversations to SemanticArchiveCategory.
+ * Uses cached classifications per (conversationId, lastActiveAt, messageCount) and falls back
+ * gracefully to deterministic offline heuristics if no remote text model is available.
+ */
+internal class SemanticConversationArchiveClassifier(
+    private val providerFor: (AgentModelClient.ModelConfig) -> AgentProviderClient = ProviderClientFactory::getClient,
+    private val timeoutMs: Long = TIMEOUT_MS,
+) {
+    suspend fun classify(
+        context: Context,
+        conversationId: String,
+        title: String,
+        lastActiveAt: Long,
+        messageCount: Int,
+        ageDays: Int,
+        excerpts: List<String>,
+    ): ConversationArchiveDecision {
+        readCache(context, conversationId, lastActiveAt, messageCount)?.let { return it }
+
+        val config = withContext(Dispatchers.IO) {
+            RuntimeConfigRepository.currentRuntimeConfig()
+        }
+        val modelDecision = if (config != null && isEligibleModel(config)) {
+            classifyWithModel(config, title, messageCount, ageDays, excerpts)
+        } else {
+            null
+        }
+        val finalDecision = modelDecision
+            ?: ConversationArchiveClassification.heuristicClassify(title, messageCount, ageDays, excerpts)
+        writeCache(context, conversationId, lastActiveAt, messageCount, finalDecision)
+        return finalDecision
+    }
+
+    private fun isEligibleModel(config: AgentModelClient.ModelConfig): Boolean =
+        !config.isEmbeddedLocalTextModel() &&
+            config.openAiEndpointMode != EmbeddedMagpieConnection.MODE &&
+            config.openAiEndpointMode != EmbeddedMagpieConnection.GATEWAY_MODE &&
+            !PackageAiRegistry.isPackageProvider(config.providerId)
+
+    private suspend fun classifyWithModel(
+        config: AgentModelClient.ModelConfig,
+        title: String,
+        messageCount: Int,
+        ageDays: Int,
+        excerpts: List<String>,
+    ): ConversationArchiveDecision? {
+        if (!requestSlots.tryAcquire()) return null
+        return try {
+            withTimeoutOrNull(timeoutMs) {
+                complete(config, title, messageCount, ageDays, excerpts)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            null
+        } finally {
+            requestSlots.release()
+        }
+    }
+
+    private suspend fun complete(
+        config: AgentModelClient.ModelConfig,
+        title: String,
+        messageCount: Int,
+        ageDays: Int,
+        excerpts: List<String>,
+    ): ConversationArchiveDecision? = coroutineScope {
+        val efforts = config.reasoningCapabilities?.supportedEfforts.orEmpty()
+        val effort = when {
+            efforts.isEmpty() || ReasoningEffort.OFF in efforts -> ReasoningEffort.OFF
+            else -> efforts.filter { it != ReasoningEffort.DEFAULT }.minByOrNull(ReasoningEffort::rank)
+                ?: ReasoningEffort.DEFAULT
+        }
+        val promptMessages = ConversationArchiveClassification.buildArchiveClassificationMessages(
+            title = title,
+            messageCount = messageCount,
+            ageDays = ageDays,
+            excerpts = excerpts,
+        )
+        val systemPrompt = promptMessages.firstOrNull { it.role == "system" }?.content.orEmpty()
+        val restricted = config.copy(
+            systemPrompt = systemPrompt,
+            supportsTools = false,
+            supportsImageInput = false,
+            hostedWebSearchEnabled = false,
+            supportsSearchSuggestions = false,
+            terminalTools = false,
+            browserTools = false,
+            deviceDirectTools = false,
+            deviceSensitiveReadTools = false,
+            deviceSensitiveActionTools = false,
+            subagentTools = false,
+            autoCompactionEnabled = false,
+            extraBodyJson = "",
+            customBody = emptyList(),
+            reasoningEffort = effort,
+            thinkingEnabled = effort.enablesReasoning,
+        )
+        val messages = JSONArray().apply {
+            promptMessages.forEach { put(JSONObject().put("role", it.role).put("content", it.content)) }
+        }
+        val controller = AgentRunController()
+        val work = async(Dispatchers.IO) {
+            val response = providerFor(restricted).complete(
+                ProviderRequest(
+                    config = restricted,
+                    messages = messages,
+                    tools = JSONArray(),
+                    purpose = ProviderRequestPurpose.TITLE_GENERATION,
+                    contextOutputTokenCeiling = 160,
+                ),
+                controller,
+            )
+            val message = response.assistantMessage
+            if (response.stopReason != AssistantStopReason.END_TURN) return@async null
+            val content = message.opt("content") as? String ?: return@async null
+            ConversationArchiveClassification.parseArchiveClassification(content)
+        }
+        try {
+            work.await()
+        } finally {
+            controller.cancel()
+        }
+    }
+
+    companion object {
+        private const val CACHE_PREFS = "nexo_semantic_archive_cache_v1"
+        private const val TIMEOUT_MS = 10_000L
+        private val requestSlots = Semaphore(2)
+
+        internal fun cacheKey(conversationId: String, lastActiveAt: Long, messageCount: Int): String =
+            "$conversationId:$lastActiveAt:$messageCount"
+
+        internal fun readCache(
+            context: Context,
+            conversationId: String,
+            lastActiveAt: Long,
+            messageCount: Int,
+        ): ConversationArchiveDecision? {
+            val raw = context.applicationContext.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
+                .getString(conversationId, null).orEmpty()
+            if (raw.isBlank()) return null
+            return runCatching {
+                val obj = JSONObject(raw)
+                if (obj.optLong("lastActiveAt") != lastActiveAt || obj.optInt("messageCount") != messageCount) {
+                    return null
+                }
+                val cat = SemanticArchiveCategory.fromWire(obj.optString("category")) ?: return null
+                ConversationArchiveDecision(
+                    category = cat,
+                    confidence = obj.optDouble("confidence", 0.7).toFloat().coerceIn(0f, 1f),
+                    reason = obj.optString("reason").ifBlank { cat.displayLabel },
+                )
+            }.getOrNull()
+        }
+
+        internal fun writeCache(
+            context: Context,
+            conversationId: String,
+            lastActiveAt: Long,
+            messageCount: Int,
+            decision: ConversationArchiveDecision,
+        ) {
+            val payload = JSONObject()
+                .put("lastActiveAt", lastActiveAt)
+                .put("messageCount", messageCount)
+                .put("category", decision.category.wireValue)
+                .put("confidence", decision.confidence.toDouble())
+                .put("reason", decision.reason)
+                .toString()
+            context.applicationContext.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(conversationId, payload)
+                .apply()
+        }
+    }
+}

@@ -111,7 +111,9 @@ private fun toolRequirementText(id: String, rootGranted: Boolean, capabilities: 
     val unavailableCode = capabilities.unavailableCode(actualToolName(id))
     return when {
         !rootGranted && requirement.rootRequirement == RootRequirement.REQUIRED -> stringResource(R.string.capability_root_required)
-        !capabilities.accessibilityAvailable && requirement.accessibility -> stringResource(R.string.capability_accessibility_required)
+        !capabilities.accessibilityAvailable && requirement.accessibility &&
+            !(requirement.wirelessAdbFallback && capabilities.wirelessAdbAvailable) ->
+            stringResource(R.string.capability_accessibility_required)
         unavailableCode == "NOTIFICATION_ACCESS_REQUIRED" -> stringResource(R.string.capability_notification_access_required)
         unavailableCode == "APP_USAGE_ACCESS_REQUIRED" -> stringResource(R.string.capability_usage_access_required)
         unavailableCode == "LOCATION_PERMISSION_REQUIRED" -> stringResource(R.string.capability_location_access_required)

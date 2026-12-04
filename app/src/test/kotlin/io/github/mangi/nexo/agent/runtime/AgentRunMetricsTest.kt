@@ -97,6 +97,22 @@ class AgentRunMetricsTest {
         assertEquals(collector.snapshot().requestAttempts, first.requestAttempts + second.requestAttempts)
     }
 
+    @Test fun approvalRemainsWithRequestingModelWhenTheAnswerArrivesAfterFallback() {
+        val collector = AgentRunMetricsCollector()
+        fun phase(id: String, state: RunApprovalPhase) =
+            collector.accept(AgentEvent.ApprovalChanged(id, "terminal", state))
+        phase("first", RunApprovalPhase.REQUESTED)
+        collector.modelAttempt(1)
+        phase("first", RunApprovalPhase.APPROVED)
+        phase("first", RunApprovalPhase.REQUESTED)
+        phase("second", RunApprovalPhase.REJECTED)
+        assertEquals(1, collector.snapshot(0).approvalsApproved)
+        assertEquals(1, collector.snapshot(0).approvalRequests)
+        assertEquals(1, collector.snapshot(1).approvalsRejected)
+        assertEquals(1, collector.snapshot(1).approvalRequests)
+        assertEquals(2, collector.snapshot().approvalRequests)
+    }
+
     @Test fun approvalLifecycleIsCountedOnceByLatestDurablePhase() {
         val collector = AgentRunMetricsCollector()
         collector.accept(AgentEvent.ApprovalChanged("a1", "terminal", RunApprovalPhase.REQUESTED))

@@ -65,6 +65,16 @@ class RealtimeMemoryWriteTest {
     }
 
     @Test
+    fun `same user fact from a different source keeps both sources in history`() = runBlocking {
+        val first = requireNotNull(write("Use Markdown for reports"))
+        val second = requireNotNull(write("Use  Markdown for reports", source = "message:second"))
+        assertNotEquals(first.id, second.id)
+        assertEquals(first.id, second.supersedes)
+        assertEquals("message:second", second.source)
+        assertEquals(first.source, repository.entry(first.id)?.source)
+    }
+
+    @Test
     fun `user supersedes a scoped topic and old value remains queryable`() = runBlocking {
         val old = requireNotNull(write("Use Markdown for reports", origin = MemoryWriteOrigin.VERIFIED))
         val unrelated = requireNotNull(write("Use blue for charts", topic = "Chart color"))
@@ -81,6 +91,25 @@ class RealtimeMemoryWriteTest {
         assertEquals("superseded", historical.status)
         assertEquals(old.content, historical.content)
         assertEquals(listOf(historical), repository.versions(revised.id))
+    }
+
+    @Test
+    fun `explicit retention change creates a revision even when fact and source are identical`() = runBlocking {
+        val owner = AgentMemoryScope.conversation("retention")
+        suspend fun save(layer: String, expiry: Long?) = requireNotNull(repository.writeActive(
+            owner, layer, "Report format", "Use Markdown", "Use Markdown", "message:fixture", MemoryWriteOrigin.USER, expiry,
+        ))
+        val first = save("long_term", 10_000L)
+        val differentLayer = save("task", 10_000L)
+        assertEquals("task", differentLayer.layer)
+        assertEquals(first.id, differentLayer.supersedes)
+        val newExpiry = save("task", 20_000L)
+        assertEquals(20_000L, newExpiry.expiresAt)
+        assertEquals(differentLayer.id, newExpiry.supersedes)
+        val permanent = save("task", null)
+        assertNull(permanent.expiresAt)
+        assertEquals(newExpiry.id, permanent.supersedes)
+        assertEquals(permanent.id, save("task", null).id)
     }
 
     @Test
@@ -137,6 +166,7 @@ class RealtimeMemoryWriteTest {
         scope: AgentMemoryScope = this.scope,
         topic: String = "Report format",
         evidence: String = content,
+        source: String = "${scope.key}/message:fixture",
         origin: MemoryWriteOrigin = MemoryWriteOrigin.USER,
         expectedVersion: String? = null,
     ): MemoryEntry? = repository.writeActive(
@@ -145,7 +175,7 @@ class RealtimeMemoryWriteTest {
         topic = topic,
         content = content,
         evidence = evidence,
-        source = "${scope.key}/message:fixture",
+        source = source,
         origin = origin,
         expectedVersion = expectedVersion,
     )

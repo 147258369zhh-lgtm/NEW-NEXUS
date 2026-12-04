@@ -113,7 +113,7 @@ internal fun iconForTool(toolId: String): ImageVector = when (toolId) {
     "read_image" -> Icons.Rounded.Image
     "voice_synthesize" -> Icons.Rounded.GraphicEq
     "skills_list", "skills_read", "skills_read_resource",
-    "skills_list_curated", "skills_inspect_github", "skills_install_from_github",
+    "skills_list_curated", "skills_inspect_github", "skills_install_from_github", "skills_prepare_runtime",
         -> Icons.Rounded.Extension
     "set_alarm", "set_timer", "list_alarms", "list_active_timers" ->
         Icons.Rounded.Alarm

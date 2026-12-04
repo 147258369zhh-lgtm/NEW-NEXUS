@@ -604,6 +604,7 @@ internal object BreenoHooks {
                             runId = request.runId,
                             prompt = prompt,
                             config = config,
+                            onDeviceOnly = io.github.mangi.nexo.agent.runtime.RunProcessingConstraint.fromUserText(prompt),
                             images = images,
                             history = request.history,
                             handoff = request.toRuntimeHandoff(prompt)

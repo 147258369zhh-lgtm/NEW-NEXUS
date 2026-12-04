@@ -1,5 +1,6 @@
 package io.github.mangi.nexo.agent.voice
 
+import io.github.zhh_lgtm.nexo.voice.StreamingPcmResampler
 import io.github.zhh_lgtm.nexo.voice.speechFrameChannel
 import android.content.Context
 import android.os.SystemClock

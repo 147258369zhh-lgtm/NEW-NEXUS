@@ -28,7 +28,9 @@ internal object LocalModelStartupCoordinator {
                 LocalModelRepository.BUILTIN_GGUF_PROVIDER_ID, LocalModelRepository.BUILTIN_MNN_PROVIDER_ID)) return
         mutex.withLock {
             withContext(Dispatchers.IO) {
-                LocalModelRepository.init(context.applicationContext)
+                if (LocalModelRepository.models.value.isEmpty()) {
+                    LocalModelRepository.init(context.applicationContext)
+                }
                 val record = chooseRecord(providerId, modelId, LocalModelRepository.models.value) ?: return@withContext
                 LocalModelApplicationService().warmConversationText(record)
             }

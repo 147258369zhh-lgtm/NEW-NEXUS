@@ -28,7 +28,8 @@ internal data class CapabilityPackage(
     val enabledExtensions: Set<String> = emptySet(),
     val workshopHostTools: Set<String> = emptySet(),
 )
-internal data class PackageImportPreview(val token: String, val content: CapabilityPackage, val replacing: Boolean, val previousDigest: String? = null)
+internal data class PackageImportPreview(val token: String, val content: CapabilityPackage, val replacing: Boolean,
+    val previousDigest: String? = null, val verifiedTaskCases: Int = 0)
 
 /** Immutable versions plus one atomic index. Import never executes package code. */
 internal class CapabilityPackageStore(
@@ -46,8 +47,8 @@ internal class CapabilityPackageStore(
         requireNotNull(context.contentResolver.openInputStream(uri))
     }
 
-    fun stageWorkshop(recipe: PackageWorkshopRecipe): PackageImportPreview =
-        stageInput("nexo:workshop") { recipe.json.byteInputStream() }
+    fun stageWorkshop(recipe: PackageWorkshopRecipe, verifiedTaskCases: Int = 0): PackageImportPreview =
+        stageInput("nexo:workshop", verifiedTaskCases) { recipe.json.byteInputStream() }
 
     fun builtinNames(): List<String> = context.assets.list("packages/operit").orEmpty().filter { it.endsWith(".js") }.sorted()
     fun builtinCatalog(): List<Pair<String, String>> = builtinNames().map { name ->
@@ -63,7 +64,7 @@ internal class CapabilityPackageStore(
         return stageInput("builtin:operit:16cffb98:$name") { context.assets.open("packages/operit/$name") }
     }
 
-    private fun stageInput(source: String, open: () -> InputStream): PackageImportPreview = run {
+    private fun stageInput(source: String, verifiedTaskCases: Int = 0, open: () -> InputStream): PackageImportPreview = run {
         val token = UUID.randomUUID().toString()
         val work = File(staging, token).apply { check(mkdirs()) }
         try {
@@ -87,8 +88,9 @@ internal class CapabilityPackageStore(
             val metadata = inspect(contentRoot, source)
             val previous = list().firstOrNull { it.id == metadata.id }?.digest
             File(work, "selection.json").writeText(JSONObject().put("relative", contentRoot.relativeTo(work).invariantSeparatorsPath)
-                .put("metadata", encode(metadata)).put("previous", previous ?: JSONObject.NULL).toString())
-            PackageImportPreview(token, metadata, previous != null, previous)
+                .put("metadata", encode(metadata)).put("previous", previous ?: JSONObject.NULL)
+                .put("verified_task_cases", verifiedTaskCases).toString())
+            PackageImportPreview(token, metadata, previous != null, previous, verifiedTaskCases)
         } catch (failure: Exception) { work.deleteRecursively(); throw failure }
     }
 
@@ -99,7 +101,8 @@ internal class CapabilityPackageStore(
     private fun readPreview(token: String): PackageImportPreview {
         val selection = JSONObject(File(previewRoot(token), "selection.json").readText())
         val previous = selection.optString("previous").takeIf { selection.opt("previous") != JSONObject.NULL && it.isNotBlank() }
-        return PackageImportPreview(token, decode(selection.getJSONObject("metadata")), previous != null, previous)
+        return PackageImportPreview(token, decode(selection.getJSONObject("metadata")), previous != null,
+            previous, selection.optInt("verified_task_cases"))
     }
 
     fun install(preview: PackageImportPreview): CapabilityPackage = installVersion(preview, activateWorkshop = false)
@@ -112,6 +115,10 @@ internal class CapabilityPackageStore(
         val selection = JSONObject(File(work, "selection.json").readText())
         val source = File(work, safePath(selection.getString("relative"))).canonicalFile
         require(source.toPath().startsWith(work.canonicalFile.toPath()))
+        // A preview persisted before this version must pass the same import boundary.
+        File(work, "content").walkTopDown()
+            .onEnter { !Files.isSymbolicLink(it.toPath()) }
+            .forEach { requireSupportedImportEntry(it.name) }
         val inspected = inspect(source, preview.content.source)
         require(inspected == preview.content && encode(inspected).toString() == selection.getJSONObject("metadata").toString()) { "待安装内容已变化，请重新导入" }
         val current = readIndex()
@@ -260,7 +267,7 @@ internal class CapabilityPackageStore(
         val actions = (0 until declarations.length()).mapNotNull { i ->
             val row = declarations.getJSONObject(i)
             if (row.optString("kind") !in setOf("NavigationEntry", "ChatMessageMenuItem") + PackageExtensionKinds.automatic) return@mapNotNull null
-            val callback = (row.optJSONObject("action") ?: row.optJSONObject("function"))?.let { source -> source.optString("nexo_callback").ifBlank { source.optString("nexus_callback") } }?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+            val callback = (row.optJSONObject("action") ?: row.optJSONObject("function"))?.optString("nexo_callback")?.takeIf(String::isNotBlank) ?: return@mapNotNull null
             val automatic = row.optString("kind") in PackageExtensionKinds.automatic
             val name = (if (automatic) "event_" else "action_") + MessageDigest.getInstance("SHA-256").digest(callback.toByteArray()).take(12).joinToString("") { "%02x".format(it.toInt() and 0xff) }
             PackageTool(name, localized(row.opt("title")).ifBlank { row.getString("id") }, checkNotNull(current.mainEntry),
@@ -318,7 +325,7 @@ internal class CapabilityPackageStore(
                 declared == sender || sender == "ai" && declared == "assistant"
             }) return null
         val source = row.optJSONObject("action") ?: row.optJSONObject("function") ?: return null
-        val callback = source.optString("nexo_callback").ifBlank { source.optString("nexus_callback") }
+        val callback = source.optString("nexo_callback")
         return record.tools.firstOrNull { it.callbackKey == callback }
     }
 
@@ -348,37 +355,49 @@ internal class CapabilityPackageStore(
     }
 
     fun ensureBuiltinPackages() = locked {
-        val seeded = File(root, "builtin-packages-seeded-v2")
+        val seeded = File(root, "builtin-packages-seeded-v3")
         // A successful seed is a migration, not work to repeat before each model request.
         // Respect later user disables/uninstalls. Bump the marker when the shipped set changes.
         if (seeded.isFile && index.isFile) return@locked
         val current = readIndex().toMutableList()
+        var indexChanged = false
+        for (i in current.indices) {
+            val rec = current[i]
+            if (rec.enabled && rec.source in LEGACY_CONFLICT_BUILTIN_SOURCES) {
+                current[i] = rec.copy(enabled = false)
+                indexChanged = true
+            }
+        }
         val existing = current.associateBy { it.id }.toMutableMap()
         for (name in builtinNames()) {
             val work = File(staging, UUID.randomUUID().toString()).apply { mkdirs() }
             try {
                 context.assets.open("packages/operit/$name").use { copyBounded(it, File(work, "main.js"), MAX_SCRIPT) }
-                val inspected = inspect(work, "builtin:operit:nexo-v2:$name")
+                val inspected = inspect(work, "builtin:operit:nexo-v3:$name")
                 if (existing.containsKey(inspected.id)) continue
                 val destination = versionDirectory(inspected.id, inspected.digest)
                 destination.parentFile!!.mkdirs()
                 if (!destination.exists()) Files.move(work.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE)
-                val installed = inspected.copy(enabled = true, allowedTools = BUILTIN_ALLOWED_TOOLS)
+                val installed = inspected.copy(
+                    enabled = name !in DISABLED_CONFLICT_BUILTINS,
+                    allowedTools = BUILTIN_ALLOWED_TOOLS,
+                )
                 File(destination, VERSION_RECORD).writeText(encode(installed).toString())
                 current += installed
                 existing[installed.id] = installed
+                indexChanged = true
             } finally { work.deleteRecursively() }
         }
         if (current.size > 256) error("内置扩展包数量超过限制")
-        writeIndex(current)
-        seeded.writeText("2")
+        if (indexChanged || !index.isFile) writeIndex(current)
+        seeded.writeText("3")
     }
 
 
     private fun inspect(directory: File, source: String): CapabilityPackage {
         val workshop = File(directory, PackageWorkshopRecipe.FILE)
         if (workshop.isFile) {
-            require(directory.listFiles().orEmpty().all { it.name in setOf(PackageWorkshopRecipe.FILE, VERSION_RECORD, LEGACY_VERSION_RECORD) } &&
+            require(directory.listFiles().orEmpty().all { it.name in setOf(PackageWorkshopRecipe.FILE, VERSION_RECORD) } &&
                 workshop.length() <= PackageWorkshopRecipe.MAX_BYTES) { "WORKSHOP_UNEXPECTED_CONTENT" }
             val recipe = PackageWorkshopRecipe.parse(workshop.readText())
             return CapabilityPackage(recipe.id, recipe.title, recipe.tool.description, recipe.version, "workshop",
@@ -459,6 +478,7 @@ internal class CapabilityPackageStore(
                 val entry = entries.nextElement()
                 require(++count <= 2048 && !entry.isUnixSymlink && zip.canReadEntryData(entry)) { "压缩包条目无效" }
                 val path = safePath(entry.name.trimEnd('/'))
+                path.split('/').forEach(::requireSupportedImportEntry)
                 require(names.add(path.lowercase())) { "压缩包有重复路径" }
                 val file = File(destination, path)
                 if (entry.isDirectory) { check(file.mkdirs() || file.isDirectory); continue }
@@ -471,12 +491,18 @@ internal class CapabilityPackageStore(
         }
     }
 
+    private fun requireSupportedImportEntry(name: String) {
+        require(!name.equals(LEGACY_VERSION_RECORD, ignoreCase = true)) {
+            "不支持旧版插件版本记录；请使用当前格式的插件包。"
+        }
+    }
+
     private fun digest(directory: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         var count = 0; var size = 0L
         directory.walkTopDown().onEnter { folder ->
             require(!Files.isSymbolicLink(folder.toPath()) && folder.canonicalFile.toPath().startsWith(directory.canonicalFile.toPath())); true
-        }.filter { it.isFile && it.relativeTo(directory).invariantSeparatorsPath !in setOf(VERSION_RECORD, LEGACY_VERSION_RECORD) }
+        }.filter { it.isFile && it.relativeTo(directory).invariantSeparatorsPath !in setOf(VERSION_RECORD) }
             .sortedBy { it.relativeTo(directory).invariantSeparatorsPath }.forEach { file ->
             require(!Files.isSymbolicLink(file.toPath()) && ++count <= 2048)
             size += file.length(); require(size <= MAX_EXTRACTED)
@@ -501,10 +527,94 @@ internal class CapabilityPackageStore(
         val legacyBackup = File(root, "index.json.bak")
         if (!index.exists() && legacyBackup.exists()) Files.move(legacyBackup.toPath(), index.toPath())
         if (!index.exists()) return emptyList()
-        require(index.length() <= 16L * 1024 * 1024) { "扩展包索引过大" }
-        val array = JSONArray(index.readText(Charsets.UTF_8))
-        return (0 until array.length()).map { decode(array.getJSONObject(it)) }
+        migrateStoredPackageMetadata()
+        return decodeIndex(index)
     }
+
+    /** Migrate persisted callback fields and version-record names before any package can execute. */
+    private fun migrateStoredPackageMetadata() {
+        val rows = JSONArray(index.readText(Charsets.UTF_8))
+        var indexChanged = false
+        val pendingVersionWrites = mutableListOf<Triple<File, File, String?>>()
+        for (i in 0 until rows.length()) {
+            val row = rows.getJSONObject(i)
+            row.optJSONArray("registrations")?.let { registrations ->
+                if (rewriteLegacyCallbackFields(registrations)) indexChanged = true
+            }
+            val id = row.optString("id")
+            if (!PACKAGE_ID.matches(id)) continue
+            val digests = listOf(row.optString("digest"), row.optString("previous"))
+                .filter { it.matches(Regex("[a-f0-9]{64}")) }.distinct()
+            for (digest in digests) {
+                val directory = versionDirectory(id, digest)
+                val legacy = File(directory, LEGACY_VERSION_RECORD)
+                if (!legacy.isFile) continue
+                val current = File(directory, VERSION_RECORD)
+                val legacyJson = JSONObject(legacy.readText(Charsets.UTF_8))
+                rewriteLegacyCallbackFields(legacyJson.optJSONArray("registrations") ?: JSONArray())
+                if (current.exists()) {
+                    val currentJson = JSONObject(current.readText(Charsets.UTF_8))
+                    val currentChanged = rewriteLegacyCallbackFields(currentJson.optJSONArray("registrations") ?: JSONArray())
+                    require(currentJson.toString() == legacyJson.toString()) {
+                        "PACKAGE_LEGACY_VERSION_RECORD_CONFLICT:$id"
+                    }
+                    pendingVersionWrites += Triple(legacy, current, currentJson.toString().takeIf { currentChanged })
+                } else {
+                    pendingVersionWrites += Triple(legacy, current, legacyJson.toString())
+                }
+            }
+        }
+        // All index and version-record conflicts are checked before any legacy file is removed.
+        pendingVersionWrites.forEach { (_, current, canonicalJson) ->
+            if (canonicalJson != null) writeAtomicJson(current, canonicalJson)
+        }
+        if (indexChanged) writeAtomicJson(index, rows.toString())
+        pendingVersionWrites.forEach { (legacy, _, _) ->
+            check(legacy.delete() || !legacy.exists()) { "PACKAGE_LEGACY_VERSION_RECORD_CLEANUP_FAILED" }
+        }
+    }
+
+    private fun writeAtomicJson(destination: File, raw: String) {
+        destination.parentFile?.mkdirs()
+        val temporary = File(destination.parentFile, ".${destination.name}.${UUID.randomUUID()}.tmp")
+        try {
+            FileOutputStream(temporary).use { output ->
+                output.write(raw.toByteArray(Charsets.UTF_8))
+                output.fd.sync()
+            }
+            try { Files.move(temporary.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE) }
+            catch (_: java.nio.file.AtomicMoveNotSupportedException) { Files.move(temporary.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING) }
+        } finally { temporary.delete() }
+    }
+
+    private fun rewriteLegacyCallbackFields(value: Any): Boolean {
+        var changed = false
+        when (value) {
+            is JSONObject -> {
+                val keys = value.keys().asSequence().toList()
+                for (key in keys) {
+                    val child = value.opt(key)
+                    if (key == "nexus_callback") {
+                        val current = value.opt("nexo_callback")
+                        require(current == null || current == JSONObject.NULL || current == child) {
+                            "PACKAGE_LEGACY_CALLBACK_CONFLICT"
+                        }
+                        if (current == null || current == JSONObject.NULL) value.put("nexo_callback", child)
+                        value.remove(key)
+                        changed = true
+                    } else if (child is JSONObject || child is JSONArray) {
+                        changed = rewriteLegacyCallbackFields(child) || changed
+                    }
+                }
+            }
+            is JSONArray -> for (i in 0 until value.length()) {
+                val child = value.opt(i)
+                if (child is JSONObject || child is JSONArray) changed = rewriteLegacyCallbackFields(child) || changed
+            }
+        }
+        return changed
+    }
+
     private fun writeIndex(rows: List<CapabilityPackage>) {
         require(rows.size <= 256 && rows.map { it.id }.distinct().size == rows.size)
         val temporary = File(root, "index.json.new")
@@ -523,11 +633,32 @@ internal class CapabilityPackageStore(
     }
 
     companion object {
+        /** Diagnostics may inspect a legacy backup, but must not recover or create the store. */
+        fun inventorySnapshot(context: Context): List<CapabilityPackage> = synchronized(LOCK) {
+            val root = File(context.applicationContext.filesDir, "capability-packages")
+            val current = File(root, "index.json")
+            val file = if (Files.notExists(current.toPath())) File(root, "index.json.bak") else current
+            if (Files.notExists(file.toPath())) emptyList() else decodeIndex(file).also { records ->
+                require(records.distinctBy { it.id }.size == records.size) { "扩展包索引含重复标识" }
+            }
+        }
+
+        private fun decodeIndex(file: File): List<CapabilityPackage> {
+            require(file.length() <= 16L * 1024 * 1024) { "扩展包索引过大" }
+            val array = JSONArray(file.readText(Charsets.UTF_8))
+            return (0 until array.length()).map { decode(array.getJSONObject(it)) }
+        }
+
         private val mutableChanges = kotlinx.coroutines.flow.MutableStateFlow(0L)
         internal val changes: kotlinx.coroutines.flow.StateFlow<Long> get() = mutableChanges
         private val LOCK = Any()
         private const val VERSION_RECORD = ".nexo-package-version.json"
         private const val LEGACY_VERSION_RECORD = ".nexus-package-version.json"
+        private val DISABLED_CONFLICT_BUILTINS = setOf("automatic_ui_base.js", "automatic_ui_subagent.js")
+        private val LEGACY_CONFLICT_BUILTIN_SOURCES = setOf(
+            "builtin:operit:nexo-v2:automatic_ui_base.js",
+            "builtin:operit:nexo-v2:automatic_ui_subagent.js",
+        )
         private const val MAX_SCRIPT = 4L * 1024 * 1024
         private const val MAX_SCRIPTS = 6L * 1024 * 1024
         private const val MAX_ARCHIVE = 64L * 1024 * 1024
@@ -543,8 +674,9 @@ internal class CapabilityPackageStore(
         private val PACKAGE_ID = Regex("[A-Za-z0-9][A-Za-z0-9_.-]{0,95}")
         private val TOOL_NAME = Regex("[A-Za-z0-9_][A-Za-z0-9_.-]{0,95}")
         private val METADATA = Regex("/\\*\\s*METADATA\\s*(.*?)\\*/", RegexOption.DOT_MATCHES_ALL)
-        private fun versionRecordFile(directory: File): File = File(directory, VERSION_RECORD).takeIf { it.isFile }
-            ?: File(directory, LEGACY_VERSION_RECORD).also { require(it.isFile) { "扩展包版本记录缺失" } }
+        private fun versionRecordFile(directory: File): File = File(directory, VERSION_RECORD).also {
+            require(it.isFile) { "扩展包版本记录缺失；旧格式迁移未完成" }
+        }
         private fun parseJson(raw: String): JSONObject { require(raw.length <= 256 * 1024); return JSONObject(JsonValue.readHjson(raw).toString()) }
         private fun localized(value: Any?): String = when (value) {
             is String -> value.take(4000)

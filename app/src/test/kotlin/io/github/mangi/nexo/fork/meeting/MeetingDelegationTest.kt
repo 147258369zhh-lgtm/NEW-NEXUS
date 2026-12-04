@@ -2,9 +2,11 @@ package io.github.mangi.nexo.fork.meeting
 
 import io.github.zhh_lgtm.nexo.toolpermissions.AgentToolPolicy
 import android.app.Application
+import com.sun.net.httpserver.HttpServer
 import io.github.mangi.nexo.agent.model.AgentFileReference
 import io.github.mangi.nexo.agent.model.AgentFileReferenceKind
 import io.github.mangi.nexo.agent.model.AgentModelClient
+import io.github.mangi.nexo.agent.prompt.PromptStage
 import io.github.mangi.nexo.agent.runtime.*
 import io.github.mangi.nexo.config.Prefs
 import io.github.mangi.nexo.data.datastore.SettingsDataStore
@@ -13,10 +15,16 @@ import io.github.mangi.nexo.data.model.Model
 import io.github.mangi.nexo.data.model.OpenAiCompatibleProviderSetting
 import io.github.mangi.nexo.data.repository.ConversationAttachments
 import io.github.mangi.nexo.data.repository.ProviderRepository
+import io.github.mangi.nexo.data.repository.testProviderApiKeyCipher
 import io.github.mangi.nexo.data.repository.ResolvedSubagentConfig
 import io.github.mangi.nexo.data.repository.SubagentConfigSource
+import io.github.mangi.nexo.fork.a2a.A2AAgentEntity
+import io.github.mangi.nexo.fork.a2a.A2ADatabase
+import io.github.mangi.nexo.fork.a2a.A2A_PROTOCOL_VERSION
 import io.github.mangi.nexo.fork.tasks.*
 import io.github.mangi.nexo.ui.model.PendingFileReferenceUi
+import io.github.mangi.nexo.ui.model.PendingImageUi
+import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
@@ -131,7 +139,7 @@ class MeetingDelegationTest {
         NexoDatabase.closeForTests()
         context.deleteDatabase("nexo.db")
         SettingsDataStore.init(context)
-        ProviderRepository.init(context)
+        ProviderRepository.init(context, testProviderApiKeyCipher())
         MeetingDatabase.closeForTests()
         context.deleteDatabase("nexo_meeting.db")
         MeetingSettingsStore.get(context).update { MeetingSettings() }
@@ -200,6 +208,138 @@ class MeetingDelegationTest {
         assertTrue(work.config.systemPrompt.contains("直接回答用户"))
         assertFalse(work.config.systemPrompt.contains("输出将交给主持人汇总"))
         assertTrue(work.prompt.contains("直接向用户输出"))
+    }
+
+    @Test fun localOnlyTurnMarksItsSavedHostReplyWithoutInspectingReplyWording() = runBlocking(Dispatchers.IO) {
+        val room = room(withWorkers = false)
+        val backend = Backend(planning = { """{"mode":"solo","tasks":[]}""" })
+        assertEquals(MeetingTurnOutcome.SUCCEEDED, MeetingRuntime.runTurnOutcome(context, room,
+            "@general 回答问题", runtime = backend, onDeviceOnly = true))
+        val reply = MeetingRepository.snapshot(context, room).first()!!.messages.last { it.authorType == MeetingAuthorType.HOST }
+        assertEquals(true, MeetingRepository.notebookOnDeviceOnly(context, room, reply.content))
+    }
+
+    @Test fun cloudTurnAfterReopeningRoomKeepsPublicHistoryAndSkipsPrivatePayrollTurn() = runBlocking(Dispatchers.IO) {
+        val room = room()
+        val publicNote = "公开排期：周三交付样稿"
+        MeetingRepository.appendMessage(context, room, MeetingAuthorType.USER, null, "You", publicNote,
+            mentions = listOf("explore"), onDeviceOnly = false)
+        val salary = "测试月薪 31729 元"
+        val file = AgentFileReference("薪资附件 Q17", "/storage/emulated/0/payroll-Q17.csv", AgentFileReferenceKind.File)
+        val png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMwdgn9DwADRgHM73L1cQAAAABJRU5ErkJggg=="
+        val image = "data:image/png;base64,$png"
+        val attachments = ConversationAttachments(
+            files = listOf(PendingFileReferenceUi("payroll-file", file)),
+            images = listOf(PendingImageUi("payroll-image", image, image, "image/png")),
+        )
+        val memberFinding = "试算差额为 816 元"
+        val hostConclusion = "主持人结论：补记津贴 H62"
+        val privateUserId = "payroll-user"
+        val local = object : Backend(planning = { error("direct mention should bypass planning") }) {
+            override suspend fun configuration(participant: MeetingParticipantEntity, candidateRoutingEnabled: Boolean,
+                requiresTools: Boolean, requiresVision: Boolean, estimatedInputTokens: Int): ResolvedSubagentConfig {
+                val resolved = super.configuration(participant, candidateRoutingEnabled, requiresTools, requiresVision, estimatedInputTokens)
+                return resolved.copy(config = resolved.config.copy(providerId = "nexo-local-model-runtime-gguf"))
+            }
+
+            override fun execute(context: android.content.Context, request: AgentRuntimeWire.RunRequest,
+                onEvent: (AgentEvent) -> Unit): AgentRuntimeWire.RunResult {
+                val reply = super.execute(context, request, onEvent)
+                return reply.copy(content = if (request.promptScope.meetingHost) hostConclusion else memberFinding, onDeviceOnly = true)
+            }
+        }
+        assertEquals(MeetingTurnOutcome.SUCCEEDED, MeetingRuntime.runTurnOutcome(context, room,
+            "@explore 仅本机处理：核对$salary", attachments, runtime = local, userMessageId = privateUserId))
+        val work = local.requests.single { it.promptScope.stage == PromptStage.MEETING_WORK }
+        assertTrue(work.prompt.contains(salary))
+        assertTrue(work.prompt.contains(file.absolutePath))
+        assertEquals(1, work.images.size)
+        assertTrue(local.requests.single { it.promptScope.stage == PromptStage.MEETING_SUMMARY }.prompt.contains(memberFinding))
+        assertTrue(local.requests.all { it.onDeviceOnly && it.config.isEmbeddedLocalTextModel() })
+
+        MeetingDatabase.closeForTests()
+        val cloud = Backend(planning = { """{"tasks":[{"participant":"explore","instruction":"确认公开排期"}]}""" })
+        assertEquals(MeetingTurnOutcome.SUCCEEDED, MeetingRuntime.runTurnOutcome(context, room, "列出下一次公开评审议程", runtime = cloud))
+        assertEquals(listOf(PromptStage.MEETING_PLANNING, PromptStage.MEETING_WORK, PromptStage.MEETING_SUMMARY),
+            cloud.requests.map { it.promptScope.stage })
+        val privateTokens = listOf(salary, file.displayName, "payroll-Q17.csv", png, memberFinding, hostConclusion)
+        for (request in cloud.requests) {
+            val stage = request.promptScope.stage
+            assertFalse("$stage unexpectedly restricted", request.onDeviceOnly)
+            assertFalse(request.config.isEmbeddedLocalTextModel())
+            assertTrue(request.images.isEmpty())
+            assertTrue(request.history.none { "image_url" in it.contentJson })
+            assertTrue("$stage lost public history", request.history.any { it.content.contains(publicNote) })
+            val modelInput = listOf(request.prompt, request.config.systemPrompt, request.history.toString(), request.images.toString())
+            for (token in privateTokens) assertFalse("$stage contains $token", modelInput.any { token in it })
+        }
+
+        val saved = requireNotNull(MeetingRepository.snapshot(context, room).first())
+        assertEquals(attachments, saved.messageAttachments[privateUserId])
+        val hostHistory = MeetingRepository.participantHistory(context, room, "general", saved.messages,
+            isHost = true, includeOnDeviceHistory = true)
+        val workerHistory = MeetingRepository.participantHistory(context, room, "explore", saved.messages,
+            isHost = false, includeOnDeviceHistory = true)
+        assertTrue(hostHistory.any { salary in it.content && file.absolutePath in it.content && png in it.contentJson })
+        assertTrue(hostHistory.any { hostConclusion in it.content })
+        assertTrue(workerHistory.any { memberFinding in it.content })
+    }
+
+    @Test fun hostSummaryInheritsMembersRuntimeRestriction() = runBlocking(Dispatchers.IO) {
+        val room = room()
+        val backend = object : Backend(planning = { """{"tasks":[{"participant":"explore","instruction":"查证资料"}]}""" }) {
+            override fun execute(context: android.content.Context, request: AgentRuntimeWire.RunRequest,
+                onEvent: (AgentEvent) -> Unit): AgentRuntimeWire.RunResult =
+                super.execute(context, request, onEvent).copy(onDeviceOnly = !request.promptScope.meetingHost)
+        }
+        assertTrue(MeetingRuntime.runTurn(context, room, "核实并汇总", runtime = backend))
+        val member = backend.requests.single { it.promptScope.stage == PromptStage.MEETING_WORK }
+        val summary = backend.requests.single { it.promptScope.stage == PromptStage.MEETING_SUMMARY }
+        assertFalse(member.onDeviceOnly)
+        assertTrue(summary.prompt.contains("explore completed assigned work"))
+        assertTrue("member restriction must reach the outgoing summary request", summary.onDeviceOnly)
+        val reply = MeetingRepository.snapshot(context, room).first()!!.messages.last { it.authorType == MeetingAuthorType.HOST }
+        assertEquals(true, MeetingRepository.notebookOnDeviceOnly(context, room, reply.content))
+    }
+
+    @Test fun memberRestrictionBlocksRemoteHostBeforeSummaryTransport() = runBlocking(Dispatchers.IO) {
+        val incoming = AtomicInteger()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            incoming.incrementAndGet()
+            exchange.sendResponseHeaders(400, -1)
+            exchange.close()
+        }
+        server.start()
+        try {
+            val peer = "privacy-summary-host"
+            val endpoint = "http://127.0.0.1:${server.address.port}/a2a"
+            val dao = A2ADatabase.get(context).dao()
+            dao.upsertAgent(A2AAgentEntity(peer, "Remote host", "$endpoint/card", endpoint, null,
+                A2A_PROTOCOL_VERSION, null, "manual", "{}", true, 1, 1))
+            val room = MeetingRepository.createRoom(context, "Private member result",
+                MeetingParticipantDraft("general", "Remote host", "汇总", providerId = "a2a:$peer"),
+                listOf(MeetingParticipantDraft("explore", "Worker", "查证")))
+            val backend = object : Backend(planning = { error("direct mention should bypass planning") }) {
+                override fun execute(context: android.content.Context, request: AgentRuntimeWire.RunRequest,
+                    onEvent: (AgentEvent) -> Unit): AgentRuntimeWire.RunResult =
+                    super.execute(context, request, onEvent).copy(content = "成员返回的受限结论 R73", onDeviceOnly = true)
+            }
+
+            assertEquals(MeetingTurnOutcome.PARTIAL,
+                MeetingRuntime.runTurnOutcome(context, room, "@explore 核实本周排期", runtime = backend))
+            val work = backend.requests.single()
+            assertEquals(PromptStage.MEETING_WORK, work.promptScope.stage)
+            assertFalse(work.onDeviceOnly)
+            val snapshot = requireNotNull(MeetingRepository.snapshot(context, room).first())
+            assertEquals(MeetingTaskStatus.COMPLETED, snapshot.tasks.single().status)
+            assertTrue(snapshot.messages.any { it.authorType == MeetingAuthorType.HOST && "无法发送给远端参与者" in it.content })
+            assertEquals(0, incoming.get())
+            assertTrue(dao.observeTasks().first().none { it.agentId == peer })
+        } finally {
+            server.stop(0)
+            A2ADatabase.closeForTests()
+        }
     }
 
     @Test fun soloHostFailureTerminatesItsTask() = runBlocking(Dispatchers.IO) {

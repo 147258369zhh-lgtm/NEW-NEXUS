@@ -42,7 +42,7 @@ class A2AInboundEngineTest {
     @Test
     fun `agent card can advertise the transport endpoint while binding locally`() = runBlocking {
         val port = ServerSocket(0).use { it.localPort }
-        val advertisedEndpoint = "http://100.88.20.10:43121/a2a"
+        val advertisedEndpoint = "https://paired.example.test:43121/a2a"
         val engine = A2AInboundEngine(
             port = port,
             bearerTokenProvider = { "test-token" },
@@ -235,7 +235,7 @@ class A2AInboundEngineTest {
     }
 
     @Test
-    fun `agent card derives endpoint from request host`() = runBlocking {
+    fun `agent card does not use request host as advertised endpoint`() = runBlocking {
         val port = ServerSocket(0).use { it.localPort }
         val engine = A2AInboundEngine(
             port = port,
@@ -250,11 +250,72 @@ class A2AInboundEngineTest {
                 socket.getOutputStream().write(request.toByteArray())
                 socket.getOutputStream().flush()
                 val response = socket.getInputStream().bufferedReader().readText()
-                assertTrue(response.contains("http://100.104.248.80:43121/a2a"))
-                assertTrue(!response.contains("192.168.1.100"))
+                assertTrue(response.contains("http://127.0.0.1:$port/a2a"))
+                assertTrue(!response.contains("100.104.248.80"))
             }
         } finally {
             engine.stop()
         }
+    }
+
+    @Test
+    fun `rotated token no longer authenticates and a new token can connect`() {
+        val port = ServerSocket(0).use { it.localPort }
+        val token = java.util.concurrent.atomic.AtomicReference("old-fixture-token")
+        val engine = A2AInboundEngine(port = port, bearerTokenProvider = token::get, complete = { _, _ -> "unused" })
+        fun status(credential: String?): Int {
+            val connection = URI("http://127.0.0.1:$port/a2a").toURL().openConnection() as HttpURLConnection
+            return try {
+                connection.requestMethod = "POST"
+                connection.doOutput = true
+                credential?.let { connection.setRequestProperty("Authorization", "Bearer $it") }
+                connection.outputStream.use { it.write("{}".toByteArray()) }
+                connection.responseCode
+            } finally { connection.disconnect() }
+        }
+        engine.start()
+        try {
+            assertEquals(401, status(null))
+            assertEquals(200, status("old-fixture-token"))
+            token.set("new-fixture-token")
+            assertEquals(401, status("old-fixture-token"))
+            assertEquals(200, status("new-fixture-token"))
+        } finally { engine.stop() }
+    }
+
+    @Test
+    fun `rotating the token stops an open task stream before its next task read`() = runBlocking {
+        val port = ServerSocket(0).use { it.localPort }
+        val endpoint = "http://127.0.0.1:$port/a2a"
+        val token = java.util.concurrent.atomic.AtomicReference("stream-fixture-token")
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val task = A2ATask("working-fixture", A2ATaskStatus(A2ATaskState.WORKING))
+        val handler = object : A2AInboundTaskHandler {
+            override val persistentTasks = true
+            override suspend fun sendMessage(request: A2ASendMessageRequest, access: A2AToolAccess) = error("unexpected send")
+            override suspend fun cancelTask(taskId: String) = error("unexpected cancellation")
+            override suspend fun getTask(taskId: String, historyLength: Int?): A2ATask {
+                reads.incrementAndGet()
+                return task
+            }
+        }
+        val engine = A2AInboundEngine(port, token::get, handler)
+        engine.start()
+        try {
+            A2AHttpClient(a2aPeerPolicyForManualEndpoint(endpoint)).use { client ->
+                val received = mutableListOf<A2AStreamResponse>()
+                val outcome = runCatching {
+                    kotlinx.coroutines.withTimeout(5_000) {
+                        client.subscribeToTask(endpoint, A2AGetTaskRequest(task.id), token.get()).collect { event ->
+                            token.set("new-stream-fixture-token")
+                            received += event
+                        }
+                    }
+                }
+                assertTrue(outcome.exceptionOrNull()?.message.orEmpty().contains("A2A credential revoked"))
+                assertEquals(listOf(task.id), received.map { it.task?.id })
+                assertEquals(1, reads.get())
+            }
+        } finally { engine.stop() }
     }
 }

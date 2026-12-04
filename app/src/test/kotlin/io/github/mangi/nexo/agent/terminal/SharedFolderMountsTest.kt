@@ -136,7 +136,7 @@ class SharedFolderMountsTest {
         assertTrue(payload.contains("\$nexo_rootfs/workspace/mounts/dl\" bind"))
         assertTrue(payload.contains("\$nexo_rootfs/workspace/mounts/app\" bind"))
         // 共享挂载必须在 workspace bind 之后执行，目标路径才落在已挂载的 workspace 上。
-        val workspaceBind = payload.indexOf("nexo_mount_required /data/local/tmp/nexo")
+        val workspaceBind = payload.indexOf(TerminalRuntime.userWorkspacePath)
         val sharedMount = payload.indexOf("workspace/mounts/dl")
         assertTrue(workspaceBind >= 0 && sharedMount > workspaceBind)
     }

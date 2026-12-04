@@ -31,6 +31,12 @@ import io.github.mangi.nexo.ui.components.NexoSegmentedTabs
 import io.github.mangi.nexo.fork.conversations.ConversationArchiveScheduler
 import io.github.mangi.nexo.fork.conversations.ConversationArchiveSettings
 import io.github.mangi.nexo.fork.conversations.ConversationExtensionRepository
+import io.github.mangi.nexo.fork.conversations.SemanticArchiveMode
+import io.github.mangi.nexo.fork.conversations.SemanticArchiveSettings
+import io.github.mangi.nexo.fork.conversations.SemanticArchiveSettingsStore
+import io.github.mangi.nexo.fork.conversations.ShortConversationArchiveSettings
+import io.github.mangi.nexo.fork.conversations.ShortConversationArchiveSettingsStore
+import io.github.mangi.nexo.fork.conversations.SuggestedArchiveEntry
 import io.github.mangi.nexo.ui.screens.terminal.FilesAndArchiveScreen
 import io.github.mangi.nexo.ui.components.NexoIconTile
 import io.github.mangi.nexo.ui.components.NexoIconTone
@@ -54,6 +60,10 @@ import io.github.mangi.nexo.ui.components.NexoSettingsSwitchPreference as Switch
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private val archiveIdleDayPresets = listOf(7, 14, 30, 60, 90)
+private val shortArchiveMaxMessagePresets = listOf(2, 4, 6)
+private val shortArchiveIdleDayPresets = listOf(1, 2, 3, 7)
+private val semanticEphemeralDayPresets = listOf(1, 3, 5, 7, 14)
+private val semanticCompletedDayPresets = listOf(7, 14, 30, 60)
 
 @Composable
 internal fun ConversationArchiveSettingsScreen(
@@ -208,6 +218,19 @@ internal fun archiveSettingsContent(): LazyListScope.() -> Unit {
         ConversationExtensionRepository.observeArchiveSettings(applicationContext)
     }
     val settings by settingsFlow.collectAsState(initial = ConversationArchiveSettings())
+    var shortSettings by remember(applicationContext) {
+        mutableStateOf(ShortConversationArchiveSettingsStore.read(applicationContext))
+    }
+    var semanticSettings by remember(applicationContext) {
+        mutableStateOf(SemanticArchiveSettingsStore.read(applicationContext))
+    }
+    var suggestions by remember(applicationContext) {
+        mutableStateOf(SemanticArchiveSettingsStore.readSuggestions(applicationContext))
+    }
+    var scanSummary by remember(applicationContext) {
+        mutableStateOf(SemanticArchiveSettingsStore.lastScanSummary(applicationContext).second)
+    }
+    var semanticScanning by remember { mutableStateOf(false) }
 
     fun updateSettings(transform: (ConversationArchiveSettings) -> ConversationArchiveSettings) {
         scope.launch {
@@ -223,6 +246,41 @@ internal fun archiveSettingsContent(): LazyListScope.() -> Unit {
             }
         }
     }
+
+    fun updateShortSettings(transform: (ShortConversationArchiveSettings) -> ShortConversationArchiveSettings) {
+        val updated = ShortConversationArchiveSettingsStore.save(applicationContext, transform(shortSettings))
+        shortSettings = updated
+        ConversationArchiveScheduler.sync(applicationContext, settings)
+    }
+
+    fun updateSemanticSettings(transform: (SemanticArchiveSettings) -> SemanticArchiveSettings) {
+        val updated = SemanticArchiveSettingsStore.save(applicationContext, transform(semanticSettings))
+        semanticSettings = updated
+        ConversationArchiveScheduler.sync(applicationContext, settings)
+    }
+
+    fun triggerSemanticScan() {
+        if (semanticScanning) return
+        scope.launch {
+            semanticScanning = true
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    ConversationExtensionRepository.scanSemanticCandidatesNow(applicationContext)
+                }
+                suggestions = SemanticArchiveSettingsStore.readSuggestions(applicationContext)
+                scanSummary = SemanticArchiveSettingsStore.lastScanSummary(applicationContext).second
+                    .ifBlank { "已扫描 ${result.scannedCount} 个会话" }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                Toast.makeText(context, "智能扫描未完成，请重试", Toast.LENGTH_SHORT).show()
+            } finally {
+                semanticScanning = false
+            }
+        }
+    }
+
+    val anyArchiveEnabled = settings.enabled || shortSettings.enabled || semanticSettings.enabled
 
     return {
         item(key = "archive_overview") {
@@ -240,14 +298,19 @@ internal fun archiveSettingsContent(): LazyListScope.() -> Unit {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text("自动归档", style = MiuixTheme.textStyles.title3, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
                         Text(
-                            if (settings.enabled) "空闲 ${settings.idleDays} 天后自动归档" else "自动归档已关闭",
+                            buildString {
+                                append(if (settings.enabled) "常规空闲 ${settings.idleDays} 天" else "常规自动归档已关闭")
+                                if (shortSettings.enabled) {
+                                    append(" · 短对话(≤${shortSettings.maxMessages}条) ${shortSettings.idleDays} 天")
+                                }
+                            },
                             style = MiuixTheme.textStyles.footnote1,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
                     }
                     NexoStatusPill(
-                        if (settings.enabled) "已启用" else "关闭",
-                        tone = if (settings.enabled) NexoStatusTone.Positive else NexoStatusTone.Neutral,
+                        if (anyArchiveEnabled) "已启用" else "关闭",
+                        tone = if (anyArchiveEnabled) NexoStatusTone.Positive else NexoStatusTone.Neutral,
                     )
                 }
             }
@@ -281,6 +344,194 @@ internal fun archiveSettingsContent(): LazyListScope.() -> Unit {
                         }
                     },
                 )
+            }
+        }
+
+        item(key = "archive_short_conversation") {
+            SmallTitle("智能短对话归档")
+            Card(
+                modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp),
+                colors = CardDefaults.defaultColors(MiuixTheme.colorScheme.surfaceContainer, MiuixTheme.colorScheme.onSurface),
+            ) {
+                SwitchPreference(
+                    title = "快速归档短对话",
+                    summary = "消息数较少且已闲置的临时问答自动提前归档",
+                    checked = shortSettings.enabled,
+                    onCheckedChange = { enabled ->
+                        updateShortSettings { it.copy(enabled = enabled) }
+                    },
+                )
+                OverlayDropdownPreference(
+                    title = "短对话消息上限",
+                    items = shortArchiveMaxMessagePresets.map { "$it 条" },
+                    selectedIndex = shortArchiveMaxMessagePresets.indexOf(shortSettings.maxMessages)
+                        .takeIf { it >= 0 }
+                        ?: shortArchiveMaxMessagePresets.indexOf(4),
+                    enabled = shortSettings.enabled,
+                    onSelectedIndexChange = { index ->
+                        shortArchiveMaxMessagePresets.getOrNull(index)?.let { max ->
+                            updateShortSettings { it.copy(maxMessages = max) }
+                        }
+                    },
+                )
+                OverlayDropdownPreference(
+                    title = "短对话闲置天数",
+                    items = shortArchiveIdleDayPresets.map { "$it 天" },
+                    selectedIndex = shortArchiveIdleDayPresets.indexOf(shortSettings.idleDays)
+                        .takeIf { it >= 0 }
+                        ?: shortArchiveIdleDayPresets.indexOf(3),
+                    enabled = shortSettings.enabled,
+                    onSelectedIndexChange = { index ->
+                        shortArchiveIdleDayPresets.getOrNull(index)?.let { days ->
+                            updateShortSettings { it.copy(idleDays = days) }
+                        }
+                    },
+                )
+            }
+        }
+
+        item(key = "archive_semantic_settings") {
+            SmallTitle("语义智能归档")
+            Card(
+                modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp),
+                colors = CardDefaults.defaultColors(MiuixTheme.colorScheme.surfaceContainer, MiuixTheme.colorScheme.onSurface),
+            ) {
+                val modes = SemanticArchiveMode.entries
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "AI 语义理解对话内容，区分临时问答、已完成任务与长期参考资料",
+                        style = MiuixTheme.textStyles.footnote1,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                    NexoSegmentedTabs(
+                        tabs = modes.map { it.displayLabel },
+                        selectedTabIndex = modes.indexOf(semanticSettings.mode).coerceAtLeast(0),
+                        onTabSelected = { idx ->
+                            modes.getOrNull(idx)?.let { mode ->
+                                updateSemanticSettings { it.copy(mode = mode) }
+                            }
+                        },
+                    )
+                }
+                if (semanticSettings.enabled) {
+                    OverlayDropdownPreference(
+                        title = "临时闲聊/单次问答保留天数",
+                        items = semanticEphemeralDayPresets.map { "$it 天" },
+                        selectedIndex = semanticEphemeralDayPresets.indexOf(semanticSettings.ephemeralDays)
+                            .takeIf { it >= 0 } ?: 1,
+                        onSelectedIndexChange = { index ->
+                            semanticEphemeralDayPresets.getOrNull(index)?.let { days ->
+                                updateSemanticSettings { it.copy(ephemeralDays = days) }
+                            }
+                        },
+                    )
+                    OverlayDropdownPreference(
+                        title = "已完成任务保留天数",
+                        items = semanticCompletedDayPresets.map { "$it 天" },
+                        selectedIndex = semanticCompletedDayPresets.indexOf(semanticSettings.completedTaskDays)
+                            .takeIf { it >= 0 } ?: 1,
+                        onSelectedIndexChange = { index ->
+                            semanticCompletedDayPresets.getOrNull(index)?.let { days ->
+                                updateSemanticSettings { it.copy(completedTaskDays = days) }
+                            }
+                        },
+                    )
+                    SwitchPreference(
+                        title = "保护持续推进中对话",
+                        summary = "识别为仍在推进的任务默认不自动归档",
+                        checked = semanticSettings.protectOngoing,
+                        onCheckedChange = { checked ->
+                            updateSemanticSettings { it.copy(protectOngoing = checked) }
+                        },
+                    )
+                    SwitchPreference(
+                        title = "保护长期参考与知识沉淀",
+                        summary = "总结、配置手册、方案文档等永久保留在列表",
+                        checked = semanticSettings.protectReference,
+                        onCheckedChange = { checked ->
+                            updateSemanticSettings { it.copy(protectReference = checked) }
+                        },
+                    )
+                    BasicComponent(
+                        title = if (semanticScanning) "正在进行语义分析…" else "立即智能扫描",
+                        summary = scanSummary.ifBlank { "按当前策略扫描活跃会话并更新归档/建议" },
+                        enabled = !semanticScanning,
+                        onClick = ::triggerSemanticScan,
+                    )
+                }
+            }
+        }
+
+        if (semanticSettings.enabled && suggestions.isNotEmpty()) {
+            item(key = "archive_semantic_suggestions") {
+                SmallTitle("待处理智能归档建议（${suggestions.size}）")
+                Card(
+                    modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp),
+                    colors = CardDefaults.defaultColors(MiuixTheme.colorScheme.surfaceContainer, MiuixTheme.colorScheme.onSurface),
+                ) {
+                    suggestions.forEach { entry ->
+                        Column(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    entry.title.ifBlank { "未命名对话" },
+                                    style = MiuixTheme.textStyles.body1,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                )
+                                NexoStatusPill(entry.category.displayLabel, tone = NexoStatusTone.Neutral)
+                            }
+                            if (entry.reason.isNotBlank()) {
+                                Text(
+                                    "${entry.reason} · 置信度 ${(entry.confidence * 100).toInt()}%",
+                                    style = MiuixTheme.textStyles.footnote1,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                )
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                NexoCompactAction(
+                                    "立即归档",
+                                    selected = true,
+                                    onClick = {
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                ConversationExtensionRepository.applySuggestionArchive(
+                                                    applicationContext,
+                                                    entry.conversationId,
+                                                )
+                                            }
+                                            suggestions = SemanticArchiveSettingsStore.readSuggestions(applicationContext)
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                NexoCompactAction(
+                                    "永久保护",
+                                    onClick = {
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                ConversationExtensionRepository.protectConversation(
+                                                    applicationContext,
+                                                    entry.conversationId,
+                                                    protected = true,
+                                                )
+                                            }
+                                            suggestions = SemanticArchiveSettingsStore.readSuggestions(applicationContext)
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -343,7 +594,7 @@ internal fun archiveSettingsContent(): LazyListScope.() -> Unit {
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
                     },
-                    enabled = settings.enabled,
+                    enabled = anyArchiveEnabled,
                     onClick = {
                         ConversationArchiveScheduler.checkNow(applicationContext)
                         Toast.makeText(

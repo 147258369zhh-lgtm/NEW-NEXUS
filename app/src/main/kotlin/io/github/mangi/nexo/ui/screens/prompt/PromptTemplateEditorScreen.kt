@@ -71,6 +71,7 @@ internal fun PromptTemplateEditorScreen(
     var name by rememberSaveable(template.id) { mutableStateOf(template.name) }
     var description by rememberSaveable(template.id) { mutableStateOf(template.description) }
     var enabled by rememberSaveable(template.id) { mutableStateOf(template.enabled) }
+    var rawMode by rememberSaveable(template.id) { mutableStateOf(template.rawMode) }
     var blocksJson by rememberSaveable(template.id) { mutableStateOf(encodeBlocks(baselineBlocks)) }
     val blocks = remember(blocksJson) { decodeBlocks(blocksJson) }
     var error by rememberSaveable(template.id) { mutableStateOf<String?>(null) }
@@ -82,13 +83,14 @@ internal fun PromptTemplateEditorScreen(
     val setBlocks: (List<PromptBlock>) -> Unit = { next -> blocksJson = encodeBlocks(next) }
 
     val dirty = name != template.name || description != template.description ||
-        enabled != template.enabled || blocks != baselineBlocks
-    val analysis: PromptAnalysisReport = remember(name, description, enabled, blocksJson) {
+        enabled != template.enabled || rawMode != template.rawMode || blocks != baselineBlocks
+    val analysis: PromptAnalysisReport = remember(name, description, enabled, rawMode, blocksJson) {
         store.analyzeTemplate(
             template.copy(
                 name = name.trim(),
                 description = description.trim(),
                 enabled = enabled,
+                rawMode = rawMode,
                 blocks = blocks.mapIndexed { index, block -> block.copy(order = index * 10) },
             ),
         )
@@ -117,6 +119,7 @@ internal fun PromptTemplateEditorScreen(
                     name = name.trim().take(PromptInjectionStore.MAX_TEMPLATE_NAME_CHARS),
                     description = description.trim().take(PromptInjectionStore.MAX_DESCRIPTION_CHARS),
                     enabled = enabled,
+                    rawMode = rawMode,
                     blocks = normalized,
                 )
                 scope.launch {
@@ -211,6 +214,12 @@ internal fun PromptTemplateEditorScreen(
                                 summary = stringResource(R.string.prompt_injection_template_enabled_summary),
                                 checked = enabled,
                                 onCheckedChange = { enabled = it },
+                            )
+                            SwitchPreference(
+                                title = "原生直注模式（去除包装标签）",
+                                summary = "直接发送原始指令文本，不包裹 <nexo_prompt_template> 或免责声明，并保留未展开宏文本（适合自定义人设/高级预设）",
+                                checked = rawMode,
+                                onCheckedChange = { rawMode = it },
                             )
                             Text(
                                 text = stringResource(
@@ -413,6 +422,11 @@ private fun PromptBlockEditor(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     NexoChoiceChip(
+                        text = "系统最前置",
+                        selected = block.position == PromptBlockPosition.SYSTEM_TOP,
+                        onClick = { onChange(block.copy(position = PromptBlockPosition.SYSTEM_TOP)) },
+                    )
+                    NexoChoiceChip(
                         text = stringResource(R.string.prompt_injection_position_prefix),
                         selected = block.position == PromptBlockPosition.SYSTEM_PREFIX,
                         onClick = { onChange(block.copy(position = PromptBlockPosition.SYSTEM_PREFIX)) },
@@ -421,6 +435,11 @@ private fun PromptBlockEditor(
                         text = stringResource(R.string.prompt_injection_position_post),
                         selected = block.position == PromptBlockPosition.POST_HISTORY,
                         onClick = { onChange(block.copy(position = PromptBlockPosition.POST_HISTORY)) },
+                    )
+                    NexoChoiceChip(
+                        text = "助手开场预填",
+                        selected = block.position == PromptBlockPosition.ASSISTANT_PREFILL,
+                        onClick = { onChange(block.copy(position = PromptBlockPosition.ASSISTANT_PREFILL)) },
                     )
                 }
             }

@@ -59,6 +59,8 @@ class ApiOAuth2ClientTest {
                     """{"error":"invalid_grant","error_description":"client-secret-leak"}"""
                 } else if (fields["grant_type"] == "refresh_token") {
                     """{"access_token":"fresh-token","token_type":"Bearer","expires_in":3600}"""
+                } else if (fields["code"] == "second-account") {
+                    """{"access_token":"second-token","token_type":"Bearer","expires_in":1}"""
                 } else {
                     """{"access_token":"initial-token","token_type":"Bearer","expires_in":1,"refresh_token":"refresh-token"}"""
                 }).toByteArray()
@@ -90,7 +92,7 @@ class ApiOAuth2ClientTest {
         assertEquals(43, authorizationUri.getQueryParameter("code_challenge")?.length)
         val state = requireNotNull(authorizationUri.getQueryParameter("state"))
         assertEquals(ApiOAuth2Configuration.REDIRECT_URI, authorizationUri.getQueryParameter("redirect_uri"))
-        assertTrue(client.completeAuthorization(Uri.parse("nexo://capability-oauth/callback?state=$state&code=wrong-app")) is ApiOAuthCallbackResult.Failure)
+        assertTrue(client.completeAuthorization(Uri.parse("nexo-invalid://capability-oauth/callback?state=$state&code=wrong-app")) is ApiOAuthCallbackResult.Failure)
 
         val rejected = client.completeAuthorization(
             Uri.parse("${ApiOAuth2Configuration.REDIRECT_URI}?state=wrong&code=one"),
@@ -103,8 +105,19 @@ class ApiOAuth2ClientTest {
         )
         assertTrue(completed is ApiOAuthCallbackResult.Success)
         assertEquals("authorization_code", tokenRequests.single()["grant_type"])
+        val grant = requireNotNull(client.grantRevision(connector.id))
         assertEquals("fresh-token", client.accessToken(connector))
         assertEquals("refresh_token", tokenRequests.last()["grant_type"])
+        assertEquals(grant, client.grantRevision(connector.id))
+
+        val nextState = Uri.parse(client.beginAuthorization(connector.id).authorizationUrl).getQueryParameter("state")
+        assertTrue(client.completeAuthorization(
+            Uri.parse("${ApiOAuth2Configuration.REDIRECT_URI}?state=$nextState&code=second-account"),
+        ) is ApiOAuthCallbackResult.Success)
+        assertTrue(grant != client.grantRevision(connector.id))
+        assertEquals("OAUTH_REFRESH_MISSING",
+            assertThrows(ApiConnectorException::class.java) { client.accessToken(connector) }.code)
+        assertEquals(3, tokenRequests.size)
     }
 
     @Test
@@ -159,6 +172,7 @@ class ApiOAuth2ClientTest {
             val failure = assertThrows(ApiConnectorException::class.java) { client.accessToken(connector) }
             assertEquals("OAUTH_AUTHORIZATION_CHANGED", failure.code)
             assertFalse(client.credentialAvailable(connector.id))
+            assertEquals(null, client.grantRevision(connector.id))
             assertEquals(null, secrets.bearerToken(apiConnectorSecretKey(connector.id)))
         }
     }

@@ -21,11 +21,11 @@ import androidx.compose.ui.res.stringResource
 import io.github.mangi.nexo.R
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.mangi.nexo.application.tasks.AutomationTaskReads
 import io.github.mangi.nexo.data.repository.NexoArtifactLedger
 import io.github.mangi.nexo.data.repository.NexoArtifactAccess
 import io.github.mangi.nexo.fork.projects.ProjectRepository
 import io.github.mangi.nexo.fork.projects.ProjectSubjectType
-import io.github.mangi.nexo.fork.tasks.AgentTaskDatabase
 import io.github.mangi.nexo.ui.app.WorkspaceFileStore
 import io.github.zhh_lgtm.nexo.application.api.ArtifactRecord
 import io.github.zhh_lgtm.nexo.application.api.ArtifactStatus
@@ -81,7 +81,7 @@ internal fun NexoArtifactBrowser(subjectType: String? = null, subjectId: String?
                     }
                 }
                 if (loadedRecords.any { it.subjectType == "task" }) {
-                    val definitions = try { AgentTaskDatabase.get(context).agentTaskDao().definitionsNow() }
+                    val definitions = try { AutomationTaskReads.definitionsNow(context) }
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { emptyList() }
                     definitions.forEach { task ->

@@ -36,6 +36,113 @@ class CapabilityPackageStoreTest {
         assertTrue(store.list().isEmpty())
     }
 
+    @Test fun rejectsExternalOldVersionRecordBeforeCreatingPreviewOrChangingInstalledPackage() {
+        val installed = store.install(store.stage(script("1.0.0")))
+        val index = File(context.filesDir, "capability-packages/index.json")
+        val indexBefore = index.readText()
+        val versions = File(context.filesDir, "capability-packages/versions/${installed.id}")
+        val version = File(versions, "${installed.digest}/.nexo-package-version.json")
+        val versionBefore = version.readText()
+        val staging = File(context.cacheDir, "package-imports")
+        val stagedBefore = staging.list().orEmpty().toSet()
+        val archive = File.createTempFile("retired-package-", ".zip", context.cacheDir)
+        ZipOutputStream(archive.outputStream()).use { zip ->
+            for ((name, body) in mapOf(
+                "bundle/main.js" to File(checkNotNull(script("2.0.0").path)).readText(),
+                "bundle/metadata/.NEXUS-PACKAGE-VERSION.JSON" to versionBefore,
+            )) {
+                zip.putNextEntry(ZipEntry(name)); zip.write(body.encodeToByteArray()); zip.closeEntry()
+            }
+        }
+        val failure = assertThrows(IllegalArgumentException::class.java) { store.stage(Uri.fromFile(archive)) }
+        assertTrue(failure.message.orEmpty().contains("不支持旧版插件版本记录"))
+        assertEquals(stagedBefore, staging.list().orEmpty().toSet())
+        assertEquals(indexBefore, index.readText())
+        assertEquals(versionBefore, version.readText())
+        assertEquals(setOf(installed.digest), versions.list().orEmpty().toSet())
+    }
+
+    @Test fun rechecksOldVersionRecordWhenAnExistingPreviewIsInstalled() {
+        val installed = store.install(store.stage(script("1.0.0")))
+        val preview = store.stage(script("2.0.0"))
+        val index = File(context.filesDir, "capability-packages/index.json")
+        val before = index.readText()
+        val marker = File(context.cacheDir, "package-imports/${preview.token}/content/.nexus-package-version.json")
+        marker.writeText("{}")
+
+        val failure = assertThrows(IllegalArgumentException::class.java) { store.install(preview) }
+        assertTrue(failure.message.orEmpty().contains("不支持旧版插件版本记录"))
+        assertEquals(before, index.readText())
+        assertEquals(listOf(installed), store.list())
+        assertEquals("{}", marker.readText())
+    }
+
+    @Test fun storedPackageCallbacksAndVersionRecordMigrateAtomicallyToNexoNames() {
+        val installed = store.install(store.stage(script("1.0.0")))
+        val declarations = JSONArray().put(JSONObject()
+            .put("kind", "NavigationEntry")
+            .put("id", "open-fixture")
+            .put("title", "Open fixture")
+            .put("action", JSONObject().put("nexo_callback", "NavigationEntry/open-fixture/action")))
+        val oldDeclarations = JSONArray(declarations.toString().replace("nexo_callback", "nexus_callback"))
+        val index = File(context.filesDir, "capability-packages/index.json")
+        index.writeText(JSONArray().put(CapabilityPackageStore.encode(installed.copy(registrations = oldDeclarations.toString()))).toString())
+        val version = File(context.filesDir, "capability-packages/versions/${installed.id}/${installed.digest}/.nexo-package-version.json")
+        val legacyVersion = File(version.parentFile, ".nexus-package-version.json")
+        val marker = JSONObject(version.readText()).put("registrations", oldDeclarations)
+        legacyVersion.writeText(marker.toString())
+        version.delete()
+
+        val migrated = store.list().single()
+        val registration = JSONArray(migrated.registrations).getJSONObject(0).getJSONObject("action")
+        assertEquals("NavigationEntry/open-fixture/action", registration.getString("nexo_callback"))
+        assertFalse(registration.has("nexus_callback"))
+        assertTrue(version.isFile)
+        assertFalse(legacyVersion.exists())
+        val migratedMarker = JSONObject(version.readText()).getJSONArray("registrations").getJSONObject(0)
+            .getJSONObject("action")
+        assertEquals("NavigationEntry/open-fixture/action", migratedMarker.getString("nexo_callback"))
+        assertFalse(migratedMarker.has("nexus_callback"))
+    }
+
+    @Test fun existingVersionRecordWithEquivalentLegacyCallbacksIsRewrittenBeforeOldMarkerIsRemoved() {
+        val installed = store.install(store.stage(script("1.0.0")))
+        val version = File(context.filesDir, "capability-packages/versions/${installed.id}/${installed.digest}/.nexo-package-version.json")
+        val legacyVersion = File(version.parentFile, ".nexus-package-version.json")
+        val legacyRegistrations = JSONArray().put(JSONObject()
+            .put("kind", "NavigationEntry")
+            .put("id", "fixture")
+            .put("action", JSONObject().put("nexus_callback", "NavigationEntry/fixture/action")))
+        val before = JSONObject(version.readText()).put("registrations", legacyRegistrations).toString()
+        version.writeText(before)
+        legacyVersion.writeText(before)
+
+        assertEquals(installed.id, store.list().single().id)
+
+        val action = JSONObject(version.readText()).getJSONArray("registrations").getJSONObject(0).getJSONObject("action")
+        assertEquals("NavigationEntry/fixture/action", action.getString("nexo_callback"))
+        assertFalse(action.has("nexus_callback"))
+        assertFalse(legacyVersion.exists())
+    }
+
+    @Test fun conflictingStoredPackageCallbackKeysArePreservedAndRejected() {
+        val installed = store.install(store.stage(script("1.0.0")))
+        val declarations = JSONArray().put(JSONObject()
+            .put("kind", "NavigationEntry")
+            .put("id", "open-fixture")
+            .put("title", "Open fixture")
+            .put("action", JSONObject().put("nexo_callback", "NavigationEntry/open-fixture/action")))
+        val conflict = JSONArray(declarations.toString())
+        conflict.getJSONObject(0).getJSONObject("action").put("nexus_callback", "NavigationEntry/other/action")
+        val index = File(context.filesDir, "capability-packages/index.json")
+        val original = JSONArray().put(CapabilityPackageStore.encode(installed.copy(registrations = conflict.toString()))).toString()
+        index.writeText(original)
+
+        val failure = assertThrows(IllegalArgumentException::class.java) { store.list() }
+        assertEquals("PACKAGE_LEGACY_CALLBACK_CONFLICT", failure.message)
+        assertEquals(original, index.readText())
+    }
+
     @Test fun olderMetadataOnlyPackageDoesNotBlockOtherInstalledConversationActions() {
         val archive = File.createTempFile("legacy-neighbor-", ".toolpkg", context.cacheDir)
         ZipOutputStream(archive.outputStream()).use { zip ->
@@ -146,7 +253,7 @@ class CapabilityPackageStoreTest {
         assertEquals("packages/echo.js", installed.tools.single().entry)
         assertEquals("resource-content", File(context.filesDir, "capability-packages/versions/${installed.id}/${installed.digest}/resources/report.txt").readText())
         store.saveRegistration(installed, JSONArray().put(JSONObject().put("kind", "NavigationEntry").put("id", "open-report")
-            .put("title", "查看报告").put("action", JSONObject().put("nexus_callback", "NavigationEntry/open-report/action"))))
+            .put("title", "查看报告").put("action", JSONObject().put("nexo_callback", "NavigationEntry/open-report/action"))))
         val registered = store.list().single()
         assertFalse(registered.issues.contains("MAIN_REGISTRATION_PENDING"))
         assertEquals("NavigationEntry/open-report/action", registered.tools.single { it.callbackKey != null }.callbackKey)

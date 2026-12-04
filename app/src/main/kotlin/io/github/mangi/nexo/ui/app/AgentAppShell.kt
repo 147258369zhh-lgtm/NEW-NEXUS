@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -685,6 +684,7 @@ private fun titleForRoute(route: AppRoute?): String = when (route) {
     is AppRoute.PromptInjection -> "指令注入"
     is AppRoute.CapabilityCenter -> "能力中心"
     is AppRoute.Plugin2Center -> "插件工坊"
+    is AppRoute.Plugin2Approval -> "应用详情"
     is AppRoute.Plugin2Page -> route.title.ifBlank { "插件界面" }
     is AppRoute.Plugin2Preferences -> "插件设置"
     is AppRoute.ApiConnectors -> "REST API 连接"

@@ -7,6 +7,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ConversationHistoryToolTest {
+    @Test fun privateCursorAndSearchCannotExposeEntriesAfterSwitchingToCloud() {
+        val restricted = AgentModelClient.ConversationMessage("user", "PRIVATE".repeat(150), onDeviceOnly = true)
+        val visible = AgentModelClient.ConversationMessage("user", "PUBLIC".repeat(150), onDeviceOnly = false)
+        var local = true
+        var privateReads = 0
+        val tool = ConversationHistoryTool({ local }, { privateReads++ }) { listOf(restricted, visible) }
+        fun read(args: JSONObject) = JSONObject(tool.execute(AgentModelClient.ToolCall("r", "conversation_history", args.toString())).content)
+        val first = read(JSONObject().put("max_chars", 256))
+        assertTrue(first.toString().contains("PRIVATE"))
+        assertEquals(2, first.getInt("total_messages"))
+        local = false
+        val next = read(JSONObject().put("message_index", first.getInt("next_message_index")).put("offset", first.getInt("next_offset")))
+        assertEquals(1, next.getInt("total_messages"))
+        assertTrue(next.toString().contains("PUBLIC"))
+        assertFalse(next.toString().contains("PRIVATE"))
+        assertEquals(0, read(JSONObject().put("query", "PRIVATE")).getJSONArray("entries").length())
+        assertEquals(1, privateReads)
+    }
+
     @Test fun pagesReconstructEveryCharacterOfLargeMessage() {
         val message = AgentModelClient.ConversationMessage("assistant", "事实😀".repeat(15_000))
         var loads = 0

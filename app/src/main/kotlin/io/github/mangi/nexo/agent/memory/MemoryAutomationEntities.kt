@@ -4,8 +4,12 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.ForeignKey
 import androidx.room.PrimaryKey
-import kotlinx.serialization.Serializable
+import io.github.zhh_lgtm.nexo.memory.MemoryCategory
+import io.github.zhh_lgtm.nexo.memory.MemoryDomain
 import io.github.zhh_lgtm.nexo.memory.MemoryRetrievalEntry
+import io.github.zhh_lgtm.nexo.memory.MemoryTaxonomy
+import io.github.zhh_lgtm.nexo.memory.MemoryTier
+import kotlinx.serialization.Serializable
 
 @Serializable
 @Entity(tableName = "memory_entries", indices = [Index("scope"), Index("status"), Index("fingerprint")])
@@ -25,8 +29,98 @@ data class MemoryEntry(
     override val expiresAt: Long? = null,
     val conflictIds: String = "",
     val supersedes: String = "",
+    val tier: String = "",
+    val domain: String = "",
+    val importance: Double = 0.5,
+    val stability: Double = 0.5,
+    val accessCount: Int = 0,
+    val lastAccessedAt: Long = 0L,
+    val validFrom: Long = 0L,
+    val validTo: Long? = null,
+    val sourceRef: String = "",
 ) : MemoryRetrievalEntry {
-    fun category() = io.github.zhh_lgtm.nexo.memory.MemoryCategory.classify(topic, content)
+    fun category() = MemoryCategory.classify(topic, content)
+    fun resolvedTier(): MemoryTier = MemoryTaxonomy.resolveTier(scope, layer, tier)
+    fun resolvedDomain(): MemoryDomain = MemoryTaxonomy.resolveDomain(scope, layer, domain, topic, content)
+    fun effectiveValidFrom(): Long = if (validFrom > 0L) validFrom else createdAt
+    fun effectiveSourceRef(): String = sourceRef.ifBlank { source }
+}
+
+@Entity(
+    tableName = "memory_entities",
+    indices = [Index(value = ["canonicalName"], unique = true), Index("scope")],
+)
+internal data class MemoryEntityNode(
+    @PrimaryKey val id: String,
+    val canonicalName: String,
+    val displayName: String,
+    val kind: String,
+    val scope: String,
+    val mentionCount: Int = 1,
+    val updatedAt: Long,
+)
+
+@Entity(
+    tableName = "memory_edges",
+    indices = [Index("sourceEntityId"), Index("targetEntityId"), Index("entryId"), Index("scope")],
+    foreignKeys = [
+        ForeignKey(
+            entity = MemoryEntry::class,
+            parentColumns = ["id"],
+            childColumns = ["entryId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+)
+internal data class MemoryEntityEdge(
+    @PrimaryKey val id: String,
+    val sourceEntityId: String,
+    val targetEntityId: String,
+    val relation: String,
+    val weight: Double = 1.0,
+    val entryId: String,
+    val scope: String,
+    val validFrom: Long,
+    val validTo: Long? = null,
+    val createdAt: Long,
+)
+
+@Entity(
+    tableName = "memory_embeddings",
+    foreignKeys = [
+        ForeignKey(
+            entity = MemoryEntry::class,
+            parentColumns = ["id"],
+            childColumns = ["entryId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+)
+internal data class MemoryEmbeddingRow(
+    @PrimaryKey val entryId: String,
+    val modelId: String,
+    val dimension: Int,
+    val vectorBlob: ByteArray,
+    val updatedAt: Long,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is MemoryEmbeddingRow) return false
+        return entryId == other.entryId &&
+            modelId == other.modelId &&
+            dimension == other.dimension &&
+            updatedAt == other.updatedAt &&
+            vectorBlob.contentEquals(other.vectorBlob)
+    }
+
+    override fun hashCode(): Int {
+        var result = entryId.hashCode()
+        result = 31 * result + modelId.hashCode()
+        result = 31 * result + dimension
+        result = 31 * result + vectorBlob.contentHashCode()
+        result = 31 * result + updatedAt.hashCode()
+        return result
+    }
 }
 
 @Entity(tableName = "memory_jobs", indices = [Index("status"), Index("createdAt")])

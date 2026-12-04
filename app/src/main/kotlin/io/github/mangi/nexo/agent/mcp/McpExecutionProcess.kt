@@ -41,7 +41,7 @@ internal class McpExecutionProcess private constructor(val process: Process, pri
             val distribution = if (server.executionTarget == McpExecutionTarget.DEBIAN) LinuxDistribution.DEBIAN else LinuxDistribution.ALPINE
             val backend = LinuxExecutionBackend.entries.single { it.wireName == server.linuxBackend }
             val rootfs = LinuxEnvironmentPaths.rootfsDir(app, distribution, backend)
-            require(LinuxEnvironmentPaths.rootfsReady(rootfs.absolutePath) && File(rootfs, AlpineEnvironmentPaths.COMMON_TOOLS_MARKER).isFile) { "选定 MCP Linux 实例尚未安装基础工具，请先安装" }
+            require(AlpineEnvironmentPaths.commonToolsReady(rootfs.absolutePath, distribution)) { "选定 MCP Linux 实例的基础工具未就绪，请安装或更新" }
             require(if (backend == LinuxExecutionBackend.CHROOT) TerminalRuntime.rootAvailable else ProotCommandBuilder.available()) { "选定 MCP Linux 实例当前不可运行" }
             val supervisor = ShellProcessSupervisor()
             val running = supervisor.startShellProcess(

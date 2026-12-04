@@ -1,7 +1,5 @@
 package io.github.mangi.nexo.ui.screens.mcp
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.agent.mcp.McpConnectorAuthorization
 import io.github.mangi.nexo.agent.mcp.McpOAuthAndroidFlow
 import io.github.mangi.nexo.agent.mcp.McpOAuthAndroidPhase
+import io.github.mangi.nexo.agent.mcp.McpOAuthAndroidStatus
 import io.github.mangi.nexo.agent.mcp.McpOAuthError
 import io.github.mangi.nexo.agent.mcp.McpOAuthException
 import io.github.mangi.nexo.agent.mcp.NEXO_MCP_OAUTH_REDIRECT_URI
@@ -52,7 +51,9 @@ internal fun McpOAuthSetupDialog(
     val ownedStatus = status.takeIf { it.belongsTo(server.id, attemptId) }
     val phase = ownedStatus?.phase
     var launching by remember(server.id) { mutableStateOf(false) }
-    val active = launching || (ownedStatus?.isActive == true)
+    var restoring by remember(server.id) { mutableStateOf(true) }
+    var canAutoLaunch by remember(server.id) { mutableStateOf(false) }
+    val active = restoring || launching || (ownedStatus?.isActive == true)
     var issuer by remember(server.id) { mutableStateOf("") }
     var clientId by remember(server.id) { mutableStateOf("") }
     var manual by rememberSaveable(server.id) { mutableStateOf(false) }
@@ -64,30 +65,41 @@ internal fun McpOAuthSetupDialog(
         attemptId?.let { McpOAuthAndroidFlow.cancel(server.id, it) }
         onDismiss()
     }
-    fun openBrowser(url: String) {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
+    suspend fun readyToLaunch(): Boolean {
+        val existing = try {
+            restoredMcpDialogStatus(server.id, attemptId, { McpOAuthAndroidFlow.status.value }) {
+                McpOAuthAndroidFlow.restore(context.applicationContext)
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: McpOAuthException) { error = oauthFailureText(failure.reason); return false }
+        catch (_: Exception) { error = oauthFailureText(McpOAuthError.STORE_UNAVAILABLE); return false }
+        if (existing == null) return true
+        if (existing.serverId == server.id) attemptId = existing.attemptId
+        if (existing.phase == McpOAuthAndroidPhase.FAILED) error = oauthFailureText(existing.error)
+        else if (existing.serverId != server.id) error = oauthFailureText(McpOAuthError.ATTEMPT_IN_PROGRESS)
+        return false
     }
-    fun openOfficialPage(url: String) {
-        error = null
-        try { openBrowser(url) }
-        catch (_: Exception) { error = "无法打开系统浏览器" }
-    }
-    fun launch(automaticLogin: Boolean) {
-        if (launching) return
+    fun launch(automaticLogin: Boolean, credentialPage: String? = null) {
+        if (restoring || launching || ownedStatus?.isActive == true) return
         launching = true
         error = null
         val id = UUID.randomUUID().toString()
-        attemptId = id
         val enteredIssuer = issuer.trim()
         val enteredId = clientId.trim()
-        scope.launch {
+        scope.launch authorize@{
             try {
+                if (!readyToLaunch()) return@authorize
+                if (credentialPage != null) {
+                    McpAuthorizationBrowser.open(context, credentialPage, preferAppLink = true)
+                    return@authorize
+                }
+                attemptId = id
                 val app = context.applicationContext
                 val url = if (automaticLogin) McpOAuthAndroidFlow.beginAutomatic(app, server, id)
                     else McpOAuthAndroidFlow.begin(app, server, enteredIssuer, enteredId, id)
                 val current = McpOAuthAndroidFlow.status.value
                 if (current.belongsTo(server.id, id) && current.phase == McpOAuthAndroidPhase.AWAITING_BROWSER) {
-                    openBrowser(url)
+                    McpAuthorizationBrowser.open(context, url)
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: McpOAuthException) { error = oauthFailureText(failure.reason) }
@@ -95,10 +107,14 @@ internal fun McpOAuthSetupDialog(
             finally { launching = false }
         }
     }
-    LaunchedEffect(launchOnOpen) {
-        if (launchOnOpen && !active) {
+    LaunchedEffect(server.id) {
+        canAutoLaunch = readyToLaunch()
+        restoring = false
+    }
+    LaunchedEffect(server.id, launchOnOpen, restoring) {
+        if (launchOnOpen && !restoring) {
             onAutomaticLaunch()
-            if (officialPage != null) openOfficialPage(officialPage) else launch(true)
+            if (canAutoLaunch && !active) launch(true, officialPage)
         }
     }
     LaunchedEffect(attemptId, phase) {
@@ -150,10 +166,26 @@ internal fun McpOAuthSetupDialog(
             onCancel = ::close, onConfirm = {
                 when {
                     discoveryFailed -> onDismiss()
-                    officialPage != null && !form -> openOfficialPage(officialPage)
+                    officialPage != null && !form -> launch(false, officialPage)
                     else -> launch(!form)
                 }
             })
+    }
+}
+
+internal suspend fun restoredMcpDialogStatus(
+    serverId: String,
+    savedAttemptId: String?,
+    status: () -> McpOAuthAndroidStatus,
+    restore: suspend () -> Unit,
+): McpOAuthAndroidStatus? {
+    val before = status()
+    restore()
+    val current = status()
+    return current.takeIf {
+        it.isActive || (it.phase == McpOAuthAndroidPhase.CONNECTED &&
+            it.serverId == serverId && (it != before || it.belongsTo(serverId, savedAttemptId))) ||
+            (it.phase == McpOAuthAndroidPhase.FAILED && it != before && (it.serverId == null || it.serverId == serverId))
     }
 }
 

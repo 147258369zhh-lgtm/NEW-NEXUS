@@ -22,6 +22,59 @@ import org.junit.Test
 
 class AnthropicMessagesProviderTest {
     @Test
+    fun modelRetrySwitchesLegacyThinkingOnlyAfterExplicitHttp400() {
+        val requests = mutableListOf<JSONObject>()
+        val explicit400 = JSONObject().put("type", "error").put("error", JSONObject()
+            .put("type", "invalid_request_error")
+            .put("message", "claude-opus-5-5 requires adaptive thinking; use thinking.type=adaptive and output_config.effort")
+        ).toString()
+        val reply = blockStart(0, JSONObject().put("type", "text").put("text", "ok")) +
+            blockStop(0) + event("message_delta", JSONObject().put("delta", JSONObject().put("stop_reason", "end_turn"))) +
+            event("message_stop", JSONObject())
+        withAnthropicServer(reply, responseOverride = { body ->
+            requests += JSONObject(body)
+            if (requests.size == 1) 400 to explicit400 else null
+        }) { baseUrl ->
+            val fixture = providerRequest(baseUrl)
+            val request = fixture.copy(config = fixture.config.copy(
+                model = "claude-opus-5-5",
+                reasoningEffort = ReasoningEffort.DEFAULT,
+                customBody = listOf(
+                    CustomBody("thinking", kotlinx.serialization.json.Json.parseToJsonElement("""{"type":"enabled","budget_tokens":4096}""")),
+                    CustomBody("output_config", kotlinx.serialization.json.Json.parseToJsonElement("""{"effort":"medium"}""")),
+                ),
+            ), budgetOutputTokenCeiling = 6144)
+            val result = AgentModelRetry { _, _ -> error("parameter correction should not sleep") }
+                .complete(1, request, AnthropicMessagesProvider, AgentRunController(), {}, { _, _ -> }, {})
+            assertEquals(2, result.round)
+            assertEquals("ok", result.response.assistantMessage.getString("content"))
+        }
+        assertEquals(2, requests.size)
+        assertEquals("enabled", requests[0].getJSONObject("thinking").getString("type"))
+        assertEquals(4096, requests[0].getJSONObject("thinking").getInt("budget_tokens"))
+        assertEquals("adaptive", requests[1].getJSONObject("thinking").getString("type"))
+        assertFalse(requests[1].getJSONObject("thinking").has("budget_tokens"))
+        assertEquals("medium", requests[1].getJSONObject("output_config").getString("effort"))
+        assertEquals(6144, requests[1].getInt("max_tokens"))
+        assertEquals(requests[0].getJSONArray("messages").toString(), requests[1].getJSONArray("messages").toString())
+    }
+
+    @Test
+    fun adaptiveRetryIgnoresOtherModelsOtherErrorsAndAlreadyAdaptiveThinking() {
+        val legacy = """{"model":"claude-opus-5-5","thinking":{"type":"enabled","budget_tokens":4096}}"""
+        val explicit400 = """{"error":{"type":"invalid_request_error","message":"Requires adaptive thinking: use thinking.type=adaptive and output_config.effort"}}"""
+        assertFalse(AnthropicAdaptiveRetry.matches(JSONObject(legacy.replace("opus-5-5", "sonnet-5")), explicit400))
+        assertFalse(AnthropicAdaptiveRetry.matches(JSONObject(legacy.replace("enabled", "adaptive")), explicit400))
+        assertFalse(AnthropicAdaptiveRetry.matches(JSONObject(legacy.replace("enabled", "disabled")), explicit400))
+        assertFalse(AnthropicAdaptiveRetry.matches(JSONObject(legacy), explicit400.replace("invalid_request_error", "authentication_error")))
+        assertFalse(AnthropicAdaptiveRetry.matches(JSONObject(legacy), """{"error":{"type":"invalid_request_error","message":"Invalid thinking.type"}}"""))
+        assertFalse(AnthropicAdaptiveRetry.matches(JSONObject(legacy), "Requires adaptive thinking: use thinking.type=adaptive and output_config.effort"))
+        val corrected = JSONObject(legacy)
+        AnthropicAdaptiveRetry.rewrite(corrected)
+        assertEquals("low", corrected.getJSONObject("output_config").getString("effort"))
+    }
+
+    @Test
     fun http400ExplainsKnownParameterWithoutEchoingProviderMessage() {
         val error = JSONObject()
             .put("type", "error")
@@ -638,18 +691,21 @@ class AnthropicMessagesProviderTest {
         contentType: String = "text/event-stream",
         onRequest: (String) -> Unit = {},
         writeBody: ((OutputStream) -> Unit)? = null,
+        responseOverride: (String) -> Pair<Int, String>? = { null },
         block: (String) -> Unit
     ) {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val executor = Executors.newSingleThreadExecutor()
         server.executor = executor
         server.createContext("/v1/messages") { exchange ->
-            onRequest(exchange.requestBody.use { it.readBytes().toString(Charsets.UTF_8) })
-            val bytes = body.toByteArray(Charsets.UTF_8)
-            exchange.responseHeaders.add("Content-Type", contentType)
-            exchange.sendResponseHeaders(status, if (writeBody == null) bytes.size.toLong() else 0)
+            val requestBody = exchange.requestBody.use { it.readBytes().toString(Charsets.UTF_8) }
+            onRequest(requestBody)
+            val override = responseOverride(requestBody)
+            val bytes = (override?.second ?: body).toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", if (override == null) contentType else "application/json")
+            exchange.sendResponseHeaders(override?.first ?: status, if (writeBody == null || override != null) bytes.size.toLong() else 0)
             exchange.responseBody.use { output ->
-                if (writeBody == null) output.write(bytes) else writeBody(output)
+                if (writeBody == null || override != null) output.write(bytes) else writeBody(output)
             }
         }
         server.start()

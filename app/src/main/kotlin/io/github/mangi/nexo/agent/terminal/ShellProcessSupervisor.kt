@@ -6,6 +6,9 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
+import io.github.mangi.nexo.agent.device.RootAccess
+import io.github.mangi.nexo.agent.device.RootCommandRevocation
+import io.github.mangi.nexo.agent.device.RootExecutionLifetime
 import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
 
 /** 负责 Shell 进程的启动接纳、所有权识别、进程树终止与回收。 */
@@ -17,10 +20,11 @@ internal class ShellProcessSupervisor(
     private val workspacePath: String? = null,
     private val linuxLimits: LinuxExecutionLimits? = null,
     private val processStarter: (ProcessBuilder) -> Process = ProcessBuilder::start,
+    private val pkgStorePath: String? = null,
 ) {
     private companion object {
         const val PROCESS_REAP_TIMEOUT_MS = 1_000L
-        const val PROCESS_OWNERSHIP_WAIT_MS = 500L
+        const val PROCESS_OWNERSHIP_WAIT_MS = 3_000L
         const val PROCESS_SIGNAL_TIMEOUT_MS = 1_000L
         const val DEFAULT_PTY_COLS = 120
         const val DEFAULT_PTY_ROWS = 40
@@ -55,24 +59,31 @@ internal class ShellProcessSupervisor(
         pty: Boolean = false,
         ptyCols: Int = DEFAULT_PTY_COLS,
         ptyRows: Int = DEFAULT_PTY_ROWS,
+        rootLifetime: RootExecutionLifetime? = if (identity == "root") RootAccess.executionLifetime else null,
+        onProcessStarted: () -> Unit = {},
     ): Process? {
         synchronized(activeProcesses) {
             if (isClosing || linuxLimits != null && processMetadata.size + startingProcesses >= linuxLimits.maxShells) return null
             startingProcesses++
         }
-        return try { startAdmittedShellProcess(identity, command, mergeStderr, environment, linuxRootfsPath, linuxSharedMounts, pty, ptyCols, ptyRows) }
+        return try {
+            startAdmittedShellProcess(identity, command, mergeStderr, environment, linuxRootfsPath,
+                linuxSharedMounts, pty, ptyCols, ptyRows, rootLifetime, onProcessStarted)
+        }
         finally { synchronized(activeProcesses) { startingProcesses-- } }
     }
 
     private fun startAdmittedShellProcess(identity: String, command: String?, mergeStderr: Boolean, environment: TerminalEnvironment,
-        linuxRootfsPath: String?, linuxSharedMounts: List<SharedFolderMount>, pty: Boolean, ptyCols: Int, ptyRows: Int): Process? {
+        linuxRootfsPath: String?, linuxSharedMounts: List<SharedFolderMount>, pty: Boolean, ptyCols: Int, ptyRows: Int,
+        rootLifetime: RootExecutionLifetime?, onProcessStarted: () -> Unit): Process? {
         if (isClosing) return null
         require(identity == "root" || identity == "user") { "identity 仅支持 root/user" }
         require(!environment.isLinux || identity == "root" || LinuxEnvironmentPaths.backendOf(linuxRootfsPath) == LinuxExecutionBackend.PROOT) {
             "Linux 工具环境仅支持 root identity"
         }
         if (environment.isLinux && identity == "root" && LinuxEnvironmentPaths.backendOf(linuxRootfsPath) == LinuxExecutionBackend.PROOT) return null
-        if (identity == "root" && !rootAvailable()) return null
+        val lifetime = if (identity == "root") rootLifetime ?: RootAccess.executionLifetime else null
+        if (lifetime != null && (lifetime.isRevoked || !rootAvailable())) return null
         val ownershipFile = runCatching {
             File.createTempFile("nexo-terminal-", ".owner")
         }.getOrNull() ?: return null
@@ -97,6 +108,10 @@ internal class ShellProcessSupervisor(
             ownershipFile.delete()
             return null
         }
+        if (lifetime?.isRevoked == true) {
+            ownershipFile.delete()
+            return null
+        }
         val process = runCatching {
             val builder = if (identity == "root") {
                 ProcessBuilder("su", "-c", launcher)
@@ -111,9 +126,10 @@ internal class ShellProcessSupervisor(
             ownershipFile.delete()
             return null
         }
-        val metadata = ProcessMetadata(identity, ownershipFile, ownershipToken)
+        onProcessStarted()
+        val metadata = ProcessMetadata(identity, ownershipFile, ownershipToken, lifetime)
         val accepted = synchronized(activeProcesses) {
-            if (isClosing) {
+            if (isClosing || lifetime?.register(process) == false) {
                 false
             } else {
                 activeProcesses += process
@@ -128,7 +144,7 @@ internal class ShellProcessSupervisor(
         }
         val ownership = resolveProcessOwnership(metadata)
         val stillAccepted = synchronized(activeProcesses) {
-            processMetadata[process] === metadata && !isClosing
+            processMetadata[process] === metadata && !isClosing && lifetime?.isRevoked != true
         }
         if (ownership == null || !stillAccepted) {
             terminateAndReap(process, metadata)
@@ -146,7 +162,8 @@ internal class ShellProcessSupervisor(
 
     fun transferActiveProcess(process: Process, transfer: () -> Unit): Boolean =
         synchronized(activeProcesses) {
-            if (isClosing) return false
+            val metadata = processMetadata[process] ?: return false
+            if (isClosing || metadata.rootLifetime?.isRevoked == true) return false
             transfer()
             activeProcesses -= process
             true
@@ -182,7 +199,10 @@ internal class ShellProcessSupervisor(
             activeProcesses -= process
             processMetadata.remove(process)
         }
-        metadata?.ownershipFile?.delete()
+        metadata?.let {
+            it.rootLifetime?.unregister(process)
+            it.ownershipFile.delete()
+        }
     }
 
     /** leader 已退出后只废止所有权；禁止再向可能复用的 PID/PGID 发信号。 */
@@ -308,12 +328,17 @@ internal class ShellProcessSupervisor(
         val boundedCommand = linuxLimits?.command(command) ?: command
         if (LinuxEnvironmentPaths.backendOf(rootfsPath) == LinuxExecutionBackend.PROOT) {
             return ProotCommandBuilder.payload(rootfsPath, boundedCommand, sharedMounts, termType,
-                workspace = workspacePath ?: TerminalRuntime.userWorkspacePath, inputsWorkspace = inputsWorkspace)
+                workspace = workspacePath ?: TerminalRuntime.userWorkspacePath, inputsWorkspace = inputsWorkspace, pkgStorePath = pkgStorePath)
         }
         val rootfs = shellQuote(rootfsPath)
         val mode = if (boundedCommand == null) "session" else "command"
         val payload = shellQuote(boundedCommand.orEmpty())
-        val workspace = workspacePath?.let(::shellQuote) ?: TerminalRuntime.ROOT_WORKSPACE_PATH
+        val workspaceHost = workspacePath ?: TerminalRuntime.userWorkspacePath
+        val workspace = shellQuote(workspaceHost)
+        val storeHost = pkgStorePath?.takeIf { it.isNotBlank() && File(it).isDirectory }
+        val storeMount = storeHost?.let {
+            "nexo_mount_optional ${shellQuote(it)} \"\$nexo_rootfs${LinuxOfflinePackageStore.GUEST_STORE_PATH}\" bind"
+        }.orEmpty()
         val inputsMount = "nexo_mount_optional ${shellQuote(inputsWorkspace)} \"\$nexo_rootfs${TerminalRuntime.LINUX_INPUTS_PATH}\" bind"
         // name 经 SharedFolderMounts 校验只含 [A-Za-z0-9._-]，可安全拼进双引号路径。
         val mountsBlock = sharedMounts.joinToString("\n") { mount ->
@@ -325,6 +350,8 @@ internal class ShellProcessSupervisor(
             nexo_busybox=${'$'}2
             nexo_mode=${'$'}3
             nexo_payload=${'$'}4
+            nexo_ws_host=$workspace
+            nexo_ws_owner=${'$'}("${'$'}nexo_busybox" stat -c '%u:%g' "${'$'}nexo_ws_host" 2>/dev/null || true)
             nexo_mount_required() {
               nexo_source=${'$'}1
               nexo_target=${'$'}2
@@ -350,38 +377,55 @@ internal class ShellProcessSupervisor(
             "${'$'}nexo_busybox" mkdir -p $workspace || exit 125
             nexo_mount_required $workspace "${'$'}nexo_rootfs/workspace" bind
         """.trimIndent()
+        val chownFixup = """
+            if [ -n "${'$'}nexo_ws_owner" ] && [ "${'$'}nexo_ws_owner" != "0:0" ]; then
+              nexo_ws_uid=${'$'}{nexo_ws_owner%%:*}
+              "${'$'}nexo_busybox" find "${'$'}nexo_ws_host" -user 0 -exec "${'$'}nexo_busybox" chown "${'$'}nexo_ws_owner" {} + 2>/dev/null || true
+              "${'$'}nexo_busybox" find "${'$'}nexo_ws_host" -user "${'$'}nexo_ws_uid" -type d ! -perm -0700 -exec "${'$'}nexo_busybox" chmod u+rwx {} + 2>/dev/null || true
+            fi
+        """.trimIndent()
         val innerScriptTail = """
+            nexo_rc=0
             if [ "${'$'}nexo_mode" = command ]; then
               if [ -x "${'$'}nexo_rootfs/usr/bin/env" ]; then
-                exec "${'$'}nexo_busybox" chroot "${'$'}nexo_rootfs" /usr/bin/env -i \
+                "${'$'}nexo_busybox" chroot "${'$'}nexo_rootfs" /usr/bin/env -i \
                   HOME=/root USER=root LOGNAME=root SHELL=/bin/sh TERM=$termType NO_COLOR=1 \
                   LANG=C.UTF-8 LC_ALL=C.UTF-8 \
                   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
                   /bin/sh -lc "${'$'}nexo_payload"
+                nexo_rc=${'$'}?
+              else
+                "${'$'}nexo_busybox" chroot "${'$'}nexo_rootfs" /bin/busybox env -i \
+                  HOME=/root USER=root LOGNAME=root SHELL=/bin/sh TERM=$termType NO_COLOR=1 \
+                  LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+                  PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+                  /bin/sh -lc "${'$'}nexo_payload"
+                nexo_rc=${'$'}?
               fi
-              exec "${'$'}nexo_busybox" chroot "${'$'}nexo_rootfs" /bin/busybox env -i \
-                HOME=/root USER=root LOGNAME=root SHELL=/bin/sh TERM=$termType NO_COLOR=1 \
-                LANG=C.UTF-8 LC_ALL=C.UTF-8 \
-                PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-                /bin/sh -lc "${'$'}nexo_payload"
-            fi
-            if [ -x "${'$'}nexo_rootfs/usr/bin/env" ]; then
-              exec "${'$'}nexo_busybox" chroot "${'$'}nexo_rootfs" /usr/bin/env -i \
+            elif [ -x "${'$'}nexo_rootfs/usr/bin/env" ]; then
+              "${'$'}nexo_busybox" chroot "${'$'}nexo_rootfs" /usr/bin/env -i \
                 HOME=/root USER=root LOGNAME=root SHELL=/bin/sh TERM=$termType \
                 LANG=C.UTF-8 LC_ALL=C.UTF-8 \
                 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
                 /bin/sh
+              nexo_rc=${'$'}?
+            else
+              "${'$'}nexo_busybox" chroot "${'$'}nexo_rootfs" /bin/busybox env -i \
+                HOME=/root USER=root LOGNAME=root SHELL=/bin/sh TERM=$termType \
+                LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+                PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+                /bin/sh
+              nexo_rc=${'$'}?
             fi
-            exec "${'$'}nexo_busybox" chroot "${'$'}nexo_rootfs" /bin/busybox env -i \
-              HOME=/root USER=root LOGNAME=root SHELL=/bin/sh TERM=$termType \
-              LANG=C.UTF-8 LC_ALL=C.UTF-8 \
-              PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-              /bin/sh
+            $chownFixup
+            exit "${'$'}nexo_rc"
         """.trimIndent()
-        val innerScript = if (mountsBlock.isEmpty()) {
-            "$innerScriptHead\n$inputsMount\n$innerScriptTail"
-        } else {
-            "$innerScriptHead\n$mountsBlock\n$inputsMount\n$innerScriptTail"
+        val innerScript = buildString {
+            appendLine(innerScriptHead)
+            if (mountsBlock.isNotEmpty()) appendLine(mountsBlock)
+            if (storeMount.isNotEmpty()) appendLine(storeMount)
+            appendLine(inputsMount)
+            append(innerScriptTail)
         }
         val discovery = AndroidBusyBox.discoveryScript()
         // Alpine 的 /bin/sh 是指向 /bin/busybox 的绝对符号链接，Android 侧 -x 会按宿主根目录
@@ -403,7 +447,7 @@ internal class ShellProcessSupervisor(
         metadataOverride: ProcessMetadata?,
     ) {
         val metadata = metadataOverride ?: synchronized(activeProcesses) { processMetadata[process] }
-        val ownership = metadata?.let(::resolveProcessOwnership)
+        val ownership = metadata?.takeUnless { it.rootLifetime?.isRevoked == true }?.let(::resolveProcessOwnership)
         if (metadata != null && ownership != null) {
             if (ownership.isolatedGroup) {
                 signalProcessGroup(metadata, ownership)
@@ -427,6 +471,7 @@ internal class ShellProcessSupervisor(
         metadata.ownership?.let { ownership -> return ownership }
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(PROCESS_OWNERSHIP_WAIT_MS)
         do {
+            if (metadata.rootLifetime?.isRevoked == true) return null
             metadata.ownership?.let { ownership -> return ownership }
             val content = runCatching { metadata.ownershipFile.readText().trim() }.getOrNull().orEmpty()
             if (content.isNotEmpty()) {
@@ -482,6 +527,7 @@ internal class ShellProcessSupervisor(
         command: String,
         requireOwnershipProof: Boolean,
     ) {
+        if (metadata.rootLifetime?.isRevoked == true) return
         val procPath = "/proc/${ownership.pid}"
         val expectedOwner = shellQuote("$NEXO_PROCESS_OWNER_ENV=${metadata.ownershipToken}")
         val guardedCommand = if (requireOwnershipProof) {
@@ -514,6 +560,7 @@ internal class ShellProcessSupervisor(
         val identity: String,
         val ownershipFile: File,
         val ownershipToken: String,
+        val rootLifetime: RootExecutionLifetime?,
     ) {
         @Volatile
         var ownership: ProcessOwnership? = null
@@ -539,6 +586,7 @@ internal data class OneShotShellResult(
     val stderr: ByteArray,
     val outputTruncated: Boolean = false,
     val stderrTruncated: Boolean = false,
+    val rootRevocation: RootCommandRevocation? = null,
 )
 
 /** 控制台 PTY 的前提是随包原生组件已被安装器提取为可执行文件；不启动进程，可在入口直接调用。 */
@@ -561,9 +609,15 @@ internal fun runOneShotShell(
     linuxRootfsPath: String? = null,
     linuxSharedMounts: List<SharedFolderMount> = emptyList(),
     maxOutputBytes: Int = Int.MAX_VALUE,
+    rootLifetime: RootExecutionLifetime? = if (identity == "root") RootAccess.executionLifetime else null,
 ): OneShotShellResult {
     val controller = RuntimeInvocationScope.controller
     controller?.throwIfCancelled()
+    var started = false
+    fun revoked(): OneShotShellResult {
+        val reason = if (started) RootCommandRevocation.AFTER_DISPATCH else RootCommandRevocation.BEFORE_DISPATCH
+        return OneShotShellResult(-3, ByteArray(0), reason.code.toByteArray(), rootRevocation = reason)
+    }
     val process = processSupervisor.startShellProcess(
         identity = identity,
         command = command,
@@ -571,10 +625,15 @@ internal fun runOneShotShell(
         environment = environment,
         linuxRootfsPath = linuxRootfsPath,
         linuxSharedMounts = linuxSharedMounts,
-    ) ?: return OneShotShellResult(
+        rootLifetime = rootLifetime,
+        onProcessStarted = { started = true },
+    ) ?: return if (rootLifetime?.isRevoked == true) revoked() else OneShotShellResult(
         if (processSupervisor.isClosing) -3 else -1,
         ByteArray(0),
-        if (processSupervisor.isClosing) "操作已取消".toByteArray() else "无法启动进程".toByteArray(),
+        when {
+            processSupervisor.isClosing -> "操作已取消"
+            else -> "无法启动进程"
+        }.toByteArray(),
     )
 
     val cancelled = AtomicBoolean(false)
@@ -604,6 +663,7 @@ internal fun runOneShotShell(
         }
 
         val finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+        if (rootLifetime?.isRevoked == true) return revoked()
         if (!finished) {
             processSupervisor.terminateProcessTree(process)
             outputThread.join(500)
@@ -616,6 +676,7 @@ internal fun runOneShotShell(
         outputThread.join(500)
         stderrThread.join(500)
         stdinThread.join(500)
+        if (rootLifetime?.isRevoked == true) return revoked()
         val exitCode = process.exitValue()
         if (cancelled.get()) return OneShotShellResult(-3, output.bytes(), "操作已取消".toByteArray(), output.isTruncated(), stderr.isTruncated())
         // 子进程的失败保留原始语义；声称成功但输入传输失败时不能把不完整写入当作成功。

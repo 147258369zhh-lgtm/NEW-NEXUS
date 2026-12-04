@@ -1,10 +1,11 @@
 package io.github.mangi.nexo.data.repository
 
+import io.github.zhh_lgtm.nexo.kernel.api.RunArtifactReference
+
 import android.content.Context
 import android.webkit.MimeTypeMap
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
-import io.github.mangi.nexo.agent.runtime.AgentArtifactReference
 import io.github.mangi.nexo.agent.terminal.TerminalPrivateStorage
 import io.github.zhh_lgtm.nexo.application.api.ArtifactRecord
 import io.github.zhh_lgtm.nexo.application.api.ArtifactStatus
@@ -164,6 +165,10 @@ internal object RunArtifactCapture {
                 .put("modified_at", file.lastModified())
         }
 
+    fun fileArtifactId(runId: String, callId: String, path: String): String = "artifact-" +
+        MessageDigest.getInstance("SHA-256").digest("$runId\u0000$callId\u0000$path".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
     fun fileResult(context: Context, call: AgentModelClient.ToolCall, raw: String, subjectType: String?, subjectId: String?,
         linuxWorkspace: Pair<String, String>? = null): String {
         if (call.name !in setOf("write_file", "edit_file", "copy_file", "move_file", "voice_synthesize")) return raw
@@ -185,9 +190,7 @@ internal object RunArtifactCapture {
             }
             val localWorkspace = produced.startsWith(workspace)
             val relative = if (localWorkspace) workspace.relativize(produced).toString().replace(File.separatorChar, '/') else path
-            val id = "artifact-" + MessageDigest.getInstance("SHA-256")
-                .digest("${request.runId.value}\u0000${call.id}\u0000$path".toByteArray(Charsets.UTF_8))
-                .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            val id = fileArtifactId(request.runId.value, call.id, path)
             val now = System.currentTimeMillis()
             val artifact = NexoArtifactLedger(context).record(ArtifactRecord(id, request.runId.value, relative,
                 result.optString("label").takeIf(String::isNotBlank)?.take(255) ?: File(path).name,
@@ -232,7 +235,7 @@ internal object RunArtifactCapture {
             ?: JSONObject().put("ok", true).put("text", result.content)
         if (!payload.optBoolean("ok", true)) return result.copy(files = emptyList())
         val attached = org.json.JSONArray()
-        val references = mutableListOf<AgentArtifactReference>()
+        val references = mutableListOf<RunArtifactReference>()
         var total = 0L
         for ((index, item) in result.files.take(8).withIndex()) {
             total += item.bytes.size
@@ -241,8 +244,9 @@ internal object RunArtifactCapture {
             }
             try {
                 val root = TerminalPrivateStorage.workspace(context.filesDir).canonicalFile
-                val folder = root.resolve("artifacts/${owner.runId.value}").apply { check(isDirectory || mkdirs()) }.canonicalFile
+                val folder = root.resolve("artifacts/${owner.runId.value}").canonicalFile
                 check(folder.toPath().startsWith(root.toPath()))
+                Files.createDirectories(folder.toPath())
                 val mediaType = NexoArtifactMedia.detectedMimeType(item.mediaType, item.name, header = item.bytes.copyOf(minOf(item.bytes.size, 512)))
                 val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mediaType).orEmpty()
                 val name = item.name.substringAfterLast('/').substringAfterLast('\\').replace(Regex("[\\p{Cntrl}\\\\/:*?\"<>|]"), "_")
@@ -250,19 +254,28 @@ internal object RunArtifactCapture {
                 val digest = MessageDigest.getInstance("SHA-256").digest((call.id + "\u0000" + index).toByteArray(Charsets.UTF_8))
                     .joinToString("") { "%02x".format(it.toInt() and 255) }.take(16)
                 val file = folder.resolve("$digest-$name")
-                val temporary = folder.resolve(".$digest-${java.util.UUID.randomUUID()}.tmp")
-                try {
-                    java.io.FileOutputStream(temporary).use { stream -> stream.write(item.bytes); stream.fd.sync() }
-                    try { java.nio.file.Files.move(temporary.toPath(), file.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                        java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
-                    catch (_: java.nio.file.AtomicMoveNotSupportedException) { java.nio.file.Files.move(temporary.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
-                } finally { temporary.delete() }
-                val receipt = JSONObject().put("ok", true).put("path", file.absolutePath).put("label", name)
-                    .put("kind", "file").put("mime_type", mediaType).put("bytes", file.length())
-                val registered = JSONObject(fileResult(context, call.copy(name = "write_file", id = "${call.id}:attachment:$index"), receipt.toString(), subjectType, subjectId))
-                attached.put(JSONObject().put("id", registered.getString("artifact_id")).put("name", name).put("path", file.absolutePath)
-                    .put("media_type", mediaType).put("size_bytes", file.length()))
-                references += AgentArtifactReference(registered.getString("artifact_id"), name, mediaType)
+                val writeCall = call.copy(name = "write_file", id = "${call.id}:attachment:$index")
+                val id = fileArtifactId(owner.runId.value, writeCall.id, file.absolutePath)
+                val prior = NexoArtifactLedger(context).find(id)
+                if (prior != null && (prior.status != ArtifactStatus.VERIFIED || prior.subjectId != subjectId ||
+                        prior.subjectType != subjectType.takeIf { subjectId != null } || prior.projectId != owner.projectId)) {
+                    payload.put("artifact_registration", "content_conflict")
+                    continue
+                }
+                if (!storeAttachment(context, file.toPath(), item.bytes, allowCreate = prior == null)) {
+                    payload.put("artifact_registration", "content_conflict")
+                    continue
+                }
+                if (prior == null) {
+                    val receipt = JSONObject().put("ok", true).put("path", file.absolutePath).put("label", name)
+                        .put("kind", "file").put("mime_type", mediaType).put("bytes", item.bytes.size)
+                    check(JSONObject(fileResult(context, writeCall, receipt.toString(), subjectType, subjectId)).getString("artifact_id") == id)
+                } else {
+                    GeneratedFilesPublicationStore.publishIfNeeded(context, prior)
+                }
+                attached.put(JSONObject().put("id", id).put("name", name).put("path", file.absolutePath)
+                    .put("media_type", mediaType).put("size_bytes", item.bytes.size))
+                references += RunArtifactReference(id, name, mediaType)
             } catch (_: Exception) { payload.put("artifact_registration", "unavailable") }
         }
         if (attached.length() > 0) {
@@ -272,8 +285,50 @@ internal object RunArtifactCapture {
         return result.copy(content = payload.toString(), files = emptyList(), artifacts = references)
     }
 
+    private val attachmentLocks = Array(32) { Any() }
+
+    private fun storeAttachment(context: Context, path: Path, bytes: ByteArray, allowCreate: Boolean): Boolean {
+        val slot = Math.floorMod(path.toString().hashCode(), attachmentLocks.size)
+        val locks = context.filesDir.resolve("attachment-locks").toPath()
+        Files.createDirectories(locks)
+        return synchronized(attachmentLocks[slot]) {
+            java.io.RandomAccessFile(locks.resolve("$slot.lock").toFile(), "rw").use { file ->
+                file.channel.lock().use { storeAttachmentLocked(path, bytes, allowCreate) }
+            }
+        }
+    }
+
+    private fun storeAttachmentLocked(path: Path, bytes: ByteArray, allowCreate: Boolean): Boolean {
+        val noFollow = java.nio.file.LinkOption.NOFOLLOW_LINKS
+        if (allowCreate && Files.notExists(path, noFollow)) {
+            try {
+                java.nio.channels.FileChannel.open(path, java.nio.file.StandardOpenOption.CREATE_NEW,
+                    java.nio.file.StandardOpenOption.WRITE).use { channel ->
+                    val buffer = java.nio.ByteBuffer.wrap(bytes)
+                    while (buffer.hasRemaining()) channel.write(buffer)
+                    channel.force(true)
+                }
+                return true
+            } catch (_: java.nio.file.FileAlreadyExistsException) {
+                // Another writer owns this name; compare its bytes below.
+            }
+        }
+        if (!Files.isRegularFile(path, noFollow) || Files.size(path) != bytes.size.toLong()) return false
+        return Files.newInputStream(path, noFollow).use { input ->
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            var offset = 0
+            while (offset < bytes.size) {
+                val count = input.read(buffer, 0, minOf(buffer.size, bytes.size - offset))
+                if (count <= 0) return@use false
+                for (i in 0 until count) if (buffer[i] != bytes[offset + i]) return@use false
+                offset += count
+            }
+            input.read() == -1
+        }
+    }
+
     fun modelResult(context: Context, runId: String, round: Int, files: List<AgentModelClient.ToolFile>,
-        subjectType: String?, subjectId: String?): List<AgentArtifactReference> = externalResult(context,
+        subjectType: String?, subjectId: String?): List<RunArtifactReference> = externalResult(context,
         AgentModelClient.ToolCall("model:$runId:$round", "model_output", "{}"),
         AgentModelClient.ToolResult("{\"ok\":true}", files = files), subjectType, subjectId).artifacts
 

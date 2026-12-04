@@ -5,4 +5,6 @@
     <string name="conversation_message_system">系统</string>
     <string name="conversation_message_expand">展开完整汇总</string>
     <string name="conversation_message_collapse">收起汇总</string>
+    <string name="conversation_optimized_prompt_expand">展开已发送的优化提示词</string>
+    <string name="conversation_optimized_prompt_collapse">收起已发送的优化提示词</string>
 </resources>

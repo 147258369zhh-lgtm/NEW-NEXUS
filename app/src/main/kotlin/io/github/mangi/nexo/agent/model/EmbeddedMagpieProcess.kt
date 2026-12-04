@@ -7,7 +7,6 @@ import io.github.mangi.nexo.data.model.ProviderAuthModes
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
-import java.net.Proxy
 import java.security.SecureRandom
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
@@ -35,10 +34,9 @@ internal object EmbeddedMagpieProcess {
         val chatUrl: String get() = "http://127.0.0.1:$port/v1/chat/completions"
     }
 
-    fun client(purpose: ProviderRequestPurpose): OkHttpClient = AgentHttpClient.modelClient(purpose).newBuilder()
-        .proxy(Proxy.NO_PROXY)
-        .followRedirects(false)
-        .followSslRedirects(false)
+    fun client(purpose: ProviderRequestPurpose, session: Session): OkHttpClient = ModelHttpTransport.loopback(
+        AgentHttpClient.modelClient(purpose).newBuilder(), "127.0.0.1", session.port,
+    )
         .retryOnConnectionFailure(false)
         // Don't keep idle sockets (or reuse a stale pooled socket after a port is recycled).
         .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))

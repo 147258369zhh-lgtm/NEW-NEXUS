@@ -9,11 +9,14 @@ import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import io.github.mangi.nexo.data.model.ModelSource
 import io.github.mangi.nexo.data.model.ProviderAuthModes
+import io.github.mangi.nexo.data.repository.ProviderApiKeyCipher
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -23,6 +26,100 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class NexoDatabaseMigrationTest {
+    private val providerCipher = ProviderApiKeyCipher { javax.crypto.spec.SecretKeySpec(ByteArray(32) { 7 }, "AES") }
+
+    @Test
+    fun failedCredentialEncryptionDoesNotCommitSchemaOrRows() {
+        val context = RuntimeEnvironment.getApplication() as Context
+        val name = "migration-${UUID.randomUUID()}.db"
+        createVersion6Database(context, name)
+        val database = Room.databaseBuilder(context, NexoDatabase::class.java, name)
+            .addMigrations(*nexoMigrations { _, _ -> error("Test Keystore unavailable") }.toTypedArray())
+            .build()
+        try {
+            assertThrows(IllegalStateException::class.java) { database.openHelper.writableDatabase }
+        } finally {
+            database.close()
+        }
+        try {
+            android.database.sqlite.SQLiteDatabase.openDatabase(
+                context.getDatabasePath(name).path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
+            ).use { previous ->
+                assertEquals(6, previous.version)
+                previous.rawQuery("SELECT api_key FROM model_providers WHERE id = 'provider-1'", null).use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals("fixture-existing-api-key", it.getString(0))
+                }
+            }
+        } finally {
+            context.deleteDatabase(name)
+        }
+    }
+
+    @Test
+    fun migration32To33AddsCiphertextColumnWhenProviderTableNeverHadPlaintextKeys() {
+        val context = RuntimeEnvironment.getApplication() as Context
+        val name = "migration-${UUID.randomUUID()}.db"
+        val callback = object : SupportSQLiteOpenHelper.Callback(32) {
+            override fun onCreate(database: SupportSQLiteDatabase) {
+                database.execSQL("CREATE TABLE model_providers (id TEXT NOT NULL PRIMARY KEY, auth_mode TEXT NOT NULL DEFAULT 'api_key', name TEXT NOT NULL)")
+                database.execSQL("INSERT INTO model_providers (id, auth_mode, name) VALUES ('fixture-provider', 'oauth', 'Fixture')")
+            }
+            override fun onUpgrade(database: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        }
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context).name(name).callback(callback).build(),
+        )
+        try {
+            val database = helper.writableDatabase
+            NexoDatabase.migration32To33 { _, _ -> error("No plaintext API key is present") }.migrate(database)
+            database.query("SELECT id, name, api_key_ciphertext FROM model_providers").use { row ->
+                assertTrue(row.moveToFirst())
+                assertEquals("fixture-provider", row.getString(0))
+                assertEquals("Fixture", row.getString(1))
+                assertEquals("", row.getString(2))
+            }
+        } finally {
+            helper.close()
+            context.deleteDatabase(name)
+        }
+    }
+
+    @Test
+    fun migration31To32AddsPromptOptimizationStateAndPreservesExistingMessages() {
+        val context = RuntimeEnvironment.getApplication() as Context
+        val databaseName = "migration-${UUID.randomUUID()}.db"
+        val callback = object : SupportSQLiteOpenHelper.Callback(31) {
+            override fun onCreate(database: SupportSQLiteDatabase) {
+                database.execSQL("CREATE TABLE conversation_messages (id TEXT NOT NULL PRIMARY KEY, content TEXT NOT NULL)")
+                database.execSQL("INSERT INTO conversation_messages (id, content) VALUES ('old-message', '原始消息')")
+            }
+
+            override fun onUpgrade(database: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        }
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(databaseName)
+                .callback(callback)
+                .build(),
+        )
+        try {
+            val database = helper.writableDatabase
+            NexoDatabase.MIGRATION_31_32.migrate(database)
+            database.query("SELECT content, prompt_optimized_content, prompt_optimization_attempted, prompt_optimization_pending_run_id FROM conversation_messages")
+                .use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    assertEquals("原始消息", cursor.getString(0))
+                    assertTrue(cursor.isNull(1))
+                    assertEquals(0, cursor.getInt(2))
+                    assertTrue(cursor.isNull(3))
+                }
+        } finally {
+            helper.close()
+            context.deleteDatabase(databaseName)
+        }
+    }
+
     @Test
     fun roomUpgradesVersion8DatabaseWithMessagesIntact() {
         val context = RuntimeEnvironment.getApplication() as Context
@@ -93,6 +190,9 @@ class NexoDatabaseMigrationTest {
                 NexoDatabase.MIGRATION_28_29,
                 NexoDatabase.MIGRATION_29_30,
                 NexoDatabase.MIGRATION_30_31,
+                NexoDatabase.MIGRATION_31_32,
+                NexoDatabase.migration32To33(providerCipher::encrypt),
+                NexoDatabase.MIGRATION_33_34,
             )
             .build()
         try {
@@ -120,7 +220,10 @@ class NexoDatabaseMigrationTest {
                     cursor.getString(0)
                 }
             val provider = runBlocking(Dispatchers.IO) {
-                database.providerDao().providerById("provider-1")!!.toDomain()
+                val row = requireNotNull(database.providerDao().providerById("provider-1"))
+                assertEquals("", row.provider.apiKey)
+                assertFalse(row.provider.apiKeyCiphertext.contains("fixture-existing-api-key"))
+                row.toDomain(providerCipher.decrypt(row.provider.id, row.provider.apiKeyCiphertext))
             }
             val migratedMessage = runBlocking(Dispatchers.IO) {
                 database.conversationDao().messages().single()
@@ -316,7 +419,7 @@ class NexoDatabaseMigrationTest {
             }
     }
 
-    private fun nexoMigrations(): List<Migration> = listOf(
+    private fun nexoMigrations(encrypt: (String, String) -> String = providerCipher::encrypt): List<Migration> = listOf(
         NexoDatabase.MIGRATION_6_7,
         NexoDatabase.MIGRATION_7_8,
         NexoDatabase.MIGRATION_8_9,
@@ -342,6 +445,9 @@ class NexoDatabaseMigrationTest {
         NexoDatabase.MIGRATION_28_29,
         NexoDatabase.MIGRATION_29_30,
         NexoDatabase.MIGRATION_30_31,
+        NexoDatabase.MIGRATION_31_32,
+        NexoDatabase.migration32To33(encrypt),
+        NexoDatabase.MIGRATION_33_34,
     )
 
     private fun currentVersion(database: NexoDatabase): Int =

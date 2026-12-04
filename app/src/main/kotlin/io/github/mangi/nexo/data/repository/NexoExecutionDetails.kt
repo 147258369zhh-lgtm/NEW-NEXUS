@@ -27,6 +27,7 @@ internal data class NexoExecutionDetail(
     val answer: String? = null,
     val contentUnavailable: Boolean = false,
     val effectReview: NexoEffectReview? = null,
+    val contentUnavailableReason: String? = null,
 )
 
 /** Read-only application entry: a message reference can never approve or restart an old action. */
@@ -56,7 +57,14 @@ internal class NexoExecutionDetails(context: Context) {
         }
         val base = NexoExecutionDetail(item.runId.value, item.itemId.value, item.kind, item.state, item.startedAt,
             item.completedAt, toolName, event.fact.errorCode, effectReview = effectReview)
-        val ref = item.payloadRef?.takeIf { it.startsWith("nexo-workflow://") || it.startsWith("nexus-workflow://") } ?: return@withContext base
+        val rawRef = item.payloadRef
+        if (rawRef?.startsWith("nexus-workflow://") == true) {
+            return@withContext base.copy(
+                contentUnavailable = true,
+                contentUnavailableReason = "旧版工作流引用迁移失败；记录已保留，请从原始 Nexo 数据备份恢复。",
+            )
+        }
+        val ref = rawRef?.takeIf { it.startsWith("nexo-workflow://") } ?: return@withContext base
         val kind = runCatching { URI(ref).path.split('/').filter(String::isNotBlank).firstOrNull() }.getOrNull()
             ?.takeIf { it in setOf("plan", "goal", "notepad", "input") } ?: return@withContext base.copy(contentUnavailable = true)
         val expectedKind = when (item.kind) {

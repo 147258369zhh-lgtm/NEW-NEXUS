@@ -107,6 +107,38 @@ class CloudDocumentRecoveryTest {
     }
 
     @Test
+    fun currentScreenOcrUsesTemporaryInputAndDoesNotPersistTextOrRequestResult() = runBlocking {
+        val scope = "screen-ocr-${UUID.randomUUID()}"
+        val saved = mutableListOf<SavedOutput>()
+        val screenBytes = "temporary-screen-bytes".toByteArray()
+        val screenInput = CloudInputFile("current-screen.png", "image/png", screenBytes.size.toLong()) {
+            screenBytes.inputStream()
+        }
+        val context = context(scope, saved)
+        val ledgerDirectory = java.io.File(app.noBackupFilesDir, "cloud-request-ledger-v1")
+        val existingLedgerEntries = ledgerDirectory.list()?.toSet().orEmpty()
+        val transport = transport { request ->
+            assertEquals("/v1/tools/ocr", request.url.encodedPath)
+            val body = requestBody(request)
+            assertTrue(body.contains("temporary-screen-bytes"))
+            assertTrue(body.contains("text_recognition"))
+            JSONObject().put("id", "screen-ocr-fixture").put("pages", JSONArray()
+                .put(JSONObject().put("index", 0).put("finish_reason", "stop").put("text", "临时识别内容")))
+        }
+        val args = JSONObject().put("operation", "ocr").put("request_id", "screen-request-${UUID.randomUUID()}")
+            .put("input_source", "current_screen").put("observation_id", "observation-current")
+
+        val result = CloudDocumentTools.executeConfigured(context, args, config, transport, screenOcrInput = screenInput)
+
+        assertTrue(result.toString(), result.getBoolean("ok"))
+        assertEquals("<!-- page 1 -->\n临时识别内容", result.getString("text").trim())
+        assertFalse(result.has("output"))
+        assertFalse(result.has("structured_output"))
+        assertTrue(saved.isEmpty())
+        assertEquals(existingLedgerEntries, ledgerDirectory.list()?.toSet().orEmpty())
+    }
+
+    @Test
     fun uploadedFileSurvivesSameScopeRestartForStatusListAndQuestionButAnotherScopeCannotReferenceIt() = runBlocking {
         val scope = "files-${UUID.randomUUID()}"
         val fileId = "file-${UUID.randomUUID()}"

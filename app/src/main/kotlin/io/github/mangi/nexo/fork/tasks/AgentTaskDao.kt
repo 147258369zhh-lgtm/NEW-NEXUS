@@ -7,6 +7,9 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
 
+private const val RECEIPT_RECHECK_OWNER = "receipt-recovery"
+private const val ACTIVE_RUNTIME_OWNER = "active-runtime-recovery"
+
 @Dao
 internal interface AgentTaskDao {
     @Query("SELECT * FROM agent_task_definitions ORDER BY updated_at DESC, id")
@@ -44,6 +47,17 @@ internal interface AgentTaskDao {
     @Query("SELECT * FROM agent_task_runs WHERE state = 'A2A_REVIEW' AND a2a_review_decision IS NULL ORDER BY updated_at, id")
     fun observeReviewRuns(): kotlinx.coroutines.flow.Flow<List<AgentTaskRunEntity>>
 
+    @Query("""
+        SELECT run.* FROM agent_task_runs AS run
+        JOIN agent_task_definitions AS definition ON definition.id = run.definition_id
+        WHERE run.state = 'A2A_REVIEW' AND run.error_code = 'A2A_DISPATCH_UNKNOWN'
+          AND run.a2a_review_decision IS NULL AND run.a2a_deadline_at > :now
+          AND run.a2a_message_seq = 0 AND run.a2a_message_id = 'a2a-run:' || run.id || ':0'
+          AND definition.run_kind = 'A2A' AND definition.target_id = run.a2a_agent_id AND definition.enabled = 1
+        ORDER BY run.updated_at, run.id
+    """)
+    suspend fun recoverableA2ADispatches(now: Long): List<AgentTaskRunEntity>
+
     @Query("SELECT * FROM agent_task_attention WHERE status = 'OPEN' ORDER BY created_at, id")
     fun observeOpenAttention(): kotlinx.coroutines.flow.Flow<List<AgentTaskAttentionEntity>>
 
@@ -55,7 +69,11 @@ internal interface AgentTaskDao {
     @Query("SELECT COUNT(*) FROM agent_task_runs WHERE definition_id = :id AND state IN ('QUEUED','LEASED','RUNNING','WAITING_INPUT','WAITING_AUTH','WAITING_REMOTE','A2A_REVIEW')")
     suspend fun activeCount(id: String): Int
 
-    @Query("SELECT COUNT(*) FROM agent_task_runs WHERE state IN ('LEASED','RUNNING')")
+    @Query("""
+        SELECT COUNT(*) FROM agent_task_runs AS run WHERE run.state IN ('LEASED','RUNNING')
+        AND NOT EXISTS (SELECT 1 FROM agent_task_leases AS lease
+                        WHERE lease.run_id = run.id AND lease.owner = '$RECEIPT_RECHECK_OWNER')
+    """)
     suspend fun executingCount(): Int
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
@@ -322,17 +340,48 @@ internal interface AgentTaskDao {
 
     @Query(
         """
-        SELECT run.id AS run_id, run.definition_id AS definition_id,
+        SELECT run.id AS run_id, run.definition_id AS definition_id, definition.run_kind AS run_kind,
                (lease.run_id IS NULL) AS lease_missing, run.state AS state,
+               (COALESCE(lease.owner, '') IN ('$RECEIPT_RECHECK_OWNER','$ACTIVE_RUNTIME_OWNER')) AS receipt_recheck,
                run.local_run_id AS local_run_id, run.a2a_task_id AS a2a_task_id,
                run.a2a_message_id AS a2a_message_id, run.workflow_checkpoint_json AS workflow_checkpoint_json
         FROM agent_task_runs AS run
+        INNER JOIN agent_task_definitions AS definition ON definition.id = run.definition_id
         LEFT JOIN agent_task_leases AS lease ON lease.run_id = run.id
         WHERE run.state IN ('LEASED', 'RUNNING') AND (lease.run_id IS NULL OR lease.expires_at <= :now)
         ORDER BY lease.expires_at, run.id
         """,
     )
     suspend fun staleExecutions(now: Long): List<AgentTaskStaleExecutionRow>
+
+    private suspend fun canSettleReceipt(
+        runId: String, definitionId: String, runtimeRunId: String, now: Long, owner: String?,
+    ): Boolean {
+        val current = run(runId) ?: return false
+        if (current.state != AgentTaskState.RUNNING || current.definitionId != definitionId ||
+            current.localRunId != runtimeRunId) return false
+        val currentLease = lease(runId)
+        if (owner == null) {
+            if (currentLease != null && currentLease.expiresAt > now) return false
+        } else if (currentLease?.let { it.owner == owner && it.expiresAt > now } != true) return false
+        if (current.workflowCheckpointJson.trim() != "{}") return false
+        return current.a2aTaskId.isNullOrBlank() && current.a2aMessageId.isNullOrBlank()
+    }
+
+    /** Keep the attempt fenced and let the existing lease deadline wake only the receipt reader. */
+    @Transaction
+    suspend fun deferReceiptRead(
+        runId: String, definitionId: String, runtimeRunId: String, now: Long, retryAt: Long, owner: String?,
+        runtimeActive: Boolean = false,
+    ): Boolean {
+        if (!canSettleReceipt(runId, definitionId, runtimeRunId, now, owner)) return false
+        val previous = lease(runId)
+        deleteLease(runId)
+        val nextOwner = if (runtimeActive) ACTIVE_RUNTIME_OWNER else RECEIPT_RECHECK_OWNER
+        insertLease(AgentTaskLeaseEntity(runId, nextOwner, retryAt, now))
+        if (previous?.owner != nextOwner) appendEvent(runId, "RECEIPT_READ_DEFERRED", "{}", now)
+        return true
+    }
 
     @Transaction
     suspend fun recoverReceipt(
@@ -346,15 +395,7 @@ internal interface AgentTaskDao {
         now: Long,
         owner: String? = null,
     ): Boolean {
-        val current = run(runId) ?: return false
-        if (current.state != AgentTaskState.RUNNING || current.definitionId != definitionId ||
-            current.localRunId != resultRef) return false
-        val currentLease = lease(runId)
-        if (owner == null) {
-            if (currentLease != null && currentLease.expiresAt > now) return false
-        } else if (currentLease?.let { it.owner == owner && it.expiresAt > now } != true) return false
-        if (current.workflowCheckpointJson.trim() != "{}") return false
-        if (!current.a2aTaskId.isNullOrBlank() || !current.a2aMessageId.isNullOrBlank()) return false
+        if (!canSettleReceipt(runId, definitionId, resultRef, now, owner)) return false
         if (ok) {
             if (markSucceededRow(runId, resultRef, now) == 0) return false
             deleteLease(runId)
@@ -611,12 +652,13 @@ internal interface AgentTaskDao {
     }
 
     @Transaction
-    suspend fun recoverExpiredLeases(now: Long): AgentTaskLeaseRecoverySummary {
+    suspend fun recoverExpiredLeases(now: Long, checked: Set<AgentTaskStaleExecutionRow>? = null): AgentTaskLeaseRecoverySummary {
         var requeued = 0
         var failed = 0
         var resumedRemote = 0
         var resumedWorkflow = 0
         staleExecutions(now).forEach { expired ->
+            if (checked != null && expired !in checked) return@forEach
             if (expired.leaseMissing) {
                 val message = "执行租约丢失，结果未确认；未自动重放"
                 if (!expired.a2aMessageId.isNullOrBlank() || !expired.a2aTaskId.isNullOrBlank()) {
@@ -901,6 +943,39 @@ internal interface AgentTaskDao {
         if (lease(runId)?.let { it.owner == owner && it.expiresAt > now } != true) return false
         if (run(runId)?.let { it.state == AgentTaskState.RUNNING && it.localRunId == runtimeRunId } != true) return false
         return commitA2AReview(runId, code, message, now)
+    }
+
+    @Query("""
+        UPDATE agent_task_runs
+        SET state = 'WAITING_REMOTE', a2a_task_id = :remoteTaskId,
+            a2a_context_id = COALESCE(:contextId, a2a_context_id),
+            scheduled_for = :now, updated_at = :now, finished_at = NULL,
+            error_code = NULL, error_message = NULL
+        WHERE id = :runId AND state = 'A2A_REVIEW' AND error_code = 'A2A_DISPATCH_UNKNOWN'
+          AND a2a_review_decision IS NULL AND a2a_deadline_at > :now
+          AND a2a_agent_id = :agentId AND a2a_message_id = :messageId AND a2a_message_seq = 0
+          AND (a2a_task_id IS NULL OR a2a_task_id = :remoteTaskId)
+          AND EXISTS (SELECT 1 FROM agent_task_definitions AS definition
+              WHERE definition.id = agent_task_runs.definition_id AND definition.run_kind = 'A2A'
+                AND definition.target_id = :agentId AND definition.enabled = 1)
+    """)
+    suspend fun recoverA2ADispatchReceiptRow(
+        runId: String, agentId: String, messageId: String, remoteTaskId: String, contextId: String?, now: Long,
+    ): Int
+
+    @Transaction
+    suspend fun recoverA2ADispatchReceipt(
+        candidate: AgentTaskRunEntity, receipt: AgentTaskA2ADispatchReceipt, now: Long,
+    ): Boolean {
+        val binding = candidate.a2aBinding()
+        val agentId = binding.agentId ?: return false
+        val messageId = AgentTaskA2AIds.messageId(candidate.id, AgentTaskA2AIds.INITIAL_MESSAGE_SEQ)
+        if (binding.messageId != messageId || receipt.taskId.isBlank()) return false
+        if (recoverA2ADispatchReceiptRow(candidate.id, agentId, messageId, receipt.taskId, receipt.contextId, now) == 0) {
+            return false
+        }
+        appendEvent(candidate.id, "A2A_DISPATCH_RECEIPT_RECOVERED", "{}", now)
+        return true
     }
 
     private suspend fun commitA2AReview(runId: String, code: String, message: String, now: Long): Boolean {

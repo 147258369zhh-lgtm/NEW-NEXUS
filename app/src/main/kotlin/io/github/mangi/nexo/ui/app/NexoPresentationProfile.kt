@@ -1,8 +1,5 @@
 package io.github.mangi.nexo.ui.app
 
-import androidx.compose.runtime.staticCompositionLocalOf
-import io.github.zhh_lgtm.nexo.application.api.PresentationProfileResolver
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalNexoPresentationProfile as FoundationPresentationProfile
 
-internal val LocalNexoPresentationProfile = staticCompositionLocalOf {
-    PresentationProfileResolver.forSkin("classic")
-}
+internal val LocalNexoPresentationProfile = FoundationPresentationProfile

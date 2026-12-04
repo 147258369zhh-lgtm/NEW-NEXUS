@@ -10,10 +10,18 @@ internal object AppProcessPolicy {
     fun isAccessibilityProcess(processName: String, packageName: String): Boolean =
         processName == "$packageName:accessibility"
 
+    fun isPluginLoginProcess(processName: String, packageName: String): Boolean =
+        processName == "$packageName:plugin_login"
+
     fun isLightweightIsolatedProcess(processName: String, packageName: String): Boolean =
         isPackageSandbox(processName, packageName) ||
             isPlugin2Sandbox(processName, packageName) ||
-            isAccessibilityProcess(processName, packageName)
+            isPluginLoginProcess(processName, packageName) ||
+            isAccessibilityProcess(processName, packageName) ||
+            processName == "$packageName:gguf" ||
+            processName == "$packageName:mnn" ||
+            processName == "$packageName:embedding" ||
+            processName == "$packageName:litert"
 
     fun shouldInitializeFullRuntime(processName: String, packageName: String): Boolean =
         processName == packageName

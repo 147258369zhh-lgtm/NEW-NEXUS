@@ -1,27 +1,6 @@
 package io.github.mangi.nexo.agent.terminal
 
-/**
- * 终端单元格样式的中性表示：颜色为 0xAARRGGBB 的 Long，不依赖 Compose。
- * 块式输出渲染（ui 层）与控制台屏幕缓冲区共用同一份 SGR 解释，避免两套调色板漂移。
- */
-internal data class SgrStyle(
-    val fg: Long? = null,
-    val bg: Long? = null,
-    val bold: Boolean = false,
-    val dim: Boolean = false,
-    val italic: Boolean = false,
-    val underline: Boolean = false,
-    /** 反显：前景与背景互换，TUI 用它标记列表选中项与光标所在条目。 */
-    val inverse: Boolean = false,
-    val strikethrough: Boolean = false,
-) {
-    val isPlain: Boolean
-        get() = fg == null && bg == null && !bold && !dim && !italic && !underline && !inverse && !strikethrough
-
-    companion object {
-        val PLAIN = SgrStyle()
-    }
-}
+internal typealias SgrStyle = io.github.zhh_lgtm.nexo.application.api.TerminalCellStyle
 
 /** SGR 参数序列解释器；[params] 为 CSI 与结尾 m 之间的原文（空串等价于 0）。 */
 internal object AnsiSgr {

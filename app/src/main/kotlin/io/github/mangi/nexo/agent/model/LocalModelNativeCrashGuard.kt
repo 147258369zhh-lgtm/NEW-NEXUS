@@ -4,13 +4,14 @@ import android.app.ActivityManager
 import android.app.Application
 import android.app.ApplicationExitInfo
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.Build
 import androidx.annotation.VisibleForTesting
 import io.github.mangi.nexo.BuildConfig
 import io.github.mangi.nexo.data.repository.LocalModelFormat
 import io.github.mangi.nexo.data.repository.LocalModelRecord
 import io.github.mangi.nexo.data.repository.LocalModelRuntimeSettings
-import java.util.concurrent.ConcurrentHashMap
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
@@ -47,17 +48,20 @@ internal object LocalModelNativeCrashGuard {
     private const val PREFS = "nexo_local_model_native_crash_guard"
     private const val KEY_ATTEMPT = "active_attempt"
     private const val KEY_FAILURES = "native_failures"
+    private const val KEY_DISCONNECTS = "host_disconnects"
     private const val MAX_FAILURE_RECORDS = 16
     private const val DEFAULT_RESERVE_BYTES = 512L * 1024 * 1024
     private const val MIN_CONTEXT_WINDOW = 2_048
 
     @Volatile private var appContext: Context? = null
     private val reconciled = AtomicBoolean(false)
-    private val hotVerifiedTurns = ConcurrentHashMap<String, Boolean>()
+    private val hotVerifiedTurns = mutableMapOf<String, Pair<Int, String?>>()
 
+    @Synchronized
     fun initialize(context: Context) {
         appContext = context.applicationContext
         if (reconciled.compareAndSet(false, true)) reconcilePendingCrash(context.applicationContext)
+        else reconcileHostDisconnects(context.applicationContext)
     }
 
     /**
@@ -65,12 +69,15 @@ internal object LocalModelNativeCrashGuard {
      * native crash can occur on the very next instruction and an async SharedPreferences write is
      * not guaranteed to reach disk.
      */
+    @Synchronized
     fun beginAttempt(
         record: LocalModelRecord,
         engine: NativeModelEngine,
         backend: String,
         phase: String,
         launchKind: NativeLaunchKind = NativeLaunchKind.USER,
+        processId: Int = android.os.Process.myPid(),
+        processName: String = Application.getProcessName(),
     ): NativeAttemptLease {
         val context = requireNotNull(appContext) { "本地模型崩溃保护尚未初始化" }
         if (reconciled.compareAndSet(false, true)) reconcilePendingCrash(context)
@@ -82,8 +89,9 @@ internal object LocalModelNativeCrashGuard {
             backend = normalizedBackend,
             phase = phase.take(80),
             startedAt = System.currentTimeMillis(),
-            processId = android.os.Process.myPid(),
-            processName = Application.getProcessName(),
+            processId = processId,
+            processName = processName,
+            attemptId = UUID.randomUUID().toString(),
         )
         if (launchKind == NativeLaunchKind.AUTOMATIC) {
             val failures = consecutiveFailures()
@@ -102,11 +110,14 @@ internal object LocalModelNativeCrashGuard {
      * Lightweight per-turn guard: avoids blocking SharedPreferences.commit() fsync calls on every
      * hot generation turn once this model+engine+backend already passed cold startup & first turn.
      */
+    @Synchronized
     fun beginTurnAttempt(
         record: LocalModelRecord,
         engine: NativeModelEngine,
         backend: String,
         phase: String,
+        processId: Int = android.os.Process.myPid(),
+        processName: String = Application.getProcessName(),
     ): NativeAttemptLease {
         val context = requireNotNull(appContext) { "本地模型崩溃保护尚未初始化" }
         val normalizedBackend = normalizeBackend(backend)
@@ -117,41 +128,68 @@ internal object LocalModelNativeCrashGuard {
             backend = normalizedBackend,
             phase = phase.take(80),
             startedAt = System.currentTimeMillis(),
-            processId = android.os.Process.myPid(),
-            processName = Application.getProcessName(),
+            processId = processId,
+            processName = processName,
+            attemptId = UUID.randomUUID().toString(),
         )
-        if (hotVerifiedTurns.containsKey(attempt.signature())) {
+        if (hotVerifiedTurns[attempt.signature()] == attempt.host) {
             return NativeAttemptLease(attempt, persistent = false)
         }
         preferences(context).edit().putString(KEY_ATTEMPT, attempt.toJson().toString()).commit()
         return NativeAttemptLease(attempt, persistent = true)
     }
 
+    @Synchronized
     fun phase(attempt: NativeAttemptLease, phase: String) {
+        if (attempt.state != NativeAttemptLease.State.ACTIVE) return
+        attempt.snapshot = attempt.snapshot.copy(phase = phase.take(80))
         if (!attempt.persistent) return
-        val context = appContext ?: return
-        preferences(context).edit()
-            .putString(KEY_ATTEMPT, attempt.snapshot.copy(phase = phase.take(80)).toJson().toString())
-            .commit()
+        val prefs = appContext?.let(::preferences) ?: return
+        if (readAttempt(prefs)?.attemptId == attempt.snapshot.attemptId) {
+            prefs.edit().putString(KEY_ATTEMPT, attempt.snapshot.toJson().toString()).commit()
+        }
     }
 
-    /** Call only after a real token has been received from the selected backend. */
+    /** Disarm only when the whole native turn completed. */
+    @Synchronized
     fun healthy(attempt: NativeAttemptLease) {
-        hotVerifiedTurns[attempt.snapshot.signature()] = true
+        if (attempt.state != NativeAttemptLease.State.ACTIVE) return
+        attempt.state = NativeAttemptLease.State.COMPLETED
         if (!attempt.persistent) return
         val context = appContext ?: return
-        preferences(context).edit().remove(KEY_ATTEMPT).commit()
+        val prefs = preferences(context)
+        if (readAttempt(prefs)?.attemptId != attempt.snapshot.attemptId) return
+        hotVerifiedTurns[attempt.snapshot.signature()] = attempt.snapshot.host
+        prefs.edit().remove(KEY_ATTEMPT).commit()
+        reconcileHostDisconnects(context, healthy = attempt.snapshot)
         clearConsecutiveFailure(context, attempt.snapshot)
     }
 
     /** A managed Kotlin failure is not a native process crash and must not permanently quarantine. */
+    @Synchronized
     fun failed(attempt: NativeAttemptLease) {
+        if (attempt.state != NativeAttemptLease.State.ACTIVE) return
+        attempt.state = NativeAttemptLease.State.FAILED
         if (!attempt.persistent) return
         val context = appContext ?: return
         val active = readAttempt(preferences(context))
-        if (active?.signature() == attempt.snapshot.signature()) {
+        if (active?.attemptId == attempt.snapshot.attemptId) {
             preferences(context).edit().remove(KEY_ATTEMPT).commit()
         }
+    }
+
+    @Synchronized
+    fun hostDisconnected(attempt: NativeAttemptLease) {
+        val context = appContext ?: return
+        // A managed catch may already have disarmed this lease before the outer IPC catch.
+        if (attempt.state == NativeAttemptLease.State.DISCONNECTED) {
+            reconcileHostDisconnects(context)
+            return
+        }
+        hotVerifiedTurns.entries.removeAll { it.value == attempt.snapshot.host }
+        if (attempt.state == NativeAttemptLease.State.COMPLETED) return
+        attempt.state = NativeAttemptLease.State.DISCONNECTED
+        reconcileHostDisconnects(context, attempt.snapshot)
     }
 
     fun gpuRequiresCpuFallback(record: LocalModelRecord, engine: NativeModelEngine): Boolean {
@@ -259,23 +297,87 @@ internal object LocalModelNativeCrashGuard {
     @Synchronized
     @VisibleForTesting
     internal fun reconcilePendingCrash(context: Context) {
+        reconcileHostDisconnects(context)
         val prefs = preferences(context)
         val active = readAttempt(prefs) ?: return
-        val nativeExit = findNativeExit(context, active)
-        if (nativeExit != null) {
-            recordNativeFailure(prefs, active, nativeExit)
+        val exit = findExit(context, active)
+        if (exit != null && active.processName != null && active.processName != Application.getProcessName()) {
+            // The app can restart between journalling the remote call and observing Binder death.
+            reconcileHostDisconnects(context, lost = active, observedAt = exit.timestamp)
+            return
         }
-        prefs.edit().remove(KEY_ATTEMPT).commit()
+        val edit = prefs.edit().remove(KEY_ATTEMPT)
+        if (exit != null && isNativeAttemptExit(active, exit, context.packageName)) {
+            val failures = readFailures(prefs).toMutableList()
+            recordNativeFailure(failures, active, exit)
+            writeFailures(edit, failures)
+        }
+        edit.commit()
     }
 
-    private fun findNativeExit(context: Context, attempt: NativeAttempt): ApplicationExitInfo? {
+    // Exit history can appear after Binder death. Bound its event timestamp, not the time of lookup.
+    private fun reconcileHostDisconnects(context: Context, lost: NativeAttempt? = null,
+        healthy: NativeAttempt? = null, observedAt: Long = System.currentTimeMillis()) {
+        val prefs = preferences(context)
+        val raw = prefs.getString(KEY_DISCONNECTS, null)
+        if (raw == null && lost == null) return
+        val rows = raw?.let { runCatching { JSONArray(it) }.getOrNull() } ?: JSONArray()
+        val edit = prefs.edit()
+        var changed = false
+        if (lost != null) {
+            if (readAttempt(prefs)?.attemptId == lost.attemptId) {
+                edit.remove(KEY_ATTEMPT)
+                changed = true
+            }
+            val alreadyObserved = (0 until rows.length()).any { index ->
+                val row = rows.getJSONObject(index)
+                row.optString("attemptId") == lost.attemptId || (row.optInt("processId") == lost.processId &&
+                    row.optString("processName") == lost.processName && lost.startedAt <= row.getLong("disconnectedAt"))
+            }
+            if (!alreadyObserved) {
+                if (rows.length() >= MAX_FAILURE_RECORDS) rows.remove(0)
+                rows.put(lost.toJson().put("disconnectedAt", observedAt).put("exitReason", "unobserved")
+                    .put("description", "宿主 Binder 已断开，系统退出原因尚未确认"))
+                changed = true
+            }
+        }
+        var failures: MutableList<NativeFailure>? = null
+        for (index in 0 until rows.length()) {
+            val row = rows.getJSONObject(index)
+            if (row.optBoolean("resolved")) continue
+            val attempt = decodeAttempt(row) ?: continue
+            val observed = row.getLong("disconnectedAt")
+            if (healthy != null && healthy.startedAt >= observed && healthy.signature() == attempt.signature() &&
+                !row.optBoolean("superseded")) {
+                row.put("superseded", true)
+                changed = true
+            }
+            val exit = findExit(context, attempt, observed + 2_000L)
+            if (exit != null && exit.reason != ApplicationExitInfo.REASON_UNKNOWN) {
+                row.put("resolved", true).put("exitReason", exitReasonLabel(exit))
+                    .put("description", exit.description?.take(180).orEmpty()).put("exitAt", exit.timestamp)
+                if (!row.optBoolean("superseded") && isNativeAttemptExit(attempt, exit, context.packageName)) {
+                    val records = failures ?: readFailures(prefs).toMutableList().also { failures = it }
+                    recordNativeFailure(records, attempt, exit)
+                }
+                changed = true
+            }
+        }
+        if (changed) {
+            failures?.let { writeFailures(edit, it) }
+            edit.putString(KEY_DISCONNECTS, rows.toString()).commit()
+        }
+    }
+
+    private fun findExit(context: Context, attempt: NativeAttempt, latest: Long = Long.MAX_VALUE): ApplicationExitInfo? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         return runCatching {
             val activity = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-            activity.getHistoricalProcessExitReasons(context.packageName, 0, 20)
+            activity.getHistoricalProcessExitReasons(context.packageName, attempt.processId, 20)
                 .asSequence()
-                .filter { isNativeAttemptExit(attempt, it, context.packageName) }
-                .maxByOrNull { it.timestamp }
+                .filter { matchesHost(attempt, it, context.packageName) && it.timestamp <= latest }
+                .maxWithOrNull(compareBy<ApplicationExitInfo>(
+                    { isNativeAttemptExit(attempt, it, context.packageName) }, { it.reason != ApplicationExitInfo.REASON_UNKNOWN }, { it.timestamp }))
         }.getOrNull()
     }
 
@@ -285,24 +387,26 @@ internal object LocalModelNativeCrashGuard {
         exit: ApplicationExitInfo,
         defaultProcessName: String,
     ): Boolean {
-        if (exit.timestamp < attempt.startedAt) return false
-        if (attempt.processId > 0 && exit.pid != attempt.processId) return false
-        if (exit.processName != (attempt.processName ?: defaultProcessName)) return false
+        if (!matchesHost(attempt, exit, defaultProcessName)) return false
         if (exit.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) return true
         // Qualcomm OpenCL can terminate the host with SIGKILL from os_exit(), without a
         // tombstone or REASON_CRASH_NATIVE. An armed GPU journal is the scoped evidence:
         // force-stop, package updates and low-memory exits retain their distinct reasons.
         return exit.reason == ApplicationExitInfo.REASON_SIGNALED &&
-            exit.status == 9 && attempt.backend == "gpu"
+            exit.status == 9 && attempt.backend == "gpu" &&
+            (attempt.processName == null || attempt.processName == defaultProcessName || attempt.processName == Application.getProcessName() ||
+                exit.description.orEmpty().contains("exit_self_${exit.pid}_"))
     }
 
-    @Synchronized
+    private fun matchesHost(attempt: NativeAttempt, exit: ApplicationExitInfo, defaultProcessName: String) =
+        exit.timestamp >= attempt.startedAt && (attempt.processId <= 0 || exit.pid == attempt.processId) &&
+            exit.processName == (attempt.processName ?: defaultProcessName)
+
     private fun recordNativeFailure(
-        prefs: android.content.SharedPreferences,
+        records: MutableList<NativeFailure>,
         attempt: NativeAttempt,
         exit: ApplicationExitInfo,
     ) {
-        val records = consecutiveFailures().toMutableList()
         val index = records.indexOfFirst { it.matches(attempt, includeBackend = true) }
         val previous = records.getOrNull(index)
         val updated = NativeFailure(
@@ -313,20 +417,23 @@ internal object LocalModelNativeCrashGuard {
             runtimeId = attempt.runtimeId,
             consecutiveCount = ((previous?.consecutiveCount ?: 0) + 1).coerceAtMost(99),
             lastPhase = attempt.phase,
-            lastCrashAt = System.currentTimeMillis(),
-            lastDescription = exit.description?.take(180).orEmpty(),
+            lastCrashAt = exit.timestamp,
+            lastDescription = exit.description?.take(180) ?: exitReasonLabel(exit),
         )
         if (index >= 0) records[index] = updated else records += updated
+    }
+
+    private fun writeFailures(edit: SharedPreferences.Editor, records: List<NativeFailure>) {
         val encoded = JSONArray()
         records.sortedByDescending { it.lastCrashAt }
             .take(MAX_FAILURE_RECORDS)
             .forEach { encoded.put(it.toJson()) }
-        prefs.edit().putString(KEY_FAILURES, encoded.toString()).commit()
+        edit.putString(KEY_FAILURES, encoded.toString())
     }
 
     @Synchronized
     private fun clearConsecutiveFailure(context: Context, attempt: NativeAttempt) {
-        val records = consecutiveFailures()
+        val records = readFailures(preferences(context))
         val index = records.indexOfFirst { it.matches(attempt, includeBackend = true) }
         if (index < 0 || records[index].consecutiveCount == 0) return
         val encoded = JSONArray()
@@ -336,9 +443,15 @@ internal object LocalModelNativeCrashGuard {
         preferences(context).edit().putString(KEY_FAILURES, encoded.toString()).commit()
     }
 
+    @Synchronized
     private fun consecutiveFailures(): List<NativeFailure> {
         val context = appContext ?: return emptyList()
-        val raw = preferences(context).getString(KEY_FAILURES, null) ?: return emptyList()
+        reconcileHostDisconnects(context)
+        return readFailures(preferences(context))
+    }
+
+    private fun readFailures(prefs: SharedPreferences): List<NativeFailure> {
+        val raw = prefs.getString(KEY_FAILURES, null) ?: return emptyList()
         return runCatching {
             val array = JSONArray(raw)
             buildList {
@@ -411,18 +524,17 @@ internal object LocalModelNativeCrashGuard {
 }
 
 internal class NativeAttemptLease internal constructor(
-    internal val snapshot: NativeAttempt,
+    internal var snapshot: NativeAttempt,
     internal val persistent: Boolean = true,
 ) {
-    private val completed = AtomicBoolean(false)
+    internal enum class State { ACTIVE, FAILED, COMPLETED, DISCONNECTED }
+    internal var state = State.ACTIVE
 
     /** Marks that native generation produced text. The breadcrumb intentionally stays armed. */
     fun firstTokenReceived() = Unit
 
     /** Disarms the crash breadcrumb only after the whole native turn completed successfully. */
-    fun completed() {
-        if (completed.compareAndSet(false, true)) LocalModelNativeCrashGuard.healthy(this)
-    }
+    fun completed() = LocalModelNativeCrashGuard.healthy(this)
 
     internal fun markPhase(phase: String) = LocalModelNativeCrashGuard.phase(this, phase)
 }
@@ -437,7 +549,9 @@ internal data class NativeAttempt(
     val runtimeId: String = "${BuildConfig.VERSION_NAME}/${BuildConfig.VERSION_CODE}/${engine.runtimeId}",
     val processId: Int = 0,
     val processName: String? = null,
+    val attemptId: String? = null,
 ) {
+    val host get() = processId to processName
     fun signature(): String = "$modelSha256|${engine.runtimeId}|$runtimeId|$backend"
 
     fun backendLabel(): String = when {
@@ -456,6 +570,7 @@ internal data class NativeAttempt(
         .put("runtimeId", runtimeId)
         .put("processId", processId)
         .put("processName", processName)
+        .put("attemptId", attemptId)
 }
 
 private data class NativeFailure(
@@ -505,6 +620,7 @@ private fun decodeAttempt(json: JSONObject): NativeAttempt? = runCatching {
         runtimeId = json.getString("runtimeId"),
         processId = json.optInt("processId", 0),
         processName = json.optString("processName").takeIf { it.isNotBlank() },
+        attemptId = json.optString("attemptId").takeIf { it.isNotBlank() },
     )
 }.getOrNull()
 

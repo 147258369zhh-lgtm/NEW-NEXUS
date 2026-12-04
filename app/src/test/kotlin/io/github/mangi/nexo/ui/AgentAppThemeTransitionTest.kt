@@ -11,7 +11,6 @@ import io.github.mangi.nexo.data.model.AppearanceThemeMode
 import io.github.mangi.nexo.ui.app.AgentAppTheme
 import io.github.mangi.nexo.ui.screens.memory.MemoryLearningPresentationTest.Panel
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -28,6 +27,8 @@ class AgentAppThemeTransitionTest {
         var isDark = false
         var surface: Color? = null
         var background: Color? = null
+        val lightCanvas = Color(0xFFF2F3F6)
+        val darkCanvas = Color(0xFF0D0F14)
         Panel {
             AgentAppTheme(AppearanceSettings(themeMode = mode, blurEnabled = false), applyInterfaceScale = false,
                 onResolvedDarkModeChange = { isDark = it }) {
@@ -37,18 +38,14 @@ class AgentAppThemeTransitionTest {
                 SideEffect { surface = currentSurface; background = currentBackground }
             }
         }.use { panel ->
-            panel.await { surface == Color.White && background == Color(0xFFECEEF2) }
+            panel.await { !isDark && surface == Color.White && background == lightCanvas }
             mode = AppearanceThemeMode.DARK
-            panel.await { isDark && surface != null && surface != Color.White && background != Color(0xFFECEEF2) }
-            val darkSurface = surface
-            val darkBackground = background
+            panel.await { isDark && surface == darkCanvas && background == darkCanvas }
             mode = AppearanceThemeMode.LIGHT
-            panel.await { !isDark && surface == Color.White && background == Color(0xFFECEEF2) }
-            assertNotEquals(darkSurface, surface)
-            assertNotEquals(darkBackground, background)
+            panel.await { !isDark && surface == Color.White && background == lightCanvas }
             mode = AppearanceThemeMode.SYSTEM
             panel.await { !isDark && surface == Color.White }
-            assertEquals(Color(0xFFECEEF2), background)
+            assertEquals(lightCanvas, background)
         }
     }
 }

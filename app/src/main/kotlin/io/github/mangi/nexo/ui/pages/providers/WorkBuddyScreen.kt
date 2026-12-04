@@ -63,7 +63,12 @@ internal fun WorkBuddyScreen(origin: String, onBack: () -> Unit) {
                 if (connected) {
                     NexoSettingsArrowPreference(title = "刷新任务", onClick = { launch { tasks = service.tasks(); status = "" } })
                     NexoSettingsArrowPreference(title = "断开连接", onClick = {
-                        launch { service.disconnect(); connected = false; tasks = emptyList(); status = "" }
+                        launch {
+                            service.disconnect()
+                            connected = service.hasConnection()
+                            tasks = if (connected) service.tasks() else emptyList()
+                            status = ""
+                        }
                     })
                 }
                 if (status.isNotBlank()) BasicComponent(title = status)

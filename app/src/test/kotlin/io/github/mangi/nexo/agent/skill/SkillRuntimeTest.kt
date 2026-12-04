@@ -50,6 +50,21 @@ class SkillRuntimeTest {
     }
 
     @Test
+    fun conflictingSkillDisplayNameKeysRemainUntouchedAndPreferTheNexoValue() {
+        val root = temporaryFolder.newFolder("skill-display-conflict")
+        val directory = File(root, "display-conflict").apply { mkdirs() }
+        val manifest = File(directory, "SKILL.md")
+        val original = "---\nname: display-conflict\nnexa-display-name: Legacy title\nnexo-display-name: Current title\n---\n\nBody\n"
+        manifest.writeText(original)
+        val service = SkillIndexService(RuntimeEnvironment.getApplication(), root)
+
+        val entry = service.listSkillsForManagement(forceRefresh = true).single { it.id == "display-conflict" }
+
+        assertEquals("Current title", entry.name)
+        assertEquals(original, manifest.readText())
+    }
+
+    @Test
     fun seedBuiltinSkillsDoesNotOverwriteExistingBuiltinData() {
         val service = SkillIndexService(
             context = RuntimeEnvironment.getApplication(),

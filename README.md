@@ -6,11 +6,11 @@
 
 > **新会话开发入口：** [当前交接](docs/nexus/00_CURRENT_HANDOFF_2026-11-12.md)、[完成与未完成矩阵](docs/nexus/10_COMPLETION_MATRIX_2026-11-12.md)、[文件阅读规则](docs/nexus/09_DOCUMENT_MAP_AND_READING_RULES.md)。先读这三份，再按当前任务读取源码；不要从历史蓝图全文或旧聊天重新开始。
 
-> **安装身份：** 自 `0.7.21-smooth+20261123.2` 开始，Nexo 的 Android 包名为 `io.github.zhh_lgtm.nexo`。这是独立安装，不会覆盖旧版；会话、账号和 Android 权限也不会自动转移。旧版导出的兼容 JSON 备份可通过系统文件选择器导入，旧完整归档仅支持检查，不会覆盖新应用的数据。
+> **安装身份：** 自 `0.7.21-smooth+20261123.2` 开始，Nexo 的 Android 包名为 `io.github.zhh_lgtm.nexo`。这是独立安装，不会覆盖旧版；会话、账号和 Android 权限也不会自动转移。可通过系统文件选择器导入 Nexo JSON 备份；较早的 Nexo 完整备份仍可检查。旧软件的备份格式和来源不再支持，拒绝时保留现有数据。
 
 > **完整开发档案：** [Nexo 开发沿革、进度与未完成事项](docs/NEXUS_PROJECT_HANDOFF.md)
 
-> **Nexo 实装状态：**当前处于新旧架构迁移与审计收口，完整 Run API、正式执行账本、统一权限、Host、结构化消息及双 UI 尚未全部完成生产接线和真机验收。能力目录、Goal/Plan/记事本、A2A 传输与部分语音状态已有真实接线；影子账本仍不驱动恢复。最新问题、改动及证据见 [Runtime 审计](docs/nexus/20_RUNTIME_AUDIT_2026-11-10.md)、[实装计划](docs/nexus/21_REAL_INTEGRATION_PLAN_2026-11-10.md) 和 [执行进度](docs/nexus/22_IMPLEMENTATION_PROGRESS_2026-11-10.md)。下文继承的 Eta 功能和旧阶段记录不能单独证明 Nexo 新架构已完成。
+> **Nexo 实装状态：**当前处于新旧架构迁移与审计收口，完整 Run API、正式执行账本、统一权限、Host、结构化消息及双 UI 尚未全部完成生产接线和真机验收。能力目录、Goal/Plan/记事本、A2A 传输与部分语音状态已有真实接线；影子账本仍不驱动恢复。最新问题、改动及证据见 [Runtime 审计](docs/nexus/20_RUNTIME_AUDIT_2026-11-10.md)、[实装计划](docs/nexus/21_REAL_INTEGRATION_PLAN_2026-11-10.md) 和 [执行进度](docs/nexus/22_IMPLEMENTATION_PROGRESS_2026-11-10.md)。历史阶段记录不代表当前架构的验收结果。
 
 <p align="center"><a href="https://github.com/147258369zhh-lgtm/NEW-NEXUS/stargazers"><img src="https://img.shields.io/github/stars/147258369zhh-lgtm/NEW-NEXUS?logo=github&amp;label=Stars&amp;color=1677FF" alt="GitHub Stars"></a> <a href="https://github.com/147258369zhh-lgtm/NEW-NEXUS/releases"><img src="https://img.shields.io/github/downloads/147258369zhh-lgtm/NEW-NEXUS/total?logo=github&amp;label=Downloads&amp;color=1677FF" alt="GitHub Releases 累计下载量"></a> <img src="https://img.shields.io/badge/minSdk-33-3DDC84?logo=android&amp;logoColor=white" alt="minSdk 33"> <img src="https://img.shields.io/badge/Assistant%20Integrations-ColorOS%20%26%20HyperOS-1677FF" alt="Assistant integrations for ColorOS and HyperOS"></p>
 

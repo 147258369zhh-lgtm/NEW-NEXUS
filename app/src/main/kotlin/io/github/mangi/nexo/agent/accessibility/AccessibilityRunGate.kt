@@ -28,6 +28,7 @@ internal class AccessibilityRunGate(
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val pollMs: Long = 250L,
     private val minimumRecoveryBudgetMs: Long = 22_000L,
+    private val wirelessAdbFallbackAvailable: (String) -> Boolean = { false },
 ) {
     private val lock = ReentrantLock()
     private var spentMs = 0L
@@ -36,6 +37,7 @@ internal class AccessibilityRunGate(
 
     fun prepare(toolName: String): ToolExecutionDecision {
         if (!AgentToolRequirements.requiresAccessibility(toolName)) return ToolExecutionDecision.Allow
+        if (wirelessAdbFallbackAvailable(toolName)) return ToolExecutionDecision.Allow
         controller.throwIfCancelled()
         val thread = Thread.currentThread()
         val binding = controller.register(thread::interrupt)

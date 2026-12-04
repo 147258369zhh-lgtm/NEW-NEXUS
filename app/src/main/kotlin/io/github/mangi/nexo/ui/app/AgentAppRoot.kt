@@ -11,22 +11,11 @@ import io.github.mangi.nexo.ui.navigation.EntryBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.ui.graphics.Color
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -72,20 +61,15 @@ import io.github.mangi.nexo.agent.control.NexoAppControlEvent
 import io.github.mangi.nexo.agent.control.NexoAppControlEvents
 import io.github.mangi.nexo.agent.runtime.AgentRuntimeService
 import io.github.mangi.nexo.data.repository.RuntimeConfigRepository
-import io.github.mangi.nexo.data.repository.ProviderRepository
-import io.github.mangi.nexo.data.model.ModelRoleBinding
-import io.github.mangi.nexo.data.model.hasUsableConnection
 import io.github.mangi.nexo.fork.meeting.MeetingRepository
 import io.github.mangi.nexo.fork.meeting.MeetingRoomEntity
 import io.github.mangi.nexo.fork.meeting.MeetingRoomStatus
 import io.github.mangi.nexo.fork.meeting.MeetingRoomSummaryRow
-import io.github.mangi.nexo.fork.conversations.ConversationExtensionRepository
 import io.github.mangi.nexo.ui.ConversationArchiveSettingsScreen
 import io.github.mangi.nexo.ui.IncomingShareRequest
 import io.github.mangi.nexo.ui.MeetingSettingsScreen
 import io.github.mangi.nexo.ui.components.NexoSettingsTheme
 import io.github.mangi.nexo.ui.components.MiuixDialogActions
-import io.github.mangi.nexo.ui.components.nexoControlSurface
 import io.github.mangi.nexo.ui.model.AgentHomeAction
 import io.github.mangi.nexo.ui.model.AgentMemoryAction
 import io.github.mangi.nexo.ui.model.AgentSkillsAction
@@ -153,6 +137,7 @@ import io.github.mangi.nexo.ui.screens.tools.AgentToolsScreen
 import io.github.mangi.nexo.ui.screens.tools.WebToolsSettingsScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.collect
@@ -162,7 +147,6 @@ import kotlinx.coroutines.withContext
 import io.github.mangi.nexo.ui.components.NexoTextField as TextField
 import top.yukonga.miuix.kmp.basic.Text
 import io.github.mangi.nexo.ui.components.NexoTextButton as TextButton
-import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.layout.DialogDefaults
 import top.yukonga.miuix.kmp.nav.core.NavDisplay
 import top.yukonga.miuix.kmp.nav.core.NavDisplayEffects
@@ -173,7 +157,6 @@ import top.yukonga.miuix.kmp.nav.transition.NavSettleSpec
 import top.yukonga.miuix.kmp.nav.transition.navGraphicsTransition
 import io.github.mangi.nexo.ui.components.NexoGlassWindowHost
 import io.github.mangi.nexo.ui.components.NexoWindowDialog as WindowDialog
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
  * Use the same full-width geometry for interactive back and programmatic navigation. A small
@@ -218,6 +201,11 @@ internal fun AgentAppRoot(
     val context = LocalContext.current
     val resources = LocalResources.current
     val uiScope = rememberCoroutineScope()
+    val appContext = context.applicationContext
+    var settingsNavigationJob by remember { mutableStateOf<Job?>(null) }
+    LaunchedEffect(appContext) {
+        io.github.mangi.nexo.agent.plugin2.Plugin2Store.awaitSettingsTakeover(appContext)
+    }
     val panePlacementMutex = remember { kotlinx.coroutines.sync.Mutex() }
     val backStack = rememberNavBackStack<AppRoute>(AppRoute.Home)
     LaunchedEffect(openSpeechSettings) {
@@ -317,10 +305,11 @@ internal fun AgentAppRoot(
     var conversationPaneOpen by rememberSaveable { mutableStateOf(false) }
     var conversationRenameTarget by remember { mutableStateOf<ConversationSummaryUi?>(null) }
     var conversationDeleteTarget by remember { mutableStateOf<ConversationSummaryUi?>(null) }
-    var conversationExportTarget by remember { mutableStateOf<ConversationSummaryUi?>(null) }
+    var pendingMarkdownExportTargets by remember {
+        mutableStateOf(PendingMarkdownExportTargets<ConversationSummaryUi, MeetingRoomSummaryRow>())
+    }
     var meetingRoomRenameTarget by remember { mutableStateOf<MeetingRoomSummaryRow?>(null) }
     var meetingRoomDeleteTarget by remember { mutableStateOf<MeetingRoomSummaryRow?>(null) }
-    var meetingRoomExportTarget by remember { mutableStateOf<MeetingRoomSummaryRow?>(null) }
     var folderDialogRequest by remember { mutableStateOf<ConversationFolderDialogRequest?>(null) }
     var messageDeleteTarget by remember { mutableStateOf<MessageMutationTarget?>(null) }
     var messageRegenerateTarget by remember { mutableStateOf<MessageMutationTarget?>(null) }
@@ -328,14 +317,16 @@ internal fun AgentAppRoot(
     val conversationExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/markdown"),
     ) { uri ->
-        val target = conversationExportTarget
-        conversationExportTarget = null
-        if (uri == null || target == null) return@rememberLauncherForActivityResult
+        val claim = MarkdownExportTargetCoordinator.claimConversation(pendingMarkdownExportTargets, uri)
+        pendingMarkdownExportTargets = claim.pending
+        val target = claim.target
+        val receipt = claim.receipt
+        if (!claim.canExport || target == null || receipt == null) return@rememberLauncherForActivityResult
         uiScope.launch {
             try {
                 val markdown = agentState.exportConversationMarkdown(target.id)
                     ?: error(resources.getString(R.string.conversation_export_failed))
-                val output = context.contentResolver.openOutputStream(uri)
+                val output = context.contentResolver.openOutputStream(receipt)
                     ?: error(resources.getString(R.string.conversation_export_failed))
                 withContext(Dispatchers.IO) {
                     output.use { it.write(markdown.toByteArray(Charsets.UTF_8)) }
@@ -359,16 +350,18 @@ internal fun AgentAppRoot(
     val meetingRoomExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/markdown"),
     ) { uri ->
-        val target = meetingRoomExportTarget
-        meetingRoomExportTarget = null
-        if (uri == null || target == null) return@rememberLauncherForActivityResult
+        val claim = MarkdownExportTargetCoordinator.claimMeetingRoom(pendingMarkdownExportTargets, uri)
+        pendingMarkdownExportTargets = claim.pending
+        val target = claim.target
+        val receipt = claim.receipt
+        if (!claim.canExport || target == null || receipt == null) return@rememberLauncherForActivityResult
         uiScope.launch {
             try {
                 val snapshot = withContext(Dispatchers.IO) {
                     MeetingRepository.snapshot(context.applicationContext, target.id).first()
                 } ?: error("会议室不存在")
                 val markdown = MeetingMarkdownExporter.export(snapshot)
-                val output = context.contentResolver.openOutputStream(uri)
+                val output = context.contentResolver.openOutputStream(receipt)
                     ?: error("无法打开导出文件")
                 withContext(Dispatchers.IO) {
                     output.use { it.write(markdown.toByteArray(Charsets.UTF_8)) }
@@ -444,6 +437,21 @@ internal fun AgentAppRoot(
         route: AppRoute,
         restoreConversationPaneOnBack: Boolean = conversationPaneOpen,
     ) {
+        if (route is AppRoute.Settings &&
+            io.github.mangi.nexo.agent.plugin2.Plugin2Store.cachedSettingsTakeover(appContext) == null
+        ) {
+            if (settingsNavigationJob?.isActive == true) return
+            val sourceStack = backStack.toList()
+            settingsNavigationJob = uiScope.launch {
+                io.github.mangi.nexo.agent.plugin2.Plugin2Store.awaitSettingsTakeover(appContext)
+                if (backStack.toList() == sourceStack) {
+                    conversationPaneOpen = restoreConversationPaneOnBack
+                    navigator.push(route)
+                }
+            }
+            return
+        }
+        settingsNavigationJob?.cancel()
         conversationPaneOpen = restoreConversationPaneOnBack
         navigator.push(route)
     }
@@ -570,7 +578,10 @@ internal fun AgentAppRoot(
                 conversationRenameTarget = conversation
             },
             onConversationExport = { conversation ->
-                conversationExportTarget = conversation
+                pendingMarkdownExportTargets = MarkdownExportTargetCoordinator.queueConversation(
+                    pendingMarkdownExportTargets,
+                    conversation,
+                )
                 conversationExportLauncher.launch(
                     ConversationMarkdownExporter.defaultFileName(
                         title = conversation.title.ifBlank { conversation.preview },
@@ -650,7 +661,10 @@ internal fun AgentAppRoot(
                 }
             },
             onMeetingRoomExport = { room ->
-                meetingRoomExportTarget = room
+                pendingMarkdownExportTargets = MarkdownExportTargetCoordinator.queueMeetingRoom(
+                    pendingMarkdownExportTargets,
+                    room,
+                )
                 meetingRoomExportLauncher.launch(
                     MeetingMarkdownExporter.defaultFileName(room.title),
                 )
@@ -970,6 +984,10 @@ internal fun AgentAppRoot(
                                         if (interrupt) agentState.interruptAndSendCurrentMessage(text)
                                         else agentState.sendCurrentMessage(text)
                                     },
+                                    onSubmitWithReceipt = { text, interrupt, settled ->
+                                        requestExecutionNotifications()
+                                        agentState.submitComposerMessage(text, interrupt, settled)
+                                    },
                                     conversationLoadFailed = agentState.conversationLoadFailed,
                                     historyLoadState = agentState.historyLoadState,
                                 )
@@ -1128,24 +1146,42 @@ internal fun AgentAppRoot(
             }
             entry<AppRoute.Plugin2Center>(swipeDismiss = swipeDismiss, transition = SettingsNavTransition) {
                 NexoSettingsTheme {
+                    val forgeScope = rememberCoroutineScope()
                     io.github.mangi.nexo.ui.screens.plugin2.Plugin2CenterScreen(
                         onBack = ::popRoute,
                         onNavigate = { pushRoute(it) },
+                        onLaunchForgePrompt = { prompt ->
+                            val targetCid = agentState.conversationPaneState.selectedConversationId
+                            forgeScope.launch { agentState.insertPluginDraft(targetCid, prompt) }
+                            popRoute()
+                        },
+                    )
+                }
+            }
+            entry<AppRoute.Plugin2Approval>(swipeDismiss = swipeDismiss, transition = SettingsNavTransition) { route ->
+                NexoSettingsTheme {
+                    io.github.mangi.nexo.ui.screens.plugin2.Plugin2CenterScreen(
+                        onBack = ::popRoute,
+                        onNavigate = { pushRoute(it) },
+                        initialPluginId = route.pluginId,
+                        initialApprovalPluginId = route.pluginId,
+                        onOpenReviewedPage = ::popRoute,
                     )
                 }
             }
             entry<AppRoute.Plugin2Page>(swipeDismiss = swipeDismiss, transition = SettingsNavTransition) { route ->
                 NexoSettingsTheme {
-                    val pluginScope = rememberCoroutineScope()
                     io.github.mangi.nexo.ui.screens.plugin2.Plugin2PageHost(
                         pluginId = route.pluginId,
                         pagePath = route.pagePath,
                         title = route.title,
                         onBack = ::popRoute,
+                        onOpenApproval = { pid -> pushRoute(AppRoute.Plugin2Approval(pid)) },
+                        approvalReviewActive = (backStack.lastOrNull() as? AppRoute.Plugin2Approval)?.pluginId == route.pluginId,
                         onOpenPreferences = { pid -> pushRoute(AppRoute.Plugin2Preferences(pid)) },
-                        onAgentPrompt = { text ->
+                        onAgentPrompt = { text, requestId, stillCurrent ->
                             val targetCid = agentState.conversationPaneState.selectedConversationId
-                            pluginScope.launch { agentState.insertPluginDraft(targetCid, text) }
+                            agentState.insertPluginDraft(targetCid, text, route.pluginId, requestId, stillCurrent)
                         },
                     )
                 }
@@ -1251,6 +1287,17 @@ internal fun AgentAppRoot(
                                     permissionHealth.retryRootAccessibilityRecovery()
                                 is PermissionHealthAction.SetAgentPermissionMode ->
                                     permissionHealth.setAgentPermissionMode(action.mode)
+                                is PermissionHealthAction.PairWirelessAdb -> {
+                                    permissionHealth.pairWirelessAdb(action.code)
+                                }
+                                is PermissionHealthAction.SetWirelessAdbEnabled ->
+                                    permissionHealth.setWirelessAdbEnabled(action.enabled)
+                                PermissionHealthAction.CheckWirelessAdb -> permissionHealth.checkWirelessAdb()
+                                PermissionHealthAction.ForgetWirelessAdb -> permissionHealth.forgetWirelessAdb()
+                                PermissionHealthAction.OpenWirelessAdbSettings -> openFirstAvailableSettings(
+                                    context,
+                                    listOf(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)),
+                                )
                                 is PermissionHealthAction.OpenItemAction -> {
                                     when (action.itemId) {
                                         LOCAL_NETWORK_PERMISSION_ITEM_ID -> requestLocalNetworkPermission()
@@ -1739,6 +1786,7 @@ internal fun AgentAppRoot(
             conversationId = conversationId,
             historySize = historySize,
             onCompactSelection = { selection -> agentState.compactCurrentContext(selection) },
+            onCompactSelections = { selections -> agentState.compactCurrentContext(selections = selections) },
             onDismiss = { contextBudgetConversationId = null },
         )
     }
@@ -1909,489 +1957,6 @@ internal fun AgentAppRoot(
         conversationId = agentState.conversationPaneState.selectedConversationId.takeIf { backStack.lastOrNull() == AppRoute.Home },
         meetingRoomId = activeMeetingRoomId.takeIf { backStack.lastOrNull() == AppRoute.Home },
     )
-    }
-    }
-}
-
-@Composable
-private fun ConversationContextBudgetDialog(
-    conversationId: String,
-    historySize: Int,
-    onCompactSelection: (IntRange?) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var selected by rememberSaveable(conversationId) { mutableStateOf<Int?>(null) }
-    var customText by rememberSaveable(conversationId) { mutableStateOf("") }
-    var loaded by remember(conversationId) { mutableStateOf(false) }
-    var saving by remember { mutableStateOf(false) }
-    var rangeText by rememberSaveable(conversationId) { mutableStateOf("") }
-    var compactionBinding by remember(conversationId) { mutableStateOf<ModelRoleBinding?>(null) }
-    var choosingCompaction by rememberSaveable(conversationId) { mutableStateOf(false) }
-    var chooserProviderId by rememberSaveable(conversationId) { mutableStateOf<String?>(null) }
-    val providers by ProviderRepository.providersFlow().collectAsStateWithLifecycle(initialValue = emptyList())
-    val compactionProviders = remember(providers) {
-        providers.filter { provider ->
-            provider.isEnabled && provider.hasUsableConnection() && provider.models.any { it.isEnabled }
-        }
-    }
-    val selectedCompaction = remember(compactionProviders, compactionBinding) {
-        compactionBinding?.let { binding ->
-            compactionProviders.firstNotNullOfOrNull { provider ->
-                if (binding.providerId != null && provider.id != binding.providerId) return@firstNotNullOfOrNull null
-                provider.models.firstOrNull { it.id == binding.modelId && it.isEnabled }
-                    ?.let { model -> provider to model }
-            }
-        }
-    }
-    val compactionLabel = when {
-        compactionBinding == null -> "跟随全局"
-        selectedCompaction == null -> "覆盖不可用，正在跟随全局"
-        else -> "${selectedCompaction.second.displayName} · ${selectedCompaction.first.name}"
-    }
-    val presets = listOf<Int?>(null, 128_000, 256_000, 512_000, 1_000_000)
-    val colors = MiuixTheme.colorScheme
-    val accent = colors.primary
-    val appearance = LocalAppearanceSettings.current
-    LaunchedEffect(conversationId) {
-        selected = ConversationExtensionRepository.contextWindowOverride(context, conversationId)
-        compactionBinding = ConversationExtensionRepository.compactionBinding(context, conversationId)
-        customText = selected?.toString().orEmpty()
-        loaded = true
-    }
-
-    val visibleState = remember { mutableStateOf(true) }
-    io.github.mangi.nexo.ui.components.TrackNexoActiveOverlay(true)
-    top.yukonga.miuix.kmp.utils.MiuixPopupUtils.Companion.DialogLayout(
-        visible = visibleState,
-        enableWindowDim = false,
-        renderInRootScaffold = !io.github.mangi.nexo.ui.components.LocalNexoInDialogWindow.current,
-    ) {
-        EntryBackHandler(enabled = !saving) {
-            onDismiss()
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = (appearance.dialogDimAmount * 0.55f).coerceIn(0.06f, 0.45f)))
-                .clickable(
-                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                    indication = null,
-                    onClick = { if (!saving) onDismiss() },
-                )
-                .padding(horizontal = 16.dp, vertical = 84.dp),
-            contentAlignment = androidx.compose.ui.BiasAlignment(horizontalBias = 0.82f, verticalBias = 0.82f),
-        ) {
-            io.github.mangi.nexo.ui.components.NexoGlassPopupSurface(
-                modifier = Modifier
-                    .width(236.dp)
-                    .heightIn(max = 468.dp)
-                    .clickable(
-                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                    ),
-                cornerRadius = 20.dp,
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 11.dp, vertical = 12.dp),
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f, fill = false)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "上下文预算设置",
-                        style = MiuixTheme.textStyles.body2.copy(
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                        ),
-                        color = colors.onSurface,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = selected?.let { if (it >= 1_000_000) "${it / 1_000_000}M" else "${it / 1_000}K" } ?: "默认",
-                        style = MiuixTheme.textStyles.footnote2.copy(
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                        ),
-                        color = accent,
-                    )
-                }
-
-                if (!loaded) {
-                    Text(
-                        text = "正在读取…",
-                        style = MiuixTheme.textStyles.footnote2,
-                        color = colors.onSurfaceVariantSummary,
-                    )
-                } else {
-                    // 1. 紧凑条状预设档位
-                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        val defaultSelected = selected == null && customText.isBlank()
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .nexoControlSurface(
-                                    cornerRadius = 12.dp,
-                                    accent = accent,
-                                    elevated = false,
-                                    selected = defaultSelected,
-                                    shadowElevation = 0.dp,
-                                )
-                                .clickable {
-                                    selected = null
-                                    customText = ""
-                                }
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "跟随模型默认上限",
-                                    style = MiuixTheme.textStyles.footnote1.copy(
-                                        fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
-                                    ),
-                                    color = if (defaultSelected) accent else colors.onSurface,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (defaultSelected) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = "已选",
-                                        modifier = Modifier.size(14.dp),
-                                        tint = accent,
-                                    )
-                                }
-                            }
-                        }
-
-                        val numericPresets = presets.filterNotNull()
-                        for (rowPresets in numericPresets.chunked(2)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                for (value in rowPresets) {
-                                    val isPresetSelected = selected == value
-                                    val label = if (value >= 1_000_000) "${value / 1_000_000}M" else "${value / 1_000}K"
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .nexoControlSurface(
-                                                cornerRadius = 11.dp,
-                                                accent = accent,
-                                                elevated = false,
-                                                selected = isPresetSelected,
-                                                shadowElevation = 0.dp,
-                                            )
-                                            .clickable {
-                                                selected = value
-                                                customText = value.toString()
-                                            }
-                                            .padding(horizontal = 8.dp, vertical = 7.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        ) {
-                                            Text(
-                                                text = label,
-                                                style = MiuixTheme.textStyles.footnote1.copy(
-                                                    fontWeight = if (isPresetSelected) {
-                                                        androidx.compose.ui.text.font.FontWeight.SemiBold
-                                                    } else {
-                                                        androidx.compose.ui.text.font.FontWeight.Medium
-                                                    },
-                                                ),
-                                                color = if (isPresetSelected) accent else colors.onSurface,
-                                            )
-                                            if (isPresetSelected) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Check,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(12.dp),
-                                                    tint = accent,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // 2. 自定义长度
-                    TextField(
-                        value = customText,
-                        onValueChange = { value ->
-                            customText = value.filter(Char::isDigit).take(8)
-                            selected = customText.toIntOrNull()
-                        },
-                        label = "自定义 tokens (留空默认)",
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    // 3. 本会话压缩模型选择器（保留好评的二级内联选择交互）
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .nexoControlSurface(
-                                cornerRadius = 13.dp,
-                                accent = accent,
-                                elevated = false,
-                                selected = choosingCompaction || compactionBinding != null,
-                                shadowElevation = 0.dp,
-                            )
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    choosingCompaction = !choosingCompaction
-                                    if (!choosingCompaction) chooserProviderId = null
-                                },
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                Text(
-                                    text = "本会话压缩模型",
-                                    style = MiuixTheme.textStyles.footnote1.copy(
-                                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                                    ),
-                                    color = colors.onSurface,
-                                )
-                                Text(
-                                    text = compactionLabel,
-                                    style = MiuixTheme.textStyles.footnote2,
-                                    color = if (compactionBinding != null) accent else colors.onSurfaceVariantSummary,
-                                    maxLines = 1,
-                                )
-                            }
-                            Text(
-                                text = if (choosingCompaction) "收起" else "切换",
-                                style = MiuixTheme.textStyles.footnote2.copy(
-                                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                                ),
-                                color = accent,
-                            )
-                        }
-
-                        if (choosingCompaction) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 3.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .nexoControlSurface(
-                                            cornerRadius = 10.dp,
-                                            accent = accent,
-                                            elevated = false,
-                                            selected = compactionBinding == null,
-                                            shadowElevation = 0.dp,
-                                        )
-                                        .clickable {
-                                            compactionBinding = null
-                                            chooserProviderId = null
-                                            choosingCompaction = false
-                                        }
-                                        .padding(horizontal = 9.dp, vertical = 6.dp),
-                                ) {
-                                    Text(
-                                        text = "跟随全局默认模型",
-                                        style = MiuixTheme.textStyles.footnote1,
-                                        color = if (compactionBinding == null) accent else colors.onSurface,
-                                    )
-                                }
-                                val activeProvider = chooserProviderId?.let { id ->
-                                    compactionProviders.firstOrNull { it.id == id }
-                                }
-                                if (activeProvider == null) {
-                                    compactionProviders.forEach { provider ->
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .nexoControlSurface(
-                                                    cornerRadius = 10.dp,
-                                                    elevated = false,
-                                                    shadowElevation = 0.dp,
-                                                )
-                                                .clickable { chooserProviderId = provider.id }
-                                                .padding(horizontal = 9.dp, vertical = 6.dp),
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Text(
-                                                    text = provider.name,
-                                                    style = MiuixTheme.textStyles.footnote1,
-                                                    color = colors.onSurface,
-                                                    modifier = Modifier.weight(1f),
-                                                    maxLines = 1,
-                                                )
-                                                Text(
-                                                    text = "${provider.models.count { it.isEnabled }}",
-                                                    style = MiuixTheme.textStyles.footnote2,
-                                                    color = colors.onSurfaceVariantSummary,
-                                                )
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { chooserProviderId = null }
-                                            .padding(horizontal = 4.dp, vertical = 3.dp),
-                                    ) {
-                                        Text(
-                                            text = "← ${activeProvider.name}",
-                                            style = MiuixTheme.textStyles.footnote2.copy(
-                                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                                            ),
-                                            color = accent,
-                                        )
-                                    }
-                                    activeProvider.models.filter { it.isEnabled }.forEach { model ->
-                                        val isCurrentModel = compactionBinding?.modelId == model.id &&
-                                            compactionBinding?.providerId == activeProvider.id
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .nexoControlSurface(
-                                                    cornerRadius = 10.dp,
-                                                    accent = accent,
-                                                    elevated = false,
-                                                    selected = isCurrentModel,
-                                                    shadowElevation = 0.dp,
-                                                )
-                                                .clickable {
-                                                    compactionBinding = ModelRoleBinding(model.id, activeProvider.id)
-                                                    chooserProviderId = null
-                                                    choosingCompaction = false
-                                                }
-                                                .padding(horizontal = 9.dp, vertical = 6.dp),
-                                        ) {
-                                            Text(
-                                                text = model.displayName,
-                                                style = MiuixTheme.textStyles.footnote1,
-                                                color = if (isCurrentModel) accent else colors.onSurface,
-                                                maxLines = 1,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // 4. 手动压缩历史区间
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        TextField(
-                            value = rangeText,
-                            onValueChange = { rangeText = it.filter { c -> c.isDigit() || c == '-' }.take(32) },
-                            label = "压缩范围 (如 0-8，留空自动)",
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Text(
-                            text = "可选索引 0–${(historySize - 1).coerceAtLeast(0)}",
-                            style = MiuixTheme.textStyles.footnote2,
-                            color = colors.onSurfaceVariantSummary,
-                            modifier = Modifier.padding(horizontal = 2.dp),
-                        )
-                    }
-                }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 2.dp, bottom = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    TextButton(
-                        text = "取消",
-                        onClick = { if (!saving) onDismiss() },
-                        enabled = !saving,
-                        minHeight = 34.dp,
-                        cornerRadius = 12.dp,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(
-                        text = if (saving) "保存…" else "保存",
-                        enabled = loaded && !saving,
-                        minHeight = 34.dp,
-                        cornerRadius = 12.dp,
-                        colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary(),
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            val requested = customText.toIntOrNull()
-                            if (customText.isNotBlank() && (requested == null || requested !in 1_024..16_000_000)) {
-                                Toast.makeText(context, "上下文长度需在 1,024–16,000,000 tokens 之间", Toast.LENGTH_SHORT).show()
-                                return@TextButton
-                            }
-                            saving = true
-                            scope.launch {
-                                runCatching {
-                                    ConversationExtensionRepository.setContextWindowOverride(
-                                        context,
-                                        conversationId,
-                                        selected,
-                                    )
-                                    ConversationExtensionRepository.setCompactionBinding(
-                                        context,
-                                        conversationId,
-                                        compactionBinding,
-                                    )
-                                }.onSuccess {
-                                    val selection = rangeText.trim().takeIf { it.isNotBlank() }?.let { raw ->
-                                        val parts = raw.split('-', limit = 2)
-                                        val start = parts.getOrNull(0)?.toIntOrNull()
-                                        val end = parts.getOrNull(1)?.toIntOrNull()
-                                        if (start == null || end == null || start < 0 || end < start || end >= historySize) {
-                                            Toast.makeText(context, "范围格式或索引无效", Toast.LENGTH_SHORT).show()
-                                            null
-                                        } else start..end
-                                    }
-                                    if (rangeText.isBlank() || selection != null) onCompactSelection(selection)
-                                    onDismiss()
-                                }.onFailure { error ->
-                                    Toast.makeText(
-                                        context,
-                                        "保存失败：${error.message ?: error.javaClass.simpleName}",
-                                        Toast.LENGTH_LONG,
-                                    ).show()
-                                }
-                                saving = false
-                            }
-                        },
-                    )
-                }
-            }
-        }
     }
     }
 }

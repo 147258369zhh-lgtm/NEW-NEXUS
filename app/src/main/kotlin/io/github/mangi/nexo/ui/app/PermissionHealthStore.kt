@@ -14,6 +14,7 @@ import io.github.mangi.nexo.agent.accessibility.RootAccessibilityRecovery
 import io.github.mangi.nexo.agent.accessibility.RootAccessibilityRecoveryStatus
 import io.github.mangi.nexo.agent.device.DeviceLocationProvider
 import io.github.mangi.nexo.agent.device.DeviceRuntimeSnapshot
+import io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbRuntime
 import io.github.mangi.nexo.agent.device.RootAccess
 import io.github.mangi.nexo.agent.permission.AgentPermissionPolicy
 import io.github.mangi.nexo.agent.permission.NexoAndroidPermissionRegistry
@@ -43,10 +44,15 @@ internal class PermissionHealthStore(
 
     private var permissionRefreshJob: Job? = null
     private var permissionMode = AgentPermissionMode.SMART_APPROVAL
+    private var wirelessAdbBusy = false
+    private var wirelessAdbMessage = ""
 
     init {
         scope.launch {
             RootAccess.state.collectLatest { refreshPermissionHealth() }
+        }
+        scope.launch {
+            WirelessAdbRuntime.connectionChanges.collectLatest { refreshPermissionHealth() }
         }
         scope.launch {
             AgentAccessibilityHealth.observeChanges(appContext).collectLatest { refreshPermissionHealth() }
@@ -68,9 +74,101 @@ internal class PermissionHealthStore(
             // Root, recovery, permission mode and accessibility emit together on resume.
             // Coalesce the burst before starting non-cancellable PackageManager/Binder work.
             delay(80)
-            val refreshed = buildPermissionHealthState(appContext, permissionMode)
+            val runtime = DeviceRuntimeSnapshot.capture(appContext)
+            val refreshed = buildPermissionHealthState(appContext, permissionMode, runtime).copy(
+                wirelessAdb = wirelessAdbState(runtime.wirelessAdb),
+            )
             withContext(Dispatchers.Main) { permissionHealthState = refreshed }
         }
+    }
+
+    fun pairWirelessAdb(code: String) {
+        if (wirelessAdbBusy) return
+        val normalized = code.filter(Char::isDigit).take(6)
+        if (normalized.length != 6) {
+            wirelessAdbMessage = "请输入系统配对页显示的 6 位配对码"
+            refreshPermissionHealth()
+            return
+        }
+        wirelessAdbBusy = true
+        wirelessAdbMessage = "正在发现本机配对服务"
+        refreshPermissionHealth()
+        scope.launch(Dispatchers.IO) {
+            val secret = normalized.toCharArray()
+            val result = io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbRuntime.pair(appContext, secret)
+            val message = when (result) {
+                io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbPairClient.PairResult.Paired -> "已配对并启用"
+                io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbPairClient.PairResult.PairingServiceNotFound -> "未发现本机配对服务，请打开系统的无线调试配对码页面后重试"
+                io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbPairClient.PairResult.InvalidCode -> "配对码格式无效"
+                io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbPairClient.PairResult.Timeout -> "配对超时，请刷新系统配对码后重试"
+                io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbPairClient.PairResult.TlsFailure -> "无线调试 TLS 配对失败，请确认系统配对页仍打开"
+                io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbPairClient.PairResult.PairingRejected -> "系统拒绝了配对码，请刷新后重试"
+                io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbPairClient.PairResult.ConnectionFailure -> "无法连接系统配对服务"
+                io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbPairClient.PairResult.InvalidPort -> "系统配对服务端口无效"
+                io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbPairClient.PairResult.UnsupportedIdentity -> "Android Keystore 无法创建无线调试身份"
+                io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbPairClient.PairResult.LocalNetworkPermissionRequired -> "请先在系统权限中允许 Nexo 访问本地网络"
+                io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbPairClient.PairResult.ProtocolFailure -> "无线调试配对协议响应无效"
+            }
+            withContext(Dispatchers.Main) {
+                wirelessAdbBusy = false
+                wirelessAdbMessage = message
+                refreshPermissionHealth()
+            }
+        }
+    }
+
+    fun setWirelessAdbEnabled(enabled: Boolean) {
+        scope.launch(Dispatchers.IO) {
+            io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbRuntime.setEnabled(appContext, enabled)
+            withContext(Dispatchers.Main) {
+                wirelessAdbMessage = if (enabled) "无线 ADB 控制已启用" else "无线 ADB 控制已停用"
+                refreshPermissionHealth()
+            }
+        }
+    }
+
+    fun checkWirelessAdb() {
+        if (wirelessAdbBusy) return
+        wirelessAdbBusy = true
+        refreshPermissionHealth()
+        scope.launch(Dispatchers.IO) {
+            val result = io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbRuntime.checkConnection(appContext)
+            val message = when (result) {
+                io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbRuntime.ConnectionResult.Connected -> "无线调试连接正常"
+                io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbRuntime.ConnectionResult.Revoked,
+                io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbRuntime.ConnectionResult.Disabled -> "无线 ADB 控制未启用"
+                io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbRuntime.ConnectionResult.NotPaired -> "尚未配对本机"
+                io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbRuntime.ConnectionResult.IdentityUnavailable -> "配对身份不可用，请重新配对"
+                io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbRuntime.ConnectionResult.LocalNetworkPermissionRequired -> "无线调试需要本地网络权限，请先允许 Nexo 访问本地网络"
+                io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbRuntime.ConnectionResult.NotDiscovered -> "未发现无线调试连接服务，请确认系统无线调试已开启"
+                io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbRuntime.ConnectionResult.ConnectionFailed -> "无线调试连接失败，请确认系统授权仍有效"
+            }
+            withContext(Dispatchers.Main) {
+                wirelessAdbBusy = false
+                wirelessAdbMessage = message
+                refreshPermissionHealth()
+            }
+        }
+    }
+
+    fun forgetWirelessAdb() {
+        scope.launch(Dispatchers.IO) {
+            val removed = io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbRuntime.forget(appContext)
+            withContext(Dispatchers.Main) {
+                wirelessAdbMessage = if (removed) "已移除本机配对身份" else "配对身份清理未完成，请重试"
+                refreshPermissionHealth()
+            }
+        }
+    }
+
+    private fun wirelessAdbState(adb: WirelessAdbRuntime.ConnectionSnapshot): io.github.mangi.nexo.ui.model.WirelessAdbUi {
+        return io.github.mangi.nexo.ui.model.WirelessAdbUi(
+            paired = adb.paired,
+            enabled = adb.enabled,
+            connected = adb.connected,
+            busy = wirelessAdbBusy,
+            message = wirelessAdbMessage,
+        )
     }
 
     fun setRootAccessibilityRecovery(enabled: Boolean) {
@@ -91,11 +189,12 @@ internal class PermissionHealthStore(
     }
 }
 
-private fun buildPermissionHealthState(context: Context, permissionMode: AgentPermissionMode): PermissionHealthUiState {
+private fun buildPermissionHealthState(
+    context: Context, permissionMode: AgentPermissionMode, runtime: DeviceRuntimeSnapshot,
+): PermissionHealthUiState {
     val backgroundRunningEnabled = isIgnoringBatteryOptimizations(context)
     val overlayEnabled = Settings.canDrawOverlays(context)
     val appListEnabled = hasAppListAccess(context)
-    val runtime = DeviceRuntimeSnapshot.capture(context)
     val microphoneEnabled = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     val rootEnabled = runtime.root.isGranted
     val notificationsEnabled = context.getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled()

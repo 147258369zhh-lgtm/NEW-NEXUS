@@ -25,7 +25,7 @@ import org.robolectric.annotation.Config
 class AgentConversationBranchPrefixTest {
     private val context = RuntimeEnvironment.getApplication()
     private val dao get() = NexoDatabase.get(context).conversationDao()
-    @Before fun reset() { NexoDatabase.closeForTests(); context.deleteDatabase("eta.db") }
+    @Before fun reset() { NexoDatabase.closeForTests(); context.deleteDatabase("nexo.db") }
     @After fun close() { NexoDatabase.closeForTests() }
     private suspend fun prepare(rows: List<ConversationMessageEntity>) {
         dao.insertConversations(listOf(ConversationEntity("root", "Source", false, createdAt = 1, updatedAt = 1)))

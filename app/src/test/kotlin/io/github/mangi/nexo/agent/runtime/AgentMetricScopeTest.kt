@@ -45,6 +45,25 @@ class AgentMetricScopeTest {
         assertFalse(finished.toString().contains("PRIVATE_"))
     }
 
+    @Test fun streamingDeltasAfterFirstTextLeaveChildRevisionAndUsageUnchanged() {
+        val recorder = telemetry()
+        val child = requireNotNull(recorder.scope.child("subagent", config))
+        for (round in 1..32) {
+            child.accept(AgentEvent.ProviderRequestStarted(round))
+            child.accept(AgentEvent.UsageReceived(round, AgentTokenUsage(inputTokens = 15, outputTokens = 8)))
+            if (round < 32) child.accept(AgentEvent.AssistantReceived(round, 1, "", emptyList()))
+        }
+        val delta = AgentEvent.AssistantBlockDelta(32, AgentEvent.AssistantBlockKind.TEXT, 0, 1, "x")
+        child.accept(delta)
+        val initial = recorder.snapshot()
+        repeat(8000) { child.accept(delta) }
+        val final = recorder.snapshot()
+        assertEquals(initial.children.single().revision, final.children.single().revision)
+        assertEquals(initial.children.single().metrics, final.children.single().metrics)
+        assertEquals(initial.requests, final.requests)
+        assertNotNull(final.requests.last().firstTextMs)
+    }
+
     @Test fun cancelledRootFreezesActiveChildrenAndRejectsLateUsageFinishAndNestedRequests() {
         val recorder = telemetry()
         val scope = requireNotNull(recorder.scope.child("subagent", config))
@@ -60,14 +79,14 @@ class AgentMetricScopeTest {
 
     @Test fun realCompactionPipelineRegistersEveryChunkAndLeavesMainRequestUsageSeparate() {
         val recorder = telemetry()
-        var summaries = 0
+        val summaries = java.util.concurrent.atomic.AtomicInteger()
         val history = (1..12).flatMap { turn -> listOf(
             AgentModelClient.ConversationMessage("user", "资料 $turn"),
             AgentModelClient.ConversationMessage("assistant", "历史事实".repeat(20_000)),
         ) }
         val provider = provider { request, emit ->
             val summary = request.purpose == ProviderRequestPurpose.COMPACTION
-            if (summary) summaries++
+            if (summary) summaries.incrementAndGet()
             emit(ProviderEvent.RequestStarted)
             emit(ProviderEvent.Usage(AgentTokenUsage(inputTokens = if (summary) 100 else 10, outputTokens = 2,
                 billingBasis = AgentBillingTokens.OPENAI)))
@@ -77,11 +96,11 @@ class AgentMetricScopeTest {
             history = history, provider = provider, metricsScope = recorder.scope, onEvent = recorder::accept)
         val finished = recorder.finish(true)
         assertEquals("已完成", result.content)
-        assertTrue(summaries > 1)
-        assertEquals(summaries, finished.children.size)
+        assertTrue(summaries.get() > 1)
+        assertEquals(summaries.get(), finished.children.size)
         assertEquals(10L, finished.metrics.inputTokens)
         assertTrue(finished.children.all { it.kind == "compaction" && it.metrics.inputTokens == 100L && it.metrics.requestAttempts == 1 })
-        assertEquals(summaries * 100L, finished.children.sumOf { it.metrics.inputTokens ?: 0 })
+        assertEquals(summaries.get() * 100L, finished.children.sumOf { it.metrics.inputTokens ?: 0 })
     }
 
     @Test fun invalidPaidSummaryKeepsUsageAndFailedStatusWithoutReplacingHistory() {

@@ -21,6 +21,7 @@ import io.github.mangi.nexo.data.provider.OfficialModelCatalog
 import io.github.mangi.nexo.ui.model.AgentModelPickerProjector
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -52,11 +53,44 @@ class ProviderRepositoryTest {
         NexoDatabase.closeForTests()
         context.deleteDatabase("nexo.db")
         SettingsDataStore.init(context)
-        ProviderRepository.init(context)
+        ProviderRepository.init(context, testProviderApiKeyCipher())
         runBlocking {
             SettingsDataStore.setSelection(providerId = null, modelId = null)
             SettingsDataStore.setOfficialModelCatalogRevision(0)
         }
+    }
+
+    @Test
+    fun settingsCatalogSharesDisplayWithoutCredentialsAndRefreshesAfterEdits() = runBlocking {
+        val fixture = OpenAiCompatibleProviderSetting(
+            id = "settings-fixture", name = "Configured", baseUrl = "https://example.invalid/v1",
+            apiKey = "fixture-key", customHeaders = listOf(CustomHeader("X-Token", "fixture-header")),
+            models = listOf(Model(
+                id = "settings-model", modelId = "fixture-model", displayName = "Fixture model",
+                customHeaders = listOf(CustomHeader("X-Model-Token", "fixture-model-header")),
+            )),
+        )
+        val added = ProviderRepository.addProvider(fixture)
+        val catalogFlow = ProviderRepository.settingsCatalog()
+        assertTrue(catalogFlow === ProviderRepository.settingsCatalog())
+        val snapshot = withTimeout(5_000) { catalogFlow.first { it != null } }!!.getOrThrow()
+        val display = snapshot.providers.single()
+        assertEquals(added.id, display.id)
+        assertEquals("", display.apiKey)
+        assertTrue(display.customHeaders.isEmpty())
+        assertTrue(display.models.single().customHeaders.isEmpty())
+        assertTrue(snapshot.checkConfiguration { providers ->
+            val configured = providers.single()
+            configured.apiKey == fixture.apiKey && configured.customHeaders == fixture.customHeaders
+        })
+        assertEquals(fixture.apiKey, ProviderRepository.providerByIdFlow(added.id).first()?.apiKey)
+
+        ProviderRepository.updateProvider(fixture.copy(sortOrder = added.sortOrder, name = "Updated", apiKey = "updated-fixture-key"))
+        val updated = withTimeout(5_000) {
+            catalogFlow.first { it?.getOrNull()?.providers?.singleOrNull()?.name == "Updated" }
+        }!!.getOrThrow()
+        assertEquals("", updated.providers.single().apiKey)
+        assertTrue(updated.checkConfiguration { providers -> providers.single().apiKey == "updated-fixture-key" })
     }
 
     @Test
@@ -203,7 +237,7 @@ class ProviderRepositoryTest {
         val model = Model(id = "manual-flash", modelId = "deepseek-flash", displayName = "我的模型")
         val cases = listOf(
             model to null,
-            model.copy(contextWindow = 128_000) to null,
+            model.copy(contextWindow = 128_000) to 128_000,
             model.copy(contextWindow = 128_000, contextWindowOverride = 64_000) to 64_000,
         )
         for ((stored, expected) in cases) {
@@ -443,7 +477,8 @@ class ProviderRepositoryTest {
         val official = OfficialModelCatalog.modelsForProvider(provider)
             .first { it.modelId == catalog.modelId }
         val migrated = restored.getValue(catalog.id)
-        assertEquals(official.contextWindow, migrated.contextWindowOverride)
+        assertEquals(official.contextWindow, migrated.contextWindow)
+        assertNull(migrated.contextWindowOverride)
         assertEquals(official.inputModalities, migrated.inputModalities)
         assertEquals(official.toolCall, migrated.toolCall)
         assertEquals(official.reasoning, migrated.reasoning)
@@ -467,7 +502,7 @@ class ProviderRepositoryTest {
         SettingsDataStore.setOfficialModelCatalogRevision(2)
         ProviderRepository.ensureBuiltInsMerged()
         val restored = ProviderRepository.providerById(provider.id)!!.models
-        assertEquals(remote.copy(contextWindowOverride = 272_000), restored[0])
+        assertEquals(remote, restored[0])
         assertEquals(unknown, restored[1])
         assertEquals(manual, restored[2])
     }

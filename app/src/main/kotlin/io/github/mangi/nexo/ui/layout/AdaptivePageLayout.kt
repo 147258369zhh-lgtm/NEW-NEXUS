@@ -14,8 +14,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.ui.app.LocalPlatformDensity
+import androidx.compose.ui.unit.dp
 
 private val WideScreenMinWidth = 600.dp
 private val MaxPageContentWidth = 800.dp

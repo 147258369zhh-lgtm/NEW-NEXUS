@@ -20,6 +20,7 @@ internal class LocalFileToolBackend(
     home: File = workspace,
     override val environment: String = "android",
     override val identity: String = "user",
+    private val confinedRoot: File? = null,
     private val isCancelled: () -> Boolean = { false },
 ) : FileToolBackend {
     private val workspace = workspace.canonicalFile
@@ -35,6 +36,9 @@ internal class LocalFileToolBackend(
             File(path).isAbsolute -> File(path)
             else -> File(workspace, path)
         }.canonicalFile
+        if (confinedRoot != null && !candidate.toPath().startsWith(confinedRoot.toPath())) {
+            throw FileToolException("ON_DEVICE_WORKSPACE_REQUIRED", "路径不在本次私有工作区")
+        }
         return candidate.path
     }
 

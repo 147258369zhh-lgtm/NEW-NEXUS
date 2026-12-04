@@ -2,6 +2,7 @@ package io.github.mangi.nexo.data.provider
 
 import io.github.mangi.nexo.data.model.ModelSource
 import io.github.mangi.nexo.data.model.Model
+import io.github.mangi.nexo.data.model.isChatModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -65,18 +66,23 @@ class OfficialModelCatalogTest {
     fun everyBuiltInModelDeclaresTheCapabilitiesRequiredForSafeRouting() {
         BuiltinProviders.PROVIDERS.forEach { provider ->
             OfficialModelCatalog.modelsForProvider(provider).forEach { model ->
-                assertTrue(
-                    "${provider.id}/${model.modelId} must declare a positive context window",
-                    model.contextWindow != null && model.contextWindow > 0,
-                )
-                assertEquals(
-                    "${provider.id}/${model.modelId} must expose its catalog window to Runtime",
-                    model.contextWindow,
-                    model.effectiveContextWindow,
-                )
-                assertEquals(model.toolCall, true)
-                assertTrue(Model.TEXT_MODALITY in model.inputModalities)
-                assertTrue(Model.TEXT_MODALITY in model.outputModalities)
+                if (model.isChatModel()) {
+                    assertTrue(
+                        "${provider.id}/${model.modelId} must declare a positive context window",
+                        model.contextWindow != null && model.contextWindow > 0,
+                    )
+                    assertEquals(
+                        "${provider.id}/${model.modelId} must expose its catalog window to Runtime",
+                        model.contextWindow,
+                        model.effectiveContextWindow,
+                    )
+                    assertTrue(
+                        "${provider.id}/${model.modelId} must declare whether tool calling is supported",
+                        model.toolCall != null,
+                    )
+                    assertTrue(Model.TEXT_MODALITY in model.inputModalities)
+                    assertTrue(Model.TEXT_MODALITY in model.outputModalities)
+                }
                 if (Model.IMAGE_MODALITY in model.inputModalities) {
                     assertTrue(model.supportsVision)
                 }

@@ -48,7 +48,6 @@ class McpPortableConfigException(message: String, cause: Throwable? = null) : Ex
 /** Non-secret MCP connection interchange. Tokens are deliberately excluded. */
 internal object McpPortableCodec {
     const val SCHEMA = "nexo-mcp-connections/v1"
-    private const val LEGACY_SCHEMA = "eta-mcp-connections/v1"
     const val MAX_BYTES = 256 * 1024
     const val MAX_CONNECTIONS = 50
 
@@ -85,7 +84,7 @@ internal object McpPortableCodec {
         if (bytes.size > MAX_BYTES) throw McpPortableConfigException("MCP 配置文件超过 256 KiB 上限")
         val root = runCatching { JSONObject(raw) }
             .getOrElse { throw McpPortableConfigException("MCP 配置文件不是有效 JSON", it) }
-        if (root.optString("schema") !in setOf(SCHEMA, LEGACY_SCHEMA)) {
+        if (root.optString("schema") != SCHEMA) {
             throw McpPortableConfigException("不支持的 MCP 配置文件格式，需要 $SCHEMA")
         }
         if (root.optBoolean("credentialsIncluded", false)) {

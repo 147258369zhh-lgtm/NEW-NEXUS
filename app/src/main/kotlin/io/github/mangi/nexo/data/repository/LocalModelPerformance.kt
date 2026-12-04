@@ -1,5 +1,7 @@
 package io.github.mangi.nexo.data.repository
 
+import io.github.mangi.nexo.agent.device.AndroidCpuTopology
+
 import android.app.ActivityManager
 import android.content.Context
 import android.os.BatteryManager
@@ -7,6 +9,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.os.StatFs
 import io.github.mangi.nexo.agent.model.LocalModelNativeBenchmark
+import io.github.mangi.nexo.agent.model.ModelHttpTransport
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -99,13 +102,13 @@ internal object LocalModelPerformanceMonitor {
     @Volatile
     private var cachedSnapshot: LocalDevicePerformanceSnapshot? = null
 
-    private val probeHttp = OkHttpClient.Builder()
+    private val probeHttp = ModelHttpTransport.httpsOnly(OkHttpClient.Builder())
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
         .writeTimeout(4, TimeUnit.SECONDS)
         .build()
 
-    private val benchmarkHttp = OkHttpClient.Builder()
+    private val benchmarkHttp = ModelHttpTransport.httpsOnly(OkHttpClient.Builder())
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
@@ -215,7 +218,7 @@ internal object LocalModelPerformanceMonitor {
         val threads = if (snapshot.isFindX7Ultra) {
             4
         } else {
-            val perfThreads = io.github.mangi.nexo.agent.model.AndroidCpuTopology.recommendedInferenceThreads()
+            val perfThreads = AndroidCpuTopology.recommendedInferenceThreads()
             if (perfThreads > 0) perfThreads else (snapshot.cpuCores - 1).coerceIn(2, 6)
         }
         val gpuLayers = when (record.format) {
@@ -270,7 +273,7 @@ internal object LocalModelPerformanceMonitor {
                     .header("Accept", "application/json")
                     .get()
                     .build()
-                probeHttp.newCall(request).execute().use { response ->
+                ModelHttpTransport.forEndpoint(probeHttp, normalized).newCall(request).execute().use { response ->
                     val body = response.body.string()
                     require(response.isSuccessful) {
                         "本地服务返回 HTTP ${response.code}: ${body.take(180)}"
@@ -344,7 +347,7 @@ internal object LocalModelPerformanceMonitor {
             .post(payload.toRequestBody(JSON_MEDIA_TYPE))
             .build()
         val started = System.nanoTime()
-        benchmarkHttp.newCall(request).execute().use { response ->
+        ModelHttpTransport.forEndpoint(benchmarkHttp, baseUrl).newCall(request).execute().use { response ->
             val body = response.body.string()
             require(response.isSuccessful) {
                 "本地服务返回 HTTP ${response.code}: ${body.take(220)}"

@@ -1,13 +1,14 @@
 package io.github.mangi.nexo.agent.virtualdisplay
 
+import io.github.zhh_lgtm.nexo.ui.foundation.VirtualDisplayViewport
 import org.junit.Assert.*
 import org.junit.Test
 
 class VirtualDisplayViewportTest {
     @Test fun fullscreenSpringOvershootCannotProduceInvalidCornerRadius() {
-        assertEquals(1f, io.github.mangi.nexo.agent.overlay.materializeProgress(1.2f), 0f)
-        assertEquals(0f, io.github.mangi.nexo.agent.overlay.materializeProgress(-0.1f), 0f)
-        assertEquals(0f, io.github.mangi.nexo.agent.overlay.materializeProgress(Float.NaN), 0f)
+        assertEquals(1f, io.github.mangi.nexo.ui.overlay.materializeProgress(1.2f), 0f)
+        assertEquals(0f, io.github.mangi.nexo.ui.overlay.materializeProgress(-0.1f), 0f)
+        assertEquals(0f, io.github.mangi.nexo.ui.overlay.materializeProgress(Float.NaN), 0f)
     }
     @Test fun fitCenterRejectsLetterboxingAndMapsContent() {
         val viewport = VirtualDisplayViewport.fit(400, 400, 200, 400)!!

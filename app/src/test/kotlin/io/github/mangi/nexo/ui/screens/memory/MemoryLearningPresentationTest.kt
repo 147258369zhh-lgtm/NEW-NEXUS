@@ -22,10 +22,13 @@ import io.github.mangi.nexo.agent.memory.MemoryWriteOrigin
 import io.github.mangi.nexo.agent.skill.SkillRecipe
 import io.github.mangi.nexo.agent.skill.SkillRecipeVersion
 import io.github.mangi.nexo.R
+import io.github.mangi.nexo.data.datastore.SettingsDataStore
 import io.github.mangi.nexo.data.model.AppearanceGlassStyle
 import io.github.mangi.nexo.data.model.AppearanceSettings
 import io.github.mangi.nexo.data.model.AppearanceSkin
 import io.github.mangi.nexo.data.model.AppearanceThemeMode
+import io.github.mangi.nexo.data.repository.ProviderRepository
+import io.github.mangi.nexo.data.repository.testProviderApiKeyCipher
 import io.github.zhh_lgtm.nexo.memory.AgentMemoryScope
 import io.github.mangi.nexo.fork.learning.*
 import io.github.mangi.nexo.ui.app.AgentAppTheme
@@ -56,8 +59,11 @@ import top.yukonga.miuix.kmp.squircle.LocalSquircleEnabled
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class MemoryLearningPresentationTest {
     @Before fun isolatePresentationFixtures() = runBlocking(Dispatchers.IO) {
+        val context = RuntimeEnvironment.getApplication()
+        SettingsDataStore.init(context)
+        ProviderRepository.init(context, testProviderApiKeyCipher())
         // Keep the singleton connection alive for repository.observe(), but isolate test rows.
-        LearningDatabase.get(RuntimeEnvironment.getApplication()).clearAllTables()
+        LearningDatabase.get(context).clearAllTables()
     }
     @Test fun memoryHomeOpensAllFourLayersEvenWhenEmpty() = runBlocking {
         panel("memory-layers") { AgentMemoryScreen(AgentMemoryUiState(isLoading = false), {}) }.use { p ->

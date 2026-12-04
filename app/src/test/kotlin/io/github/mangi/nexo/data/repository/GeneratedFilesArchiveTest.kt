@@ -17,6 +17,7 @@ import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
 import io.github.mangi.nexo.agent.tool.AgentLocalTools
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.core.AndroidAgentLogger
+import io.github.mangi.nexo.fork.projects.SafProjectTree
 import io.github.zhh_lgtm.nexo.kernel.api.HostId
 import io.github.zhh_lgtm.nexo.kernel.api.RunBudget
 import io.github.zhh_lgtm.nexo.kernel.api.RunId
@@ -28,6 +29,7 @@ import io.github.zhh_lgtm.nexo.application.api.ArtifactStatus
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.RandomAccessFile
+import java.security.MessageDigest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -94,8 +96,8 @@ class GeneratedFilesArchiveTest {
             label = "result.txt",
         ))
 
-        assertEquals("绘画会话/chat-one/result.txt", publishedFirst.relativePath)
-        assertEquals("绘画会话/chat-one/result-2.txt", publishedSecond.relativePath)
+        assertEquals("对话文件/chat-one/result.txt", publishedFirst.relativePath)
+        assertEquals("对话文件/chat-one/result-2.txt", publishedSecond.relativePath)
         assertTrue(publishedFirst.uri.startsWith(tree.toString().substringBeforeLast('/')))
         assertArrayEquals("第一份".toByteArray(), provider.read("result.txt"))
         assertArrayEquals("第二份".toByteArray(), provider.read("result-2.txt"))
@@ -126,6 +128,38 @@ class GeneratedFilesArchiveTest {
         assertArrayEquals(source.readBytes(), provider.read("artifact.txt"))
     }
 
+    @Test fun deliveryReceiptUsesActualDirectoryWhenAFileOccupiesTheSubjectName() {
+        selectArchiveRoot()
+        val tree = SafProjectTree(context, DocumentsContract.buildTreeDocumentUri(AUTHORITY, "root"))
+        val category = tree.create(tree.rootId, "会议室", directory = true)
+        tree.create(category.id, "design", directory = false)
+        val data = "meeting notes".toByteArray()
+        val source = provider.sourceDocument("notes.txt", data)
+        val record = contentArtifact("meeting-notes", source, "notes.txt").copy(subjectType = "meeting", subjectId = "design")
+
+        NexoArtifactLedger(context).record(record)
+        val receipt = GeneratedFilesPublicationStore.attachReceipt(context, record.id, JSONObject())
+
+        val path = receipt.getString("visible_path")
+        assertEquals("会议室/design-2/notes.txt", path)
+        val id = path.split('/').fold(tree.rootId) { parent, name -> tree.children(parent).single { it.name == name }.id }
+        assertEquals(id, DocumentsContract.getDocumentId(Uri.parse(receipt.getString("visible_uri"))))
+        assertArrayEquals(data, tree.read(id).use { it.readBytes() })
+    }
+
+    @Test fun publicationJournalSurvivesArtifactCopyAndRenameTransitions() {
+        val tree = DocumentsContract.buildTreeDocumentUri(AUTHORITY, "root")
+        GeneratedFilesArchiveSettingsStore.selectTree(context, tree, "Nexo outputs")
+        val bytes = "%PDF-1.7\njournal fixture".toByteArray()
+        val uri = provider.sourceDocument("journal.pdf", bytes)
+        val artifact = contentArtifact("journal-direct", uri, "journal.pdf").copy(sizeBytes = bytes.size.toLong())
+        val settings = GeneratedFilesArchiveSettingsStore.read(context)
+        val journal = GeneratedFilePublicationJournal(context, artifact.id, tree)
+        val published = requireNotNull(GeneratedFilesArchive.publishArtifact(context, artifact, settings, journal))
+        assertEquals(ArchivePhase.PUBLISHED, journal.read()?.phase)
+        assertArrayEquals(bytes, requireNotNull(context.contentResolver.openInputStream(Uri.parse(published.uri))).use { it.readBytes() })
+    }
+
     @Test fun verifiedContentArtifactPublishesExactPdfBytesWithoutReplacingTheSource() {
         selectArchiveRoot()
         val data = "%PDF-1.7\nSAF output fixture\n%%EOF".toByteArray()
@@ -138,7 +172,7 @@ class GeneratedFilesArchiveTest {
         ledger.record(record)
 
         val published = requireNotNull(GeneratedFilesPublicationStore.read(context, record.id))
-        assertEquals("绘画会话/drawing-pdf/report.pdf", published.relativePath)
+        assertEquals("对话文件/drawing-pdf/report.pdf", published.relativePath)
         assertArrayEquals(data, requireNotNull(context.contentResolver.openInputStream(Uri.parse(published.uri))).use { it.readBytes() })
         assertArrayEquals(data, requireNotNull(context.contentResolver.openInputStream(uri)).use { it.readBytes() })
         assertEquals(uri.toString(), ledger.find(record.id)?.path)
@@ -171,7 +205,7 @@ class GeneratedFilesArchiveTest {
         val empty = provider.sourceDocument("empty.pdf", byteArrayOf())
         val oversized = provider.sourceDocument("oversized.pdf", byteArrayOf())
         // No declared size: the stream bound, not provider metadata, must reject this.
-        RandomAccessFile(provider.sourceFile(oversized), "rw").use { it.setLength(32L * 1024 * 1024 + 1) }
+        RandomAccessFile(provider.sourceFile(oversized), "rw").use { it.setLength(256L * 1024 * 1024 + 1) }
         val missing = empty.buildUpon().appendPath("missing").build()
         val short = provider.sourceDocument("short.pdf", "%PDF-1.7".toByteArray())
         val records = listOf(
@@ -187,10 +221,10 @@ class GeneratedFilesArchiveTest {
             assertTrue(provider.fileNames().isEmpty())
         }
         assertEquals(records.size, ledger.list().size)
-        assertEquals(32L * 1024 * 1024 + 1, provider.sourceFile(oversized).length())
+        assertEquals(256L * 1024 * 1024 + 1, provider.sourceFile(oversized).length())
     }
 
-    @Test fun rejectedRenameCleansUpTheReturnedDocumentIdButNotExistingFiles() {
+    @Test fun unexpectedRenameKeepsTheProviderResultAndDoesNotReportSuccessOrRepeat() {
         selectArchiveRoot()
         val data = "%PDF-1.7\nsource".toByteArray()
         val uri = provider.sourceDocument("original.pdf", data)
@@ -200,8 +234,11 @@ class GeneratedFilesArchiveTest {
         val rejected = contentArtifact("second-pdf", uri, "report.pdf")
         ledger.record(rejected)
 
-        assertEquals(null, GeneratedFilesPublicationStore.read(context, rejected.id))
-        assertEquals(listOf("report.pdf"), provider.fileNames())
+        ledger.record(rejected)
+        val receipt = GeneratedFilesPublicationStore.attachReceipt(context, rejected.id, JSONObject())
+        assertEquals("uncertain", receipt.getString("publication"))
+        assertFalse(receipt.has("visible_uri"))
+        assertEquals(listOf("renamed-report-2.pdf", "report.pdf"), provider.fileNames().sorted())
         assertArrayEquals(data, provider.read("report.pdf"))
         assertEquals(uri.toString(), ledger.find(rejected.id)?.path)
     }
@@ -225,7 +262,7 @@ class GeneratedFilesArchiveTest {
             }
             assertEquals(2, outputs.size)
             outputs.forEach { output ->
-                assertEquals("绘画会话/drawing-attachments/${output.name}",
+                assertEquals("对话文件/drawing-attachments/${output.name}",
                     GeneratedFilesPublicationStore.read(context, output.id)?.relativePath)
             }
             assertArrayEquals(png, provider.read("drawing.png"))
@@ -267,7 +304,7 @@ class GeneratedFilesArchiveTest {
                     val saved = write("workspace-file", target.absolutePath)
                     assertTrue(saved.toString(), saved.getBoolean("ok"))
                     assertEquals("published", saved.getString("publication"))
-                    assertEquals("绘画会话/drawing-1/result.txt", saved.getString("visible_path"))
+                    assertEquals("对话文件/drawing-1/result.txt", saved.getString("visible_path"))
                     assertArrayEquals(target.readBytes(), provider.read("result.txt"))
                     assertEquals("本地样本", target.readText())
                     assertEquals(saved.getString("artifact_id"), NexoArtifactLedger(context).forSubject("conversation", "drawing-1").single().id)
@@ -283,7 +320,8 @@ class GeneratedFilesArchiveTest {
         workspace.parentFile!!.resolve("outside.txt").writeText("not a workspace artifact")
         val outside = ArtifactRecord(id = "outside", runId = "run", path = "../outside.txt", label = "outside.txt",
             kind = "file", status = ArtifactStatus.VERIFIED, createdAt = 1L, verifiedAt = 1L, location = "workspace")
-        assertEquals(null, GeneratedFilesArchive.publishArtifact(context, outside))
+        GeneratedFilesPublicationStore.publishIfNeeded(context, outside)
+        assertEquals(null, GeneratedFilesPublicationStore.read(context, outside.id))
         assertTrue(provider.fileNames().isEmpty())
     }
 
@@ -326,6 +364,173 @@ class GeneratedFilesArchiveTest {
             assertEquals("应用功能/report.md", payload.getString("visible_path"))
             assertArrayEquals(source.readBytes(), provider.read("report.md"))
         }
+    }
+
+    @Test fun largeWorkspaceOutputStreamsToSelectedTreeWithoutTruncation() {
+        selectArchiveRoot()
+        val path = "terminal-output/large.mp4"
+        val source = TerminalPrivateStorage.workspace(context.filesDir).resolve(path)
+        source.parentFile!!.mkdirs()
+        RandomAccessFile(source, "rw").use { file ->
+            file.writeUTF("first block")
+            file.seek(40L * 1024 * 1024)
+            file.writeUTF("last block")
+        }
+        val controller = AgentRunController()
+        NexoExecutionStore(context).use { store ->
+            val request = RunRequest(runId = RunId("large-output"), source = RunSource.CHAT, mode = RunMode.CHAT,
+                hostId = HostId("native-android"), budget = RunBudget(hardToolCalls = 8))
+            NexoExecutionRecorder(store, request).apply { bindController(controller); start() }
+            AgentLocalTools(context, AndroidAgentLogger, terminalToolsEnabled = { true }, rootAvailable = { false }).use { tools ->
+                val call = AgentModelClient.ToolCall("large-file", "deliver_file", JSONObject().put("path", path).toString())
+                val result = RuntimeInvocationScope.withController(controller) { JSONObject(tools.execute(call).content) }
+                assertEquals("published", result.getString("publication"))
+                val publicFile = provider.sourceFile(Uri.parse(result.getString("visible_uri")))
+                assertEquals(source.length(), result.getLong("bytes"))
+                assertEquals(source.length(), publicFile.length())
+                fun checksum(file: File): ByteArray {
+                    val digest = java.security.MessageDigest.getInstance("SHA-256")
+                    java.security.DigestInputStream(file.inputStream(), digest).use { it.transferTo(java.io.OutputStream.nullOutputStream()) }
+                    return digest.digest()
+                }
+                assertArrayEquals(checksum(source), checksum(publicFile))
+            }
+        }
+    }
+
+    @Test fun replayedPdfDeliveryPublishesOncePerSelectedTree() {
+        val path = "terminal-output/report.pdf"
+        val bytes = "%PDF-1.7\nfinal report\n%%EOF".toByteArray()
+        val source = TerminalPrivateStorage.workspace(context.filesDir).resolve(path)
+        source.parentFile!!.mkdirs()
+        source.writeBytes(bytes)
+        val call = AgentModelClient.ToolCall("deliver-pdf", "deliver_file", JSONObject().put("path", path).toString())
+        val controller = AgentRunController()
+        NexoExecutionStore(context).use { store ->
+            val request = RunRequest(runId = RunId("deliver-pdf-run"), source = RunSource.CHAT, mode = RunMode.CHAT,
+                hostId = HostId("native-android"), budget = RunBudget(hardToolCalls = 8))
+            NexoExecutionRecorder(store, request).apply { bindController(controller); start() }
+            AgentLocalTools(context, AndroidAgentLogger, terminalToolsEnabled = { true }, rootAvailable = { false }).use { tools ->
+                fun deliver() = RuntimeInvocationScope.withController(controller) { JSONObject(tools.execute(call).content) }
+                fun select(id: String) = GeneratedFilesArchiveSettingsStore.selectTree(context,
+                    DocumentsContract.buildTreeDocumentUri(AUTHORITY, id), "Outputs")
+                fun verify(result: JSONObject, rootId: String): Uri {
+                    assertEquals("published", result.getString("publication"))
+                    assertEquals("应用功能/report.pdf", result.getString("visible_path"))
+                    val uri = Uri.parse(result.getString("visible_uri"))
+                    assertEquals(rootId, DocumentsContract.getTreeDocumentId(uri))
+                    assertTrue(provider.isChildDocument(rootId, DocumentsContract.getDocumentId(uri)))
+                    assertArrayEquals(bytes, requireNotNull(context.contentResolver.openInputStream(uri)).use { it.readBytes() })
+                    return uri
+                }
+                val local = deliver()
+                assertEquals("not_configured", local.getString("publication"))
+                assertFalse(local.has("visible_uri"))
+                select("root")
+                val first = verify(deliver(), "root")
+                select("other-root")
+                val second = deliver()
+                assertEquals(local.getString("artifact_id"), second.getString("artifact_id"))
+                val secondUri = verify(second, "other-root")
+                assertEquals(secondUri, verify(deliver(), "other-root"))
+                select("root")
+                assertEquals(first, verify(deliver(), "root"))
+                provider.temporarilyUnreadable = DocumentsContract.getDocumentId(first)
+                val unavailable = deliver()
+                assertEquals("failed", unavailable.getString("publication"))
+                assertFalse(unavailable.has("visible_uri"))
+                assertEquals(listOf("report.pdf"), provider.fileNames("root"))
+                provider.temporarilyUnreadable = null
+                assertEquals(first, verify(deliver(), "root"))
+                assertTrue(DocumentsContract.deleteDocument(context.contentResolver, first))
+                assertEquals("removed", deliver().getString("publication"))
+                assertEquals("removed", deliver().getString("publication"))
+                assertTrue(provider.fileNames("root").isEmpty())
+                assertEquals(listOf("report.pdf"), provider.fileNames("other-root"))
+                assertArrayEquals(bytes, source.readBytes())
+            }
+        }
+    }
+
+    @Test fun restartAfterStableIdRenameReconcilesExactBytesWithoutASecondCopy() {
+        val fixture = pendingArchive("recover")
+        provider.renameDocument(fixture.stagingId, "report.pdf")
+
+        NexoArtifactLedger(context).record(fixture.artifact)
+        val result = GeneratedFilesPublicationStore.attachReceipt(context, fixture.artifact.id, JSONObject())
+        assertEquals("published", result.getString("publication"))
+        assertEquals(fixture.stagingId, DocumentsContract.getDocumentId(Uri.parse(result.getString("visible_uri"))))
+        assertEquals(ArchivePhase.PUBLISHED, fixture.journal.read()?.phase)
+        assertEquals(listOf("report.pdf"), provider.fileNames())
+    }
+
+    @Test fun returnedNewIdIsRecoverableOnlyAfterTheRenameAcknowledgmentWasPersisted() {
+        val acknowledged = pendingArchive("acknowledged")
+        val renamed = provider.renameWithNewId(acknowledged.stagingId, "report.pdf")
+        acknowledged.journal.save(requireNotNull(acknowledged.journal.read()).copy(renamedId = renamed))
+        assertEquals("published", GeneratedFilesPublicationStore.attachReceipt(context,
+            acknowledged.artifact.id, JSONObject()).getString("publication"))
+
+        val unacknowledged = pendingArchive("no-ack", "report-2.pdf")
+        provider.renameWithNewId(unacknowledged.stagingId, "report-2.pdf")
+        NexoArtifactLedger(context).record(unacknowledged.artifact)
+        val result = GeneratedFilesPublicationStore.attachReceipt(context, unacknowledged.artifact.id, JSONObject())
+        assertEquals("uncertain", result.getString("publication"))
+        assertFalse(result.has("visible_uri"))
+        assertEquals(listOf("report-2.pdf", "report.pdf"), provider.fileNames().sorted())
+    }
+
+    @Test fun interruptedWriteOrChangedFinalBytesNeverPublishOrOverwrite() {
+        val partial = pendingArchive("partial", phase = ArchivePhase.WRITING)
+        provider.fileForId(partial.stagingId).writeText("partial output")
+        NexoArtifactLedger(context).record(partial.artifact)
+        assertEquals("uncertain", GeneratedFilesPublicationStore.attachReceipt(context,
+            partial.artifact.id, JSONObject()).getString("publication"))
+        assertTrue(provider.fileNames().single().endsWith(".part"))
+        assertEquals("partial output", provider.fileForId(partial.stagingId).readText())
+
+        val changed = pendingArchive("changed")
+        provider.renameDocument(changed.stagingId, "report.pdf")
+        provider.fileForId(changed.stagingId).writeText("user edited this file after rename")
+        NexoArtifactLedger(context).record(changed.artifact)
+        assertEquals("uncertain", GeneratedFilesPublicationStore.attachReceipt(context,
+            changed.artifact.id, JSONObject()).getString("publication"))
+        assertEquals("user edited this file after rename", provider.read("report.pdf").decodeToString())
+        assertEquals(2, provider.fileNames().size)
+    }
+
+    private data class PendingArchive(
+        val artifact: ArtifactRecord,
+        val stagingId: String,
+        val journal: GeneratedFilePublicationJournal,
+    )
+
+    private fun pendingArchive(id: String, name: String = "report.pdf", phase: ArchivePhase = ArchivePhase.RENAMING): PendingArchive {
+        selectArchiveRoot()
+        val root = DocumentsContract.buildTreeDocumentUri(AUTHORITY, "root")
+        val parent = SafProjectTree(context, root).children("root").singleOrNull { it.name == "应用功能" }?.id
+            ?: provider.createDocument("root", DocumentsContract.Document.MIME_TYPE_DIR, "应用功能")
+        val stagingName = ".nexo-$id.part"
+        val stagingId = provider.createDocument(parent, "application/octet-stream", stagingName)
+        val bytes = "%PDF-1.7\ncomplete".toByteArray()
+        provider.fileForId(stagingId).writeBytes(bytes)
+        val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val journal = GeneratedFilePublicationJournal(context, id, root)
+        journal.save(ArchiveTransfer(phase, parent, stagingName, "应用功能/$name", stagingId,
+            ArchiveFingerprint(bytes.size.toLong(), hash)))
+        return PendingArchive(contentArtifact(id, provider.sourceDocument("original-$id.pdf", bytes), name), stagingId, journal)
+    }
+
+    @Test fun legacyReceiptOnlyMatchesTheTreeInItsDocumentUri() {
+        val id = "legacy-pdf"
+        val tree = DocumentsContract.buildTreeDocumentUri(AUTHORITY, "root")
+        val uri = DocumentsContract.buildDocumentUriUsingTree(tree, provider.createDocument("root", "application/pdf", "report.pdf"))
+        val preferences = context.getSharedPreferences("generated_files_publications", android.content.Context.MODE_PRIVATE)
+        assertTrue(preferences.edit().putString(id, "1\n$uri\nreport.pdf").commit())
+        GeneratedFilesArchiveSettingsStore.selectTree(context, tree, "Old root")
+        assertEquals(uri.toString(), GeneratedFilesPublicationStore.read(context, id)?.uri)
+        GeneratedFilesArchiveSettingsStore.selectTree(context, DocumentsContract.buildTreeDocumentUri(AUTHORITY, "other-root"), "New root")
+        assertEquals(null, GeneratedFilesPublicationStore.read(context, id))
     }
 
     @Test fun replayingAnArtifactDoesNotPublishAnotherCopy() {
@@ -387,13 +592,15 @@ private class GeneratedFilesTestDocumentsProvider : DocumentsProvider() {
     private data class Node(val id: String, val parentId: String?, var name: String, val directory: Boolean, val file: File?)
     private val nodes = linkedMapOf(
         "root" to Node("root", null, "Nexo outputs", true, null),
+        "other-root" to Node("other-root", null, "New outputs", true, null),
         "source" to Node("source", null, "Source documents", true, null),
     )
     private var sequence = 0
     var rewriteNextRename = false
+    var temporarilyUnreadable: String? = null
 
     fun read(name: String): ByteArray = nodes.values.single { it.name == name && !it.directory }.file!!.readBytes()
-    fun fileNames(): List<String> = nodes.values.filter { !it.directory && isChildDocument("root", it.id) }.map { it.name }
+    fun fileNames(rootId: String = "root"): List<String> = nodes.values.filter { !it.directory && isChildDocument(rootId, it.id) }.map { it.name }
 
     fun sourceDocument(name: String, bytes: ByteArray): Uri {
         val id = createDocument("source", "application/octet-stream", name)
@@ -401,7 +608,15 @@ private class GeneratedFilesTestDocumentsProvider : DocumentsProvider() {
         return DocumentsContract.buildDocumentUri("nexo.generated-files.test", id)
     }
 
-    fun sourceFile(uri: Uri): File = nodes.getValue(DocumentsContract.getDocumentId(uri)).file!!
+    fun sourceFile(uri: Uri): File = fileForId(DocumentsContract.getDocumentId(uri))
+    fun fileForId(id: String): File = nodes.getValue(id).file!!
+
+    fun renameWithNewId(documentId: String, displayName: String): String {
+        val old = requireNotNull(nodes.remove(documentId))
+        val id = "document-${++sequence}"
+        nodes[id] = old.copy(id = id, name = displayName)
+        return id
+    }
 
     override fun onCreate() = true
 
@@ -422,10 +637,7 @@ private class GeneratedFilesTestDocumentsProvider : DocumentsProvider() {
     override fun renameDocument(documentId: String, displayName: String): String {
         if (rewriteNextRename) {
             rewriteNextRename = false
-            val old = requireNotNull(nodes.remove(documentId))
-            val newId = "document-${++sequence}"
-            nodes[newId] = old.copy(id = newId, name = "renamed-$displayName")
-            return newId
+            return renameWithNewId(documentId, "renamed-$displayName")
         }
         requireNotNull(nodes[documentId]).name = displayName
         return documentId
@@ -490,6 +702,7 @@ private class GeneratedFilesTestDocumentsProvider : DocumentsProvider() {
     }
 
     override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor {
+        if (documentId == temporarilyUnreadable) throw FileNotFoundException("Temporary provider failure")
         val file = nodes[documentId]?.file ?: throw FileNotFoundException(documentId)
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.parseMode(mode))
     }

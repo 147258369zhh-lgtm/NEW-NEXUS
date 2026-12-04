@@ -32,15 +32,17 @@ internal class PackageHookChain(
     private var runtimeState: String? = null
 
     private fun dispatch(kind: String, event: String, payload: () -> JSONObject, apply: (Any?) -> Unit) {
-        if (PackageHookInvoker.insideHook) return
+        if (PackageHookInvoker.insideHook || controller.isOnDeviceOnly) return
         val selected = hooks.filter { it.row.optString("kind") == kind }
         if (selected.isEmpty()) return
         val deadline = promptDeadline ?: (now() + TimeUnit.SECONDS.toNanos(10))
         for (hook in selected) {
+            if (controller.isOnDeviceOnly) return
             controller.throwIfCancelled()
             val remaining = TimeUnit.NANOSECONDS.toMillis(deadline - now())
             if (remaining < 1000) throw AgentModelFailure("PACKAGE_HOOK_TIMEOUT", false, "扩展处理超时，请停用相关扩展后重试")
             val value = invoke(hook.record, hook.row, event, payload(), minOf(remaining, hook.record.timeoutSeconds * 1000L))
+            if (controller.isOnDeviceOnly) return
             if (now() > deadline) throw AgentModelFailure("PACKAGE_HOOK_TIMEOUT", false, "扩展处理超过本次时限，结果未采用")
             controller.throwIfCancelled()
             apply(value)
@@ -50,6 +52,7 @@ internal class PackageHookChain(
         .put("rawInput", rawInput).put("processedInput", processedInput).put("metadata", JSONObject().put("nexoRunId", controller.executionIdentity?.runId?.value ?: JSONObject.NULL))
 
     override fun input(prompt: String, attachmentCount: Int): String = synchronized(lock) {
+        if (controller.isOnDeviceOnly) return@synchronized prompt
         rawInput = prompt; processedInput = prompt
         promptDeadline = now() + TimeUnit.SECONDS.toNanos(10)
         dispatch("ChatInputHook", "submit_requested", { base().put("text", processedInput).put("selectionStart", processedInput.length).put("selectionEnd", processedInput.length)
@@ -64,13 +67,21 @@ internal class PackageHookChain(
             val text = if (value is String) value else (value as? JSONObject)?.opt("processedInput") as? String
             if (text != null) { require(text.length in 1..64_000); processedInput = text }
         }
-        processedInput
+        if (controller.isOnDeviceOnly) prompt else processedInput
     }
 
     override fun prepare(messages: JSONArray, systemCount: Int, tools: JSONArray): JSONArray = synchronized(lock) {
+        if (controller.isOnDeviceOnly) return@synchronized tools
         if (SignedToolContext.hasPendingResponse(messages)) { promptDeadline = null; return@synchronized tools }
         val original = JSONArray(messages.toString())
         val precedingNames = toolNames
+        val precedingInput = processedInput
+        fun restore() {
+            while (messages.length() > 0) messages.remove(messages.length() - 1)
+            for (index in 0 until original.length()) messages.put(original.getJSONObject(index))
+            toolNames = precedingNames
+            processedInput = precedingInput
+        }
         var currentTools = JSONArray(tools.toString())
         fun payload(stage: String) = base().put("stage", stage).put("systemPrompt", messages.optJSONObject(0)?.optString("content").orEmpty())
             .put("toolPrompt", "").put("chatHistory", turns(messages)).put("preparedHistory", turns(messages))
@@ -110,22 +121,24 @@ internal class PackageHookChain(
                 "ToolPromptComposeHook" to "after_compose_tool_prompt", "PromptFinalizeHook" to "before_send")) {
                 dispatch(kind, stage, { payload(stage) }) { mutate(it, kind) }
             }
-            currentTools
+            if (controller.isOnDeviceOnly) {
+                restore()
+                tools
+            } else currentTools
         } catch (failure: Exception) {
-            while (messages.length() > 0) messages.remove(messages.length() - 1)
-            for (index in 0 until original.length()) messages.put(original.getJSONObject(index))
-            toolNames = precedingNames
+            restore()
             throw failure
         } finally { promptDeadline = null }
     }
     override fun tools(tools: JSONArray): JSONArray = synchronized(lock) {
+        if (controller.isOnDeviceOnly) return@synchronized tools
         val allowed = toolNames ?: return@synchronized tools
         JSONArray((0 until tools.length()).map(tools::getJSONObject).filter { it.getJSONObject("function").getString("name") in allowed })
     }
     override fun process(messages: JSONArray, systemCount: Int, maxTokens: Int?): AgentExtensionCompletion? =
         processStreaming(messages, systemCount, maxTokens) {}
     override fun processStreaming(messages: JSONArray, systemCount: Int, maxTokens: Int?, onDelta: (String) -> Unit): AgentExtensionCompletion? {
-        if (PackageHookInvoker.insideHook) return null
+        if (PackageHookInvoker.insideHook || controller.isOnDeviceOnly) return null
         return synchronized(lock) {
             val candidates = hooks.filter { it.row.optString("kind") == "MessageProcessingPlugin" }
             if (candidates.isEmpty()) return@synchronized null
@@ -137,10 +150,12 @@ internal class PackageHookChain(
                 .put("probeOnly", probe).put("executionId", executionId)
             val probeDeadline = now() + TimeUnit.SECONDS.toNanos(10)
             for (hook in candidates) {
+                if (controller.isOnDeviceOnly) return@synchronized null
                 controller.throwIfCancelled()
                 val remaining = TimeUnit.NANOSECONDS.toMillis(probeDeadline - now())
                 check(remaining >= 1000) { "PACKAGE_MESSAGE_PROBE_TIMEOUT" }
                 val probe = invoke(hook.record, hook.row, "", payload(true), minOf(remaining, hook.record.timeoutSeconds * 1000L))
+                if (controller.isOnDeviceOnly) return@synchronized null
                 controller.throwIfCancelled()
                 check(now() <= probeDeadline) { "PACKAGE_MESSAGE_PROBE_TIMEOUT" }
                 if (!PackageMessageResult.matched(probe)) continue
@@ -148,15 +163,20 @@ internal class PackageHookChain(
                 observeState("receiving")
                 val streamed = StringBuilder()
                 val result = try { PackageMessageOutput.withSink({ chunk ->
+                    check(!controller.isOnDeviceOnly) { "PACKAGE_HOOK_REVOKED" }
                     require(streamed.length.toLong() + chunk.length <= 256_000) { "PACKAGE_MESSAGE_OUTPUT_LIMIT" }
                     streamed.append(chunk); onDelta(chunk)
-                }) { invoke(hook.record, hook.row, "", payload(false), hook.record.timeoutSeconds * 1000L) } }
+                }) {
+                    check(!controller.isOnDeviceOnly) { "PACKAGE_HOOK_REVOKED" }
+                    invoke(hook.record, hook.row, "", payload(false), hook.record.timeoutSeconds * 1000L)
+                } }
                 catch (cancelled: io.github.mangi.nexo.agent.runtime.AgentRunCancelledException) { throw cancelled }
                 catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                 catch (failure: Exception) {
                     throw AgentModelFailure("PACKAGE_MESSAGE_PROCESSING_FAILED", false, "消息处理扩展未完成，请核对插件结果后再操作", failure)
                 }
                 controller.throwIfCancelled()
+                if (controller.isOnDeviceOnly) return@synchronized null
                 val final = if (result is JSONObject && PackageMessageResult.matched(result) && streamed.isNotEmpty() &&
                     listOf("text", "content", "chunks").none(result::has)) JSONObject(result.toString()).put("text", streamed.toString()) else result
                 return@synchronized PackageMessageResult.completion(final)
@@ -241,10 +261,13 @@ internal class PackageHookChain(
     companion object {
         fun load(context: Context, controller: AgentRunController, chatId: String?, modelName: String, native: AgentModelClient.ToolExecutor,
             readAllowed: (String, JSONObject) -> Boolean): AgentRunExtensions {
+            if (controller.isOnDeviceOnly) return AgentRunExtensions.NONE
             val records = CapabilityPackageStore(context).list().filter { it.enabled && it.enabledExtensions.isNotEmpty() }
             if (records.isEmpty()) return AgentRunExtensions.NONE
             val invoker = PackageHookInvoker(context, controller, native, readAllowed)
-            return PackageHookChain(records, invoker::invoke, controller, chatId, modelName, invoker::close)
+            val restriction = controller.onDeviceProcessingRequired(invoker::close)
+            return PackageHookChain(records, invoker::invoke, controller, chatId, modelName,
+                closeInvoker = { restriction.close(); invoker.close() })
         }
         private fun content(message: JSONObject): String = when (val value = message.opt("content")) { is String -> value; else -> value?.toString().orEmpty() }
         private fun turns(messages: JSONArray) = JSONArray((0 until messages.length()).map { index ->

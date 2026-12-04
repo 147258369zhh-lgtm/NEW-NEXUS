@@ -7,9 +7,7 @@ import io.github.mangi.nexo.ui.navigation.EntryBackHandler
 import io.github.mangi.nexo.application.metrics.RunMetricsActions
 import android.content.SharedPreferences
 import android.widget.Toast
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,6 +38,7 @@ import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.TravelExplore
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -58,7 +57,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -66,6 +64,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.NexoApp
 import io.github.mangi.nexo.R
+import io.github.zhh_lgtm.nexo.ui.providers.ProviderListRow
+import io.github.zhh_lgtm.nexo.ui.providers.ProviderListStatusTone
 import io.github.zhh_lgtm.nexo.metrics.AgentCandidateReliability
 import io.github.zhh_lgtm.nexo.metrics.AgentCandidateReliabilityKey
 import io.github.zhh_lgtm.nexo.metrics.AgentCandidateReliabilityStats
@@ -91,11 +91,15 @@ import io.github.mangi.nexo.data.model.typeLabel
 import io.github.mangi.nexo.data.repository.ProviderRepository
 import io.github.mangi.nexo.data.repository.ProviderCredentialRepository
 import io.github.mangi.nexo.data.repository.ProviderConnectionHealthStore
+import io.github.mangi.nexo.data.repository.ProviderConnectionProbe
+import io.github.mangi.nexo.data.repository.providerModelProbeTargets
+import io.github.mangi.nexo.ui.asProviderSettingsLoadState
 import io.github.mangi.nexo.data.repository.ProviderHealthRecord
 import io.github.mangi.nexo.data.repository.ProviderHealthState
 import io.github.mangi.nexo.data.repository.RuntimeConfigRepository
 import io.github.mangi.nexo.ui.components.MiuixDialogActions
 import io.github.mangi.nexo.ui.components.MiuixScaffoldPage
+import io.github.mangi.nexo.ui.components.NexoCompactAction
 import io.github.mangi.nexo.ui.components.NexoSettingsTabs
 import io.github.mangi.nexo.ui.components.NexoSettingsSurface
 import io.github.mangi.nexo.ui.components.ModelBrandMark
@@ -111,13 +115,13 @@ import io.github.mangi.nexo.ui.components.nexoControlSurface
 import io.github.mangi.nexo.ui.navigation.AppRoute
 import io.github.mangi.nexo.ui.navigation.NewProviderType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import io.github.mangi.nexo.ui.components.NexoSettingsCard as Card
-import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Icon
 import io.github.mangi.nexo.ui.components.NexoInputField as InputField
 import io.github.mangi.nexo.ui.components.NexoSettingsSmallTitle as SmallTitle
@@ -135,8 +139,8 @@ internal fun ModelProviderListScreen(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current.applicationContext
-    val providerLoadState by remember { io.github.mangi.nexo.ui.providerSettingsLoadState(ProviderRepository.providersFlow()) }
-        .collectAsState(initial = io.github.mangi.nexo.ui.cachedProviderSettingsLoadState())
+    val catalog by remember { ProviderRepository.settingsCatalog() }.collectAsState()
+    val providerLoadState = catalog.asProviderSettingsLoadState()
     val providers = (providerLoadState as? io.github.mangi.nexo.ui.ProviderSettingsLoadState.Loaded)?.providers.orEmpty()
     val connectionHealth by ProviderConnectionHealthStore.records.collectAsState()
     val modelHealth by ProviderConnectionHealthStore.modelRecords.collectAsState()
@@ -161,16 +165,19 @@ internal fun ModelProviderListScreen(
         if (pageTab != 1) return@LaunchedEffect
         RunMetricsActions.queries(context).candidateReliability().collect { candidateReliability = it }
     }
-    val providerCredentialState by produceState<Map<String, Boolean>>(emptyMap(), providers) {
-        value = withContext(Dispatchers.IO) {
-            providers.associate { provider -> provider.id to provider.hasUsableCredentials() }
-        }
+    val providerCredentialState by produceState<Map<String, Boolean>>(emptyMap(), catalog) {
+        value = catalog?.getOrNull()?.checkConfiguration { configured ->
+            configured.associate { provider -> provider.id to provider.hasUsableCredentials() }
+        }.orEmpty()
     }
     var searchQuery by remember { mutableStateOf("") }
     var showCandidateModels by rememberSaveable { mutableStateOf(false) }
     val mediaSettings by remember { io.github.mangi.nexo.data.repository.CloudToolsSettingsRepository.settingsFlow() }
         .collectAsState(initial = null)
     var providerToDelete by remember { mutableStateOf<ProviderSetting?>(null) }
+    var batchProbeJob by remember { mutableStateOf<Job?>(null) }
+    var batchProbeProgress by remember { mutableIntStateOf(0) }
+    var batchProbeTotal by remember { mutableIntStateOf(0) }
     var candidatePickerOpen by remember { mutableStateOf(false) }
     var savingOrder by remember { mutableStateOf(false) }
     fun saveOrder(order: List<ModelCandidateBinding>) {
@@ -203,6 +210,57 @@ internal fun ModelProviderListScreen(
     val providerListState = rememberLazyListState()
     val strategyListState = rememberLazyListState()
     val runtimeListState = rememberLazyListState()
+
+    fun runModelProbeBatch() {
+        if (batchProbeJob?.isActive == true) {
+            batchProbeJob?.cancel()
+            Toast.makeText(context, "正在停止模型检测", Toast.LENGTH_SHORT).show()
+            return
+        }
+        batchProbeProgress = 0
+        batchProbeJob = scope.launch {
+            var succeeded = 0
+            var failed = 0
+            var skipped = 0
+            try {
+                val targets = withContext(Dispatchers.IO) { providerModelProbeTargets(ProviderRepository.allProviders()) }
+                if (targets.isEmpty()) {
+                    Toast.makeText(context, "没有待检测的云端文本模型", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                batchProbeTotal = targets.size
+                targets.forEachIndexed { index, target ->
+                    batchProbeProgress = index + 1
+                    val currentProvider = withContext(Dispatchers.IO) {
+                        ProviderRepository.providerById(target.provider.id)
+                    }
+                    val currentModel = currentProvider?.models?.firstOrNull { it.id == target.model.id }
+                    if (currentProvider == null || currentModel == null || currentModel != target.model ||
+                        !currentProvider.isEnabled || !currentModel.isEnabled ||
+                        !currentModel.isChatModel() || currentModel.source == io.github.mangi.nexo.data.model.ModelSource.LOCAL ||
+                        io.github.mangi.nexo.data.model.ProviderEndpoint.isLocalOrPrivate(currentProvider.baseUrl)) {
+                        skipped += 1
+                    } else {
+                        val result = ProviderConnectionProbe.test(context, currentProvider, currentModel)
+                        if (result.isSuccess) succeeded += 1 else failed += 1
+                    }
+                }
+                Toast.makeText(
+                    context,
+                    "模型检测完成：成功 $succeeded，失败 $failed，跳过 $skipped；本地及非文本模型未检测",
+                    Toast.LENGTH_LONG,
+                ).show()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                Toast.makeText(context, "模型检测中断；已完成结果已同步到模型列表", Toast.LENGTH_LONG).show()
+            } finally {
+                batchProbeJob = null
+                batchProbeProgress = 0
+                batchProbeTotal = 0
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         RuntimeConfigRepository.ensureDefaults(NexoApp.serviceInstance)
@@ -327,14 +385,15 @@ internal fun ModelProviderListScreen(
                 }
             }
         }
+        val explicitCompaction = chooseRole(modelRoleSettings.compactionModelId, modelRoleSettings.compactionProviderId)
         FallbackModelPickerPage(
             providers = pickerProviders,
             selected = when (target) {
                 ModelRolePickerTarget.AUXILIARY -> selectedAuxiliary
-                ModelRolePickerTarget.COMPACTION -> effectiveCompaction
-                ModelRolePickerTarget.MEMORY -> effectiveMemory
-                ModelRolePickerTarget.LEARNING -> effectiveLearning
-                ModelRolePickerTarget.TRANSCRIPT -> effectiveTranscript
+                ModelRolePickerTarget.COMPACTION -> explicitCompaction
+                ModelRolePickerTarget.MEMORY -> selectedMemory
+                ModelRolePickerTarget.LEARNING -> selectedLearning
+                ModelRolePickerTarget.TRANSCRIPT -> selectedTranscript
                 ModelRolePickerTarget.NOTEBOOK -> selectedEntryModel(EntryTextModelRole.NOTEBOOK)
                 ModelRolePickerTarget.APP_MANAGER -> selectedEntryModel(EntryTextModelRole.APP_MANAGER)
                 ModelRolePickerTarget.FLOATING_ASSISTANT -> selectedEntryModel(EntryTextModelRole.FLOATING_ASSISTANT)
@@ -411,6 +470,18 @@ internal fun ModelProviderListScreen(
     MiuixScaffoldPage(
         title = stringResource(R.string.ui_model_provider_e8c7f5),
         onBack = onBack,
+        actions = {
+            if (pageTab == 0) {
+                val running = batchProbeJob?.isActive == true
+                NexoCompactAction(
+                    text = if (running) "取消 $batchProbeProgress/$batchProbeTotal" else "检测文本模型（可能计费）",
+                    icon = if (running) Icons.Rounded.Block else Icons.Rounded.Refresh,
+                    enabled = running || providerLoadState is io.github.mangi.nexo.ui.ProviderSettingsLoadState.Loaded,
+                    onClick = ::runModelProbeBatch,
+                    modifier = Modifier.padding(end = 12.dp),
+                )
+            }
+        },
         listState = when (pageTab) {
             1 -> strategyListState
             2 -> runtimeListState
@@ -935,14 +1006,44 @@ private fun FallbackModelPickerPage(
     onClear: () -> Unit,
 ) {
     var selectedProviderId by remember { mutableStateOf<String?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
     val activeProvider = providers.firstOrNull { it.provider.id == selectedProviderId }
+    val query = searchQuery.trim()
+    val filteredProviders = remember(providers, query) {
+        if (query.isBlank()) providers
+        else providers.filter { choice ->
+            choice.provider.name.contains(query, ignoreCase = true) ||
+                choice.models.any { it.displayName.contains(query, ignoreCase = true) || it.modelId.contains(query, ignoreCase = true) }
+        }
+    }
+    val filteredModels = remember(activeProvider, query) {
+        val models = activeProvider?.models.orEmpty()
+        if (query.isBlank()) models
+        else models.filter { it.displayName.contains(query, ignoreCase = true) || it.modelId.contains(query, ignoreCase = true) }
+    }
 
     MiuixScaffoldPage(
         title = if (activeProvider == null) "选择供应商" else "选择模型",
         onBack = {
-            if (activeProvider == null) onDismissRequest() else selectedProviderId = null
+            if (activeProvider == null) onDismissRequest() else {
+                selectedProviderId = null
+                searchQuery = ""
+            }
         },
     ) {
+        item(key = "picker_search") {
+            InputField(
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                onSearch = {},
+                expanded = false,
+                onExpandedChange = {},
+                label = if (activeProvider == null) "搜索供应商或模型" else "搜索模型",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+        }
         item(key = "clear") {
             FallbackPickerRow(
                 title = clearTitle,
@@ -957,7 +1058,7 @@ private fun FallbackModelPickerPage(
             )
         }
         if (activeProvider == null) {
-            items(providers, key = { "provider:${it.provider.id}" }) { choice ->
+            items(filteredProviders, key = { "provider:${it.provider.id}" }) { choice ->
                 val isSelected = selected?.provider?.id == choice.provider.id
                 val rowInteraction = remember { MutableInteractionSource() }
                 val rowPressed by rowInteraction.collectIsPressedAsState()
@@ -1035,7 +1136,7 @@ private fun FallbackModelPickerPage(
                     )
                 }
             }
-            items(activeProvider.models, key = { "model:${it.id}" }) { model ->
+            items(filteredModels, key = { "model:${it.id}" }) { model ->
                 FallbackPickerRow(
                     title = model.displayName,
                     subtitle = model.id.takeIf { !it.equals(model.displayName, ignoreCase = true) },
@@ -1156,7 +1257,6 @@ private fun FallbackPickerRow(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ProviderListItem(
     provider: ProviderSetting,
@@ -1167,70 +1267,34 @@ private fun ProviderListItem(
     onDelete: (() -> Unit)?,
     onSelect: () -> Unit,
 ) {
-    val opacity = if (provider.isEnabled) 1f else 0.6f
     val activeModelId = provider.models.firstOrNull { it.isEnabled }?.id
     val currentHealth = health?.takeIf { it.modelId.isBlank() || activeModelId != null && it.modelId == activeModelId }
-    NexoSettingsSurface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 4.dp)
-            .combinedClickable(onClick = onOpen, onLongClick = onDelete)
-            .graphicsLayer { alpha = opacity },
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            ProviderIcon(provider)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = provider.name,
-                        modifier = Modifier.weight(1f),
-                        style = MiuixTheme.textStyles.body1,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (isSelected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (isSelected) TagChip(text = stringResource(R.string.ui_current_25e74d), tone = TagChipTone.Emphasized)
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = when {
-                            !provider.isEnabled -> stringResource(R.string.ui_disabled_0fe5a9)
-                            !credentialsReady -> "待配置"
-                            currentHealth?.state == ProviderHealthState.HEALTHY -> "已连接"
-                            currentHealth?.state == ProviderHealthState.CATALOG_AVAILABLE -> "目录可用"
-                            currentHealth?.state == ProviderHealthState.FAILED -> "故障"
-                            else -> "待检查"
-                        },
-                        style = MiuixTheme.textStyles.footnote2,
-                        color = when (currentHealth?.state) {
-                            ProviderHealthState.HEALTHY -> NexoIconTone.SYSTEM.accent
-                            ProviderHealthState.CATALOG_AVAILABLE -> NexoIconTone.SYSTEM.accent
-                            ProviderHealthState.FAILED -> MiuixTheme.colorScheme.error
-                            else -> MiuixTheme.colorScheme.onSurfaceVariantSummary
-                        },
-                        maxLines = 1,
-                    )
-                    Text("·", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                    Text(
-                        pluralStringResource(R.plurals.provider_models_count, provider.models.size, provider.models.size),
-                        style = MiuixTheme.textStyles.footnote2,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        maxLines = 1,
-                    )
-                }
-            }
-            Checkbox(
-                state = ToggleableState(isSelected),
-                onClick = if (provider.isEnabled) onSelect else null,
-                enabled = provider.isEnabled,
-            )
-        }
-    }
+    ProviderListRow(
+        name = provider.name,
+        enabled = provider.isEnabled,
+        selected = isSelected,
+        status = when {
+            !provider.isEnabled -> stringResource(R.string.ui_disabled_0fe5a9)
+            !credentialsReady -> "待配置"
+            currentHealth?.state == ProviderHealthState.HEALTHY -> "已连接"
+            currentHealth?.state == ProviderHealthState.CATALOG_AVAILABLE -> "目录可用"
+            currentHealth?.state == ProviderHealthState.FAILED -> "故障"
+            else -> "待检查"
+        },
+        statusTone = when (currentHealth?.state) {
+            ProviderHealthState.HEALTHY, ProviderHealthState.CATALOG_AVAILABLE -> ProviderListStatusTone.Positive
+            ProviderHealthState.FAILED -> ProviderListStatusTone.Error
+            else -> ProviderListStatusTone.Neutral
+        },
+        positiveStatusColor = NexoIconTone.SYSTEM.accent,
+        modelCount = pluralStringResource(R.plurals.provider_models_count, provider.models.size, provider.models.size),
+        onOpen = onOpen,
+        onDelete = onDelete,
+        onSelect = onSelect,
+        surface = { modifier, content -> NexoSettingsSurface(modifier, content) },
+        icon = { ProviderIcon(provider) },
+        selectedBadge = { TagChip(text = stringResource(R.string.ui_current_25e74d), tone = TagChipTone.Emphasized) },
+    )
 }
 
 @Composable

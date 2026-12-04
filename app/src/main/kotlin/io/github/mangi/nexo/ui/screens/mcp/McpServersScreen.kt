@@ -5,7 +5,6 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,7 +19,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Refresh
@@ -46,9 +44,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.R
+import io.github.zhh_lgtm.nexo.ui.capabilities.mcp.McpToolToggle
+import io.github.zhh_lgtm.nexo.ui.capabilities.mcp.mcpDetailTools
 import io.github.mangi.nexo.agent.mcp.McpConnectorAuthorization
 import io.github.mangi.nexo.agent.mcp.McpServerManager
 import io.github.mangi.nexo.agent.mcp.McpServerLifecycleService
@@ -67,8 +66,6 @@ import io.github.mangi.nexo.ui.components.ListEmptyState
 import io.github.mangi.nexo.ui.components.DetailListRow
 import io.github.mangi.nexo.ui.components.NexoIconTile
 import io.github.mangi.nexo.ui.components.NexoIconTone
-import io.github.mangi.nexo.ui.components.NexoStatusPill
-import io.github.mangi.nexo.ui.components.NexoStatusTone
 import io.github.mangi.nexo.ui.components.NexoUiMetrics
 import io.github.mangi.nexo.ui.components.MiuixDialogActions
 import io.github.mangi.nexo.ui.components.MiuixScaffoldPage
@@ -76,8 +73,6 @@ import io.github.mangi.nexo.ui.components.NexoSettingsTabs
 import io.github.mangi.nexo.ui.components.nexoCardSurface
 import io.github.mangi.nexo.ui.navigation.AppRoute
 import io.github.mangi.nexo.ui.navigation.EntryBackHandler
-import io.github.mangi.nexo.ui.pages.providers.TagChip
-import io.github.mangi.nexo.ui.pages.providers.TagChipTone
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -163,15 +158,15 @@ private fun McpServersContent(
     var refreshServersKey by remember { mutableIntStateOf(0) }
     val serversLoad = rememberMcpServersLoadState(refreshServersKey)
     val servers = (serversLoad as? McpServersLoadState.Loaded)?.servers.orEmpty()
-    val directoryById by produceState<Map<String, EtaConnectorCatalogEntry>>(emptyMap(), workshop, context.applicationContext) {
+    val directoryByCatalogId by produceState<Map<String, ConnectorCatalogEntry>>(emptyMap(), workshop, context.applicationContext) {
         if (workshop) value = withContext(Dispatchers.IO) {
-            runCatchingPreservingCancellation { EtaConnectorCatalog.read(context.applicationContext).associateBy { "eta-mcp-${it.id}" } }
+            runCatchingPreservingCancellation { ConnectorCatalog.read(context.applicationContext).associateBy { it.id } }
                 .getOrDefault(emptyMap())
         }
     }
     var showAdd by remember { mutableStateOf(false) }
     var showPresets by rememberSaveable { mutableStateOf(false) }
-    var localSetup by remember { mutableStateOf<EtaConnectorCatalogEntry?>(null) }
+    var localSetup by remember { mutableStateOf<ConnectorCatalogEntry?>(null) }
     var addingPreset by remember { mutableStateOf<String?>(null) }
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
@@ -248,6 +243,13 @@ private fun McpServersContent(
 
     val catalogOpen = workshop && showPresets
     val showConnections = workshop || selectedTab == 0
+    val directoryTime = if (showConnections && !catalogOpen) rememberMcpExpiryTime(servers) else 0L
+    val installedConnections = remember(serversLoad, directoryTime, showConnections, catalogOpen) {
+        if (showConnections && !catalogOpen) serversLoad.toInstalledConnectionsState(directoryTime) else null
+    }
+    val workshopServers = remember(servers, workshop, catalogOpen) {
+        if (workshop && !catalogOpen) servers.associateBy { it.id } else null
+    }
     fun openAdd() {
         if (workshop) showPresets = true else showAdd = true
     }
@@ -364,43 +366,14 @@ private fun McpServersContent(
             }
         },
     ) {
-        if (!workshop && showConnections) item(key = "mcp_overview") {
-            if (serversLoad is McpServersLoadState.Loaded) McpConnectionOverviewCard(servers)
-        }
-        if (showConnections) {
-            when (serversLoad) {
-                McpServersLoadState.Loading -> item(key = "servers_loading") { Text(
-                    text = stringResource(R.string.mcp_servers_loading),
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 18.dp),
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                ) }
-                McpServersLoadState.Failed -> Unit
-                is McpServersLoadState.Loaded -> {
-                    item(key = "servers_heading") { SmallTitle(
-                        stringResource(R.string.mcp_configured_servers, servers.size),
-                        modifier = Modifier.padding(start = 4.dp, bottom = 2.dp),
-                    ) }
-                    if (shouldShowMcpServersEmptyState(serversLoad)) {
-                        item(key = "servers_empty") { Card(Modifier.padding(horizontal = 16.dp).padding(bottom = NexoUiMetrics.groupGap)) {
-                            ListEmptyState(
-                                title = stringResource(R.string.mcp_empty_title),
-                                summary = stringResource(R.string.mcp_empty_summary),
-                                icon = Icons.Rounded.Hub,
-                                action = {
-                                    TextButton(text = stringResource(R.string.mcp_add_server), onClick = ::openAdd)
-                                },
-                            )
-                        } }
-                    } else {
-                        servers.forEach { server ->
-                            item(key = "server:${server.id}") {
-                                if (workshop) McpWorkshopServerRow(server, directoryById[server.id]) { onOpenServer(server.id) }
-                                else McpServerListCard(server) { onOpenServer(server.id) }
-                            }
-                        }
-                    }
-                }
-            }
+        if (installedConnections != null) {
+            installedMcpConnectionItems(
+                state = installedConnections,
+                workshopServers = workshopServers,
+                directoryByCatalogId = directoryByCatalogId,
+                onAdd = ::openAdd,
+                onOpenServer = onOpenServer,
+            )
         }
         if (!workshop && selectedTab == 1) item(key = "portable") {
             SmallTitle("批量迁移", modifier = Modifier.padding(start = 4.dp, bottom = 2.dp))
@@ -438,7 +411,7 @@ private fun McpServersContent(
     }
 
     localSetup?.let { entry ->
-        EtaStdioSetupDialog(
+        StdioSetupDialog(
             entry = entry,
             onDismiss = { localSetup = null },
             onSaved = { id ->
@@ -635,96 +608,6 @@ private fun McpServersContent(
     }
 }
 
-@Composable
-private fun McpConnectionOverviewCard(servers: List<McpServerSetting>) {
-    val healthy = servers.count { it.enabled && it.lastError.isNullOrBlank() && it.lastHealthyAt != null }
-    val tools = servers.sumOf { it.activeTools.size }
-    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Row(
-            modifier = Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            NexoIconTile(Icons.Rounded.Hub, tone = NexoIconTone.TOOL, size = 42.dp, glyphSize = 22.dp)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("MCP 连接", style = MiuixTheme.textStyles.title3, fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TagChip("${servers.size} 个连接")
-                    TagChip("$tools 项工具", TagChipTone.Emphasized)
-                    if (servers.isNotEmpty()) TagChip("$healthy 个正常")
-                }
-            }
-            NexoStatusPill(
-                text = if (servers.isEmpty()) "未配置" else if (healthy > 0) "曾连接成功" else "待连接",
-                tone = if (healthy > 0) NexoStatusTone.Positive else NexoStatusTone.Neutral,
-            )
-        }
-    }
-}
-
-@Composable
-private fun McpServerListCard(server: McpServerSetting, onClick: () -> Unit) {
-    val failed = server.lastError?.isNotBlank() == true
-    val status = when {
-        !server.enabled -> "已停用" to NexoStatusTone.Neutral
-        failed -> "需处理" to NexoStatusTone.Danger
-        server.lastHealthyAt != null -> "最近检测成功" to NexoStatusTone.Positive
-        else -> "待检测" to NexoStatusTone.Warning
-    }
-    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = 13.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            NexoIconTile(
-                icon = Icons.Rounded.Hub,
-                tone = if (failed) NexoIconTone.RISK else NexoIconTone.TOOL,
-            )
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = server.name,
-                        modifier = Modifier.weight(1f),
-                        style = MiuixTheme.textStyles.body1,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    NexoStatusPill(text = status.first, tone = status.second)
-                }
-                Text(
-                    text = when {
-                        !server.enabled -> "启用连接后可使用已开放的工具"
-                        failed -> server.lastError.orEmpty().take(90)
-                        server.lastHealthyAt == null -> "打开连接详情并刷新工具列表"
-                        server.activeTools.isEmpty() -> "打开连接详情并启用需要的工具"
-                        server.transportType == McpTransportType.STDIO -> server.stdioCommand
-                        else -> server.url
-                    },
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = if (failed) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TagChip(if (server.transportType == McpTransportType.STDIO) "STDIO · ${mcpExecutionLabel(server.executionTarget, server.linuxBackend)}" else "HTTP")
-                    TagChip("${server.activeTools.size}/${server.tools.size} 工具", TagChipTone.Emphasized)
-                }
-            }
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-                tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
-            )
-        }
-    }
-}
-
 private fun readBoundedMcpConfig(context: Context, uri: Uri): String {
     val input = context.contentResolver.openInputStream(uri) ?: error("无法读取所选文件")
     input.use { stream ->
@@ -758,7 +641,8 @@ internal fun McpServerDetailScreen(
     val serversLoad = rememberMcpServersLoadState(refreshServersKey)
     val servers = (serversLoad as? McpServersLoadState.Loaded)?.servers.orEmpty()
     val server = servers.firstOrNull { it.id == serverId }
-    val savedPreset = workshop && serverId.startsWith("eta-mcp-")
+    val presetCatalogId = McpPresetServerIds.catalogId(serverId)
+    val savedPreset = workshop && presetCatalogId != null
     var working by remember { mutableStateOf(false) }
     var pendingRiskyTool by remember { mutableStateOf<McpToolDefinition?>(null) }
     var showDelete by remember { mutableStateOf(false) }
@@ -772,7 +656,7 @@ internal fun McpServerDetailScreen(
         val saved = server
         value = if (workshop && saved != null) withContext(Dispatchers.IO) {
             runCatchingPreservingCancellation {
-                EtaConnectorCatalog.read(context.applicationContext).any { row ->
+                ConnectorCatalog.read(context.applicationContext).any { row ->
                     val preset = row.toRemotePreset()
                     preset != null && preset.auth == McpPresetAuth.BROWSER_OAUTH && preset.matchesEndpoint(saved)
                 }
@@ -801,6 +685,7 @@ internal fun McpServerDetailScreen(
     var debugFailed by remember(serverId) { mutableStateOf(false) }
     var debugWorking by remember { mutableStateOf(false) }
     var selectedTab by rememberSaveable(serverId) { mutableStateOf(0) }
+    val directoryTime = if (selectedTab == 0 && server != null) rememberMcpExpiryTime(listOf(server)) else 0L
     val connectionListState = rememberLazyListState()
     val toolsListState = rememberLazyListState()
 
@@ -985,17 +870,17 @@ internal fun McpServerDetailScreen(
                             tokenError = null
                             tokenRevisionReady = false
                             if (server.authorizationType == McpAuthorizationType.STDIO_ENV) {
-                                val names = runCatching { EtaStdioPresets.read(context)[server.id.removePrefix("eta-mcp-")]?.environmentNames }.getOrNull()
+                                val names = runCatching { StdioPresets.read(context)[presetCatalogId ?: server.id]?.environmentNames }.getOrNull()
                                 protectedInput = names.orEmpty().joinToString("\n") { "$it=" }
                             }
-                            val matched = EtaMcpWorkshopPresets.byId[server.id.removePrefix("eta-mcp-")]
+                            val matched = McpWorkshopPresets.byId[presetCatalogId ?: server.id]
                                 ?.takeIf { it.matchesEndpoint(server) }
                             credentialName = matched?.credentialNames?.singleOrNull().orEmpty()
                             if (server.authorizationType == McpAuthorizationType.HEADERS) {
                                 protectedInput = matched?.credentialNames.orEmpty().joinToString("\n") { name ->
                                     when {
-                                        server.id == "eta-mcp-tencent_websearch" && name.equals("source", true) -> "$name: tx_cloud_user"
-                                        server.id in setOf("eta-mcp-juhe", "eta-mcp-wps365") && name.equals("Authorization", true) -> "$name: Bearer "
+                                        presetCatalogId == "tencent_websearch" && name.equals("source", true) -> "$name: tx_cloud_user"
+                                        presetCatalogId in setOf("juhe", "wps365") && name.equals("Authorization", true) -> "$name: Bearer "
                                         else -> "$name: "
                                     }
                                 }
@@ -1037,6 +922,7 @@ internal fun McpServerDetailScreen(
                     value = when {
                         !workshop && !server.enabled -> "已停用"
                         server.lastError != null -> "需处理"
+                        server.toolsExpired(directoryTime) -> "目录待刷新"
                         server.lastHealthyAt != null -> if (workshop) "上次检测正常" else "正常"
                         else -> "未检测"
                     },
@@ -1059,45 +945,45 @@ internal fun McpServerDetailScreen(
             }
         }
         if (selectedTab == 1) {
-            val ambiguousNames = server.tools.groupingBy { it.name }.eachCount().filterValues { it > 1 }.keys
-            item(key = "tools_heading") { SmallTitle(stringResource(R.string.mcp_tools_count, server.tools.size)) }
-            if (server.tools.isEmpty()) {
-                item(key = "tools_empty") { Card(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+            mcpDetailTools(
+                tools = server.tools,
+                enabledNames = server.enabledToolNames,
+                serverEnabled = server.enabled,
+                working = working,
+                nameOf = McpToolDefinition::name,
+                readOnlyHint = McpToolDefinition::readOnlyHint,
+                heading = { SmallTitle(stringResource(R.string.mcp_tools_count, it)) },
+                empty = { Card(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                     ListEmptyState(
                         title = stringResource(R.string.mcp_no_tools),
                         summary = stringResource(R.string.mcp_refresh_tools_hint),
                         icon = Icons.Rounded.Refresh,
                     )
-                } }
-            } else {
-                server.tools.forEachIndexed { index, tool ->
-                    item(key = "tool:${tool.name}:$index") { Card(Modifier.padding(horizontal = 16.dp, vertical = 3.dp)) {
-                        Column {
-                        val checked = tool.name in server.enabledToolNames
-                        val ambiguous = tool.name in ambiguousNames
+                } },
+            ) { row ->
+                val tool = row.tool
+                Card(Modifier.padding(horizontal = 16.dp, vertical = 3.dp)) {
+                    Column {
                         ArrowPreference(
                             title = stringResource(R.string.mcp_debug_tool),
                             summary = tool.name,
-                            enabled = checked && !working && !ambiguous,
+                            enabled = row.canDebug,
                             onClick = { debugTool = tool; debugArgs = "{}"; debugResult = null; debugFailed = false },
                         )
                         SwitchPreference(
                             title = tool.title.ifBlank { tool.name },
-                            summary = if (ambiguous) "服务返回同名工具，请修正服务后刷新" else toolSummary(tool),
-                            checked = checked,
+                            summary = if (row.ambiguous) "服务返回同名工具，请修正服务后刷新" else toolSummary(tool),
+                            checked = row.checked,
                             onCheckedChange = { enabled ->
-                                if (enabled && ambiguous) {
-                                    Toast.makeText(context, "服务返回同名工具，请修正服务后刷新", Toast.LENGTH_LONG).show()
-                                } else if (enabled && tool.readOnlyHint != true) {
-                                    pendingRiskyTool = tool
-                                } else {
-                                    changeSetting("settings.mcp_tool", org.json.JSONObject().put("serverId", serverId)
+                                when (row.toggle(enabled)) {
+                                    McpToolToggle.RejectDuplicate -> Toast.makeText(context, "服务返回同名工具，请修正服务后刷新", Toast.LENGTH_LONG).show()
+                                    McpToolToggle.ConfirmEnable -> pendingRiskyTool = tool
+                                    McpToolToggle.Apply -> changeSetting("settings.mcp_tool", org.json.JSONObject().put("serverId", serverId)
                                         .put("toolName", tool.name).put("enabled", enabled))
                                 }
                             },
                         )
-                        }
-                    } }
+                    }
                 }
             }
         }
@@ -1198,7 +1084,7 @@ internal fun McpServerDetailScreen(
                 }
                 MiuixDialogActions(
                     confirmText = stringResource(if (debugWorking) R.string.mcp_debug_running else R.string.mcp_debug_call),
-                    confirmEnabled = !debugWorking,
+                    confirmEnabled = server?.enabled == true && !debugWorking,
                     onCancel = { if (!debugWorking) debugTool = null },
                     onConfirm = {
                         val current = debugTool ?: return@MiuixDialogActions
@@ -1313,7 +1199,6 @@ internal fun McpServerDetailScreen(
                         val entered = token
                         val protectedValue = try {
                             when (current.authorizationType) {
-                                McpAuthorizationType.URL_KEY -> if (entered.isBlank()) null else McpCredential.UrlKey(credentialName.trim(), entered.trim())
                                 McpAuthorizationType.STDIO_ENV -> if (protectedInput.isBlank()) null else {
                                     val values = linkedMapOf<String, String>()
                                     protectedInput.lineSequence().filter(String::isNotBlank).forEach { line ->
@@ -1347,6 +1232,9 @@ internal fun McpServerDetailScreen(
                             try {
                                 withContext(Dispatchers.IO) {
                                     if (personalTokenEdit != null) McpConnectorAuthorization.savePersonalToken(current, entered, tokenRevision)
+                                    else if (current.authorizationType == McpAuthorizationType.URL_KEY) {
+                                        McpServerRepository.saveUrlKeyInput(current, credentialName, entered, tokenRevision)
+                                    }
                                     else if (protectedMode) McpServerRepository.updateWithCredential(current, current, protectedValue, tokenRevision)
                                     else McpServerRepository.update(current, current.copy(authorizationType =
                                         if (entered.isBlank()) McpAuthorizationType.NONE else McpAuthorizationType.BEARER),
@@ -1407,7 +1295,7 @@ private suspend inline fun <T> runCatchingPreservingCancellation(block: suspend 
 }
 
 
-private fun mcpExecutionLabel(target: String, backend: String): String =
+internal fun mcpExecutionLabel(target: String, backend: String): String =
     if (target == "android") "Android" else "${if (target == "debian") "Debian" else "Alpine"} · ${if (backend == "proot") "PRoot" else "Root"}"
 
 @Composable

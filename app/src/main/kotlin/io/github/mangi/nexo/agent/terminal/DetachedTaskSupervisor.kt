@@ -3,6 +3,8 @@ package io.github.mangi.nexo.agent.terminal
 import io.github.mangi.nexo.core.AgentLogger
 
 import android.content.Context
+import io.github.mangi.nexo.agent.device.RootAccess
+import io.github.mangi.nexo.agent.device.RootExecutionLifetime
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -76,6 +78,7 @@ internal class DetachedTaskSupervisor(
         timeoutMs: Long = 0,
     ): DaemonStartResult {
         if (identity != "root" && identity != "user") return DaemonStartResult.Failed("INVALID_ARGUMENT", "执行身份无效")
+        val rootLifetime = if (identity == "root") RootAccess.executionLifetime else null
         if (identity == "root" && !rootAvailable()) return DaemonStartResult.Failed("ROOT_REQUIRED", "Root 授权不可用")
         if (identity == "user" && environment.isLinux && LinuxEnvironmentPaths.backendOf(rootfsPath(environment)) != LinuxExecutionBackend.PROOT) {
             return DaemonStartResult.Failed("LINUX_ENVIRONMENT_REQUIRES_ROOT", "所选 Linux 环境需要 Root")
@@ -88,7 +91,7 @@ internal class DetachedTaskSupervisor(
         }
         val id = (if (commandTask) "job_" else "dm_") + UUID.randomUUID().toString().take(8)
         val token = UUID.randomUUID().toString().replace("-", "")
-        if (commandTask) return startCommand(id, command, cwd, identity, environment, description, timeoutMs)
+        if (commandTask) return startCommand(id, command, cwd, identity, environment, description, timeoutMs, rootLifetime)
         if (identity == "user") return startUserDaemon(id, token, command, cwd, environment)
         val wireDir = wireDaemonDir(environment)
         val wirePidFile = "$wireDir/$id.pid"
@@ -116,7 +119,11 @@ internal class DetachedTaskSupervisor(
             append("cat ${shellQuote(wirePidFile)} 2>/dev/null")
         }
         // 启动器必须裸跑：托管壳的 wait 会卡住已后台化的子进程，退出前的同组清理也会杀死它们。
-        val result = launchRaw(identity, environment, launcherScript, timeoutSeconds = 10)
+        val result = launchRaw(identity, environment, launcherScript, 10, requireNotNull(rootLifetime))
+        if (result.exitCode == -3) {
+            val code = result.stderr.decodeToString()
+            return DaemonStartResult.Failed(code, code)
+        }
         val outputText = result.output.decodeToString().trim()
         val pid = outputText.lineSequence().map { it.trim() }.lastOrNull { it.isNotEmpty() }?.toLongOrNull()
         if (result.exitCode != 0 || pid == null || pid <= 1) {
@@ -227,7 +234,8 @@ internal class DetachedTaskSupervisor(
     }
 
     private fun startCommand(id: String, command: String, cwd: String, identity: String,
-        environment: TerminalEnvironment, description: String, timeoutMs: Long): DaemonStartResult {
+        environment: TerminalEnvironment, description: String, timeoutMs: Long,
+        rootLifetime: RootExecutionLifetime?): DaemonStartResult {
         val workspace = hostWorkspaceFor(environment, identity)
         val wireDir = when {
             environment.isLinux -> LINUX_DAEMON_DIR
@@ -238,7 +246,8 @@ internal class DetachedTaskSupervisor(
         val script = "mkdir -p ${shellQuote(wireDir)} && { cd ${shellQuote(cwd)} && " +
             commandPayload(command, "$wireDir/$id.exit") + "; } > ${shellQuote(logPath)} 2>&1"
         val process = oneShotSupervisor.startShellProcess(identity, script, true, environment,
-            linuxRootfsPath = rootfsPath(environment), linuxSharedMounts = linuxSharedMountsProvider())
+            linuxRootfsPath = rootfsPath(environment), linuxSharedMounts = linuxSharedMountsProvider(),
+            rootLifetime = rootLifetime)
             ?: return DaemonStartResult.Failed("PROCESS_START_FAILED", "无法启动后台命令")
         val ownership = oneShotSupervisor.ownershipOf(process)
         if (ownership == null) {
@@ -264,7 +273,8 @@ internal class DetachedTaskSupervisor(
             try {
                 val exitCode = process.waitFor()
                 reader.join(500)
-                completeCommand(id, if (running.stopReason == null) exitCode else null, running.stopReason)
+                val reason = running.stopReason ?: "ROOT_OUTCOME_UNKNOWN".takeIf { rootLifetime?.isRevoked == true }
+                completeCommand(id, exitCode.takeIf { reason == null }, reason)
             } finally {
                 oneShotSupervisor.retireExitedProcess(process)
                 COMMAND_PROCESSES.remove(id, running)
@@ -526,6 +536,7 @@ internal class DetachedTaskSupervisor(
         environment: TerminalEnvironment,
         script: String,
         timeoutSeconds: Long,
+        lifetime: RootExecutionLifetime,
     ): OneShotShellResult {
         val payload = when (environment) {
             TerminalEnvironment.ANDROID -> oneShotSupervisor.buildAndroidPayload(identity, script)
@@ -535,6 +546,7 @@ internal class DetachedTaskSupervisor(
                 oneShotSupervisor.buildLinuxPayload(rootfs, script, linuxSharedMountsProvider())
             }
         }
+        if (lifetime.isRevoked) return OneShotShellResult(-3, ByteArray(0), "ROOT_REVOKED".toByteArray())
         val process = runCatching {
             val builder = if (identity == "root") {
                 ProcessBuilder("su", "-c", payload)
@@ -545,18 +557,28 @@ internal class DetachedTaskSupervisor(
         }.getOrElse {
             return OneShotShellResult(-1, ByteArray(0), (it.message ?: "无法启动进程").toByteArray())
         }
-        val output = ByteArrayOutputCollector()
-        val reader = thread(name = "agent-daemon-launch-reader", isDaemon = true) {
-            process.inputStream.use { input -> output.readFrom(input) }
-        }
-        val finished = runCatching { process.waitFor(timeoutSeconds, TimeUnit.SECONDS) }.getOrDefault(false)
-        if (!finished) {
+        if (!lifetime.register(process)) {
             runCatching { process.destroyForcibly() }
-            runCatching { reader.join(500) }
-            return OneShotShellResult(-2, output.bytes(), "命令执行超时".toByteArray())
+            return OneShotShellResult(-3, ByteArray(0), "ROOT_OUTCOME_UNKNOWN".toByteArray())
         }
-        runCatching { reader.join(500) }
-        return OneShotShellResult(process.exitValue(), output.bytes(), ByteArray(0))
+        try {
+            val output = ByteArrayOutputCollector()
+            val reader = thread(name = "agent-daemon-launch-reader", isDaemon = true) {
+                process.inputStream.use { input -> output.readFrom(input) }
+            }
+            val finished = runCatching { process.waitFor(timeoutSeconds, TimeUnit.SECONDS) }.getOrDefault(false)
+            if (lifetime.isRevoked) return OneShotShellResult(-3, ByteArray(0), "ROOT_OUTCOME_UNKNOWN".toByteArray())
+            if (!finished) {
+                runCatching { process.destroyForcibly() }
+                runCatching { reader.join(500) }
+                return OneShotShellResult(-2, output.bytes(), "命令执行超时".toByteArray())
+            }
+            runCatching { reader.join(500) }
+            if (lifetime.isRevoked) return OneShotShellResult(-3, ByteArray(0), "ROOT_OUTCOME_UNKNOWN".toByteArray())
+            return OneShotShellResult(process.exitValue(), output.bytes(), ByteArray(0))
+        } finally {
+            lifetime.unregister(process)
+        }
     }
 
     private fun wireDaemonDir(environment: TerminalEnvironment): String =
@@ -577,7 +599,7 @@ internal class DetachedTaskSupervisor(
         linuxRootfsPathProvider?.invoke(environment) ?: linuxRootfsPath
 
     internal fun hostWorkspaceFor(environment: TerminalEnvironment, identity: String): String =
-        if (environment.isLinux && workspacePath != null) workspacePath
+        if (environment.isLinux) (workspacePath ?: TerminalRuntime.userWorkspacePath)
         else if (identity == "user") TerminalRuntime.userWorkspacePath else TerminalRuntime.ROOT_WORKSPACE_PATH
 
     private fun pruneExitedRecords(statuses: List<DetachedTaskStatus>) {

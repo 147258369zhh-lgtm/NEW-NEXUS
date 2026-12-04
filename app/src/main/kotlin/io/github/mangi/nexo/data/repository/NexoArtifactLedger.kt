@@ -32,12 +32,12 @@ internal class NexoArtifactLedger(private val context: Context) : ArtifactLedger
         )
         val registered = stored.toContract()
         // Failure to copy or save the optional archive receipt must not undo registration.
-        runCatching {
-            if (registered.status == ArtifactStatus.VERIFIED && GeneratedFilesPublicationStore.read(context, registered.id) == null) {
-                GeneratedFilesArchive.publishArtifact(context, registered)?.let { published ->
-                    GeneratedFilesPublicationStore.write(context, registered.id, published)
-                }
-            }
+        if (registered.status == ArtifactStatus.VERIFIED) runCatching {
+            GeneratedFilesPublicationStore.publishIfNeeded(context, registered)
+        }.onFailure { failure ->
+            io.github.mangi.nexo.core.AndroidAgentLogger.warn(
+                "Generated file SAF publish failed: id=${registered.id} type=${failure.javaClass.simpleName}",
+            )
         }
         return registered
     }

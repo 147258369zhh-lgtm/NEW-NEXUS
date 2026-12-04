@@ -1,17 +1,30 @@
 package io.github.mangi.nexo.ui.screens.plugin2
 
 import android.annotation.SuppressLint
+import android.app.Application
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.Bundle
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.ServiceWorkerController
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import io.github.mangi.nexo.AppProcessPolicy
+import io.github.mangi.nexo.agent.plugin2.Plugin2LoginPolicy
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.util.UUID
 
 /**
  * Isolated WebView login activity for plugins via `nexo.ui.openLogin(...)`.
@@ -20,15 +33,40 @@ import org.json.JSONObject
 class Plugin2LoginWebViewActivity : ComponentActivity() {
     private var webView: WebView? = null
     private var finished = false
+    private var ownsProfile = false
+    private var sessionId: String? = null
+    private var loadedUrl: String? = null
 
-    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val url = intent.getStringExtra(EXTRA_URL).orEmpty()
+        enableEdgeToEdge()
+        val id = intent.getStringExtra(EXTRA_SESSION_ID)
+        sessionId = id?.takeIf { runCatching { UUID.fromString(it).toString() }.getOrNull() == it }
+        setResult(RESULT_CANCELED, Intent().putExtra(EXTRA_SESSION_ID, sessionId))
+        val policy = runCatching {
+            Plugin2LoginPolicy.fromJson(JSONObject(requireNotNull(intent.getStringExtra(EXTRA_LOGIN_POLICY))))
+        }.getOrNull()
+        if (sessionId == null || policy == null ||
+            !AppProcessPolicy.isPluginLoginProcess(Application.getProcessName(), packageName) || profileInUse
+        ) {
+            finishCancelled()
+            return
+        }
+        profileInUse = true
+        ownsProfile = true
+        ServiceWorkerController.getInstance().serviceWorkerWebSettings.apply {
+            blockNetworkLoads = true
+            allowFileAccess = false
+            allowContentAccess = false
+        }
+        clearProfile {
+            if (!finished && !isFinishing && !isDestroyed) showLogin(policy)
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun showLogin(policy: Plugin2LoginPolicy) {
         val titleText = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "账号授权登录" }
-        val successHost = intent.getStringExtra(EXTRA_SUCCESS_HOST).orEmpty().trim()
-        val successPath = intent.getStringExtra(EXTRA_SUCCESS_PATH).orEmpty().trim()
-        val extractCookies = intent.getStringArrayListExtra(EXTRA_EXTRACT_COOKIES).orEmpty()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -54,7 +92,9 @@ class Plugin2LoginWebViewActivity : ComponentActivity() {
             textSize = 14f
             setPadding(24, 12, 24, 12)
             setTextColor(0xFF60A5FA.toInt())
-            setOnClickListener { completeWithCookies(webView?.url.orEmpty(), extractCookies) }
+            setOnClickListener {
+                loadedUrl?.takeIf { it == webView?.url }?.let { completeWithCookies(policy, it) }
+            }
         }
         val cancelBtn = TextView(this).apply {
             text = "取消"
@@ -73,73 +113,90 @@ class Plugin2LoginWebViewActivity : ComponentActivity() {
                 0,
                 1f,
             )
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.userAgentString = settings.userAgentString
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                allowFileAccess = false
+                allowContentAccess = false
+                javaScriptCanOpenWindowsAutomatically = false
+                setSupportMultipleWindows(false)
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                cacheMode = WebSettings.LOAD_NO_CACHE
+                useWideViewPort = true
+                loadWithOverviewMode = true
+            }
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
             webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                    val target = request?.url?.toString().orEmpty()
-                    if (matchesSuccess(target, successHost, successPath)) {
-                        completeWithCookies(target, extractCookies)
-                        return true
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    val url = request.url.toString()
+                    if (request.isForMainFrame) {
+                        loadedUrl = null
+                        if (policy.matchesSuccess(url)) {
+                            completeWithCookies(policy, url)
+                            return true
+                        }
                     }
-                    return false
+                    return !policy.allowsNavigation(url)
                 }
 
-                override fun onPageFinished(view: WebView?, currentUrl: String?) {
-                    super.onPageFinished(view, currentUrl)
-                    val u = currentUrl.orEmpty()
-                    if (matchesSuccess(u, successHost, successPath)) {
-                        completeWithCookies(u, extractCookies)
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                    if (policy.allowsNavigation(request.url.toString())) return null
+                    return WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(),
+                        ByteArrayInputStream(ByteArray(0)))
+                }
+
+                override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                    loadedUrl = null
+                    if (!policy.allowsNavigation(url)) {
+                        view.stopLoading()
+                        finishCancelled()
                     }
+                }
+
+                override fun onPageFinished(view: WebView, url: String) {
+                    if (finished || url != view.url || !policy.allowsNavigation(url)) return
+                    loadedUrl = url
+                    if (policy.matchesSuccess(url)) completeWithCookies(policy, url)
+                }
+
+                override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
+                    if (request.isForMainFrame) finishCancelled()
+                }
+
+                override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
+                    if (request.isForMainFrame) finishCancelled()
                 }
             }
         }
         webView = wv
         root.addView(header)
         root.addView(wv)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, windowInsets ->
+            val topBars = windowInsets.getInsets(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout())
+            val bottomBars = windowInsets.getInsets(WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.ime())
+            header.setPadding(36 + topBars.left, 28 + topBars.top, 36 + topBars.right, 24)
+            v.setPadding(0, 0, 0, bottomBars.bottom)
+            windowInsets
+        }
         setContentView(root)
+        ViewCompat.requestApplyInsets(root)
 
-        if (url.startsWith("https://") || url.startsWith("http://")) {
-            wv.loadUrl(url)
-        } else {
-            finishCancelled()
-        }
+        wv.loadUrl(policy.startUrl)
     }
 
-    private fun matchesSuccess(url: String, successHost: String, successPath: String): Boolean {
-        if (successHost.isBlank() && successPath.isBlank()) return false
-        val uri = runCatching { android.net.Uri.parse(url) }.getOrNull() ?: return false
-        val hostOk = successHost.isBlank() || (uri.host.orEmpty().equals(successHost, ignoreCase = true) ||
-            uri.host.orEmpty().endsWith(".$successHost", ignoreCase = true))
-        val pathOk = successPath.isBlank() || uri.path.orEmpty().startsWith(successPath)
-        return hostOk && pathOk
-    }
-
-    private fun completeWithCookies(currentUrl: String, extractCookieNames: List<String>) {
-        if (finished) return
+    private fun completeWithCookies(policy: Plugin2LoginPolicy, currentUrl: String) {
+        if (finished || !policy.mayComplete(currentUrl)) return
+        val cookies = runCatching {
+            policy.cookieUrl?.let { url -> policy.extractCookies(CookieManager.getInstance().getCookie(url).orEmpty()) }
+                ?: JSONObject()
+        }.getOrElse { finishCancelled(); return }
         finished = true
-        val cookieObj = JSONObject()
-        val rawCookies = runCatching { CookieManager.getInstance().getCookie(currentUrl) }.getOrNull().orEmpty()
-        if (rawCookies.isNotBlank()) {
-            val map = rawCookies.split(';').mapNotNull { part ->
-                val idx = part.indexOf('=')
-                if (idx <= 0) null
-                else part.substring(0, idx).trim() to part.substring(idx + 1).trim()
-            }.toMap()
-            if (extractCookieNames.isEmpty()) {
-                map.forEach { (k, v) -> cookieObj.put(k, v) }
-            } else {
-                extractCookieNames.forEach { name ->
-                    map[name]?.let { cookieObj.put(name, it) }
-                }
-            }
-        }
         setResult(
             RESULT_OK,
             Intent()
+                .putExtra(EXTRA_SESSION_ID, sessionId)
                 .putExtra(RESULT_FINAL_URL, currentUrl)
-                .putExtra(RESULT_COOKIES_JSON, cookieObj.toString()),
+                .putExtra(RESULT_COOKIES_JSON, cookies.toString()),
         )
         finish()
     }
@@ -147,22 +204,35 @@ class Plugin2LoginWebViewActivity : ComponentActivity() {
     private fun finishCancelled() {
         if (finished) return
         finished = true
-        setResult(RESULT_CANCELED)
+        setResult(RESULT_CANCELED, Intent().putExtra(EXTRA_SESSION_ID, sessionId))
         finish()
     }
 
     override fun onDestroy() {
-        webView?.destroy()
+        finished = true
+        webView?.let { view ->
+            view.stopLoading()
+            view.clearCache(true)
+            (view.parent as? ViewGroup)?.removeView(view)
+            view.destroy()
+        }
         webView = null
+        if (ownsProfile) clearProfile { profileInUse = false }
         super.onDestroy()
     }
 
+    private fun clearProfile(after: () -> Unit) {
+        WebStorage.getInstance().deleteAllData()
+        CookieManager.getInstance().removeAllCookies { after() }
+    }
+
     companion object {
-        const val EXTRA_URL = "url"
+        // Activity instances and cookie completion callbacks share the process main looper.
+        private var profileInUse = false
+
+        const val EXTRA_LOGIN_POLICY = "login_policy"
+        const val EXTRA_SESSION_ID = "login_session_id"
         const val EXTRA_TITLE = "title"
-        const val EXTRA_SUCCESS_HOST = "success_host"
-        const val EXTRA_SUCCESS_PATH = "success_path"
-        const val EXTRA_EXTRACT_COOKIES = "extract_cookies"
         const val RESULT_FINAL_URL = "final_url"
         const val RESULT_COOKIES_JSON = "cookies_json"
     }

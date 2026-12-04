@@ -6,6 +6,23 @@ import org.json.JSONObject
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicBoolean
 
+internal enum class PackageBridgeMethod {
+    CONSOLE, SCHEDULE_TIMER, CANCEL_TIMER, INVOKE, WASM;
+
+    companion object {
+        fun parse(method: String): PackageBridgeMethod = when {
+            method.startsWith("console.") -> CONSOLE
+            method == "scheduleTimer" -> SCHEDULE_TIMER
+            method == "cancelTimer" -> CANCEL_TIMER
+            method == "nexoInvoke" -> INVOKE
+            method == "nexoWasm" -> WASM
+            method.equals("nexusInvoke", ignoreCase = true) || method.equals("nexusWasm", ignoreCase = true) ->
+                error("PACKAGE_LEGACY_BRIDGE_UNSUPPORTED")
+            else -> error("PACKAGE_HOST_METHOD_UNAVAILABLE:$method")
+        }
+    }
+}
+
 /** One invocation and one heap. The caller owns the isolated process and its hard deadline. */
 internal class PackageJsSession(
     memoryBytes: Long,
@@ -25,10 +42,11 @@ internal class PackageJsSession(
     private val runtime = try { QuickJsNativeRuntime.create(object : QuickJsNativeRuntime.HostBridge {
         override fun onCall(method: String, argsJson: String?): String? {
             check(!cancelled.get()) { "PACKAGE_CANCELLED" }
+            val operation = PackageBridgeMethod.parse(method)
             val args = JSONArray(argsJson ?: "[]")
-            return when {
-                method.startsWith("console.") -> null
-                method == "scheduleTimer" -> {
+            return when (operation) {
+                PackageBridgeMethod.CONSOLE -> null
+                PackageBridgeMethod.SCHEDULE_TIMER -> {
                     require(timers.size < 128) { "PACKAGE_TIMER_LIMIT" }
                     val delay = args.optLong(1).coerceIn(0, 120_000)
                     val id = args.getInt(0)
@@ -36,8 +54,8 @@ internal class PackageJsSession(
                         if (args.optBoolean(2)) maxOf(10, delay) else 0)
                     null
                 }
-                method == "cancelTimer" -> { timers.remove(args.getInt(0)); null }
-                method == "nexoInvoke" || method == "nexusInvoke" -> {
+                PackageBridgeMethod.CANCEL_TIMER -> { timers.remove(args.getInt(0)); null }
+                PackageBridgeMethod.INVOKE -> {
                     val request = JSONObject(args.getString(0))
                     require(request.toString().toByteArray().size <= 64 * 1024) { "PACKAGE_BRIDGE_INPUT_LIMIT" }
                     val name = request.getString("tool")
@@ -48,12 +66,11 @@ internal class PackageJsSession(
                     else require(++hostCalls <= 64) { "PACKAGE_HOST_CALL_LIMIT" }
                     host(name, request.optJSONObject("arguments") ?: JSONObject()).toString()
                 }
-                method == "nexoWasm" || method == "nexusWasm" -> {
+                PackageBridgeMethod.WASM -> {
                     val raw = args.getString(0)
                     require(raw.toByteArray().size <= 64 * 1024) { "PACKAGE_WASM_ARGUMENT_LIMIT" }
                     requireNotNull(wasm) { "PACKAGE_WASM_MODULE_UNDECLARED" }.call(JSONObject(raw))
                 }
-                else -> error("PACKAGE_HOST_METHOD_UNAVAILABLE:$method")
             }
         }
     }, memoryBytes - wasmMemory) } catch (failure: Throwable) { wasm?.close(); throw failure }

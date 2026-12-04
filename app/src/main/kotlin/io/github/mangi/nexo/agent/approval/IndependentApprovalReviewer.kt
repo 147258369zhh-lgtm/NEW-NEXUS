@@ -12,7 +12,10 @@ import org.json.JSONObject
 /** A fresh provider request: no executor, chat history, tools, memory or authority-writing API. */
 internal object IndependentApprovalReviewer {
     fun review(config: AgentModelClient.ModelConfig, input: JSONObject, parent: AgentRunController): ApprovalReview {
-        val child = AgentRunController()
+        if (parent.isOnDeviceOnly && !config.isEmbeddedLocalTextModel()) {
+            return ask(ApprovalReviewCause.UNAVAILABLE)
+        }
+        val child = AgentRunController(instructionParent = parent)
         parent.modelBudget?.let(child::bindModelBudget)
         val binding = parent.register { child.cancel() }
         val budget = AgentRunBudgetGuard(RunBudget(hardRounds = 1, hardDurationMs = 30_000L))

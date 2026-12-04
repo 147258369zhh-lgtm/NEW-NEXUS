@@ -38,7 +38,7 @@ class TerminalExecutionContextTest {
         assertFalse(context.linuxReady)
     }
 
-    @Test fun chrootKeepsTheRootWorkspaceSeparateFromDefaultAndroid() {
+    @Test fun chrootAndProotShareTheSameAuthorizedWorkspace() {
         val workspace = File(temporary.root, "terminal-user/workspace").path
         val context = TerminalExecutionContext(
             linuxEnvironment = TerminalEnvironment.ALPINE,
@@ -49,7 +49,7 @@ class TerminalExecutionContextTest {
         assertEquals(workspace, context.androidWorkspacePath)
         assertEquals(LinuxExecutionBackend.CHROOT, context.linuxBackend)
         assertEquals("root", context.linuxIdentity)
-        assertEquals("/data/local/tmp/nexo", context.linuxHostWorkspacePath)
+        assertEquals(workspace, context.linuxHostWorkspacePath)
     }
 
     @Test fun legacyProotKeepsTheExistingPrivateWorkspace() {

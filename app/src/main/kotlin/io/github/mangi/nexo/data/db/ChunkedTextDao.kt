@@ -31,9 +31,9 @@ internal interface ChunkedTextDao {
     @Query("SELECT chunk_index, content FROM agent_text_chunks WHERE owner_table = :table AND owner_id = :owner AND field = :field ORDER BY chunk_index")
     fun textChunkCursor(table: String, owner: String, field: String): Cursor
 
-    suspend fun storeText(table: String, owner: String, field: String, text: String): String {
+    suspend fun storeText(table: String, owner: String, field: String, text: String, forceChunks: Boolean = false): String {
         deleteTextChunks(table, owner, field)
-        if (text.length <= CHUNK_CHARS && !text.startsWith(REFERENCE_PREFIX)) return text
+        if (!forceChunks && text.length <= CHUNK_CHARS && !text.startsWith(REFERENCE_PREFIX)) return text
         var count = 0
         var offset = 0
         while (offset < text.length) {

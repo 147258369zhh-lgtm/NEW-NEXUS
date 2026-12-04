@@ -44,11 +44,19 @@ object RunMetricsDocument {
         val run = detail.run
         val billable = detail.models + detail.children.map { it.asModel() }
         val costs = AgentTokenCostEstimator.summarize(billable, maxOf(1, billable.size))
+        // Root request start offsets use the run's monotonic clock, including waits between attempts.
+        val firstRootText = detail.requests.asSequence().filter { it.scopeId.isEmpty() }.mapNotNull { request ->
+            val text = request.firstTextMs ?: return@mapNotNull null
+            val start = request.startedElapsedMs
+            if (text < 0 || start < 0 || start > Long.MAX_VALUE - text ||
+                (request.totalMs != null && text > request.totalMs)) null else start + text
+        }.minOrNull()
         return JSONObject().put("record_id", run.recordId).put("run_id", run.runId)
             .put("source", run.source).put("operation", run.operation).put("conversation_id", run.conversationId)
             .put("room_id", run.roomId).put("task_id", run.taskId).put("project_id", run.projectId)
             .put("started_at", run.startedAt).put("updated_at", run.updatedAt)
             .put("completed_at", run.completedAt ?: JSONObject.NULL).put("duration_ms", run.durationMs)
+            .put("root_first_observed_text_elapsed_ms", firstRootText ?: JSONObject.NULL)
             .put("status", run.status).put("revision", run.revision).put("usage", usageJson(run.metrics))
             .put("omitted_trace_steps", run.omittedTraceSteps)
             .put("token_cost", JSONObject().put("complete_model_attempts", costs.completeModels).put("model_attempts", costs.totalModels)
@@ -70,6 +78,10 @@ object RunMetricsDocument {
                     .put("price_captured", child.priceCaptured).put("price", child.price?.let(::priceJson) ?: JSONObject.NULL)
                     .put("token_cost", costJson(AgentTokenCostEstimator.estimate(child.metrics, child.price)))
             }))
+            .put("phases", JSONArray(detail.phases.map { sample ->
+                JSONObject().put("phase", sample.phase).put("completed_at", sample.completedAt)
+                    .put("elapsed_ms", sample.elapsedMs).put("outcome", sample.outcome)
+            }))
             .put("requests", JSONArray(detail.requests.sortedBy { it.startedElapsedMs }.map { request ->
                 JSONObject().put("request_id", request.requestId).put("scope_id", request.scopeId)
                     .put("provider_id", request.providerId).put("model_id", request.modelId).put("name", request.name)
@@ -80,6 +92,7 @@ object RunMetricsDocument {
                     .put("status", request.status).put("http_code", request.httpCode ?: JSONObject.NULL)
                     .put("failure_code", request.failureCode).put("response_ms", request.responseMs ?: JSONObject.NULL)
                     .put("first_text_ms", request.firstTextMs ?: JSONObject.NULL).put("total_ms", request.totalMs ?: JSONObject.NULL)
+                    .put("local_runtime", request.localRuntime?.let(::localRuntimeJson) ?: JSONObject.NULL)
                     .put("usage", requestUsageJson(request.usage)).put("price_captured", request.priceCaptured)
                     .put("price", request.price?.let(::priceJson) ?: JSONObject.NULL)
                     .put("token_cost", costJson(AgentTokenCostEstimator.estimateRequest(request.usage, request.price)))
@@ -90,6 +103,18 @@ object RunMetricsDocument {
                     .put("success", step.success ?: JSONObject.NULL)
             }))
     }
+
+    private fun localRuntimeJson(metrics: LocalRuntimeMetrics) = JSONObject()
+        .put("backend", metrics.backend.name)
+        .put("load_ms", metrics.loadMs ?: JSONObject.NULL)
+        .put("first_token_ms", metrics.firstTokenMs ?: JSONObject.NULL)
+        .put("observed_first_token_ms", metrics.observedFirstTokenMs ?: JSONObject.NULL)
+        .put("engine_first_token_ms", metrics.engineFirstTokenMs ?: JSONObject.NULL)
+        .put("prefill_ms", metrics.prefillMs ?: JSONObject.NULL)
+        .put("decode_ms", metrics.decodeMs ?: JSONObject.NULL)
+        .put("generated_tokens", metrics.generatedTokens ?: JSONObject.NULL)
+        .put("tokens_per_second", metrics.tokensPerSecond?.takeIf { it.isFinite() && it >= 0 } ?: JSONObject.NULL)
+        .put("decode_rate_source", metrics.decodeRateSource?.takeIf { it == "engine" || it == "estimated" } ?: JSONObject.NULL)
 
     private fun requestUsageJson(usage: AgentRequestUsage) = JSONObject()
         .put("input_tokens", usage.inputTokens ?: JSONObject.NULL)

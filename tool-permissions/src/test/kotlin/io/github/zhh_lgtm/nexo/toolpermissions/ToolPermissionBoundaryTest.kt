@@ -9,6 +9,7 @@ class ToolPermissionBoundaryTest {
     private data class Facts(
         override val rootAvailable: Boolean = false, override val lsposedAvailable: Boolean = false,
         override val accessibilityAvailable: Boolean = false, override val accessibilityRecoveryAvailable: Boolean = false,
+        override val wirelessAdbAvailable: Boolean = false,
         override val notificationsAllowed: Boolean = false, override val usageAllowed: Boolean = false,
         override val locationAllowed: Boolean = false, override val colorOs: Boolean = false,
         override val calendarReadable: Boolean = false, override val calendarWritable: Boolean = false,
@@ -37,5 +38,15 @@ class ToolPermissionBoundaryTest {
         assertEquals(listOf("read_notes"), actual)
         assertEquals(names.filter(policy::isAllowed), actual)
         assertEquals(3, schemas.length())
+    }
+
+    @Test fun wirelessAdbOnlySatisfiesExplicitGuiFallbackRequirements() {
+        val fallbackGui = LocalToolRequirement(RootRequirement.NONE, accessibility = true, wirelessAdbFallback = true)
+        val accessibilityOnly = LocalToolRequirement(RootRequirement.NONE, accessibility = true)
+        val catalog = mapOf("tap" to fallbackGui, "replace_text" to accessibilityOnly)
+        val facts = Facts(wirelessAdbAvailable = true)
+
+        assertNull(ToolAvailability.unavailableCode("tap", facts, catalog::get))
+        assertEquals("ACCESSIBILITY_UNAVAILABLE", ToolAvailability.unavailableCode("replace_text", facts, catalog::get))
     }
 }

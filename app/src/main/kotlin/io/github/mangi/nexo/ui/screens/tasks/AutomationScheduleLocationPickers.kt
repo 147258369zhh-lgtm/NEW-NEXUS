@@ -829,6 +829,17 @@ internal fun AutomationLocationSelectorCard(
     var showMapPicker by rememberSaveable { mutableStateOf(false) }
     var showManualFields by rememberSaveable { mutableStateOf(false) }
     var placeSummary by rememberSaveable(latitude, longitude) { mutableStateOf("") }
+    var gpsRequestState by remember { mutableStateOf(LocationPickRequestState()) }
+
+    fun applyUserLocationChange(lat: String, lon: String, radius: Int) {
+        gpsRequestState = LocationPickRequestPolicy.userSelected(gpsRequestState)
+        onLocationChange(lat, lon, radius)
+    }
+
+    fun openMapPicker() {
+        gpsRequestState = LocationPickRequestPolicy.userSelected(gpsRequestState)
+        showMapPicker = true
+    }
 
     val parsedLat = latitude.toDoubleOrNull()
     val parsedLon = longitude.toDoubleOrNull()
@@ -853,7 +864,10 @@ internal fun AutomationLocationSelectorCard(
     }
 
     fun fetchCurrentGps() {
-        if (!locationGranted) {
+        val request = LocationPickRequestPolicy.begin(gpsRequestState, locationGranted)
+        gpsRequestState = request.state
+        val requestGeneration = request.requestGeneration
+        if (requestGeneration == null) {
             onRequestPermission()
         } else {
             scope.launch {
@@ -862,6 +876,7 @@ internal fun AutomationLocationSelectorCard(
                         .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
                         .getOrNull()
                 }
+                if (!LocationPickRequestPolicy.canApply(gpsRequestState, requestGeneration)) return@launch
                 if (loc == null) {
                     onMessage("暂时无法获取定位，请检查定位权限或直接在地图中点选")
                 } else {
@@ -886,7 +901,7 @@ internal fun AutomationLocationSelectorCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { showMapPicker = true },
+                .clickable(onClick = ::openMapPicker),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -931,7 +946,7 @@ internal fun AutomationLocationSelectorCard(
         ) {
             NexoTextButton(
                 text = "在地图中选取",
-                onClick = { showMapPicker = true },
+                onClick = ::openMapPicker,
                 cornerRadius = 13.dp,
                 minHeight = 36.dp,
                 colors = ButtonDefaults.textButtonColorsPrimary(),
@@ -980,7 +995,7 @@ internal fun AutomationLocationSelectorCard(
                             selected = selected,
                             shadowElevation = 0.dp,
                         )
-                        .clickable { onLocationChange(latitude, longitude, r) }
+                        .clickable { applyUserLocationChange(latitude, longitude, r) }
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                 ) {
                     Text(
@@ -1022,14 +1037,14 @@ internal fun AutomationLocationSelectorCard(
             ) {
                 NexoTextField(
                     value = latitude,
-                    onValueChange = { onLocationChange(it, longitude, radiusMeters) },
+                    onValueChange = { applyUserLocationChange(it, longitude, radiusMeters) },
                     label = "纬度 (Latitude)",
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
                 NexoTextField(
                     value = longitude,
-                    onValueChange = { onLocationChange(latitude, it, radiusMeters) },
+                    onValueChange = { applyUserLocationChange(latitude, it, radiusMeters) },
                     label = "经度 (Longitude)",
                     singleLine = true,
                     modifier = Modifier.weight(1f),
@@ -1045,9 +1060,12 @@ internal fun AutomationLocationSelectorCard(
             initialRadius = radiusMeters.coerceIn(50, 50000),
             locationGranted = locationGranted,
             onRequestPermission = onRequestPermission,
-            onDismiss = { showMapPicker = false },
+            onDismiss = {
+                gpsRequestState = LocationPickRequestPolicy.userSelected(gpsRequestState)
+                showMapPicker = false
+            },
             onConfirm = { pickedLat, pickedLon, pickedRadius ->
-                onLocationChange(
+                applyUserLocationChange(
                     String.format(Locale.US, "%.6f", pickedLat),
                     String.format(Locale.US, "%.6f", pickedLon),
                     pickedRadius,
@@ -1142,8 +1160,26 @@ private fun AutomationInteractiveMapSheet(
     var searchFeedback by remember { mutableStateOf("") }
     var useVectorGridMode by rememberSaveable { mutableStateOf(false) }
     var mapCommandSeq by remember { mutableIntStateOf(0) }
+    var locationRequestState by remember { mutableStateOf(LocationPickRequestState()) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            locationRequestState = LocationPickRequestPolicy.dismiss(locationRequestState)
+        }
+    }
+
+    fun dismissPicker() {
+        locationRequestState = LocationPickRequestPolicy.dismiss(locationRequestState)
+        onDismiss()
+    }
+
+    fun confirmPicker() {
+        locationRequestState = LocationPickRequestPolicy.dismiss(locationRequestState)
+        onConfirm(lat, lon, radius)
+    }
 
     fun jumpTo(newLat: Double, newLon: Double, label: String = "") {
+        locationRequestState = LocationPickRequestPolicy.userSelected(locationRequestState)
         lat = newLat.coerceIn(-85.0, 85.0)
         lon = newLon.coerceIn(-180.0, 180.0)
         mapCommandSeq++
@@ -1163,6 +1199,9 @@ private fun AutomationInteractiveMapSheet(
             jumpTo(city.lat, city.lon, city.name)
             return
         }
+        val request = LocationPickRequestPolicy.begin(locationRequestState)
+        locationRequestState = request.state
+        val requestGeneration = checkNotNull(request.requestGeneration)
         scope.launch {
             val found = withContext(Dispatchers.IO) {
                 runCatching {
@@ -1173,6 +1212,7 @@ private fun AutomationInteractiveMapSheet(
                     }
                 }.getOrNull()
             }
+            if (!LocationPickRequestPolicy.canApply(locationRequestState, requestGeneration)) return@launch
             if (found != null) {
                 jumpTo(found.latitude, found.longitude, found.featureName ?: q)
             } else {
@@ -1182,7 +1222,10 @@ private fun AutomationInteractiveMapSheet(
     }
 
     fun locateCurrentDevice() {
-        if (!locationGranted) {
+        val request = LocationPickRequestPolicy.begin(locationRequestState, locationGranted)
+        locationRequestState = request.state
+        val requestGeneration = request.requestGeneration
+        if (requestGeneration == null) {
             onRequestPermission()
             searchFeedback = "请授予位置权限后再次点击定位"
         } else {
@@ -1190,6 +1233,7 @@ private fun AutomationInteractiveMapSheet(
                 val loc = withContext(Dispatchers.IO) {
                     runCatching { AutomationTriggers.currentLocation(context) }.getOrNull()
                 }
+                if (!LocationPickRequestPolicy.canApply(locationRequestState, requestGeneration)) return@launch
                 if (loc != null) {
                     jumpTo(loc.latitude, loc.longitude, "当前手机定位")
                 } else {
@@ -1202,7 +1246,7 @@ private fun AutomationInteractiveMapSheet(
     NexoWindowBottomSheet(
         show = true,
         title = "在地图中选取触发位置",
-        onDismissRequest = onDismiss,
+        onDismissRequest = ::dismissPicker,
         outsideMargin = DpSize(12.dp, 8.dp),
         sheetMaxWidth = 540.dp,
         enableNestedScroll = false,
@@ -1310,6 +1354,7 @@ private fun AutomationInteractiveMapSheet(
                         radiusMeters = radius,
                         commandSeq = mapCommandSeq,
                         onPicked = { newLat, newLon ->
+                            locationRequestState = LocationPickRequestPolicy.userSelected(locationRequestState)
                             lat = newLat
                             lon = newLon
                         },
@@ -1323,6 +1368,7 @@ private fun AutomationInteractiveMapSheet(
                         radiusMeters = radius,
                         accent = accent,
                         onPicked = { newLat, newLon ->
+                            locationRequestState = LocationPickRequestPolicy.userSelected(locationRequestState)
                             lat = newLat
                             lon = newLon
                         },
@@ -1381,14 +1427,14 @@ private fun AutomationInteractiveMapSheet(
             ) {
                 NexoTextButton(
                     text = "取消",
-                    onClick = onDismiss,
+                    onClick = ::dismissPicker,
                     minHeight = 46.dp,
                     cornerRadius = 15.dp,
                     modifier = Modifier.weight(1f),
                 )
                 NexoTextButton(
                     text = "确认选点 (${formatRadiusText(radius)})",
-                    onClick = { onConfirm(lat, lon, radius) },
+                    onClick = ::confirmPicker,
                     minHeight = 46.dp,
                     cornerRadius = 15.dp,
                     colors = ButtonDefaults.textButtonColorsPrimary(),

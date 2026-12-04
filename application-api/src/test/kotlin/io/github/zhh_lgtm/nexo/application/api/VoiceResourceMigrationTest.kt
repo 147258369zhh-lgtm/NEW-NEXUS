@@ -13,12 +13,16 @@ class VoiceResourceMigrationTest {
         val manifest = NexoMigrationManifest(sourceApplicationId = io.github.zhh_lgtm.nexo.kernel.api.NexoProduct.APPLICATION_ID,
             sourceVersionName = "0.1.0", sourceDatabaseVersions = mapOf("nexo.db" to 28), createdAt = 1, encrypted = true,
             entries = listOf(MigrationArtifactEntry("data/report..final.md", "a".repeat(64), 10, MigrationCategory.WORKSPACE_FILES)))
-        assertFalse(NexoMigrationValidator.validate(manifest).valid)
-        assertTrue(NexoMigrationValidator.validate(manifest, MigrationPurpose.RESTORE_NEXO).valid)
+        assertTrue(NexoMigrationValidator.validate(manifest).valid)
         assertFalse(NexoMigrationValidator.validate(manifest.copy(sourceApplicationId = "unrelated.application")).valid)
+        listOf("fuck.andes", "io.github.mangi.eta", "io.github.zhh_lgtm.nexus").forEach { oldSource ->
+            val rejected = NexoMigrationValidator.validate(manifest.copy(sourceApplicationId = oldSource))
+            assertFalse(rejected.valid)
+            assertTrue("BACKUP_SOURCE_MISMATCH" in rejected.issues)
+        }
         val huge = manifest.copy(entries = listOf(MigrationArtifactEntry("one", "a".repeat(64), Long.MAX_VALUE, MigrationCategory.MODELS),
             MigrationArtifactEntry("two", "b".repeat(64), Long.MAX_VALUE, MigrationCategory.MODELS)))
-        val rejected = NexoMigrationValidator.validate(huge, MigrationPurpose.RESTORE_NEXO)
+        val rejected = NexoMigrationValidator.validate(huge)
         assertFalse(rejected.valid); assertEquals(Long.MAX_VALUE, rejected.totalBytes)
     }
     @Test fun voiceBargeInReleasesAssistantAudioOwner() {
@@ -42,7 +46,7 @@ class VoiceResourceMigrationTest {
 
     @Test fun credentialsRequireEncryptedMigration() {
         val manifest = NexoMigrationManifest(
-            sourceApplicationId = "io.github.zhh_lgtm.nexus",
+            sourceApplicationId = io.github.zhh_lgtm.nexo.kernel.api.NexoProduct.APPLICATION_ID,
             sourceVersionName = "4.11.8",
             sourceDatabaseVersions = mapOf("nexo.db" to 27),
             createdAt = 1,

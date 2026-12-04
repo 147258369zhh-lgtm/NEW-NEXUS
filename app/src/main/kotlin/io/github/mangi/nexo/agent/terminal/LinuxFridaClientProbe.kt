@@ -66,14 +66,15 @@ internal object LinuxFridaClientProbe {
     )
 
     suspend fun install(context: Context, distribution: LinuxDistribution, backend: LinuxExecutionBackend,
-        rootfs: File, onProgress: suspend (PackageProfileInstallProgress) -> Unit): PackageProfileInstallResult.Failed? {
+        rootfs: File, offlineOnly: Boolean = false, onProgress: suspend (PackageProfileInstallProgress) -> Unit): PackageProfileInstallResult.Failed? {
         val abi = Build.SUPPORTED_ABIS.firstOrNull { artifacts(it).isNotEmpty() }
         if (!supports(distribution) || abi == null) {
             return PackageProfileInstallResult.Failed(PackageProfileInstallStage.CHECKING, PROFILE_ID, reason = "Unsupported Linux guest ABI")
         }
         val manifest = artifacts(abi)
         val id = UUID.randomUUID().toString()
-        val local = File(context.cacheDir, "linux-installer/profiles/frida-$id")
+        LinuxOfflinePackageStore.prepareStoreLayout(context)
+        val local = LinuxOfflinePackageStore.fridaDir(context).apply { mkdirs() }
         val staging = "$INSTALL_ROOT/install-$id"
         val guestWheels = "$staging/wheels"
         val hostWheels = File(rootfs, guestWheels.removePrefix("/"))
@@ -84,23 +85,31 @@ internal object LinuxFridaClientProbe {
                 listOfNotNull(detail, result?.let(::linuxPackageFailureReason)?.takeIf(String::isNotBlank)).joinToString(": "))
         try {
             for (wheel in manifest) {
+                val dest = File(local, wheel.fileName)
+                if (downloader.verify(wheel, dest)) {
+                    onProgress(PackageProfileInstallProgress(PackageProfileInstallStage.DOWNLOADING, wheel.sizeBytes, wheel.sizeBytes, PROFILE_ID, wheel.id))
+                    continue
+                }
+                if (offlineOnly) {
+                    return failure(PackageProfileInstallStage.DOWNLOADING, "Offline package store missing ${wheel.id}")
+                }
                 onProgress(PackageProfileInstallProgress(PackageProfileInstallStage.DOWNLOADING, 0, wheel.sizeBytes, PROFILE_ID, wheel.id))
-                if (!downloader.download(wheel, File(local, wheel.fileName), onProgress = { done, total ->
+                if (!downloader.download(wheel, dest, onProgress = { done, total ->
                         onProgress(PackageProfileInstallProgress(PackageProfileInstallStage.DOWNLOADING, done, total, PROFILE_ID, wheel.id))
                     })) return failure(PackageProfileInstallStage.DOWNLOADING, "Could not verify ${wheel.id}")
             }
             onProgress(PackageProfileInstallProgress(PackageProfileInstallStage.INSTALLING, profileId = PROFILE_ID))
-            val prepare = guest("mkdir -p /usr/local/bin ${shellQuote(staging)} && chmod 0755 ${shellQuote(staging)}", 30)
+            val prepare = guest("mkdir -p /usr/local/bin ${shellQuote(staging)} ${shellQuote(guestWheels)} && chmod 0755 ${shellQuote(staging)}", 30)
             if (prepare.exitCode != 0) return failure(PackageProfileInstallStage.INSTALLING, "Frida staging", prepare)
             if (backend == LinuxExecutionBackend.PROOT) {
-                if (!local.renameTo(hostWheels) && !local.copyRecursively(hostWheels)) {
+                if (!local.copyRecursively(hostWheels, overwrite = true)) {
                     return failure(PackageProfileInstallStage.INSTALLING, "Frida wheel transfer failed")
                 }
             } else {
                 val transfer = InstallerShellRunner.run("""
                     ${AndroidBusyBox.discoveryScript()}
                     [ -n "${'$'}nexo_busybox" ] || exit 127
-                    "${'$'}nexo_busybox" mv ${shellQuote(local.absolutePath)} ${shellQuote(hostWheels.absolutePath)}
+                    "${'$'}nexo_busybox" cp -rf ${shellQuote(local.absolutePath)}/. ${shellQuote(hostWheels.absolutePath)}/
                 """.trimIndent(), 120, TerminalEnvironment.ANDROID, identity = "root")
                 if (transfer.exitCode != 0) return failure(PackageProfileInstallStage.INSTALLING, "Frida wheel transfer", transfer)
             }
@@ -118,9 +127,9 @@ internal object LinuxFridaClientProbe {
                 guest("printf %s ${shellQuote(launchScript)} > $launcher && chmod 0755 $launcher || exit 76\n$activation", 120)
             }
             if (activated.exitCode != 0) return failure(PackageProfileInstallStage.VERIFYING, "Frida client", activated)
+            LinuxOfflinePackageStore.recordProfileInstalled(context, distribution, PROFILE_ID)
             return null
         } finally {
-            local.deleteRecursively()
             withContext(NonCancellable) {
                 guest("""
                     if [ -d ${shellQuote(staging)} ]; then

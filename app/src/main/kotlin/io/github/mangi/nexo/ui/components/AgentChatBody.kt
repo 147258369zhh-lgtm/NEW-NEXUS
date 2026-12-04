@@ -9,7 +9,6 @@ import io.github.mangi.nexo.ui.layout.horizontalCutoutPadding
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.ui.unit.sp
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -20,14 +19,11 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -41,9 +37,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,7 +52,6 @@ import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -70,7 +63,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -85,13 +77,11 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.R
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -100,7 +90,11 @@ import io.github.mangi.nexo.data.model.ReasoningEffort
 import io.github.mangi.nexo.ui.app.LocalBlurEnabled
 import io.github.mangi.nexo.ui.app.LocalNexoDesignTokens
 import io.github.mangi.nexo.ui.markdown.StreamingMarkdownStateCache
-import io.github.mangi.nexo.ui.model.ConversationHistoryLoadState
+import io.github.zhh_lgtm.nexo.ui.chat.AgentTimelineEntry
+import io.github.zhh_lgtm.nexo.ui.chat.ChatTimelineList
+import io.github.zhh_lgtm.nexo.ui.chat.rememberChatTimeline
+import io.github.zhh_lgtm.nexo.ui.chat.ConversationHistoryLoadState
+import io.github.zhh_lgtm.nexo.ui.chat.rememberChatReadingPosition
 import io.github.mangi.nexo.ui.model.AgentChatMessageUi
 import io.github.mangi.nexo.ui.model.AgentContextUsageUi
 import io.github.mangi.nexo.ui.model.AgentMessageUi
@@ -120,13 +114,9 @@ import io.github.zhh_lgtm.nexo.application.api.WorkflowSnapshot
 import io.github.mangi.nexo.ui.model.latestContextUsage
 import io.github.mangi.nexo.ui.voice.SpeechAutoReadAloud
 import io.github.mangi.nexo.ui.voice.SpeechPlaybackHost
-import kotlin.math.exp
 import kotlin.math.min
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Icon
 import io.github.mangi.nexo.ui.components.NexoIconButton as IconButton
@@ -137,7 +127,6 @@ import top.yukonga.miuix.kmp.blur.BlendColorEntry
 import top.yukonga.miuix.kmp.blur.BlurDefaults
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.isRuntimeShaderSupported
-import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.blur.textureBlur
 import top.yukonga.miuix.kmp.squircle.squircleBorder
@@ -145,6 +134,9 @@ import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.unit.dp
+import top.yukonga.miuix.kmp.blur.layerBackdrop
 
 /**
  * 聊天主体：消息流 + 底部输入框。
@@ -186,6 +178,9 @@ internal fun AgentChatBody(
     onDirectMedia: ((String, Action) -> Boolean)? = null,
     onSubmit: (String) -> Boolean,
     onInterruptAndSubmit: (String) -> Boolean = onSubmit,
+    onSubmitWithReceipt: (String, Boolean, (Boolean) -> Unit) -> Unit = { text, interrupt, settled ->
+        settled(if (interrupt) onInterruptAndSubmit(text) else onSubmit(text))
+    },
     onSteerQueuedMessage: (String) -> Unit = {},
     onRecallQueuedMessage: (String, String) -> Unit = { _, _ -> },
     onRemoveQueuedMessage: (String) -> Unit = {},
@@ -311,9 +306,10 @@ internal fun AgentChatBody(
                     if (accepted) { sentFromKeyboard = true; keepBottomAnchored = true }
                 }
             },
-            onInterruptAndSubmit = { text ->
-                onInterruptAndSubmit(text).also { accepted ->
+            onSubmitWithReceipt = { text, interrupt, settled ->
+                onSubmitWithReceipt(text, interrupt) { accepted ->
                     if (accepted) { sentFromKeyboard = true; keepBottomAnchored = true }
+                    settled(accepted)
                 }
             },
             onSteerQueuedMessage = { id ->
@@ -402,7 +398,7 @@ private fun AgentChatScaffold(
     keepBottomAnchored: Boolean,
     onBottomAnchorChanged: (Boolean) -> Unit,
     onSubmit: (String) -> Boolean,
-    onInterruptAndSubmit: (String) -> Boolean,
+    onSubmitWithReceipt: (String, Boolean, (Boolean) -> Unit) -> Unit,
     onSteerQueuedMessage: (String) -> Unit,
     onRecallQueuedMessage: (String, String) -> Unit,
     onRemoveQueuedMessage: (String) -> Unit,
@@ -484,7 +480,7 @@ private fun AgentChatScaffold(
                 focusInputOnSync = focusInputOnSync,
                 messageEdit = messageEdit,
                 onSubmit = onSubmit,
-                onInterruptAndSubmit = onInterruptAndSubmit,
+                onSubmitWithReceipt = onSubmitWithReceipt,
                 onSteerQueuedMessage = onSteerQueuedMessage,
                 onRecallQueuedMessage = onRecallQueuedMessage,
                 onRemoveQueuedMessage = onRemoveQueuedMessage,
@@ -642,24 +638,18 @@ internal fun AgentConversationMessages(
     val displayFollow = historyPreview == null && followIncomingMessages
     val displayActions = historyPreview == null && messageActionsEnabled
 
-    // 上一版条目只作复用比对，不参与组合观察。
-    val previousTimeline = remember { arrayOfNulls<ChatTimelineProjection>(1) }
     val workGroups = remember(messageIdentities) { messageIdentities.mapValues { it.value.workGroup } }
-    val projection = remember(renderedMessages, workGroups) {
-        projectChatTimeline(renderedMessages, workGroups, previousTimeline[0])
-    }
+    val timeline = rememberChatTimeline(
+        messages = renderedMessages,
+        workGroups = workGroups,
+        fields = AgentChatMessageFields,
+        isStreaming = displayStreaming,
+        completedReplyIds = completedReplyMessageIds,
+    )
+    val projection = timeline.projection
     val timelineEntries = projection.entries
-    SideEffect { previousTimeline[0] = projection }
-    val activeWorkProcessKey = if (displayStreaming) {
-        (timelineEntries.lastOrNull() as? AgentTimelineEntry.WorkProcess)?.key
-    } else {
-        null
-    }
-    // 复制按钮只出现在每轮对话的最终结果上，中间步骤的过渡文本不提供复制入口。
-    // 流式进行中当前这一轮尚未收尾，此时的“最后一条正文”只是中间步骤，不标记。
-    val finalResultMessageIds = completedReplyMessageIds ?: remember(projection.structure, displayStreaming) {
-        resolveFinalResultMessageIds(renderedMessages, isStreaming = displayStreaming)
-    }
+    val activeWorkProcessKey = timeline.activeWorkProcessKey
+    val finalResultMessageIds = timeline.finalResultMessageIds
     // 流式消息的渲染会话按 id 提升到列表层持有：item 滚出视口被 LazyColumn 销毁后，
     // 滑回时复用同一解析会话与打字机进度，避免整段内容重新解析并重放显现动画。
     val streamingMarkdownCache = remember { StreamingMarkdownStateCache() }
@@ -674,7 +664,7 @@ internal fun AgentConversationMessages(
     val earlierMessagesItemCount = if (displayEarlier) 1 else 0
     val timelineShape = projection.structure
     val questionNodes = questionNavigation?.nodes ?: remember(timelineShape) { timelineShape.mapNotNull { entry ->
-        (entry as? AgentTimelineEntry.Message)?.message?.let { it as? io.github.mangi.nexo.ui.model.UserMessageUi }
+        (entry as? AgentTimelineEntry.Message<AgentChatMessageUi>)?.message?.let { it as? io.github.mangi.nexo.ui.model.UserMessageUi }
             ?.let { ConversationQuestionNode(it.id, it.content.take(160)) }
     } }
     val questionPositions = remember(timelineShape, questionNodes) {
@@ -700,43 +690,6 @@ internal fun AgentConversationMessages(
             pendingQuestion = null
         }
     }
-    val bottomItemIndex = timelineEntries.size + earlierMessagesItemCount
-    val isUserDragging by scrollState.interactionSource.collectIsDraggedAsState()
-    val isAtBottom by remember(scrollState) {
-        derivedStateOf { !scrollState.canScrollForward }
-    }
-    val isListMeasured by remember(scrollState) {
-        derivedStateOf {
-            scrollState.layoutInfo.let { it.totalItemsCount > 0 && it.viewportEndOffset > it.viewportStartOffset }
-        }
-    }
-    val densityScale = LocalDensity.current.density
-    val coroutineScope = rememberCoroutineScope()
-    var initialPositionRequested by remember { mutableStateOf(false) }
-    LaunchedEffect(initiallyScrollToBottom, isListMeasured) {
-        if (initiallyScrollToBottom && isListMeasured && !initialPositionRequested) {
-            scrollState.requestScrollToItem(bottomItemIndex)
-            initialPositionRequested = true
-        }
-    }
-
-    LaunchedEffect(
-        isListMeasured,
-        isUserDragging,
-        isAtBottom,
-        displayAnchored,
-    ) {
-        if (!isListMeasured) return@LaunchedEffect
-        val next = resolveKeepBottomAnchored(
-            current = displayAnchored,
-            isUserDragging = isUserDragging,
-            isAtBottom = isAtBottom,
-        )
-        if (next != displayAnchored) {
-            onBottomAnchorChanged(next)
-        }
-    }
-
     val tailMessage = renderedMessages.lastOrNull() as? AgentMessageUi
     val currentTailMessage by rememberUpdatedState(tailMessage)
     // 显现进度属于尾部条目的高频状态；列表作用域只观察离散化后的布尔值。
@@ -749,290 +702,109 @@ internal fun AgentConversationMessages(
             } == true
         }
     }
-    var isBottomSettling by remember { mutableStateOf(displayStreaming) }
-
-    LaunchedEffect(displayStreaming, isTailRendering, displayAnchored, isUserDragging, displayFollow) {
-        if (!displayAnchored || isUserDragging || !displayFollow) {
-            isBottomSettling = false
-        } else if (displayStreaming || isTailRendering) {
-            isBottomSettling = true
-        } else if (isBottomSettling) {
-            // 显现完成后还会切换稳定排版并插入操作行，等其完成测量再收口跟底。
-            withFrameNanos { }
-            withFrameNanos { }
-            snapshotFlow { !scrollState.canScrollForward }.first { it }
-            isBottomSettling = false
-        }
-    }
-
-    val historyPaging = rememberChatHistoryPaging(
+    val coroutineScope = rememberCoroutineScope()
+    val readingPosition = rememberChatReadingPosition(
         scrollState = scrollState,
-        entries = timelineEntries,
+        entryCount = timelineEntries.size,
+        indexOfEntry = { key -> timelineEntries.indexOfFirst { it.key == key } },
         messageStartIndex = messageStartIndex,
         messageCount = renderedMessages.size,
-        hasEarlier = displayEarlier,
-        loadState = historyLoadState,
-        enabled = !displayStreaming && editTargetMessageId == null,
-        canReleasePages = !isTailRendering && !isBottomSettling,
-        keepBottomAnchored = displayAnchored,
+        displayEarlier = displayEarlier,
+        historyLoadState = historyLoadState,
+        displayStreaming = displayStreaming,
+        editingMessage = editTargetMessageId != null,
+        isTailRendering = isTailRendering,
+        displayAnchored = displayAnchored,
+        displayFollow = displayFollow,
+        initiallyScrollToBottom = initiallyScrollToBottom,
         onBottomAnchorChanged = onBottomAnchorChanged,
-        onLoadEarlier = onLoadEarlierMessages,
-        onViewportChanged = { if (historyPreview == null) onHistoryViewportChanged(it) },
+        onLoadEarlierMessages = onLoadEarlierMessages,
+        onHistoryViewportChanged = { if (historyPreview == null) onHistoryViewportChanged(it) },
     )
-
-    val shouldFollowBottom by rememberUpdatedState(
-        displayFollow && resolveBottomFollowEnabled(
-            isStreaming = displayStreaming,
-            keepBottomAnchored = displayAnchored,
-            isUserDragging = isUserDragging,
-            isBottomSettling = isBottomSettling,
-        )
-    )
-    val currentBottomItemIndex by rememberUpdatedState(bottomItemIndex)
-    val bottomFollowDecisions = remember(scrollState) {
-        Channel<BottomFollowDecision>(Channel.CONFLATED)
-    }
-
-    LaunchedEffect(
-        bottomItemIndex,
-        displayAnchored,
-        isUserDragging,
-        displayStreaming,
-        displayFollow,
-    ) {
-        if (displayFollow && shouldRequestInitialBottom(
-                isStreaming = displayStreaming,
-                keepBottomAnchored = displayAnchored,
-                isUserDragging = isUserDragging,
-            )
-        ) {
-            scrollState.requestScrollToItem(bottomItemIndex)
-        }
-    }
-
-    // 流式输出及渲染收尾期间发布最新的跟底距离。历史消息中的步骤/思考展开同样会改变
-    // 列表高度，但那是用户主动查看内容，不能被误判成尾部文字增长。
-    LaunchedEffect(scrollState) {
-        snapshotFlow {
-            if (!shouldFollowBottom) {
-                BottomFollowLayout(false, 0, null, 0, null)
-            } else {
-                val layoutInfo = scrollState.layoutInfo
-                val sentinel = layoutInfo.visibleItemsInfo.firstOrNull { item ->
-                    item.key == ChatBottomSentinelKey
-                }
-                BottomFollowLayout(
-                    enabled = true,
-                    bottomItemIndex = currentBottomItemIndex,
-                    sentinelBottom = sentinel?.let { it.offset + it.size },
-                    // 输入器高度属于滚动内容的 bottom inset，而不是滚动容器高度。
-                    // 跟底目标应是 afterContentPadding 之前的正文边界。
-                    viewportEnd = layoutInfo.viewportEndOffset - layoutInfo.afterContentPadding,
-                    lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index,
-                )
-            }
-        }
-            .distinctUntilChanged()
-            .collect { layout ->
-                val decision = resolveBottomFollowDecision(
-                    enabled = layout.enabled,
-                    bottomItemIndex = layout.bottomItemIndex,
-                    sentinelBottom = layout.sentinelBottom,
-                    viewportEnd = layout.viewportEnd,
-                    lastVisibleIndex = layout.lastVisibleIndex,
-                )
-                bottomFollowDecisions.trySend(decision)
-            }
-    }
-
-    // 一个持续存在的帧时钟从当前屏幕位置追向最新目标。新字符继续到达时只更新目标，
-    // 不取消并重启动画，因此速度连续；用户开始拖动后，enabled=false 会立即停止跟随。
-    LaunchedEffect(scrollState, bottomFollowDecisions) {
-        var remainingDistancePx = 0f
-        var requestIndex: Int? = null
-        var previousFrameNanos = 0L
-
-        fun accept(decision: BottomFollowDecision) {
-            remainingDistancePx = decision.scrollByPx.toFloat()
-            requestIndex = decision.requestIndex
-        }
-
-        while (currentCoroutineContext().isActive) {
-            if (remainingDistancePx <= 0f && requestIndex == null) {
-                accept(bottomFollowDecisions.receive())
-                previousFrameNanos = 0L
-            }
-            while (true) {
-                val latest = bottomFollowDecisions.tryReceive().getOrNull() ?: break
-                accept(latest)
-            }
-
-            if (!shouldFollowBottom) {
-                remainingDistancePx = 0f
-                requestIndex = null
-                continue
-            }
-
-            requestIndex?.let { targetIndex ->
-                scrollState.requestScrollToItem(targetIndex)
-                requestIndex = null
-                remainingDistancePx = 0f
-                return@let
-            }
-            if (remainingDistancePx <= 0f) continue
-
-            val frameNanos = withFrameNanos { it }
-            val elapsedSeconds = if (previousFrameNanos == 0L) {
-                1f / 60f
-            } else {
-                ((frameNanos - previousFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-            }
-            previousFrameNanos = frameNanos
-
-            while (true) {
-                val latest = bottomFollowDecisions.tryReceive().getOrNull() ?: break
-                accept(latest)
-            }
-            if (!shouldFollowBottom || requestIndex != null || remainingDistancePx <= 0f) continue
-
-            val step = smoothBottomFollowStep(
-                distancePx = remainingDistancePx,
-                elapsedSeconds = elapsedSeconds,
-                density = densityScale,
-            )
-            var consumedStep = 0f
-            try {
-                scrollState.scroll {
-                    scrollBy(step)
-                    consumedStep = step
-                }
-                remainingDistancePx = if (consumedStep > 0f) {
-                    (remainingDistancePx - consumedStep).coerceAtLeast(0f)
-                } else {
-                    0f
-                }
-            } catch (cancelled: CancellationException) {
-                if (!currentCoroutineContext().isActive) throw cancelled
-                remainingDistancePx = 0f
-            }
-        }
-    }
 
     // 滚动层保持整屏，输入器作为后绘制浮层；输入器高度进入列表的
     // afterContentPadding，确保跟到底部时最后一行停在输入器上方。
     Box(modifier = modifier.clipToBounds()) {
-        LazyColumn(
-            state = scrollState,
-            verticalArrangement = Arrangement.Top,
-            modifier = Modifier
-                .fillMaxSize()
-                .scrollEndHaptic()
-                .nestedScroll(historyPaging.scrollConnection)
-                .overScrollVertical(),
-            contentPadding = PaddingValues(
-                top = if (hasNotepadHandle) NexoNotepadHandleTouchHeight else 16.dp,
-                bottom = bottomInset + 16.dp,
-            ),
-            overscrollEffect = null,
-        ) {
-            if (displayEarlier) {
-                item(key = ChatHistoryBoundaryKey) {
-                    AgentHistoryLoadStatus(
-                        state = historyLoadState,
-                        enabled = !displayStreaming && editTargetMessageId == null,
-                        onRetry = historyPaging.retry,
+        ChatTimelineList(
+            entries = timelineEntries,
+            scrollState = scrollState,
+            scrollConnection = readingPosition.scrollConnection,
+            topPadding = if (hasNotepadHandle) NexoNotepadHandleTouchHeight else 16.dp,
+            bottomInset = bottomInset,
+            scrollEndFeedback = { scrollEndHaptic() },
+            overscroll = { overScrollVertical() },
+            historyBoundary = if (displayEarlier) ({
+                AgentHistoryLoadStatus(
+                    state = historyLoadState,
+                    enabled = !displayStreaming && editTargetMessageId == null,
+                    onRetry = readingPosition.retry,
+                )
+            }) else null,
+            messageItem = { message, itemModifier ->
+                ChatMessageItem(
+                    message = message,
+                    assistantOverlay = assistantOverlay,
+                    retainedStreamingState = (message as? AgentMessageUi)
+                        ?.takeIf { it.isStreaming || streamingMarkdownStates.containsKey(it.id) }
+                        ?.let { agentMessage ->
+                            streamingMarkdownCache.getOrCreate(agentMessage.id)
+                        },
+                    onSuggestionClick = onSuggestionClick,
+                    onRunTraceClick = onRunTraceClick,
+                    onOpenPermissions = onOpenPermissions,
+                    onStopWaiting = onStopWaiting,
+                    onOpenBrowser = onOpenBrowser,
+                    showBrowserShortcut = message is ToolActivityMessageUi &&
+                        message.toolName == "browser_use" &&
+                        message.id == currentBrowserMessageId,
+                    showCopyAction = message !is AgentMessageUi ||
+                        message.characterEditable || message.id in finalResultMessageIds,
+                    showMessageActions = !assistantOverlay && (
+                        message.id in finalResultMessageIds ||
+                            (message is AgentMessageUi && message.characterEditable)
+                        ),
+                    messageActionsEnabled = displayActions,
+                    isEditing = message.id == editTargetMessageId,
+                    onEditMessage = onEditMessage,
+                    onDeleteMessage = onDeleteMessage,
+                    onRegenerateMessage = onRegenerateMessage,
+                    onForkMessage = onForkMessage?.takeIf {
+                        !assistantOverlay && (message is UserMessageUi || message.id in finalResultMessageIds)
+                    },
+                    onCreateTaskFromMessage = onCreateTaskFromMessage?.takeIf {
+                        !assistantOverlay && message is UserMessageUi &&
+                            io.github.mangi.nexo.agent.model.AgentFileReferencePromptCodec.parse(message.content).request.isNotBlank()
+                    },
+                    onSelectReplyCandidate = onSelectReplyCandidate,
+                    allowMessageChanges = allowMessageChanges,
+                    identity = messageIdentities[message.id],
+                    modifier = itemModifier,
+                )
+            },
+            workProcessItem = { entry, itemModifier ->
+                entry.messages.forEach { message ->
+                    if (message is ThinkingMessageUi && message.isStreaming) {
+                        streamingMarkdownCache.getOrCreate(message.id)
+                    }
+                }
+                Column(modifier = itemModifier) {
+                    messageIdentities[entry.messages.first().id]?.let { ConversationAuthorHeader(it) }
+                    AgentWorkProcess(
+                        id = entry.key,
+                        active = if (messageIdentities.isEmpty()) entry.key == activeWorkProcessKey else
+                            displayStreaming && entry.messages.any { message ->
+                                (message is ToolActivityMessageUi && message.status == ToolActivityStatusUi.Running) ||
+                                    (message is ThinkingMessageUi && message.isStreaming)
+                            },
+                        messages = entry.messages,
+                        assistantOverlay = assistantOverlay,
+                        onOpenBrowser = onOpenBrowser,
+                        currentBrowserMessageId = currentBrowserMessageId,
+                        retainedStreamingStates = streamingMarkdownStates,
                     )
                 }
-            }
-            items(
-                items = timelineEntries,
-                key = { it.key },
-                contentType = { it.contentType() },
-            ) { entry ->
-                val itemModifier = Modifier.animateItem(
-                    fadeInSpec = tween(durationMillis = 180),
-                    placementSpec = null,
-                    // 历史轮次被编辑、删除或重新生成时必须立即退出；退出动画会让已从
-                    // 状态中裁掉的旧消息继续绘制，并与同位置的新流式消息短暂重叠。
-                    fadeOutSpec = null,
-                )
-                when (entry) {
-                    is AgentTimelineEntry.Message -> {
-                        val message = entry.message
-                        ChatMessageItem(
-                            message = message,
-                            assistantOverlay = assistantOverlay,
-                            retainedStreamingState = (message as? AgentMessageUi)
-                                ?.takeIf { it.isStreaming || streamingMarkdownStates.containsKey(it.id) }
-                                ?.let { agentMessage ->
-                                    streamingMarkdownCache.getOrCreate(agentMessage.id)
-                                },
-                            onSuggestionClick = onSuggestionClick,
-                            onRunTraceClick = onRunTraceClick,
-                            onOpenPermissions = onOpenPermissions,
-                            onStopWaiting = onStopWaiting,
-                            onOpenBrowser = onOpenBrowser,
-                            showBrowserShortcut = message is ToolActivityMessageUi &&
-                                message.toolName == "browser_use" &&
-                                message.id == currentBrowserMessageId,
-                            showCopyAction = message !is AgentMessageUi ||
-                                message.characterEditable || message.id in finalResultMessageIds,
-                            showMessageActions = !assistantOverlay && (
-                                message.id in finalResultMessageIds ||
-                                    (message is AgentMessageUi && message.characterEditable)
-                                ),
-                            messageActionsEnabled = displayActions,
-                            isEditing = message.id == editTargetMessageId,
-                            onEditMessage = onEditMessage,
-                            onDeleteMessage = onDeleteMessage,
-                            onRegenerateMessage = onRegenerateMessage,
-                            onForkMessage = onForkMessage?.takeIf {
-                                !assistantOverlay && (message is UserMessageUi || message.id in finalResultMessageIds)
-                            },
-                            onCreateTaskFromMessage = onCreateTaskFromMessage?.takeIf {
-                                !assistantOverlay && message is UserMessageUi &&
-                                    io.github.mangi.nexo.agent.model.AgentFileReferencePromptCodec.parse(message.content).request.isNotBlank()
-                            },
-                            onSelectReplyCandidate = onSelectReplyCandidate,
-                            allowMessageChanges = allowMessageChanges,
-                            identity = messageIdentities[message.id],
-                            modifier = itemModifier,
-                        )
-                    }
-
-                    is AgentTimelineEntry.WorkProcess -> {
-                        entry.messages.forEach { message ->
-                            if (message is ThinkingMessageUi && message.isStreaming) {
-                                streamingMarkdownCache.getOrCreate(message.id)
-                            }
-                        }
-                        Column(modifier = itemModifier) {
-                            messageIdentities[entry.messages.first().id]?.let { ConversationAuthorHeader(it) }
-                            AgentWorkProcess(
-                                id = entry.key,
-                                active = if (messageIdentities.isEmpty()) entry.key == activeWorkProcessKey else
-                                    displayStreaming && entry.messages.any { message ->
-                                        (message is ToolActivityMessageUi && message.status == ToolActivityStatusUi.Running) ||
-                                            (message is ThinkingMessageUi && message.isStreaming)
-                                    },
-                                messages = entry.messages,
-                                assistantOverlay = assistantOverlay,
-                                onOpenBrowser = onOpenBrowser,
-                                currentBrowserMessageId = currentBrowserMessageId,
-                                retainedStreamingStates = streamingMarkdownStates,
-                            )
-                        }
-                    }
-                }
-            }
-            item(key = ChatBottomSentinelKey) {
-                Spacer(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(1.dp),
-                )
-            }
-        }
+            },
+        )
 
         if (historyPreview != null || previewLoading || previewError != null) {
             Column(Modifier.align(Alignment.TopCenter).padding(top = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1071,7 +843,7 @@ internal fun AgentConversationMessages(
             modifier = Modifier.align(Alignment.CenterEnd).padding(end = 2.dp),
         )
         AnimatedVisibility(
-            visible = historyPreview == null && !displayAnchored && !isAtBottom,
+            visible = historyPreview == null && !displayAnchored && !readingPosition.isAtBottom,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = bottomInset + 12.dp),
@@ -1096,7 +868,7 @@ internal fun AgentConversationMessages(
                         onClick = {
                             onBottomAnchorChanged(true)
                             coroutineScope.launch {
-                                scrollState.animateScrollToItem(bottomItemIndex)
+                                scrollState.animateScrollToItem(readingPosition.bottomItemIndex)
                             }
                         },
                     ),
@@ -1111,51 +883,6 @@ internal fun AgentConversationMessages(
             }
         }
     }
-}
-
-private data class BottomFollowLayout(
-    val enabled: Boolean,
-    val bottomItemIndex: Int,
-    val sentinelBottom: Int?,
-    val viewportEnd: Int,
-    val lastVisibleIndex: Int?,
-)
-
-internal data class BottomFollowDecision(
-    val scrollByPx: Int = 0,
-    val requestIndex: Int? = null,
-)
-
-internal fun resolveBottomFollowDecision(
-    enabled: Boolean,
-    bottomItemIndex: Int,
-    sentinelBottom: Int?,
-    viewportEnd: Int,
-    lastVisibleIndex: Int?,
-): BottomFollowDecision {
-    if (!enabled) return BottomFollowDecision()
-    val overflow = sentinelBottom?.minus(viewportEnd)
-    return when {
-        overflow != null && overflow > 0 -> BottomFollowDecision(scrollByPx = overflow)
-        sentinelBottom == null &&
-            lastVisibleIndex != null &&
-            lastVisibleIndex < bottomItemIndex -> BottomFollowDecision(requestIndex = bottomItemIndex)
-        else -> BottomFollowDecision()
-    }
-}
-
-internal fun smoothBottomFollowStep(
-    distancePx: Float,
-    elapsedSeconds: Float,
-    density: Float,
-): Float {
-    if (distancePx <= 0f || elapsedSeconds <= 0f) return 0f
-    if (distancePx <= BOTTOM_FOLLOW_SNAP_DISTANCE_PX) return distancePx
-
-    val frameSeconds = elapsedSeconds.coerceAtMost(BOTTOM_FOLLOW_MAX_FRAME_SECONDS)
-    val easedStep = distancePx * (1f - exp(-frameSeconds / BOTTOM_FOLLOW_RESPONSE_SECONDS))
-    val speedLimitedStep = BOTTOM_FOLLOW_MAX_SPEED_DP_PER_SECOND * density * frameSeconds
-    return min(distancePx, min(easedStep.coerceAtLeast(BOTTOM_FOLLOW_MIN_STEP_PX), speedLimitedStep))
 }
 
 @Composable
@@ -1185,7 +912,7 @@ private fun AgentChatBottomBar(
     focusInputOnSync: Boolean,
     messageEdit: MessageEditUiState?,
     onSubmit: (String) -> Boolean,
-    onInterruptAndSubmit: (String) -> Boolean,
+    onSubmitWithReceipt: (String, Boolean, (Boolean) -> Unit) -> Unit,
     onSteerQueuedMessage: (String) -> Unit,
     onRecallQueuedMessage: (String, String) -> Unit,
     onRemoveQueuedMessage: (String) -> Unit,
@@ -1260,8 +987,7 @@ private fun AgentChatBottomBar(
                         isEditingMessage = messageEdit != null,
                         editHasLaterTurns = messageEdit?.hasLaterTurns == true,
                         preserveFollowingMessages = messageEdit?.preserveFollowingMessages == true,
-                        onSubmit = onSubmit,
-                        onInterruptAndSubmit = onInterruptAndSubmit,
+                        onSubmitWithReceipt = onSubmitWithReceipt,
                         onSteerQueuedMessage = onSteerQueuedMessage,
                         onRecallQueuedMessage = onRecallQueuedMessage,
                         onRemoveQueuedMessage = onRemoveQueuedMessage,
@@ -1349,35 +1075,6 @@ private fun AgentNewConversationPill(
 }
 
 private val ChatBottomFrostHeight = 24.dp
-
-private const val BOTTOM_FOLLOW_RESPONSE_SECONDS = 0.085f
-private const val BOTTOM_FOLLOW_MAX_FRAME_SECONDS = 0.05f
-private const val BOTTOM_FOLLOW_MAX_SPEED_DP_PER_SECOND = 720f
-private const val BOTTOM_FOLLOW_MIN_STEP_PX = 0.5f
-private const val BOTTOM_FOLLOW_SNAP_DISTANCE_PX = 0.75f
-
-internal fun resolveKeepBottomAnchored(
-    current: Boolean,
-    isUserDragging: Boolean,
-    isAtBottom: Boolean,
-): Boolean = when {
-    isUserDragging -> isAtBottom
-    isAtBottom -> true
-    else -> current
-}
-
-internal fun resolveBottomFollowEnabled(
-    isStreaming: Boolean,
-    keepBottomAnchored: Boolean,
-    isUserDragging: Boolean,
-    isBottomSettling: Boolean = false,
-): Boolean = (isStreaming || isBottomSettling) && keepBottomAnchored && !isUserDragging
-
-internal fun shouldRequestInitialBottom(
-    isStreaming: Boolean,
-    keepBottomAnchored: Boolean,
-    isUserDragging: Boolean,
-): Boolean = isStreaming && keepBottomAnchored && !isUserDragging
 
 @Composable
 private fun EmptyChatState(

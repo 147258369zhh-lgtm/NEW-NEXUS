@@ -65,6 +65,37 @@ class PublicGitHubSkillSourceTest {
     }
 
     @Test
+    fun `inspection rejects a different commit before reading its tree`() {
+        val calls = mutableListOf<Request>()
+        val client = fakeClient { request -> calls += request; jsonResponse(request, commitJson()) }
+        PublicGitHubSkillSource(temporaryFolder.root, client).use { source ->
+            val error = assertThrows(GitHubSkillSourceException::class.java) {
+                source.inspect(GitHubSkillRepository("example", "plugins", "a".repeat(40)), includePluginManifests = true)
+            }
+            assertEquals("GITHUB_COMMIT_MISMATCH", error.code)
+            assertEquals(1, calls.size)
+        }
+    }
+
+    @Test
+    fun `plugin candidates respect scope and regular file modes`() {
+        fun entry(dir: String, mode: String) = treeEntry("$dir/plugin.json").put("mode", mode).put("sha", COMMIT_SHA)
+        val entries = JSONArray().put(entry("samples/first", "100644")).put(entry("samples/second", "100755"))
+            .put(entry("samples/link", "120000")).put(entry("samples2/other", "100644"))
+        val client = fakeClient { request ->
+            if (request.url.encodedPath.contains("/git/trees/")) jsonResponse(request, JSONObject().put("tree", entries))
+            else jsonResponse(request, commitJson())
+        }
+        PublicGitHubSkillSource(temporaryFolder.root, client).use { source ->
+            val repo = GitHubSkillRepository("example", "plugins", "main", "samples")
+            assertTrue(source.inspect(repo).pluginManifests.isEmpty())
+            val inspection = source.inspect(repo, includePluginManifests = true)
+            assertEquals(listOf("samples/first", "samples/second"), inspection.pluginManifests.map { it.directory })
+            assertTrue(inspection.candidates.isEmpty())
+        }
+    }
+
+    @Test
     fun `download uses fixed commit codeload host and deletes temporary archive`() {
         val requests = mutableListOf<Request>()
         val client = fakeClient { request ->

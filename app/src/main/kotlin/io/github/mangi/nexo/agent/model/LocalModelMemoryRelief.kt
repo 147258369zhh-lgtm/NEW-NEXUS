@@ -66,9 +66,16 @@ internal object LocalModelResourceOwner {
         }
     }
 
-    /** Called inside the existing text slot, so an old engine cannot still be generating. */
+    private fun isTightMemory(): Boolean {
+        val app = context ?: return true
+        val memory = ActivityManager.MemoryInfo()
+        app.getSystemService(ActivityManager::class.java)?.getMemoryInfo(memory)
+        return memory.lowMemory || memory.availMem < 1_500L * 1024L * 1024L
+    }
+
+    /** Called inside the existing text slot, so competing text engines yield; embedding stays alive unless memory is tight. */
     suspend fun prepareText(providerId: String) {
-        LocalEmbeddingRuntime.releaseCached()
+        if (isTightMemory()) LocalEmbeddingRuntime.releaseCached()
         when (providerId) {
             "litert_lm_builtin" -> { LlamaCppRuntimeManager.stop(); MnnRuntimeManager.stop() }
             "llama_cpp_gguf_builtin" -> { LiteRtLmRuntimeManager.stop(); MnnRuntimeManager.stop() }
@@ -76,10 +83,12 @@ internal object LocalModelResourceOwner {
         }
     }
 
-    /** Called from an embedding inference slot before loading its native engine. */
+    /** Called from an embedding inference slot before loading its native engine; keeps text loaded when RAM permits. */
     suspend fun prepareEmbedding() {
-        LiteRtLmRuntimeManager.stop()
-        LlamaCppRuntimeManager.stop()
-        MnnRuntimeManager.stop()
+        if (isTightMemory()) {
+            LiteRtLmRuntimeManager.stop()
+            LlamaCppRuntimeManager.stop()
+            MnnRuntimeManager.stop()
+        }
     }
 }

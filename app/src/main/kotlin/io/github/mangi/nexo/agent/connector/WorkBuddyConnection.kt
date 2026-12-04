@@ -11,6 +11,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
@@ -19,15 +20,15 @@ internal class WorkBuddyConnection(
     context: Context,
     origin: String,
     private val secrets: A2ASecretStore = A2ASecretStore(context.applicationContext),
+    private val client: OkHttpClient = cloudDriveHttpClient,
 ) {
     private val base = origin.toHttpUrl().also {
         require(it.isHttps && it.username.isEmpty() && it.password.isEmpty() && it.encodedPath == "/" &&
             it.query == null && it.fragment == null)
     }
-    private val alias = "workbuddy.${digest(base.host).take(24)}"
+    private val alias = "workbuddy.${digest(base.toString()).take(24)}"
     private val random = SecureRandom()
-    private val client = cloudDriveHttpClient
-    internal class Authorization(val page: String, internal val id: String, internal val verifier: String) {
+    internal class Authorization(val page: String, internal val id: String, internal val verifier: String, internal val origin: String) {
         override fun toString() = "WorkBuddyAuthorization(redacted)"
     }
     internal data class Task(val id: String, val status: String, val name: String)
@@ -38,10 +39,11 @@ internal class WorkBuddyConnection(
         val page = result.getString("authorization_url").toHttpUrl()
         require(page.isHttps && page.host == "www.workbuddy.cn" && page.port == 443 && page.encodedPath == "/openapi/v2/authorize" &&
             page.username.isEmpty() && page.password.isEmpty() && page.fragment == null)
-        return Authorization(page.toString(), token(result.getString("request_id")), verifier)
+        return Authorization(page.toString(), token(result.getString("request_id")), verifier, base.toString())
     }
 
     suspend fun finish(attempt: Authorization): List<Task> = withTimeout(295_000) {
+        require(attempt.origin == base.toString()) { "WORKBUDDY_ORIGIN_CHANGED" }
         val payload = JSONObject().put("request_id", attempt.id).put("verifier", attempt.verifier)
         var session: String? = null
         while (session == null) {
@@ -54,7 +56,7 @@ internal class WorkBuddyConnection(
         }
         val grant = checkNotNull(session)
         val tasks = readTasks(grant)
-        withContext(Dispatchers.IO) { secrets.save(alias, grant) }
+        withContext(Dispatchers.IO) { synchronized(sessionLock) { secrets.save(alias, grant) } }
         tasks
     }
 
@@ -66,8 +68,11 @@ internal class WorkBuddyConnection(
         return task(request("tasks", JSONObject().put("prompt", text), session()))
     }
     suspend fun disconnect() {
-        request("disconnect", JSONObject().put("disconnect", true), session())
-        withContext(Dispatchers.IO) { secrets.delete(alias) }
+        val revoked = session()
+        check(request("disconnect", JSONObject().put("disconnect", true), revoked).opt("ok") == true) { "WORKBUDDY_DISCONNECT_UNCONFIRMED" }
+        withContext(Dispatchers.IO) { synchronized(sessionLock) {
+            if (secrets.load(alias) == revoked) secrets.delete(alias)
+        } }
     }
     private suspend fun session() = withContext(Dispatchers.IO) { token(checkNotNull(secrets.load(alias))) }
     private suspend fun readTasks(session: String): List<Task> {
@@ -86,4 +91,6 @@ internal class WorkBuddyConnection(
     private fun token(value: String) = value.also { require(it.matches(Regex("[A-Za-z0-9_-]{43}"))) }
     private fun digest(value: String) = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it) }
+
+    private companion object { val sessionLock = Any() }
 }

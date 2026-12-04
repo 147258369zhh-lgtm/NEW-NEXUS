@@ -2,6 +2,7 @@ package io.github.mangi.nexo.data.repository
 
 import android.content.Context
 import io.github.mangi.nexo.agent.mcp.McpHttpAuthorization
+import io.github.mangi.nexo.agent.mcp.McpConnectorAuthorization
 import io.github.mangi.nexo.agent.mcp.mcpStdioCredentialBinding
 import io.github.mangi.nexo.agent.mcp.validateMcpStdioEnvironment
 import io.github.mangi.nexo.agent.mcp.McpOAuthAndroidFlow
@@ -26,6 +27,7 @@ import io.github.mangi.nexo.data.db.toDomain
 import io.github.mangi.nexo.data.db.toEntity
 import io.github.mangi.nexo.data.model.McpAuthorizationType
 import io.github.mangi.nexo.data.model.McpServerSetting
+import io.github.mangi.nexo.data.model.McpTransportType
 import java.util.UUID
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -49,10 +51,9 @@ internal class McpConnectionSnapshot(
 internal object McpServerRepository {
     private val mutationMutex = Mutex()
     private val oauthRefreshMutexes = Array(64) { Mutex() }
-    private val credentialGenerations = mutableMapOf<String, String>()
     private val oauthClient by lazy { McpOAuthClient() }
     private val oauthBridge = McpOAuthRepositoryBridge { _, expected, expectedRevision, provider, credential ->
-        persistOAuth(expected, expectedRevision, provider, credential)
+        persistOAuth(expected, expectedRevision, provider, credential, secrets(), oauthStore())
     }
     @Volatile
     private lateinit var applicationContext: Context
@@ -132,8 +133,9 @@ internal object McpServerRepository {
             } catch (failure: McpOAuthException) {
                 if (failure.reason == McpOAuthError.REAUTHORIZATION_REQUIRED) withContext(NonCancellable) {
                     mutationMutex.withLock {
-                        if (currentOAuth(state) != null && oauthStore().removeIfCurrent(id, state.provider, state.credential)) {
-                            invalidateCredential(id)
+                        if (currentOAuth(state) != null) {
+                            // Removing the token slot changes revision even when the provider binding survives.
+                            oauthStore().removeIfCurrent(id, state.provider, state.credential)
                         }
                     }
                 }
@@ -171,20 +173,19 @@ internal object McpServerRepository {
         )
     }
 
-    private suspend fun persistOAuth(expected: McpServerSetting, expectedRevision: String?, provider: McpOAuthProvider,
-        credential: McpOAuthCredential): Boolean = mutationMutex.withLock {
+    internal suspend fun persistOAuth(expected: McpServerSetting, expectedRevision: String?, provider: McpOAuthProvider,
+        credential: McpOAuthCredential, store: McpSecretStore, tokens: McpOAuthCredentialStore): Boolean = mutationMutex.withLock {
         val server = serverById(expected.id) ?: return@withLock false
-        val store = secrets()
-        if (server.createdAt != expected.createdAt || !server.sameConnectionAs(expected) ||
-            revision(store, server) != expectedRevision || server.authorizationType !in setOf(
-                McpAuthorizationType.NONE, McpAuthorizationType.BEARER, McpAuthorizationType.OAUTH)) return@withLock false
+        if (!server.enabled || !expected.enabled || server.createdAt != expected.createdAt || !server.sameConnectionAs(expected) ||
+            !McpConnectorAuthorization.acceptsOAuthRegistration(server) || revision(store, server) != expectedRevision) return@withLock false
         val resource = oauthResource(server)
         if (provider.binding.resource != resource || credential.binding != provider.binding ||
             credential.bearerAuthorization(server.url) == null) return@withLock false
         withSecretRollback(store, server.id) {
+            invalidateCredential(store, server.id)
             if (server.authorizationType != McpAuthorizationType.OAUTH) updateSecret(store, server, null, null)
             store.setOAuthBinding(server.id, server.createdAt, resource, encodeOAuthProvider(provider))
-            oauthStore().save(server.id, provider, credential)
+            tokens.save(server.id, provider, credential)
             if (server.authorizationType != McpAuthorizationType.OAUTH) {
                 try {
                     check(dao().update(server.copy(authorizationType = McpAuthorizationType.OAUTH,
@@ -192,12 +193,11 @@ internal object McpServerRepository {
                         toolsExpireAt = null, lastRefreshedAt = null, lastCheckedAt = null, lastHealthyAt = null,
                         lastError = null).toEntity()) == 1)
                 } catch (failure: Throwable) {
-                    runCatching { oauthStore().remove(server.id) }.exceptionOrNull()?.let(failure::addSuppressed)
+                    runCatching { tokens.remove(server.id) }.exceptionOrNull()?.let(failure::addSuppressed)
                     throw failure
                 }
             }
         }
-        invalidateCredential(server.id)
         true
     }
 
@@ -207,10 +207,12 @@ internal object McpServerRepository {
             val store = secrets()
             if (server.authorizationType != McpAuthorizationType.OAUTH ||
                 revision(store, server) != expectedCredentialRevision) return@withLock false
-            store.restoreOAuthBinding(id, null)
-            invalidateCredential(id)
+            withSecretRollback(store, id) {
+                invalidateCredential(store, id)
+                store.restoreOAuthBinding(id, null)
+                oauthStore().remove(id)
+            }
             McpOAuthAndroidFlow.cancel(id)
-            oauthStore().remove(id)
             true
         }
     }
@@ -244,11 +246,16 @@ internal object McpServerRepository {
 
     private fun oauthStore() = McpOAuthCredentialStore(context())
 
-    private fun invalidateCredential(id: String) { credentialGenerations[id] = UUID.randomUUID().toString() }
+    private fun invalidateCredential(store: McpSecretStore, id: String) =
+        store.setCredentialGeneration(id, UUID.randomUUID().toString())
 
-    suspend fun credentialRevision(id: String): String? = mutationMutex.withLock {
-        serverById(id)?.let { revision(secrets(), it) }
+    /** Includes disabled records so callers can check enabled on the same snapshot as the revision. */
+    suspend fun oauthAuthorizationTarget(id: String): Pair<McpServerSetting?, String?> = mutationMutex.withLock {
+        val server = serverById(id)
+        server to server?.let { revision(secrets(), it) }
     }
+
+    suspend fun credentialRevision(id: String): String? = oauthAuthorizationTarget(id).second
 
     suspend fun add(server: McpServerSetting, bearerToken: String): McpServerSetting {
         require(!McpAuthorizationType.requiresProtectedEndpoint(server.authorizationType) &&
@@ -276,6 +283,7 @@ internal object McpServerRepository {
             require(serverById(added.id) == null) { "MCP 服务器已存在" }
             val secretStore = secrets()
             withSecretRollback(secretStore, added.id) {
+                invalidateCredential(secretStore, added.id)
                 updateSecret(secretStore, added, bearerToken, credential)
                 secretStore.restoreOAuthBinding(added.id, null)
                 dao().insert(added.toEntity())
@@ -289,6 +297,12 @@ internal object McpServerRepository {
         bearerToken: String? = null,
         expectedCredentialRevision: String? = null,
     ) = updateConnection(expected, server, bearerToken, null, bearerToken != null, expectedCredentialRevision)
+
+    suspend fun saveUrlKeyInput(server: McpServerSetting, name: String, input: String, expectedRevision: String?) {
+        require(server.authorizationType == McpAuthorizationType.URL_KEY)
+        if (input.isBlank()) return
+        updateWithCredential(server, server, McpCredential.UrlKey(name.trim(), input.trim()), expectedRevision)
+    }
 
     suspend fun updateWithCredential(
         expected: McpServerSetting,
@@ -328,7 +342,9 @@ internal object McpServerRepository {
                     current.stdioArguments != server.stdioArguments || current.workingDirectory != server.workingDirectory ||
                     current.linuxBackend != server.linuxBackend || current.executionTarget != server.executionTarget
                 val clearImplicitly = current.authorizationType != server.authorizationType || targetChanged
-                invalidate = clearImplicitly || replaceCredential || current.protocolMode != server.protocolMode
+                val disablingOAuthTarget = current.enabled && !server.enabled && current.transportType == McpTransportType.HTTP &&
+                    McpConnectorAuthorization.acceptsOAuthRegistration(current)
+                invalidate = clearImplicitly || replaceCredential || current.protocolMode != server.protocolMode || disablingOAuthTarget
                 clearOAuth = current.authorizationType == McpAuthorizationType.OAUTH && (clearImplicitly || replaceCredential)
                 val updated = if (targetChanged || current.authorizationType != server.authorizationType) {
                     server.copy(tools = emptyList(), enabledToolNames = emptySet(), lastProtocolVersion = null,
@@ -336,8 +352,11 @@ internal object McpServerRepository {
                 } else if (replaceCredential) {
                     server.copy(lastProtocolVersion = null, toolsExpireAt = null, lastError = null)
                 } else server
-                if (replaceCredential || clearImplicitly) {
+                if (invalidate) {
                     beforeWrite = secretSnapshot(secretStore, server.id)
+                    invalidateCredential(secretStore, server.id)
+                }
+                if (replaceCredential || clearImplicitly) {
                     updateSecret(secretStore, updated, bearerToken, credential)
                     if (clearOAuth) secretStore.restoreOAuthBinding(server.id, null)
                 }
@@ -347,10 +366,7 @@ internal object McpServerRepository {
             beforeWrite?.let { restoreSecrets(secretStore, server.id, it, failure) }
             throw failure
         }
-        if (invalidate) {
-            invalidateCredential(server.id)
-            McpOAuthAndroidFlow.cancel(server.id)
-        }
+        if (invalidate) McpOAuthAndroidFlow.cancel(server.id)
         if (clearOAuth) oauthStore().remove(server.id)
     }
 
@@ -418,9 +434,9 @@ internal object McpServerRepository {
                 require(dao().delete(serverId) == 1) { "MCP 服务器不存在" }
             }
         }
-        invalidateCredential(serverId)
         McpOAuthAndroidFlow.cancel(serverId)
         oauthStore().remove(serverId)
+        secretStore.setCredentialGeneration(serverId, null)
     }
 
     fun bearerToken(server: McpServerSetting): String? {
@@ -467,7 +483,7 @@ internal object McpServerRepository {
             server.authorizationType == McpAuthorizationType.BEARER -> store.encryptedSnapshot(server.id)
             else -> null
         }
-        val generation = credentialGenerations[server.id]
+        val generation = store.credentialGeneration(server.id)
         if (slot == null && generation == null) return null
         return java.security.MessageDigest.getInstance("SHA-256")
             .digest("${generation.orEmpty()}\u0000${slot.orEmpty()}".toByteArray(Charsets.UTF_8))
@@ -493,15 +509,17 @@ internal object McpServerRepository {
         else store.clear(server.id)
     }
 
-    private class SecretsSnapshot(val bearer: String?, val protected: String?, val oauthBinding: String?)
+    private class SecretsSnapshot(val bearer: String?, val protected: String?, val oauthBinding: String?, val generation: String?)
 
     private fun secretSnapshot(store: McpSecretStore, id: String) =
-        SecretsSnapshot(store.encryptedSnapshot(id), store.protectedEncryptedSnapshot(id), store.oauthBindingSnapshot(id))
+        SecretsSnapshot(store.encryptedSnapshot(id), store.protectedEncryptedSnapshot(id), store.oauthBindingSnapshot(id),
+            store.credentialGeneration(id))
 
     private fun restoreSecrets(store: McpSecretStore, id: String, before: SecretsSnapshot, failure: Throwable) {
         runCatching { store.restoreEncryptedSnapshot(id, before.bearer) }.exceptionOrNull()?.let(failure::addSuppressed)
         runCatching { store.restoreProtectedEncryptedSnapshot(id, before.protected) }.exceptionOrNull()?.let(failure::addSuppressed)
         runCatching { store.restoreOAuthBinding(id, before.oauthBinding) }.exceptionOrNull()?.let(failure::addSuppressed)
+        runCatching { store.setCredentialGeneration(id, before.generation) }.exceptionOrNull()?.let(failure::addSuppressed)
     }
 
     private inline fun <T> withSecretRollback(store: McpSecretStore, id: String, operation: () -> T): T {

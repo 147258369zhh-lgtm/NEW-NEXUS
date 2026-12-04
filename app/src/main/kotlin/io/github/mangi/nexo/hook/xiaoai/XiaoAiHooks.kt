@@ -559,6 +559,7 @@ internal object XiaoAiHooks {
                     runId = run.runId,
                     prompt = run.prompt,
                     config = AgentModelClient.loadConfig(),
+                    onDeviceOnly = io.github.mangi.nexo.agent.runtime.RunProcessingConstraint.fromUserText(run.prompt),
                     images = listOfNotNull(run.image),
                     handoff = run.toHandoff(),
                 ),

@@ -529,6 +529,38 @@ class MemoryAutomationTest {
         assertEquals("project:semantic-ok", result.entries.single().entry.source)
     }
 
+    @Test fun parserAcceptsProseWrappedJsonAndNormalizedPunctuationEvidence() {
+        val source = "以后回答请使用中文，而且先给结论！"
+        val raw = """
+            我已分析用户原话，结果如下：
+            {"decisions":[
+              {"action":"ADD","scope":"global","layer":"core","kind":"preference","topic":"回复方式","content":"用户偏好中文回答且先给结论","evidence":"以后回答请使用中文 而且先给结论"}
+            ]}
+            请核对。
+        """.trimIndent()
+        val parsed = MemoryAutomaticExtractor.parseDecisions(raw, source)
+        assertEquals(1, parsed.size)
+        assertEquals("回复方式", parsed.single().item.topic)
+    }
+
+    @Test fun unconflictedAutoExtractionActivatesImmediatelyWhileConflictWaitsForReview() = runBlocking {
+        val scope = AgentMemoryScope.GLOBAL
+        val first = requireNotNull(repository.propose(
+            scope, "long_term", "代码风格", "默认使用 Kotlin 编写 Android 模块",
+            "默认使用 Kotlin 编写 Android 模块", "conversation:auto-1",
+            autoActivateWhenUnconflicted = true,
+        ))
+        assertEquals("active", first.status)
+
+        val conflicted = requireNotNull(repository.propose(
+            scope, "long_term", "代码风格", "改用 Java 编写 Android 模块",
+            "改用 Java 编写 Android 模块", "conversation:auto-2",
+            autoActivateWhenUnconflicted = true,
+        ))
+        assertEquals("butler_approved", conflicted.status)
+        assertTrue(conflicted.conflictIds.isNotBlank())
+    }
+
     private suspend fun confirmed(
         scope: AgentMemoryScope,
         topic: String,

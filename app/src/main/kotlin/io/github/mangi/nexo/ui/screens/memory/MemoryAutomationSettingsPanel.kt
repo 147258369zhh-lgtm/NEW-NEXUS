@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import org.json.JSONObject
+import io.github.mangi.nexo.ui.components.NexoCompactAction
 import io.github.mangi.nexo.ui.components.NexoIconTile
 import io.github.mangi.nexo.ui.components.NexoIconTone
 import io.github.mangi.nexo.ui.components.NexoStatusPill
@@ -51,12 +52,19 @@ internal fun MemoryAutomationSettingsPanel(
     val scope = rememberCoroutineScope()
     val codec = remember { Json { encodeDefaults = true } }
     var settings by remember(context) { mutableStateOf(MemoryAutomationSettingsStore.read(context)) }
+    var diagnostics by remember(context) { mutableStateOf(MemoryAutomationSettingsStore.readDiagnostics(context)) }
+    val queueSize by remember(context) {
+        io.github.mangi.nexo.fork.learning.LearningDatabase.get(context).memoryDao().observeQueueSize()
+    }.collectAsState(initial = 0)
     var skillEnabled by remember(context) { mutableStateOf(SkillEvolution.enabled(context)) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(context) {
         MemoryAutomationSettingsStore.observe(context).collect { settings = it }
+    }
+    LaunchedEffect(context) {
+        MemoryAutomationSettingsStore.observeDiagnostics(context).collect { diagnostics = it }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { skillEnabled = SkillEvolution.enabled(context) }
 
@@ -172,11 +180,55 @@ internal fun MemoryAutomationSettingsPanel(
                 enabled = !busy,
                 onCheckedChange = { updateSettings(settings.copy(idleEnabled = it)) },
             )
-            NumberChoice("每日请求上限", listOf(1, 3, 6, 12, 20), settings.dailyLimit, "次") {
+            NumberChoice(
+                "每日请求上限",
+                listOf(1, 3, 6, 12, 20),
+                settings.dailyLimit,
+                "次",
+                enabled = !busy && settings.idleEnabled,
+            ) {
                 updateSettings(settings.copy(dailyLimit = it))
             }
-            NumberChoice("局部记忆有效期", listOf(7, 14, 30, 90, 180), settings.retentionDays, "天") {
+            NumberChoice("局部记忆有效期", listOf(7, 14, 30, 90, 180), settings.retentionDays, "天", enabled = !busy) {
                 updateSettings(settings.copy(retentionDays = it))
+            }
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val lastRunLabel = if (diagnostics.lastRunAt > 0L) {
+                    java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(diagnostics.lastRunAt))
+                } else "暂无"
+                Text(
+                    text = "状态：${diagnostics.status.ifBlank { "尚未整理" }} · 待整理 $queueSize 条",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+                Text(
+                    text = "今日产出 ${diagnostics.todayExtracted} 条 · 跳过 ${diagnostics.todaySkipped} · 失败 ${diagnostics.todayFailed} · 上次 $lastRunLabel",
+                    style = MiuixTheme.textStyles.footnote2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+                if (diagnostics.lastError.isNotBlank()) {
+                    Text(
+                        text = "最近异常：${diagnostics.lastError}",
+                        style = MiuixTheme.textStyles.footnote2,
+                        color = MiuixTheme.colorScheme.error,
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    NexoCompactAction(
+                        text = "立即整理与提取",
+                        enabled = !busy && settings.extractMemory,
+                        onClick = {
+                            MemoryAutomationSettingsStore.status(context, "已触发手动整理…")
+                            MemoryMaintenanceScheduler.enqueue(context, manual = true)
+                        },
+                    )
+                }
             }
         }
 
@@ -324,8 +376,20 @@ private fun MemoryPolicyGroup(
 }
 
 @Composable
-private fun NumberChoice(title: String, choices: List<Int>, value: Int, unit: String, onChange: (Int) -> Unit) {
+private fun NumberChoice(
+    title: String,
+    choices: List<Int>,
+    value: Int,
+    unit: String,
+    enabled: Boolean = true,
+    onChange: (Int) -> Unit,
+) {
     val values = (choices + value).distinct().sorted()
-    OverlayDropdownPreference(title = title, items = values.map { "$it $unit" }, selectedIndex = values.indexOf(value),
-        onSelectedIndexChange = { values.getOrNull(it)?.let(onChange) })
+    OverlayDropdownPreference(
+        title = title,
+        items = values.map { "$it $unit" },
+        selectedIndex = values.indexOf(value),
+        enabled = enabled,
+        onSelectedIndexChange = { values.getOrNull(it)?.let(onChange) },
+    )
 }

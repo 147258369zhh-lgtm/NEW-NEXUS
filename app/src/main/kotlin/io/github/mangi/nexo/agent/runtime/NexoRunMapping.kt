@@ -88,7 +88,8 @@ internal object NexoRunMapper {
         }
         if (legacy.operation == AgentRuntimeWire.OP_MODEL_TASK) return when (RuntimeModelTasks.kind(legacy)) {
             RuntimeModelTaskKind.MEMORY, RuntimeModelTaskKind.SKILL, RuntimeModelTaskKind.NOTEPAD -> RunSource.NOTE_CONSOLIDATION
-            RuntimeModelTaskKind.TRANSCRIPT, RuntimeModelTaskKind.SKILL_TRANSLATION -> RunSource.CHAT
+            RuntimeModelTaskKind.TRANSCRIPT, RuntimeModelTaskKind.PROMPT_OPTIMIZATION,
+            RuntimeModelTaskKind.SKILL_TRANSLATION -> RunSource.CHAT
         }
         return when (legacy.handoff?.source) {
         AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE ->
@@ -118,8 +119,14 @@ internal object NexoRunMapper {
         RunSource.PLUGIN -> RunMode.TASK
         RunSource.CHAT -> when {
             legacy.operation in setOf(AgentRuntimeWire.OP_COMPACT, AgentRuntimeWire.OP_MODEL_TASK, AgentRuntimeWire.OP_DIRECT_MEDIA) -> RunMode.TASK
-            legacy.handoff?.source == AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE &&
-                AgentUiHandoffPayload.from(legacy.handoff.payload).workflowMode.equals("PLAN", ignoreCase = true) -> RunMode.PLAN
+            legacy.handoff?.source == AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE -> {
+                val wfMode = AgentUiHandoffPayload.from(legacy.handoff.payload).workflowMode
+                when {
+                    wfMode.equals("PLAN", ignoreCase = true) -> RunMode.PLAN
+                    wfMode.equals("SIMPLE", ignoreCase = true) -> RunMode.SIMPLE
+                    else -> RunMode.CHAT
+                }
+            }
             else -> RunMode.CHAT
         }
     }

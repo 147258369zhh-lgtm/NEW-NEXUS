@@ -1,6 +1,8 @@
 package io.github.mangi.nexo.data.repository
 
 import io.github.mangi.nexo.agent.model.AgentModelClient
+import io.github.mangi.nexo.config.Prefs
+import io.github.mangi.nexo.data.model.CustomBody
 import io.github.mangi.nexo.data.model.CustomHeader
 import io.github.mangi.nexo.data.model.Model
 import io.github.mangi.nexo.data.model.ModelReasoningCapabilities
@@ -16,17 +18,19 @@ import io.github.mangi.nexo.data.model.OpenAiEndpointMode
 import io.github.mangi.nexo.data.model.ReasoningEffort
 import io.github.mangi.nexo.data.repository.ProviderRepository
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import kotlinx.serialization.json.jsonPrimitive
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -36,10 +40,10 @@ class RuntimeConfigRepositoryTest {
     @org.junit.Before
     fun setUp() {
         SettingsDataStore.init(context)
-        ProviderRepository.init(context)
+        ProviderRepository.init(context, ProviderApiKeyCipher { javax.crypto.spec.SecretKeySpec(ByteArray(32) { 9 }, "AES") })
         runBlocking { ProviderRepository.addProvider(OpenAiCompatibleProviderSetting(
             id = "roundtrip", name = "测试", baseUrl = "https://example.invalid/v1", apiKey = "fixture",
-            models = listOf("aux", "compact", "memory", "memory-updated", "learning", "transcript").map {
+            models = listOf("aux", "compact", "memory", "memory-updated", "learning", "transcript", "prompt-optimization").map {
                 Model(id = "m-$it", modelId = it, displayName = it)
             },
         )) }
@@ -53,6 +57,8 @@ class RuntimeConfigRepositoryTest {
             memoryProviderId = "roundtrip", memoryModelId = "m-memory",
             learningProviderId = "roundtrip", learningModelId = "m-learning",
             transcriptProviderId = "roundtrip", transcriptModelId = "m-transcript",
+            promptOptimizationProviderId = "roundtrip", promptOptimizationModelId = "m-prompt-optimization",
+            longMessageOptimizationEnabled = false, longMessageOptimizationThreshold = 2_400,
         )
 
         RuntimeConfigRepository.setModelRoleSettings(allRoles)
@@ -64,6 +70,8 @@ class RuntimeConfigRepositoryTest {
         assertEquals("roundtrip", RuntimeConfigRepository.modelRoleSettings().memoryProviderId)
         assertEquals("m-learning", RuntimeConfigRepository.modelRoleSettings().learningModelId)
         assertEquals("m-transcript", RuntimeConfigRepository.modelRoleSettings().transcriptModelId)
+        assertEquals("m-prompt-optimization", RuntimeConfigRepository.modelRoleSettings().promptOptimizationModelId)
+        assertEquals(2_400, RuntimeConfigRepository.modelRoleSettings().longMessageOptimizationThreshold)
     }
 
     @Test
@@ -125,6 +133,7 @@ class RuntimeConfigRepositoryTest {
                 Model(id = "memory", modelId = "memory-api", displayName = "记忆"),
                 Model(id = "learning", modelId = "learning-api", displayName = "自学习"),
                 Model(id = "transcript", modelId = "transcript-api", displayName = "语音整理"),
+                Model(id = "prompt-optimization", modelId = "prompt-optimization-api", displayName = "提示词优化"),
             ),
         )
         val primary = RuntimeConfigRepository.buildRuntimeConfig(provider, provider.models[0])
@@ -137,6 +146,8 @@ class RuntimeConfigRepositoryTest {
             learningModelId = "learning",
             transcriptProviderId = provider.id,
             transcriptModelId = "transcript",
+            promptOptimizationProviderId = provider.id,
+            promptOptimizationModelId = "prompt-optimization",
         )
 
         ModelRolePurpose.entries.forEach { purpose ->
@@ -152,6 +163,22 @@ class RuntimeConfigRepositoryTest {
                 ).model,
             )
         }
+        assertEquals(
+            "prompt-optimization-api",
+            RuntimeConfigRepository.resolvePromptOptimizationConfig(configured, listOf(provider))?.model,
+        )
+        assertEquals(
+            null,
+            RuntimeConfigRepository.resolvePromptOptimizationConfig(
+                configured.copy(promptOptimizationModelId = "missing"), listOf(provider),
+            ),
+        )
+        assertEquals(
+            null,
+            RuntimeConfigRepository.resolvePromptOptimizationConfig(
+                configured.copy(promptOptimizationModelId = null), listOf(provider),
+            ),
+        )
         assertEquals(
             "aux-api",
             RuntimeConfigRepository.resolveModelRoleRuntimeConfig(
@@ -246,6 +273,48 @@ class RuntimeConfigRepositoryTest {
     }
 
     @Test
+    fun hookSnapshotAndLegacyScrubKeepIdentityWithoutConnectionSecrets() {
+        val local = AgentModelClient.ModelConfig(
+            providerId = "p", model = "m", reasoningEffort = ReasoningEffort.LOW,
+            baseUrl = "https://example.invalid/v1?key=old-endpoint-secret", apiKey = "old-api-key", systemPrompt = "",
+            extraBodyJson = "old-extra-body-secret",
+            customHeaders = listOf(CustomHeader("Authorization", "old-header-secret")),
+            customBody = listOf(CustomBody("token", JsonPrimitive("old-custom-body-secret"))),
+        )
+        val prefs = context.getSharedPreferences("runtime_snapshot_scrub_test", 0)
+        val key = Prefs.Keys.AGENT_RUNTIME_CONFIG_JSON
+        assertTrue(prefs.edit().putString(key, Json.encodeToString(AgentModelClient.ModelConfig.serializer(), local)).commit())
+        assertTrue(RuntimeConfigRepository.scrubLegacyHookSnapshot(prefs))
+        val persisted = requireNotNull(prefs.getString(key, null))
+        assertEquals(RuntimeConfigRepository.runtimeConfigJson(local), persisted)
+        assertFalse(persisted.contains("old-"))
+        val snapshot = Json.decodeFromString<AgentModelClient.ModelConfig>(persisted)
+        assertEquals("p", snapshot.providerId)
+        assertEquals("m", snapshot.model)
+        assertEquals(ProviderAuthModes.API_KEY, snapshot.authMode)
+        assertEquals(ReasoningEffort.LOW, snapshot.reasoningEffort)
+        assertTrue(prefs.edit().putString(key, "{malformed old-api-key").commit())
+        assertTrue(RuntimeConfigRepository.scrubLegacyHookSnapshot(prefs))
+        assertFalse(prefs.contains(key))
+    }
+
+    @Test
+    fun oemLookupRequiresAnExactEnabledLocalProviderModelAndAuthMode() = runBlocking {
+        val configured = requireNotNull(RuntimeConfigRepository.oemRuntimeConfigFor("roundtrip", ProviderAuthModes.API_KEY, "aux"))
+        assertEquals("fixture", configured.apiKey)
+        assertEquals("https://example.invalid/v1", configured.baseUrl)
+        assertNull(RuntimeConfigRepository.oemRuntimeConfigFor("missing", ProviderAuthModes.API_KEY, "aux"))
+        assertNull(RuntimeConfigRepository.oemRuntimeConfigFor("roundtrip", ProviderAuthModes.XAI_GROK, "aux"))
+        assertNull(RuntimeConfigRepository.oemRuntimeConfigFor("roundtrip", ProviderAuthModes.API_KEY, "missing"))
+
+        ProviderRepository.addProvider(OpenAiCompatibleProviderSetting(
+            id = "oem-ineligible", name = "Fixture", baseUrl = "https://example.invalid/v1", apiKey = "fixture",
+            models = listOf(Model(id = "oem-disabled-model", modelId = "disabled", displayName = "Disabled", isEnabled = false)),
+        ))
+        assertNull(RuntimeConfigRepository.oemRuntimeConfigFor("oem-ineligible", ProviderAuthModes.API_KEY, "disabled"))
+    }
+
+    @Test
     fun previousRuntimeJsonDefaultsToApiKeyAuthentication() {
         val restored = Json.decodeFromString<AgentModelClient.ModelConfig>(
             """{"baseUrl":"https://example.invalid/v1","apiKey":"fixture-key","model":"fixture","systemPrompt":""}""",
@@ -298,7 +367,8 @@ class RuntimeConfigRepositoryTest {
             config.reasoningCapabilities?.selectableEfforts,
         )
         assertEquals("false", root.getValue("autoCompactionEnabled").jsonPrimitive.content)
-        assertEquals(config.copy(autoCompactionEnabled = false), Json.decodeFromString<AgentModelClient.ModelConfig>(raw))
+        val snapshot = Json.decodeFromString<AgentModelClient.ModelConfig>(raw)
+        assertEquals(config.copy(baseUrl = "", apiKey = "", customHeaders = emptyList(), autoCompactionEnabled = false), snapshot)
         assertEquals(config.autoCompactionEnabled,
             Json.decodeFromString<AgentModelClient.ModelConfig>(RuntimeConfigRepository.runtimeConfigJson(config)).autoCompactionEnabled)
     }

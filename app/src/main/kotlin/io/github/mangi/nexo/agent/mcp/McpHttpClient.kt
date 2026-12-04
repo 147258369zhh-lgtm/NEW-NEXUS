@@ -1,6 +1,9 @@
 package io.github.mangi.nexo.agent.mcp
 
 import io.github.mangi.nexo.agent.model.AgentHttpClient
+import io.github.mangi.nexo.agent.capability.guardSingleHttpDispatch
+import io.github.mangi.nexo.agent.capability.SingleHttpDispatch
+import io.github.mangi.nexo.agent.capability.withSingleHttpDispatch
 import io.github.mangi.nexo.data.model.McpProtocolMode
 import io.github.mangi.nexo.data.model.McpAuthorizationType
 import io.github.mangi.nexo.data.model.McpCredential
@@ -127,7 +130,7 @@ internal class McpHttpClient(
         fun invoke(sessionId: String?): JSONObject {
             fun send(params: JSONObject): JSONObject = unwrapResult(requireNotNull(request("tools/call", params, version, sessionId, tool.name, parameterHeaders).json) { "MCP 工具返回为空" })
             val initial = send(base)
-            return if (version == McpProtocolMode.LATEST) McpInputRoundTrips.complete(initial, base, elicitation, recovery, "tools/call", ::send) else initial
+            return if (version == McpProtocolMode.LATEST) McpInputRoundTrips.complete(initial, base, elicitation, recovery, "tools/call", send = ::send) else initial
         }
         // An effectful call is never blindly repeated after a lost/expired legacy session.
         if (version in SUPPORTED_LEGACY_PROTOCOL_VERSIONS) initializeLegacy()
@@ -535,7 +538,9 @@ internal class McpHttpClient(
             .header(HEADER_PROTOCOL_VERSION, protocolVersion)
             .header(HEADER_METHOD, method)
             .apply {
-                name?.let {
+                val requestName = if (protocolVersion == McpProtocolMode.LATEST && method == "resources/read")
+                    params.getString("uri") else name
+                requestName?.let {
                     header(
                         HEADER_NAME,
                         if (protocolVersion == McpProtocolMode.LATEST) {
@@ -552,7 +557,8 @@ internal class McpHttpClient(
             }
             .applyAuthorization()
             .build()
-        return execute(httpRequest, expectsBody = true, expectedId = id,
+        val outgoing = if (method == "tools/call") httpRequest.withSingleHttpDispatch() else httpRequest
+        return execute(outgoing, expectsBody = true, expectedId = id,
             maxResponseBytes = if (method in setOf("tools/call", "resources/read")) MAX_MEDIA_RESPONSE_BYTES else MAX_RESPONSE_BYTES)
     }
 
@@ -617,7 +623,15 @@ internal class McpHttpClient(
                 return WireResponse(json, sessionId)
             }
         } catch (failure: Exception) {
-            throw safeTransportFailure(failure)
+            val safe = safeTransportFailure(failure)
+            val dispatch = request.tag(SingleHttpDispatch::class.java)
+            val uncertain = when (failure) {
+                is McpHttpStatusException -> failure.code in 500..599 || failure.code == 408
+                is McpJsonRpcException -> false
+                else -> failure is IOException
+            }
+            if (dispatch?.mayHaveBeenSent == true && uncertain) throw McpToolCallUnconfirmed(safe)
+            throw safe
         } finally {
             synchronized(lifecycleLock) {
                 if (activeCall === call) activeCall = null
@@ -754,6 +768,7 @@ internal class McpHttpClient(
     private companion object {
         val toolHttpClient by lazy {
             AgentHttpClient.client.newBuilder().retryOnConnectionFailure(false)
+                .guardSingleHttpDispatch()
                 .followRedirects(false).followSslRedirects(false)
                 .callTimeout(10, java.util.concurrent.TimeUnit.MINUTES).readTimeout(120, java.util.concurrent.TimeUnit.SECONDS).build()
         }
@@ -808,6 +823,8 @@ internal class McpHttpStatusException(
     safeMessage: String,
     val jsonRpcCode: Int? = null,
 ) : IOException("MCP 请求失败：HTTP $code ${safeMessage.take(200)}")
+
+internal class McpToolCallUnconfirmed(cause: Exception) : IOException("MCP 工具操作未取得确认回执", cause)
 
 internal class McpJsonRpcException(
     val code: Int,

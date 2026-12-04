@@ -98,7 +98,11 @@ open class NexoWebArtworkActivity : ComponentActivity() {
         val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { destination ->
             if (destination != null) lifecycleScope.launch {
                 busy = true
-                try { withContext(Dispatchers.IO) { contentResolver.openOutputStream(destination, "wt")?.let { NexoWebArtworkStore.export(bundle, it) } ?: error("无法写入所选位置") }; toast("作品已保存，包含本地依赖资源") }
+                try {
+                    io.github.mangi.nexo.data.repository.WebArtworkExport.save(this@NexoWebArtworkActivity,
+                        bundle.id, intent.getStringExtra("sourceArtifact"), destination) { NexoWebArtworkStore.export(bundle, it) }
+                    toast("作品已保存，包含本地依赖资源")
+                }
                 catch (failure: Exception) { if (failure is kotlinx.coroutines.CancellationException) throw failure; toast("作品保存失败") }
                 finally { busy = false }
             }
@@ -252,11 +256,11 @@ open class NexoWebArtworkActivity : ComponentActivity() {
     companion object {
         private var profileSet = false
         suspend fun openSource(context: Context, source: String, language: String?) = open(context, NexoWebArtworkStore.prepareSource(context, source, language))
-        suspend fun openArtifact(context: Context, artifactId: String) = open(context, NexoWebArtworkStore.prepareArtifact(context, artifactId))
-        private suspend fun open(context: Context, bundle: NexoWebArtworkBundle) {
+        suspend fun openArtifact(context: Context, artifactId: String) = open(context, NexoWebArtworkStore.prepareArtifact(context, artifactId), artifactId)
+        private suspend fun open(context: Context, bundle: NexoWebArtworkBundle, sourceArtifact: String? = null) {
             val appearance = AppearanceSettingsRepository.settings()
             withContext(Dispatchers.Main) { context.startActivity(Intent(context, io.github.mangi.nexo.ui.screens.artwork.NexoWebArtworkActivity::class.java)
-                .putExtra("bundle", bundle.id).putExtra("appearance", Json.encodeToString(AppearanceSettings.serializer(), appearance))
+                .putExtra("bundle", bundle.id).putExtra("sourceArtifact", sourceArtifact).putExtra("appearance", Json.encodeToString(AppearanceSettings.serializer(), appearance))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         }
     }

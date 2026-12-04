@@ -1,5 +1,8 @@
 package io.github.mangi.nexo.agent.accessibility
 
+import io.github.mangi.nexo.agent.runtime.DeviceExecutionChannel
+import io.github.mangi.nexo.agent.runtime.DeviceExecutionStage
+import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -20,7 +23,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
+internal data class TextWaitSample(val revision: Long, val allowShellFallback: Boolean, val match: AgentAccessibilityService.UiNode?)
+
 internal interface AgentAccessibilityClient {
+    fun queryMainText(query: TextWaitQuery, previous: Long?, waitMs: Long): TextWaitSample?
+    fun displayChangeRevision(displayId: Int, previous: Long?, waitMs: Long): Long?
     fun currentPackageName(displayId: Int = Display.DEFAULT_DISPLAY): String?
     fun displaySize(displayId: Int = Display.DEFAULT_DISPLAY): Pair<Int, Int>?
     fun observeApplicationWindowFocus(displayId: Int): VirtualDisplayFocusObservation
@@ -110,39 +117,52 @@ internal interface AgentAccessibilityClient {
 internal class LocalAccessibilityClient(
     private val service: AgentAccessibilityService,
 ) : AgentAccessibilityClient {
-    override fun currentPackageName(displayId: Int): String? = service.currentPackageName(displayId)
-    override fun displaySize(displayId: Int): Pair<Int, Int>? = service.displaySize(displayId)
+    private inline fun <T> trace(action: () -> T): T {
+        RuntimeInvocationScope.recordDeviceExecution(DeviceExecutionChannel.ACCESSIBILITY, DeviceExecutionStage.SERVICE_ENTERED)
+        return action().also {
+            RuntimeInvocationScope.recordDeviceExecution(DeviceExecutionChannel.ACCESSIBILITY, DeviceExecutionStage.REPLY_RECEIVED)
+        }
+    }
+
+    override fun currentPackageName(displayId: Int): String? = trace { service.currentPackageName(displayId) }
+    override fun displaySize(displayId: Int): Pair<Int, Int>? = trace { service.displaySize(displayId) }
     override fun observeApplicationWindowFocus(displayId: Int): VirtualDisplayFocusObservation =
-        service.observeApplicationWindowFocus(displayId)
+        trace { service.observeApplicationWindowFocus(displayId) }
 
     override fun packageWindowVisibility(packageName: String): PackageWindowVisibility =
-        service.packageWindowVisibility(packageName)
+        trace { service.packageWindowVisibility(packageName) }
 
     override fun awaitPackageWindowGone(
         packageName: String,
         timeoutMillis: Long,
         minimumWaitMillis: Long,
         stableMillis: Long,
-    ): Boolean = service.awaitPackageWindowGone(packageName, timeoutMillis, minimumWaitMillis, stableMillis)
+    ): Boolean = trace { service.awaitPackageWindowGone(packageName, timeoutMillis, minimumWaitMillis, stableMillis) }
 
     override fun captureNodeSnapshot(maxNodes: Int, displayId: Int): AgentAccessibilityService.NodeSnapshot? =
-        service.captureNodeSnapshot(maxNodes, displayId)
+        trace { service.captureNodeSnapshot(maxNodes, displayId) }
 
     override fun queryNodes(maxNodes: Int, displayId: Int): List<AgentAccessibilityService.UiNode> =
-        service.queryNodes(maxNodes, displayId)
+        trace { service.queryNodes(maxNodes, displayId) }
+
+    override fun queryMainText(query: TextWaitQuery, previous: Long?, waitMs: Long): TextWaitSample? =
+        trace { service.queryMainText(query, previous, waitMs) }
+
+    override fun displayChangeRevision(displayId: Int, previous: Long?, waitMs: Long): Long? =
+        trace { service.displayChangeRevision(displayId, previous, waitMs) }
 
     override fun clickNode(
         snapshot: AgentAccessibilityService.NodeSnapshot,
         index: Int,
         expectedLease: VirtualDisplayLease?,
-    ): AgentAccessibilityService.NodeActionResult = service.clickNode(snapshot, index, expectedLease)
+    ): AgentAccessibilityService.NodeActionResult = trace { service.clickNode(snapshot, index, expectedLease) }
 
     override fun longClickNode(
         snapshot: AgentAccessibilityService.NodeSnapshot,
         index: Int,
         durationMs: Long,
         expectedLease: VirtualDisplayLease?,
-    ): AgentAccessibilityService.NodeActionResult = service.longClickNode(snapshot, index, durationMs, expectedLease)
+    ): AgentAccessibilityService.NodeActionResult = trace { service.longClickNode(snapshot, index, durationMs, expectedLease) }
 
     override fun scrollNode(
         snapshot: AgentAccessibilityService.NodeSnapshot,
@@ -150,30 +170,30 @@ internal class LocalAccessibilityClient(
         direction: ScrollDirection,
         amount: ScrollAmount,
         expectedLease: VirtualDisplayLease?,
-    ): AgentAccessibilityService.ScrollActionResult = service.scrollNode(snapshot, index, direction, amount, expectedLease)
+    ): AgentAccessibilityService.ScrollActionResult = trace { service.scrollNode(snapshot, index, direction, amount, expectedLease) }
 
     override fun scrollCurrent(
         direction: ScrollDirection,
         amount: ScrollAmount,
         displayId: Int,
         expectedLease: VirtualDisplayLease?,
-    ): AgentAccessibilityService.ScrollActionResult = service.scrollCurrent(direction, amount, displayId, expectedLease)
+    ): AgentAccessibilityService.ScrollActionResult = trace { service.scrollCurrent(direction, amount, displayId, expectedLease) }
 
     override fun inputTextFocused(text: String, displayId: Int): AgentAccessibilityService.NodeActionResult =
-        service.inputTextFocused(text, displayId)
+        trace { service.inputTextFocused(text, displayId) }
 
     override fun setTextNode(
         snapshot: AgentAccessibilityService.NodeSnapshot?,
         index: Int?,
         text: String,
         displayId: Int,
-    ): AgentAccessibilityService.NodeActionResult = service.setTextNode(snapshot, index, text, displayId)
+    ): AgentAccessibilityService.NodeActionResult = trace { service.setTextNode(snapshot, index, text, displayId) }
 
     override fun pasteText(text: String, displayId: Int): AgentAccessibilityService.NodeActionResult =
-        service.pasteText(text, displayId)
+        trace { service.pasteText(text, displayId) }
 
     override fun imeEnter(displayId: Int): AgentAccessibilityService.NodeActionResult =
-        service.imeEnter(displayId)
+        trace { service.imeEnter(displayId) }
 
     override fun gestureTap(
         x: Float,
@@ -183,7 +203,7 @@ internal class LocalAccessibilityClient(
         expectedLease: VirtualDisplayLease?,
         manualTarget: VirtualDisplayGestureTarget?,
     ): AgentAccessibilityService.NodeActionResult =
-        service.gestureTap(x, y, durationMs, displayId, expectedLease, manualTarget)
+        trace { service.gestureTap(x, y, durationMs, displayId, expectedLease, manualTarget) }
 
     override fun gestureSwipe(
         x1: Float,
@@ -195,24 +215,24 @@ internal class LocalAccessibilityClient(
         expectedLease: VirtualDisplayLease?,
         manualTarget: VirtualDisplayGestureTarget?,
     ): AgentAccessibilityService.NodeActionResult =
-        service.gestureSwipe(x1, y1, x2, y2, durationMs, displayId, expectedLease, manualTarget)
+        trace { service.gestureSwipe(x1, y1, x2, y2, durationMs, displayId, expectedLease, manualTarget) }
 
     override fun globalActionResult(name: String): AgentAccessibilityService.NodeActionResult =
-        service.globalActionResult(name)
+        trace { service.globalActionResult(name) }
 
     override fun copyToClipboard(text: String): AgentAccessibilityService.NodeActionResult =
-        service.copyToClipboard(text)
+        trace { service.copyToClipboard(text) }
 
-    override fun readClipboard(): AgentAccessibilityService.ClipboardReadResult = service.readClipboard()
+    override fun readClipboard(): AgentAccessibilityService.ClipboardReadResult = trace { service.readClipboard() }
 
     override fun captureDisplayScreenshot(displayId: Int): AgentAccessibilityService.ScreenshotCaptureResult =
-        service.captureDisplayScreenshot(displayId)
+        trace { service.captureDisplayScreenshot(displayId) }
 
     override fun captureScreenshotExcludingOverlays(
         excludedPackages: Set<String>,
         onWindowsSubmitted: (() -> Unit)?,
     ): AgentAccessibilityService.ScreenshotCaptureResult =
-        service.captureScreenshotExcludingOverlays(excludedPackages, onWindowsSubmitted)
+        trace { service.captureScreenshotExcludingOverlays(excludedPackages, onWindowsSubmitted) }
 
     override fun showGestureTap(x: Int, y: Int, longPress: Boolean, durationMs: Int) {
         service.showGestureOverlayTap(x, y, longPress, durationMs)
@@ -453,7 +473,9 @@ internal object AgentAccessibilityBridge {
     fun bridgeUri(context: Context): Uri = Uri.parse("content://${authority(context)}")
 
     // Fixed notification URI shared across processes for ContentObserver registration.
-    val STATE_URI: Uri = Uri.parse("content://io.github.zhh_lgtm.nexo.accessibility.state/changed")
+    val STATE_URI: Uri = Uri.parse("content://io.github.zhh_lgtm.nexo.accessibility.bridge/state/changed")
+
+    fun stateUri(context: Context): Uri = Uri.parse("content://${authority(context)}/state/changed")
 
     fun initHostContext(context: Context) {
         hostContext = context.applicationContext
@@ -490,24 +512,31 @@ internal object AgentAccessibilityBridge {
     }
 
     internal fun transact(context: Context, payload: JSONObject): JSONObject {
-        return transactRaw(context, payload)
+        return transactRaw(context, payload, observeDeviceExecution = true)
             ?: JSONObject().put("ok", false).put("error", "ACCESSIBILITY_BRIDGE_UNAVAILABLE")
     }
 
-    private fun transactRaw(context: Context, payload: JSONObject): JSONObject? {
+    private fun transactRaw(context: Context, payload: JSONObject, observeDeviceExecution: Boolean = false): JSONObject? {
         val binder = resolveBinder(context) ?: return null
         val input = Parcel.obtain()
         val output = Parcel.obtain()
         return try {
             input.writeInterfaceToken(DESCRIPTOR)
             input.writeString(payload.toString())
+            if (observeDeviceExecution) {
+                RuntimeInvocationScope.recordDeviceExecution(DeviceExecutionChannel.ACCESSIBILITY, DeviceExecutionStage.REQUEST_STARTED)
+            }
             if (!binder.transact(TRANSACT_CALL, input, output, 0)) {
                 clearCachedBinder()
                 return null
             }
             output.readException()
             val raw = output.readString() ?: return null
-            JSONObject(raw)
+            JSONObject(raw).also {
+                if (observeDeviceExecution) {
+                    RuntimeInvocationScope.recordDeviceExecution(DeviceExecutionChannel.ACCESSIBILITY, DeviceExecutionStage.REPLY_RECEIVED)
+                }
+            }
         } catch (_: Throwable) {
             clearCachedBinder()
             null
@@ -540,6 +569,15 @@ private class RemoteAccessibilityClient(
 ) : AgentAccessibilityClient {
     private fun call(op: String, build: JSONObject.() -> Unit = {}): JSONObject =
         AgentAccessibilityBridge.transact(context, JSONObject().put("op", op).apply(build))
+
+    private fun missingActionReceipt(displayId: Int, code: String): AgentAccessibilityService.NodeActionResult =
+        if (CanvasRoutingPolicy.isVirtualDisplay(displayId)) AgentAccessibilityService.NodeActionResult.outcomeUnknown()
+        else AgentAccessibilityService.NodeActionResult.failure(code, "无障碍连接已断开")
+
+    private fun missingScrollReceipt(displayId: Int, direction: ScrollDirection, index: Int? = null): AgentAccessibilityService.ScrollActionResult {
+        val receipt = missingActionReceipt(displayId, "ACCESSIBILITY_DISCONNECTED")
+        return AgentAccessibilityService.ScrollActionResult.failure(direction, receipt.code, receipt.message, targetIndex = index)
+    }
 
     private inline fun <T> withLeaseGuard(
         displayId: Int,
@@ -613,8 +651,37 @@ private class RemoteAccessibilityClient(
         return AgentAccessibilityBridgeCodec.decodeSnapshot(snap)
     }
 
-    override fun queryNodes(maxNodes: Int, displayId: Int): List<AgentAccessibilityService.UiNode> =
-        captureNodeSnapshot(maxNodes, displayId)?.nodes.orEmpty()
+    override fun queryNodes(maxNodes: Int, displayId: Int): List<AgentAccessibilityService.UiNode> {
+        val res = call("captureNodeSnapshot") {
+            put("maxNodes", maxNodes)
+            put("displayId", displayId)
+            put("cacheSnapshot", false)
+        }
+        val snap = res.optJSONObject("snapshot") ?: return emptyList()
+        return AgentAccessibilityBridgeCodec.decodeSnapshot(snap).nodes
+    }
+
+    override fun queryMainText(query: TextWaitQuery, previous: Long?, waitMs: Long): TextWaitSample? {
+        val res = call("queryMainText") {
+            put("text", query.text)
+            put("includeDesc", query.includeDesc)
+            put("matchMode", query.matchMode)
+            previous?.let { put("previous", it) }
+            put("waitMs", waitMs)
+        }
+        if (!res.has("revision")) return null
+        return TextWaitSample(res.getLong("revision"), res.getBoolean("allowShellFallback"),
+            res.optJSONObject("match")?.let(AgentAccessibilityBridgeCodec::decodeUiNode))
+    }
+
+    override fun displayChangeRevision(displayId: Int, previous: Long?, waitMs: Long): Long? {
+        val res = call("displayChangeRevision") {
+            put("displayId", displayId)
+            previous?.let { put("previous", it) }
+            put("waitMs", waitMs)
+        }
+        return if (res.has("revision")) res.getLong("revision") else null
+    }
 
     override fun clickNode(
         snapshot: AgentAccessibilityService.NodeSnapshot,
@@ -630,7 +697,7 @@ private class RemoteAccessibilityClient(
                 put("index", index)
             }
             res.optJSONObject("result")?.let(AgentAccessibilityBridgeCodec::decodeNodeActionResult)
-                ?: AgentAccessibilityService.NodeActionResult.failure("ACCESSIBILITY_DISCONNECTED", "无障碍连接已断开")
+                ?: missingActionReceipt(snapshot.displayId, "ACCESSIBILITY_DISCONNECTED")
         },
     )
 
@@ -650,7 +717,7 @@ private class RemoteAccessibilityClient(
                 put("durationMs", durationMs)
             }
             res.optJSONObject("result")?.let(AgentAccessibilityBridgeCodec::decodeNodeActionResult)
-                ?: AgentAccessibilityService.NodeActionResult.failure("ACCESSIBILITY_DISCONNECTED", "无障碍连接已断开")
+                ?: missingActionReceipt(snapshot.displayId, "ACCESSIBILITY_DISCONNECTED")
         },
     )
 
@@ -672,7 +739,7 @@ private class RemoteAccessibilityClient(
                 put("amount", amount.name)
             }
             res.optJSONObject("result")?.let(AgentAccessibilityBridgeCodec::decodeScrollActionResult)
-                ?: AgentAccessibilityService.ScrollActionResult.failure(direction, "ACCESSIBILITY_DISCONNECTED", "无障碍连接已断开", targetIndex = index)
+                ?: missingScrollReceipt(snapshot.displayId, direction, index)
         },
     )
 
@@ -692,7 +759,7 @@ private class RemoteAccessibilityClient(
                 put("displayId", displayId)
             }
             res.optJSONObject("result")?.let(AgentAccessibilityBridgeCodec::decodeScrollActionResult)
-                ?: AgentAccessibilityService.ScrollActionResult.failure(direction, "ACCESSIBILITY_DISCONNECTED", "无障碍连接已断开")
+                ?: missingScrollReceipt(displayId, direction)
         },
     )
 
@@ -702,7 +769,7 @@ private class RemoteAccessibilityClient(
             put("displayId", displayId)
         }
         return res.optJSONObject("result")?.let(AgentAccessibilityBridgeCodec::decodeNodeActionResult)
-            ?: AgentAccessibilityService.NodeActionResult.failure("ACCESSIBILITY_DISCONNECTED", "无障碍连接已断开")
+            ?: missingActionReceipt(displayId, "ACCESSIBILITY_DISCONNECTED")
     }
 
     override fun setTextNode(
@@ -718,7 +785,7 @@ private class RemoteAccessibilityClient(
             put("displayId", snapshot?.displayId ?: displayId)
         }
         return res.optJSONObject("result")?.let(AgentAccessibilityBridgeCodec::decodeNodeActionResult)
-            ?: AgentAccessibilityService.NodeActionResult.failure("ACCESSIBILITY_DISCONNECTED", "无障碍连接已断开")
+            ?: missingActionReceipt(snapshot?.displayId ?: displayId, "ACCESSIBILITY_DISCONNECTED")
     }
 
     override fun pasteText(text: String, displayId: Int): AgentAccessibilityService.NodeActionResult {
@@ -727,13 +794,13 @@ private class RemoteAccessibilityClient(
             put("displayId", displayId)
         }
         return res.optJSONObject("result")?.let(AgentAccessibilityBridgeCodec::decodeNodeActionResult)
-            ?: AgentAccessibilityService.NodeActionResult.failure("ACCESSIBILITY_DISCONNECTED", "无障碍连接已断开")
+            ?: missingActionReceipt(displayId, "ACCESSIBILITY_DISCONNECTED")
     }
 
     override fun imeEnter(displayId: Int): AgentAccessibilityService.NodeActionResult {
         val res = call("imeEnter") { put("displayId", displayId) }
         return res.optJSONObject("result")?.let(AgentAccessibilityBridgeCodec::decodeNodeActionResult)
-            ?: AgentAccessibilityService.NodeActionResult.failure("ACCESSIBILITY_DISCONNECTED", "无障碍连接已断开")
+            ?: missingActionReceipt(displayId, "ACCESSIBILITY_DISCONNECTED")
     }
 
     override fun gestureTap(
@@ -756,7 +823,7 @@ private class RemoteAccessibilityClient(
                 put("displayId", displayId)
             }
             res.optJSONObject("result")?.let(AgentAccessibilityBridgeCodec::decodeNodeActionResult)
-                ?: AgentAccessibilityService.NodeActionResult.failure("GESTURE_NOT_DISPATCHED", "无障碍连接已断开")
+                ?: missingActionReceipt(displayId, "GESTURE_NOT_DISPATCHED")
         },
     )
 
@@ -784,7 +851,7 @@ private class RemoteAccessibilityClient(
                 put("displayId", displayId)
             }
             res.optJSONObject("result")?.let(AgentAccessibilityBridgeCodec::decodeNodeActionResult)
-                ?: AgentAccessibilityService.NodeActionResult.failure("GESTURE_NOT_DISPATCHED", "无障碍连接已断开")
+                ?: missingActionReceipt(displayId, "GESTURE_NOT_DISPATCHED")
         },
     )
 
@@ -844,14 +911,11 @@ private class RemoteAccessibilityClient(
     private fun decodeScreenshotWithTempFile(meta: JSONObject?): AgentAccessibilityService.ScreenshotCaptureResult {
         if (meta == null) return AgentAccessibilityService.ScreenshotCaptureResult.unavailable()
         val path = meta.optString("pngPath").trim()
-        val bitmap = if (path.isNotEmpty()) {
-            val file = File(path)
-            try {
-                if (file.isFile) BitmapFactory.decodeFile(file.absolutePath) else null
-            } finally {
-                runCatching { file.delete() }
-            }
-        } else null
+        val bitmap = path.takeIf(String::isNotEmpty)?.let {
+            val appContext = io.github.mangi.nexo.data.datastore.SettingsDataStore.applicationContext()
+            AccessibilityScreenshotTempStore(appContext.cacheDir)
+                .consume(it) { file -> BitmapFactory.decodeFile(file.absolutePath) }
+        }
         return AgentAccessibilityBridgeCodec.decodeScreenshotResult(meta, bitmap)
     }
 

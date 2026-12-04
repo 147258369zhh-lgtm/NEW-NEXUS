@@ -65,6 +65,25 @@ class ConversationEditorStateTest {
         assertEquals("stored text", runBlocking { store.let { it.load(it.open(subject)) } }!!.text)
     }
 
+    @Test fun pluginSourceSurvivesReopeningAndEditingTheDraft() {
+        val sources = setOf("fixture.plugin")
+        val requestId = java.util.UUID.randomUUID().toString()
+        runBlocking { assertTrue(store.insertExternal(subject, "draft", sources.single(), requestId)) }
+        val repository = store
+        val editor = ConversationEditorState(repository, subject)
+        main.launch { editor.restore() }
+        idleUntil { editor.status.value == ConversationDraftStatus.READY }
+        assertEquals(sources, editor.snapshot().sourcePluginIds)
+        assertEquals(setOf(requestId), editor.snapshot().sourcePluginRequestIds)
+        editor.replace("edited draft")
+        runBlocking { repository.flush() }
+        assertEquals(sources, runBlocking { store.let { it.load(it.open(subject)) } }!!.sourcePluginIds)
+        editor.replace("")
+        editor.replace("new text")
+        assertEquals(emptySet<String>(), editor.snapshot().sourcePluginIds)
+        assertTrue(editor.snapshot().sourcePluginRequestIds.isEmpty())
+    }
+
     @Test fun disposeBeforeRestoreLeavesStoredDraftUntouched() {
         seed("keep")
         val repository = store

@@ -3,6 +3,7 @@ package io.github.mangi.nexo.fork.a2a
 import android.app.Application
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
+import java.net.Proxy
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -11,6 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
+import okhttp3.OkHttpClient
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -21,6 +23,35 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36], application = Application::class)
 class A2AHttpLifecycleTest {
     private val response = """{"jsonrpc":"2.0","id":"rpc-1","result":{"id":"task","status":{"state":"TASK_STATE_COMPLETED"}}}"""
+
+    @Test fun sendAndCancelIgnoreHttpRetryHint() = runBlocking {
+        val calls = AtomicInteger()
+        val remote = server().apply {
+            createContext("/a2a") { exchange ->
+                calls.incrementAndGet()
+                exchange.requestBody.use { it.readBytes() }
+                exchange.responseHeaders.set("Retry-After", "0")
+                exchange.sendResponseHeaders(503, -1)
+                exchange.close()
+            }
+            start()
+        }
+        try {
+            client(remote).use { client ->
+                val message = A2ASendMessageRequest(A2AMessage("request", A2ARole.USER, listOf(A2APart(text = "fixture"))))
+                assertTrue(runCatching { client.sendMessage(remote.url(), message) }.exceptionOrNull()?.message.orEmpty().contains("503"))
+                assertEquals(1, calls.get())
+                assertTrue(runCatching { client.sendStreamingMessage(remote.url(), message).toList() }
+                    .exceptionOrNull()?.message.orEmpty().contains("503"))
+                assertEquals(2, calls.get())
+                assertTrue(runCatching { client.cancelTask(remote.url(), A2ACancelTaskRequest("task")) }
+                    .exceptionOrNull()?.message.orEmpty().contains("503"))
+                assertEquals(3, calls.get())
+            }
+        } finally {
+            remote.shutdown()
+        }
+    }
 
     @Test fun cancellingResponseBodyDoesNotWaitForTimeoutOrCloseOtherCalls() = runBlocking {
         val entered = CountDownLatch(1); val release = CountDownLatch(1); val calls = AtomicInteger()
@@ -83,6 +114,34 @@ class A2AHttpLifecycleTest {
                 assertEquals(0, followed.get())
             }
         } finally { server.shutdown() }
+    }
+
+    @Test fun approvedLoopbackOriginDoesNotUseProxyOrAlternatePort() = runBlocking {
+        val requests = AtomicInteger()
+        val proxyRequests = AtomicInteger()
+        val origin = server().apply {
+            createContext("/a2a") { exchange ->
+                requests.incrementAndGet()
+                assertEquals("Bearer fixture-token", exchange.requestHeaders.getFirst("Authorization"))
+                val body = response.toByteArray()
+                exchange.sendResponseHeaders(200, body.size.toLong())
+                exchange.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        val other = server().apply {
+            createContext("/") { exchange -> proxyRequests.incrementAndGet(); exchange.sendResponseHeaders(401, -1); exchange.close() }
+            start()
+        }
+        try {
+            val inheritedProxy = OkHttpClient.Builder().proxy(Proxy(Proxy.Type.HTTP, other.address)).build()
+            A2AHttpClient(a2aPeerPolicyForManualEndpoint(origin.url()), inheritedProxy, requestIdFactory = { "rpc-1" }).use { client ->
+                assertEquals(A2ATaskState.COMPLETED, client.getTask(origin.url(), A2AGetTaskRequest("task"), "fixture-token").status.state)
+                assertTrue(runCatching { client.getTask(other.url(), A2AGetTaskRequest("task"), "fixture-token") }.exceptionOrNull() is A2AProtocolException)
+                assertEquals(1, requests.get())
+                assertEquals(0, proxyRequests.get())
+            }
+        } finally { origin.shutdown(); other.shutdown() }
     }
 
     private fun client(server: HttpServer) = A2AHttpClient(a2aPeerPolicyForManualEndpoint(server.url()), requestIdFactory = { "rpc-1" })

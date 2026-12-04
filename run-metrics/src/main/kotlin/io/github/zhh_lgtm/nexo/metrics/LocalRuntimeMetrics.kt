@@ -36,6 +36,9 @@ data class LocalRuntimeMetrics(
     val failureCode: String? = null,
     val startedAt: Long = System.currentTimeMillis(),
     val completedAt: Long = startedAt,
+    val observedFirstTokenMs: Long? = null,
+    val engineFirstTokenMs: Long? = null,
+    val decodeRateSource: String? = null,
 ) {
     val promptCacheHitRate: Double?
         get() {

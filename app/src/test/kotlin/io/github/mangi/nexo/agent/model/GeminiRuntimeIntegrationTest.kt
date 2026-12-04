@@ -40,7 +40,7 @@ class GeminiRuntimeIntegrationTest {
         var messages = emptyList<AgentChatMessageUi>()
         AgentModelClient.complete(config, "测试", AgentModelClient.ToolExecutor { error("不应执行工具") },
             provider = provider { _, emit ->
-                GeminiInteractionsStream(emit).read(ByteArrayInputStream(stream.toByteArray()), AgentRunController())
+                GeminiInteractionsStream(emit).read(ByteArrayInputStream(stream.toByteArray()), AgentRunController()::throwIfCancelled)
             }, onEvent = { messages = projector.applyEvent("usage-run", it, messages) })
         val model = AgentModelOptionUi("fixture", "gemini", "Gemini", "gemini",
             "gemini-3.8-flash", "Gemini", 1_000)

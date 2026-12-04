@@ -8,6 +8,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.json.JSONObject
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -21,6 +22,26 @@ class PromptInjectionStoreTest {
     fun setUp() {
         Prefs.initLocal(RuntimeEnvironment.getApplication())
         Prefs.localAgentPreferences()!!.edit().clear().commit()
+    }
+
+    @Test
+    fun legacyStoredSchemaIsMigratedAtomicallyWithoutLosingTemplatesOrBindings() {
+        val template = PromptTemplate(
+            id = "legacy-template",
+            name = "Existing title",
+            blocks = listOf(PromptBlock(id = "legacy-block", title = "Existing rule", content = "Preserve this text")),
+        )
+        val config = PromptInjectionConfig(listOf(template), listOf(PromptScopeBinding(template.id, PromptTarget.GLOBAL)))
+        val legacy = config.toJson().put("schema", "eta.prompt-injection").toString()
+        val prefs = Prefs.localAgentPreferences()!!
+        prefs.edit().putString("agent_prompt_injection_v2", legacy).commit()
+
+        val loaded = PromptInjectionStore.load()
+
+        assertEquals(config.templates, loaded.templates)
+        assertEquals(config.bindings, loaded.bindings)
+        assertEquals(PromptInjectionConfig.SCHEMA, JSONObject(prefs.getString("agent_prompt_injection_v2", null)).getString("schema"))
+        assertFalse(prefs.contains(PromptInjectionStore.CORRUPT_BACKUP_KEY))
     }
 
     @Test

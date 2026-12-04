@@ -191,7 +191,7 @@ internal object AgentAccessibilityHealth {
         try {
             listOf(Settings.Secure.ACCESSIBILITY_ENABLED, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
                 .forEach { resolver.registerContentObserver(Settings.Secure.getUriFor(it), false, observer) }
-            resolver.registerContentObserver(AgentAccessibilityBridge.STATE_URI, false, observer)
+            resolver.registerContentObserver(AgentAccessibilityBridge.stateUri(context), false, observer)
         } catch (_: RuntimeException) {
             runCatching { resolver.unregisterContentObserver(observer) }
         }

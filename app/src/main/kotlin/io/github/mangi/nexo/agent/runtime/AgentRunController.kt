@@ -11,9 +11,44 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
-internal class AgentRunController : io.github.zhh_lgtm.nexo.run.RunBudgetOwner {
+internal class AgentRunController(private val instructionParent: AgentRunController? = null) : io.github.zhh_lgtm.nexo.run.RunBudgetOwner {
+    val dataBoundary: RunDataBoundary = instructionParent?.dataBoundary ?: RunDataBoundary()
+    private val localSourcePluginIds = CopyOnWriteArraySet<String>()
+    val sourcePluginIds: Set<String> get() = localSourcePluginIds.toSet() + instructionParent?.sourcePluginIds.orEmpty()
+
+    fun recordSourcePlugins(ids: Set<String>) {
+        localSourcePluginIds.addAll(ids)
+    }
+
+    @Volatile private var onDeviceRequired = false
+    private val onDeviceObservers = CopyOnWriteArraySet<() -> Unit>()
+    val isOnDeviceOnly: Boolean
+        get() = onDeviceRequired || instructionParent?.isOnDeviceOnly == true
+
+    fun requireOnDeviceProcessing() {
+        onDeviceRequired = true
+        stopExternalCallbacks()
+    }
+
+    private fun stopExternalCallbacks() {
+        onDeviceObservers.forEach { runCatching { it() } }
+    }
+
+    fun onDeviceProcessingRequired(stop: () -> Unit): AutoCloseable {
+        val active = AtomicBoolean(true)
+        val notify: () -> Unit = { if (active.getAndSet(false)) stop() }
+        onDeviceObservers.add(notify)
+        val parent = instructionParent?.onDeviceProcessingRequired(notify)
+        if (isOnDeviceOnly) notify()
+        return AutoCloseable { active.set(false); onDeviceObservers.remove(notify); parent?.close() }
+    }
+
     @Volatile var approvalPolicy: io.github.zhh_lgtm.nexo.approval.RunPolicySnapshot? = null
         private set
+    val isLocalFullAccess: Boolean
+        get() = !isRemoteA2AInbound &&
+            (approvalPolicy?.currentMode == io.github.zhh_lgtm.nexo.approval.AgentPermissionMode.FULL_ACCESS ||
+                (approvalPolicy == null && instructionParent?.isLocalFullAccess == true))
     @Volatile var approvalReviewer: ((org.json.JSONObject) -> io.github.zhh_lgtm.nexo.approval.ApprovalReview)? = null
         private set
     @Volatile var approvalSession: io.github.mangi.nexo.agent.approval.RunApprovalSession? = null
@@ -342,7 +377,21 @@ internal class AgentRunController : io.github.zhh_lgtm.nexo.run.RunBudgetOwner {
 
     private val lock = ReentrantLock()
     private val pauseCondition = lock.newCondition()
-    private val steeringMessages = ArrayDeque<String>()
+    data class SteeringMessage(val text: String, val sourcePluginIds: Set<String>,
+        val sourcePluginRequestIds: Set<String> = emptySet())
+
+    private val steeringMessages = ArrayDeque<SteeringMessage>()
+    @Volatile private var instructionVersion = 0L
+    private val delegatedVersion = instructionParent?.versionForDelegation()
+    private val instructionListeners = mutableSetOf<() -> Unit>()
+    val delegationOutdated: Boolean get() = instructionParent?.let {
+        it.instructionVersion != delegatedVersion || it.instructionsPending
+    } ?: false
+    val instructionsPending: Boolean get() = hasPendingSteering || delegationOutdated
+
+    private fun versionForDelegation(): Long? = lock.withLock {
+        instructionVersion.takeIf { steeringMessages.isEmpty() && !delegationOutdated }
+    }
     private var acceptingSteering = true
     @Volatile
     private var paused = false
@@ -380,25 +429,46 @@ internal class AgentRunController : io.github.zhh_lgtm.nexo.run.RunBudgetOwner {
     /**
      * 将补充指令排入下一个 turn。steering 不取消当前模型请求或工具批次。
      */
-    fun steer(text: String): Boolean {
+    fun steer(text: String, sourcePluginIds: Set<String> = emptySet(),
+        sourcePluginRequestIds: Set<String> = emptySet()): Boolean {
         val prompt = text.trim()
         if (prompt.isBlank()) return false
-        lock.withLock {
+        val localOnly = io.github.mangi.nexo.agent.model.LongMessagePromptOptimization.requiresLocalProcessing(prompt)
+        val listeners = lock.withLock {
             if (isCancelled || !acceptingSteering) return false
-            steeringMessages.addLast(prompt)
+            if (localOnly) onDeviceRequired = true
+            recordSourcePlugins(sourcePluginIds)
+            steeringMessages.addLast(SteeringMessage(prompt, sourcePluginIds.toSet(), sourcePluginRequestIds.toSet()))
+            instructionVersion++
+            instructionListeners.toList().also { instructionListeners.clear() }
         }
+        if (localOnly) stopExternalCallbacks()
+        listeners.forEach { listener -> runCatching { listener() } }
         return true
     }
 
+    /** A pending approval can finish waiting as soon as its original task changes. */
+    fun onInstructionChange(listener: () -> Unit): AutoCloseable {
+        val pending = lock.withLock {
+            if (steeringMessages.isEmpty()) { instructionListeners.add(listener); false } else true
+        }
+        val parentBinding = instructionParent?.onInstructionChange(listener)
+        if (pending || delegationOutdated) listener()
+        return AutoCloseable {
+            lock.withLock { instructionListeners.remove(listener) }
+            parentBinding?.close()
+        }
+    }
+
     /** 默认逐条消费，避免后来的补充指令越过前一条的模型回合。 */
-    fun pollSteeringMessage(): String? =
+    fun pollSteeringMessage(): SteeringMessage? =
         lock.withLock { steeringMessages.pollFirst() }
 
     /**
      * 自然结束前原子地消费最后一条 steering；若队列为空则永久关闭本 run 的接收入口。
      * 这样 Service 不会在 loop 已返回后仍把补充指令误报为已接收。
      */
-    fun pollSteeringOrSeal(): String? =
+    fun pollSteeringOrSeal(): SteeringMessage? =
         lock.withLock {
             steeringMessages.pollFirst()?.let { return it }
             acceptingSteering = false

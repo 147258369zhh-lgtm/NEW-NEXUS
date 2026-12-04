@@ -417,6 +417,44 @@ internal object MeetingRepository {
         }
     }
 
+    suspend fun notebookOnDeviceOnly(context: Context, roomId: String, savedText: String): Boolean? {
+        if (savedText.lastOrNull()?.isHighSurrogate() == true) return null
+        val database = MeetingDatabase.get(context)
+        return database.withTransaction {
+            val dao = database.meetingDao()
+            val id = dao.notebookHostMatches(roomId, savedText, savedText.length == 250_000).singleOrNull()
+                ?: return@withTransaction null
+            dao.historyVisibility(roomId).notebookRestriction(id)
+        }
+    }
+
+    /** The caller has observed a private runtime result, even if no assistant message will commit. */
+    suspend fun restrictMeetingTurn(context: Context, roomId: String, userMessageId: String) {
+        val db = MeetingDatabase.get(context)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            db.withTransaction {
+                val dao = db.meetingDao()
+                val user = checkNotNull(dao.message(userMessageId)?.takeIf {
+                    it.roomId == roomId && it.authorType == MeetingAuthorType.USER
+                }) { "Missing originating meeting user message" }
+                dao.recordOrigin(user, true, publicHistory = false, now = System.currentTimeMillis())
+            }
+        }
+    }
+
+    private suspend fun MeetingDao.recordOrigin(message: MeetingMessageEntity, restricted: Boolean?,
+        publicHistory: Boolean, now: Long) {
+        val type = "notebook_origin:${message.id}"
+        val existing = latestEvent(message.roomId, type)
+        if (existing != null && (restricted != true ||
+                runCatching { JSONObject(existing.payloadJson).opt("on_device_only") }.getOrNull() == true)) return
+        val payload = JSONObject().put("on_device_only", restricted ?: JSONObject.NULL)
+        if (publicHistory && restricted == false) payload.put("public_history", true)
+        if (existing == null) insertEvent(MeetingEventEntity(roomId = message.roomId, taskId = message.taskId,
+            type = type, payloadJson = payload.toString(), createdAt = now))
+        else updateEvent(existing.copy(payloadJson = payload.toString()))
+    }
+
     suspend fun appendMessage(
         context: Context,
         roomId: String,
@@ -430,18 +468,34 @@ internal object MeetingRepository {
         now: Long = System.currentTimeMillis(),
         streamRunId: String? = null,
         attachments: ConversationAttachments = ConversationAttachments(),
+        onDeviceOnly: Boolean? = null,
     ): MeetingMessageEntity {
         val database = MeetingDatabase.get(context)
         var persisted = false
         val result = database.withTransaction {
             val dao = database.meetingDao()
-            suspend fun recordStreamResult(message: MeetingMessageEntity) {
+            suspend fun recordOrigin(message: MeetingMessageEntity) {
+                if (authorType !in setOf(MeetingAuthorType.USER, MeetingAuthorType.HOST, MeetingAuthorType.AGENT)) return
+                val restriction = if (authorType == MeetingAuthorType.USER)
+                    onDeviceOnly == true || userRequiresLocalHistory(content) else onDeviceOnly
+                dao.recordOrigin(message, restriction,
+                    publicHistory = authorType == MeetingAuthorType.USER && onDeviceOnly == false, now = now)
+            }
+            suspend fun recordResult(message: MeetingMessageEntity) {
+                recordOrigin(message)
                 if (streamRunId != null) dao.insertEvent(MeetingEventEntity(roomId = roomId, taskId = taskId,
                     type = "stream_result:$streamRunId", payloadJson = JSONObject().put("message_id", message.id).toString(), createdAt = now))
+            }
+            if (authorType == MeetingAuthorType.USER) dao.message(messageId)?.let { user ->
+                check(user.roomId == roomId && user.authorType == MeetingAuthorType.USER) { "Meeting message ID conflict" }
+                recordOrigin(user)
+                dao.deleteEventType(roomId, "pending_turn:$messageId")
+                return@withTransaction user
             }
             if (streamRunId != null && authorType in setOf(MeetingAuthorType.AGENT, MeetingAuthorType.HOST)) {
                 dao.latestEvent(roomId, "stream_result:$streamRunId")?.let { event ->
                     dao.message(JSONObject(event.payloadJson).getString("message_id"))?.takeIf { it.roomId == roomId }?.let {
+                        if (onDeviceOnly == true) recordOrigin(it)
                         return@withTransaction it
                     }
                 }
@@ -463,7 +517,7 @@ internal object MeetingRepository {
                     dao.updateEvent(candidate.first.copy(payloadJson = candidate.second.copy(phase = MeetingStreamPhase.SETTLED,
                         truncated = false).encode(authorType == MeetingAuthorType.HOST)))
                     dao.room(roomId)?.let { dao.updateRoom(it.copy(updatedAt = now)) }
-                    recordStreamResult(message)
+                    recordResult(message)
                     return@withTransaction message
                 }
             }
@@ -488,7 +542,7 @@ internal object MeetingRepository {
                 dao.insertEvent(MeetingEventEntity(roomId = roomId, taskId = taskId, type = "message_attachments:${message.id}",
                     payloadJson = ConversationAttachmentDrafts.get(context).encode(attachments), createdAt = now))
             }
-            recordStreamResult(message)
+            recordResult(message)
             dao.room(roomId)?.let { dao.updateRoom(it.copy(updatedAt = now)) }
             message
         }
@@ -915,26 +969,58 @@ internal object MeetingRepository {
         ConversationAttachmentDrafts.get(context).remove(ConversationSubject.meeting(roomId))
     }
 
+    private suspend fun MeetingDao.historyVisibility(roomId: String) =
+        MeetingHistoryVisibility(messages(roomId), messageOriginEvents(roomId))
+
+    suspend fun shareableMeetingMessages(
+        context: Context,
+        roomId: String,
+        messages: List<MeetingMessageEntity>,
+    ): List<MeetingMessageEntity> {
+        val db = MeetingDatabase.get(context)
+        return db.withTransaction { db.meetingDao().historyVisibility(roomId).shareable(messages) }
+    }
+
+    private data class HistoryInput(
+        val messages: List<MeetingMessageEntity>,
+        val compacted: List<AgentModelClient.ConversationMessage>,
+        val attachmentEvents: List<MeetingEventEntity>,
+    )
+
     suspend fun participantHistory(
         context: Context,
         roomId: String,
         profileName: String,
         messages: List<MeetingMessageEntity>,
         isHost: Boolean = true,
+        includeOnDeviceHistory: Boolean = true,
     ): List<AgentModelClient.ConversationMessage> {
-        val attachments = decodeMessageAttachments(context, MeetingDatabase.get(context).meetingDao().messageAttachmentEvents(roomId))
-        val checkpoint = MeetingDatabase.get(context).meetingDao()
-            .participantContext(roomId, profileName)
-            ?: return MeetingContextHistory.forParticipant(messages, profileName, attachments, isHost)
-        val compacted = AgentContextSnapshot.decode(checkpoint.snapshotJson)?.messages
-            ?: return MeetingContextHistory.forParticipant(messages, profileName, attachments, isHost)
-        val appended = MeetingContextHistory.forParticipant(
-            messages = messages.filter { it.sortIndex > checkpoint.lastMessageSortIndex },
-            participantProfile = profileName,
-            attachments = attachments,
-            isHost = isHost,
-        )
-        return compacted + appended
+        val db = MeetingDatabase.get(context)
+        val input = db.withTransaction {
+            val dao = db.meetingDao()
+            val requested = messages.filter { it.roomId == roomId }
+            val requestedIds = requested.mapTo(HashSet()) { it.id }
+            val visibility = if (includeOnDeviceHistory) null else dao.historyVisibility(roomId)
+            val visible = visibility?.shareable(requested) ?: requested
+            val checkpoint = dao.participantContext(roomId, profileName)?.takeIf { saved ->
+                val through = saved.lastMessageSortIndex
+                // The cut can precede a late private result in the same round.
+                visible.any { it.sortIndex == through } && visibility?.canShareCheckpoint(through, requestedIds) != false
+            }
+            val compacted = checkpoint?.let { saved ->
+                runCatching { AgentContextSnapshot.decode(saved.snapshotJson)?.messages }.getOrNull()?.takeIf { rows ->
+                    includeOnDeviceHistory || rows.none { it.onDeviceOnly == true }
+                }
+            }
+            val appended = if (compacted == null) visible else visible.filter { it.sortIndex > checkNotNull(checkpoint).lastMessageSortIndex }
+            val eventTypes = appended.filter { MeetingContextHistory.canReadUserMessage(it, profileName, isHost) }
+                .map { "message_attachments:${it.id}" }
+            // Stay below the bind-variable limit on older Android SQLite builds.
+            val events = eventTypes.chunked(900).flatMap { dao.historyAttachmentEvents(roomId, it) }
+            HistoryInput(appended, compacted.orEmpty(), events)
+        }
+        return input.compacted + MeetingContextHistory.forParticipant(input.messages, profileName,
+            decodeMessageAttachments(context, input.attachmentEvents), isHost)
     }
 
     private fun decodeMessageAttachments(context: Context, events: List<MeetingEventEntity>): Map<String, ConversationAttachments> =
@@ -950,17 +1036,23 @@ internal object MeetingRepository {
         snapshot: AgentContextSnapshot?,
         lastMessageSortIndex: Int,
         now: Long = System.currentTimeMillis(),
+        includeOnDeviceHistory: Boolean = true,
     ) {
         snapshot ?: return
-        MeetingDatabase.get(context).meetingDao().upsertParticipantContext(
-            MeetingParticipantContextEntity(
-                roomId = roomId,
-                profileName = profileName,
-                snapshotJson = snapshot.encode(),
-                lastMessageSortIndex = lastMessageSortIndex,
-                updatedAt = now,
-            ),
-        )
+        val db = MeetingDatabase.get(context)
+        db.withTransaction {
+            val dao = db.meetingDao()
+            if (!includeOnDeviceHistory) {
+                val visibility = dao.historyVisibility(roomId)
+                val roundStart = visibility.messages.lastOrNull {
+                    it.sortIndex <= lastMessageSortIndex && it.authorType == MeetingAuthorType.USER
+                }?.sortIndex ?: lastMessageSortIndex
+                // Keep the last full checkpoint. A public-only prompt omitted earlier private input.
+                if (visibility.firstWithheldIndex?.let { it < roundStart } == true) return@withTransaction
+            }
+            dao.upsertParticipantContext(MeetingParticipantContextEntity(
+                roomId, profileName, snapshot.encode(), lastMessageSortIndex, now))
+        }
     }
 }
 

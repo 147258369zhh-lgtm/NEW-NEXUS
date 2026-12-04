@@ -34,12 +34,12 @@ internal class A2ARunSnapshot(private val peers: List<A2AAgentEntity>) {
             displayName = peer.displayName,
             available = {
                 runBlocking(Dispatchers.IO) {
-                    A2ADatabase.get(context).dao().agent(peer.id)?.let { current ->
-                        current.enabled && current.endpointUrl == peer.endpointUrl && current.tenant == peer.tenant &&
-                            current.protocolVersion == peer.protocolVersion && current.authSecretAlias == peer.authSecretAlias &&
-                            current.trustState == peer.trustState
-                    } == true
+                    A2ADatabase.get(context).dao().agent(peer.id)?.acceptsBinding(peer) == true
                 }
+            },
+            recipient = {
+                JSONArray(listOf(peer.endpointUrl, peer.tenant, peer.protocolVersion, peer.authSecretAlias,
+                    peer.cardUrl, peer.trustState)).toString()
             },
         )
     }
@@ -77,7 +77,7 @@ internal class A2ARunSnapshot(private val peers: List<A2AAgentEntity>) {
         suspend fun load(context: Context): A2ARunSnapshot = A2ARunSnapshot(
             A2ADatabase.get(context).dao().observeAgents().first().filter { peer ->
                 peer.enabled && peer.protocolVersion == A2A_PROTOCOL_VERSION && peer.trustState == "MANUAL_ALLOWLIST" &&
-                    runCatching { a2aPeerPolicyForManualEndpoint(peer.endpointUrl).validateUrl(peer.endpointUrl) }.isSuccess
+                    runCatching { a2aPeerPolicyForManualEndpoint(peer.endpointUrl).validateA2AUrl(peer.endpointUrl) }.isSuccess
             }.take(16),
         )
         fun toolName(peerId: String, action: String): String = "a2a_${RunHostIdentity.of("peer", peerId).value.removePrefix("peer-").take(24)}_$action"
@@ -88,7 +88,7 @@ private class A2ARunExecutor(context: Context, private val peer: A2AAgentEntity)
     private val appContext = context.applicationContext
     private val dao = A2ADatabase.get(appContext).dao()
     private val client = A2AHttpClient(a2aPeerPolicyForManualEndpoint(peer.endpointUrl))
-    private val repository = A2AAgentRepository(appContext, client, dao)
+    private val repository = A2AAgentRepository(appContext, client, dao, boundPeer = peer)
 
     override fun contains(toolName: String) = listOf("send", "status", "cancel").any { toolName == A2ARunSnapshot.toolName(peer.id, it) }
     override fun close() = client.close()
@@ -100,6 +100,8 @@ private class A2ARunExecutor(context: Context, private val peer: A2AAgentEntity)
         return try {
             val result = runBlocking(Dispatchers.IO + RuntimeInvocationScope.coroutineContext()) {
                 controller?.throwIfCancelled()
+                if (dao.agent(peer.id)?.acceptsBinding(peer) != true) return@runBlocking JSONObject()
+                    .put("ok", false).put("code", "HOST_TOOL_UNAVAILABLE")
                 val arguments = JSONObject(toolCall.argumentsJson)
                 when (toolCall.name) {
                     A2ARunSnapshot.toolName(peer.id, "send") -> {

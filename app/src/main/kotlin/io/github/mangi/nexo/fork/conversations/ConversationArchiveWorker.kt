@@ -17,7 +17,9 @@ internal class ConversationArchiveWorker(
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         try {
-            val conversations = NexoDatabase.get(applicationContext).conversationDao().conversationIdentities()
+            val dao = NexoDatabase.get(applicationContext).conversationDao()
+            val conversations = dao.conversationIdentities()
+            val countsById = dao.conversationMessageCounts().associate { it.conversationId to it.messageCount }
             val activeConversationIds = when (
                 val query = AgentRuntimeClient(applicationContext, AndroidAgentLogger).queryActiveRuns()
             ) {
@@ -25,17 +27,24 @@ internal class ConversationArchiveWorker(
                 AgentRuntimeClient.ActiveRunsQuery.Unavailable -> error("RUNTIME_PRESENCE_UNAVAILABLE")
             }
             val pinnedIds = conversations.asSequence().filter { it.isPinned }.mapTo(hashSetOf()) { it.id }
+            val eligibility = { conversationId: String ->
+                ConversationArchiveEligibility(
+                    isPinned = conversationId in pinnedIds,
+                    isMeeting = false,
+                    isRunning = conversationId in activeConversationIds,
+                    isExempt = false,
+                    messageCount = countsById[conversationId] ?: 0,
+                )
+            }
             ConversationExtensionRepository.archiveEligibleConversations(
                 context = applicationContext,
                 now = now,
-                eligibility = { conversationId ->
-                    ConversationArchiveEligibility(
-                        isPinned = conversationId in pinnedIds,
-                        isMeeting = false,
-                        isRunning = conversationId in activeConversationIds,
-                        isExempt = false,
-                    )
-                },
+                eligibility = eligibility,
+            )
+            ConversationExtensionRepository.evaluateSemanticCandidates(
+                context = applicationContext,
+                now = now,
+                eligibility = eligibility,
             )
             ConversationExtensionRepository.recordArchiveCheck(
                 context = applicationContext,

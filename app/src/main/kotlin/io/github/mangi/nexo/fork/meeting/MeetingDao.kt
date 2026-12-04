@@ -74,6 +74,12 @@ internal interface MeetingDao {
     @Query("SELECT * FROM meeting_messages WHERE id = :messageId")
     suspend fun message(messageId: String): MeetingMessageEntity?
 
+    // The existing notebook save action supplies the room and up to 250,000 UTF-16 units of host text.
+    // More than one match cannot identify the originating message.
+    @Query("""SELECT id FROM meeting_messages WHERE room_id = :roomId AND author_type = 'host'
+        AND (content = :text OR (:truncated AND instr(content, :text) = 1)) LIMIT 2""")
+    suspend fun notebookHostMatches(roomId: String, text: String, truncated: Boolean): List<String>
+
     @Query("SELECT * FROM meeting_messages WHERE room_id = :roomId AND sort_index > :userSortIndex " +
         "AND sort_index < COALESCE((SELECT MIN(sort_index) FROM meeting_messages " +
         "WHERE room_id = :roomId AND sort_index > :userSortIndex AND author_type = 'user'), 2147483647) " +
@@ -83,6 +89,9 @@ internal interface MeetingDao {
 
     @Query("SELECT * FROM meeting_events WHERE room_id = :roomId AND type = :type ORDER BY id DESC LIMIT 1")
     suspend fun latestEvent(roomId: String, type: String): MeetingEventEntity?
+
+    @Query("SELECT * FROM meeting_events WHERE room_id = :roomId AND type GLOB 'notebook_origin:*' ORDER BY id")
+    suspend fun messageOriginEvents(roomId: String): List<MeetingEventEntity>
 
     @Query("SELECT * FROM meeting_events WHERE room_id = :roomId AND type LIKE 'workflow_checkpoint:%' ORDER BY id")
     suspend fun workflowCheckpoints(roomId: String): List<MeetingEventEntity>
@@ -117,6 +126,9 @@ internal interface MeetingDao {
 
     @Query("SELECT * FROM meeting_events WHERE room_id = :roomId AND type LIKE 'message_attachments:%' ORDER BY id")
     suspend fun messageAttachmentEvents(roomId: String): List<MeetingEventEntity>
+
+    @Query("SELECT * FROM meeting_events WHERE room_id = :roomId AND type IN (:eventTypes) ORDER BY id")
+    suspend fun historyAttachmentEvents(roomId: String, eventTypes: List<String>): List<MeetingEventEntity>
 
     @Query("SELECT * FROM meeting_tasks WHERE room_id = :roomId ORDER BY created_at ASC")
     fun tasksFlow(roomId: String): Flow<List<MeetingTaskEntity>>

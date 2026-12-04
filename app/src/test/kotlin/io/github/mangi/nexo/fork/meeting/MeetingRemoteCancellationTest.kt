@@ -33,6 +33,33 @@ class MeetingRemoteCancellationTest {
     }
     @After fun close() { MeetingDatabase.closeForTests(); A2ADatabase.closeForTests() }
 
+    @Test fun localOnlyTurnCannotSendItsTextToRemoteParticipant() = runBlocking(Dispatchers.IO) {
+        val requests = AtomicInteger()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            requests.incrementAndGet()
+            exchange.sendResponseHeaders(400, -1)
+            exchange.close()
+        }
+        server.start()
+        try {
+            val url = "http://127.0.0.1:${server.address.port}/a2a"
+            val dao = A2ADatabase.get(context).dao()
+            dao.upsertAgent(A2AAgentEntity("remote", "Remote", "$url/card", url, null,
+                A2A_PROTOCOL_VERSION, null, "manual", "{}", true, 1, 1))
+            val room = MeetingRepository.createRoom(context, "Local only",
+                MeetingParticipantDraft("general", "Host", "host"),
+                listOf(MeetingParticipantDraft("remote_worker", "Remote", "work", providerId = "a2a:remote")))
+            MeetingRuntime.runTurnOutcome(context, room, "@remote_worker 仅本机处理：汇总虚构工资表")
+            assertEquals(0, requests.get())
+            assertTrue(dao.observeTasks().first().isEmpty())
+            val snapshot = requireNotNull(MeetingRepository.snapshot(context, room).first())
+            assertTrue(snapshot.messages.any { it.content.contains("无法发送给远端参与者") })
+        } finally {
+            server.stop(0)
+        }
+    }
+
     @Test fun stoppingMeetingRequestsRemoteCancellationAndKeepsItsTaskIdentity() = runBlocking(Dispatchers.IO) {
         val submitted = CompletableDeferred<Unit>()
         val cancelled = AtomicInteger()

@@ -14,6 +14,8 @@ internal object AgentConversationRevisionReducer {
         val journalPrefix: List<AgentModelClient.ConversationMessage> = historyPrefix,
         val laterTurnCount: Int,
         val contextWasCompacted: Boolean,
+        val sourcePluginIds: Set<String> = emptySet(),
+        val sourcePluginRequestIds: Set<String> = emptySet(),
     )
 
     fun boundary(state: AgentChatUiState, targetMessageId: String): Boundary? {
@@ -31,7 +33,9 @@ internal object AgentConversationRevisionReducer {
         val historyUserIndices = source.indices.filter { source[it].role == "user" }
         // 旧版本可能已经丢失前缀；只能对已有记录做尾部对齐，不能伪造恢复。
         val retainedUserOrdinal = historyUserIndices.size - (userMessageIndices.size - targetUserOrdinal)
-        val historyIndex = historyUserIndices.getOrNull(retainedUserOrdinal)
+        val historyIndex = historyUserIndices.lastOrNull { source[it].messageId == userMessage.id }
+            ?: historyUserIndices.getOrNull(retainedUserOrdinal)
+        val matchedUser = historyIndex?.let(source::get)?.takeIf { it.messageId == userMessage.id }
         val rawPrefix = historyIndex?.let(source::take).orEmpty()
         val targetTurn = rawPrefix.sumOf { it.compactedUserTurns + if (it.role == "user") 1 else 0 } + 1
         var turns = 0
@@ -54,6 +58,8 @@ internal object AgentConversationRevisionReducer {
             journalPrefix = prefix,
             laterTurnCount = userMessageIndices.size - targetUserOrdinal - 1,
             contextWasCompacted = compacted,
+            sourcePluginIds = matchedUser?.sourcePluginIds.orEmpty(),
+            sourcePluginRequestIds = matchedUser?.sourcePluginRequestIds.orEmpty(),
         )
     }
 

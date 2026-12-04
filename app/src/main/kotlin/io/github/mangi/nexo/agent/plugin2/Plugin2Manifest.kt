@@ -114,7 +114,28 @@ internal data class Plugin2ToolRef(
     val inputSchema: String,
     val handler: String,
     val ui: String? = null,
+    val export: Plugin2ToolExport? = null,
 )
+
+internal data class Plugin2ToolExport(val contractVersion: Int, val resultFields: Set<String>) {
+    companion object {
+        fun parse(json: JSONObject): Plugin2ToolExport {
+            val version = json.opt("contractVersion") as? Int ?: 0
+            require(version > 0) { "export.contractVersion 必须是正整数" }
+            val fields = json.getJSONArray("resultFields")
+            require(fields.length() in 1..32) { "export.resultFields 必须声明 1 到 32 个字段" }
+            val names = (0 until fields.length()).map { index ->
+                val field = fields.opt(index) as? String
+                require(field != null && field.matches(Regex("[A-Za-z_][A-Za-z0-9_]{0,63}"))) {
+                    "export.resultFields 包含无效字段名"
+                }
+                field
+            }.toSet()
+            require(names.size == fields.length()) { "export.resultFields 包含重复字段名" }
+            return Plugin2ToolExport(version, names)
+        }
+    }
+}
 
 internal data class Plugin2CommandRef(
     val id: String,
@@ -224,6 +245,49 @@ internal fun mergePlugin2StyleTokens(tokens: List<Plugin2StyleTokens>): Plugin2S
     return merged.takeUnless { it.isEmpty }
 }
 
+internal object MiniAppPermissions {
+    const val STORAGE = "storage"
+    const val FILES_PRIVATE = "files.private"
+    const val FILES_EXPORT = "files.export"
+    const val FILES_IMPORT = "files.import"
+    const val MODELS_GENERATE = "models.generate"
+    const val TOOLS_INVOKE = "tools.invoke"
+    const val NOTIFY = "notify"
+    const val MICROPHONE = "microphone"
+    const val CAMERA = "camera"
+
+    val ALL = setOf(STORAGE, FILES_PRIVATE, FILES_EXPORT, FILES_IMPORT, MODELS_GENERATE, TOOLS_INVOKE, NOTIFY, MICROPHONE, CAMERA)
+    val DEFAULT_GRANTED = setOf(STORAGE, FILES_PRIVATE, NOTIFY)
+    val EXPLICIT_CONSENT_REQUIRED = setOf(FILES_EXPORT, FILES_IMPORT, MODELS_GENERATE, TOOLS_INVOKE, MICROPHONE, CAMERA)
+    val FORBIDDEN_HOST_PRIVILEGES = setOf(
+        "root", "shell", "adb", "accessibility", "device_control", "gui_control", "host_db", "system_settings",
+    )
+
+    fun labelFor(permission: String): String = when (permission) {
+        STORAGE -> "独立数据存储"
+        FILES_PRIVATE -> "应用私有文件"
+        FILES_EXPORT -> "导出文件到设备"
+        FILES_IMPORT -> "从设备导入文件"
+        MODELS_GENERATE -> "调用宿主 AI 模型"
+        TOOLS_INVOKE -> "调用已授权插件工具"
+        NOTIFY -> "应用内提示"
+        MICROPHONE -> "使用麦克风"
+        CAMERA -> "使用摄像头"
+        else -> permission
+    }
+}
+
+internal data class MiniAppDeclaration(
+    val entry: String,
+    val displayMode: String = "immersive",
+    val themeColor: String? = null,
+    val accentColor: String? = null,
+    val category: String = "",
+    val spaFallback: Boolean = true,
+    val schemaVersion: Int = 1,
+    val permissions: List<String> = emptyList(),
+)
+
 internal data class Plugin2Contributes(
     val tools: List<Plugin2ToolRef> = emptyList(),
     val commands: List<Plugin2CommandRef> = emptyList(),
@@ -259,16 +323,50 @@ internal data class Plugin2Manifest(
     val enginesPluginApi: String,
     val runtime: Plugin2RuntimeRef?,
     val contributes: Plugin2Contributes,
+    val login: Plugin2LoginDeclaration? = null,
+    val appType: String = "tool",
+    val miniApp: MiniAppDeclaration? = null,
 ) {
+    val isMiniApp: Boolean
+        get() = appType == "mini_app" || miniApp != null
+
+    fun primaryEntryPage(): String? =
+        miniApp?.entry?.takeIf { it.isNotBlank() }
+            ?: contributes.configPage
+            ?: contributes.uiEntries.firstNotNullOfOrNull { it.page }
+
     fun requiresApprovalForUiOrPrivileged(): Boolean =
-        contributes.screens.isNotEmpty() ||
+        login != null ||
+            contributes.screens.isNotEmpty() ||
             (contributes.styleTokens != null && !contributes.styleTokens.isEmpty) ||
             contributes.uiEntries.isNotEmpty() ||
+            !contributes.configPage.isNullOrBlank() ||
             contributes.providers.isNotEmpty() ||
-            contributes.hooks.any { it.mode == "transform" } ||
-            runtime != null
+            contributes.hooks.isNotEmpty() ||
+            runtime != null ||
+            miniApp?.permissions?.any { it in MiniAppPermissions.EXPLICIT_CONSENT_REQUIRED } == true
+
+    fun coversApprovalScopeOf(next: Plugin2Manifest): Boolean =
+        (next.runtime == null || runtime == next.runtime) &&
+            (next.login == null || login == next.login) &&
+            (next.contributes.configPage == null || contributes.configPage == next.contributes.configPage) &&
+            (next.contributes.styleTokens == null || contributes.styleTokens == next.contributes.styleTokens) &&
+            contributes.providers.containsAll(next.contributes.providers) &&
+            contributes.hooks.containsAll(next.contributes.hooks) &&
+            contributes.tools.containsAll(next.contributes.tools) &&
+            contributes.commands.containsAll(next.contributes.commands) &&
+            contributes.screens.containsAll(next.contributes.screens) &&
+            contributes.uiEntries.containsAll(next.contributes.uiEntries) &&
+            next.miniApp?.permissions.orEmpty().filter { it in MiniAppPermissions.EXPLICIT_CONSENT_REQUIRED }
+                .all { it in miniApp?.permissions.orEmpty() }
 
     fun permissionSummaryLines(): List<String> = buildList {
+        if (miniApp != null) {
+            add("独立 Mini App（${if (miniApp.displayMode == "immersive") "全屏自由界面" else "标准页"}）")
+            miniApp.permissions.forEach { perm ->
+                add(MiniAppPermissions.labelFor(perm))
+            }
+        }
         if (runtime != null) add("独立${runtime.type}进程${if (runtime.resident) "（常驻服务）" else ""}")
         if (contributes.tools.isNotEmpty()) add("提供 ${contributes.tools.size} 个 AI 工具")
         if (contributes.commands.isNotEmpty()) add("注册 ${contributes.commands.size} 个 / 斜杠命令")
@@ -289,15 +387,27 @@ internal object Plugin2ManifestParser {
         "mutedSurface", "subtleText", "subtleBorder", "success", "warning", "info", "error",
     )
     private val HEX_COLOR = Regex("^#(?:[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$")
+    private val STYLE_TOKEN_KEYS = setOf(
+        "chatInputRadius", "chatInputShadow", "chatInputMinHeight", "chatInputColor",
+        "bubbleRadius", "bubbleUserColor", "bubbleUserTextColor", "topBarColor", "topBarTextColor",
+        "drawerColor", "drawerTextColor", "messageTextColor", "iconColor",
+    )
 
     fun isValidColorSpec(raw: String): Boolean = raw in COLOR_TOKENS || HEX_COLOR.matches(raw)
 
-    fun parse(rawJson: String): Plugin2Manifest {
-        val root = JSONObject(rawJson)
+    fun isValidId(value: String): Boolean = ID_PATTERN.matches(value)
+
+    fun unknownStyleTokens(root: JSONObject): List<String> =
+        root.optJSONObject("contributes")?.optJSONObject("styleTokens")?.keys()?.asSequence()
+            ?.filterNot(STYLE_TOKEN_KEYS::contains)?.sorted()?.toList().orEmpty()
+
+    fun parse(rawJson: String): Plugin2Manifest = parse(JSONObject(rawJson))
+
+    fun parse(root: JSONObject): Plugin2Manifest {
         val manifestVersion = root.optInt("manifestVersion", -1)
         require(manifestVersion == 1) { "manifestVersion 必须为 1" }
         val id = root.getString("id").trim()
-        require(ID_PATTERN.matches(id)) { "插件 id 格式无效：$id（应为 publisher.name）" }
+        require(isValidId(id)) { "插件 id 格式无效：$id（应为 publisher.name）" }
         val name = Plugin2LocalizedText.parse(root.opt("name"))
         require(name.resolve().isNotBlank()) { "插件 name 不能为空" }
         val version = root.getString("version").trim()
@@ -339,13 +449,22 @@ internal object Plugin2ManifestParser {
         val tools = (c.optJSONArray("tools") ?: JSONArray()).let { arr ->
             (0 until arr.length()).map { i ->
                 val obj = arr.getJSONObject(i)
+                val inputSchema = obj.opt("inputSchema") as? String
+                require(!inputSchema.isNullOrBlank()) {
+                    "tools[$i].inputSchema 必须是包内相对路径字符串，例如 dist/schema.json"
+                }
+                val export = obj.optJSONObject("export")?.let(Plugin2ToolExport::parse)
+                require(!obj.has("export") || (export != null && runtime?.type == Plugin2RuntimeTypes.QUICKJS)) {
+                    "tools[$i].export 需要 QuickJS 运行时及有效的契约声明"
+                }
                 Plugin2ToolRef(
                     id = obj.getString("id").trim(),
                     title = Plugin2LocalizedText.parse(obj.opt("title")),
                     description = Plugin2LocalizedText.parse(obj.opt("description")),
-                    inputSchema = obj.getString("inputSchema").trim(),
+                    inputSchema = inputSchema.trim(),
                     handler = obj.getString("handler").trim(),
                     ui = obj.optString("ui").trim().takeIf(String::isNotEmpty),
+                    export = export,
                 )
             }
         }
@@ -457,7 +576,7 @@ internal object Plugin2ManifestParser {
                 val handler = obj.optString("handler").trim().takeIf(String::isNotEmpty)
                 require((file != null) xor (handler != null)) { "screens[$i] 的 file 与 handler 必须恰好声明一个" }
                 Plugin2ScreenRef(
-                    id = obj.getString("id").trim(),
+                    id = obj.optString("id", target).trim().ifBlank { target },
                     title = Plugin2LocalizedText.parse(obj.opt("title")),
                     target = target,
                     icon = obj.optString("icon", "grid").trim(),
@@ -511,7 +630,26 @@ internal object Plugin2ManifestParser {
             styleTokens = styleTokens,
             configPage = c.optString("configPage").trim().takeIf(String::isNotEmpty),
         )
-        require(!contributes.isEmpty) { "contributes 至少要有一项有效贡献" }
+        val miniApp = root.optJSONObject("miniApp")?.let { ma ->
+            val permsArr = ma.optJSONArray("permissions") ?: JSONArray()
+            val perms = (0 until permsArr.length()).mapNotNull { i ->
+                permsArr.optString(i).trim().takeIf(String::isNotEmpty)
+            }
+            MiniAppDeclaration(
+                entry = ma.optString("entry", "pages/index.html").trim(),
+                displayMode = ma.optString("displayMode", "immersive").trim().lowercase(),
+                themeColor = ma.optString("themeColor").trim().takeIf(String::isNotEmpty),
+                accentColor = ma.optString("accentColor").trim().takeIf(String::isNotEmpty),
+                category = ma.optString("category").trim(),
+                spaFallback = ma.optBoolean("spaFallback", true),
+                schemaVersion = ma.optInt("schemaVersion", 1).coerceAtLeast(1),
+                permissions = perms,
+            )
+        }
+        val appType = root.optString("appType").trim().lowercase().ifBlank {
+            if (miniApp != null) "mini_app" else "tool"
+        }
+        require(!contributes.isEmpty || miniApp != null) { "contributes 至少要有一项有效贡献，或声明 miniApp" }
         return Plugin2Manifest(
             manifestVersion = manifestVersion,
             id = id,
@@ -525,6 +663,9 @@ internal object Plugin2ManifestParser {
             enginesPluginApi = enginesPluginApi,
             runtime = runtime,
             contributes = contributes,
+            login = if (root.has("login")) Plugin2LoginDeclaration.parse(root.getJSONObject("login")) else null,
+            appType = appType,
+            miniApp = miniApp,
         )
     }
 }

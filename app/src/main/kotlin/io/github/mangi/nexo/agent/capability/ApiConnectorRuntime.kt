@@ -7,6 +7,7 @@ import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.data.repository.McpCredentialsUnavailable
 import io.github.mangi.nexo.data.repository.McpSecretStore
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.net.URI
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -301,20 +302,30 @@ internal class ApiConnectorSnapshot(
         val snapshot = ApiConnectorSnapshot(rows)
         val schemas = JSONArray().also(snapshot::appendModelTools)
         val descriptors = rows.map { tool ->
-            val effect = if (tool.action.method == ApiHttpMethod.GET && !tool.action.destructive) io.github.zhh_lgtm.nexo.kernel.api.EffectClass.READ
+            val effect = if (tool.action.isReadOnly) io.github.zhh_lgtm.nexo.kernel.api.EffectClass.READ
                 else io.github.zhh_lgtm.nexo.kernel.api.EffectClass.HIGH_RISK
             io.github.zhh_lgtm.nexo.kernel.api.ToolDescriptor(tool.modelName, "api", "${tool.connector.name}: ${tool.action.description}".take(180),
                 tool.action.description.ifBlank { "API ${tool.action.name}" }, "nexo-api://${tool.modelName}/input", effectClass = effect,
                 replayPolicy = NexoToolEffectClassifier.replayPolicy(effect), timeoutMs = 90_000,
                 hostKind = io.github.zhh_lgtm.nexo.kernel.api.HostKind.CONNECTOR)
         }
-        RunHostBinding(RunHostIdentity.of("api", id), descriptors, schemas, ApiToolExecutor(context, snapshot), available = { name ->
+        val executor = ApiToolExecutor(context, snapshot)
+        RunHostBinding(RunHostIdentity.of("api", id), descriptors, schemas, executor, available = { name ->
             val frozen = snapshot.resolve(name)!!
             val current = ApiConnectorStore(context).load().firstOrNull { it.id == id }
-            current != null && current.enabled && current.baseUrl == frozen.connector.baseUrl &&
+            current != null && current.enabled && current.createdAt == frozen.connector.createdAt &&
+                current.baseUrl == frozen.connector.baseUrl &&
                 current.authType == frozen.connector.authType && current.authHeaderName == frozen.connector.authHeaderName &&
                 current.oauth == frozen.connector.oauth && current.activeActions.any { it == frozen.action }
-        }, displayName = rows.first().connector.name)
+        }, displayName = rows.first().connector.name, recipient = recipient@ { name ->
+            val tool = snapshot.resolve(name) ?: return@recipient null
+            val connector = tool.connector
+            val credential = if (connector.authType == ApiConnectorAuthType.NONE) null else {
+                executor.recipientCredentialRevision(connector) ?: return@recipient null
+            }
+            JSONArray(listOf(connector.createdAt, connector.baseUrl, connector.authType, connector.authHeaderName,
+                connector.oauth?.toString(), tool.action.method, tool.action.path, credential)).toString()
+        })
     }
 
     fun appendModelTools(destination: JSONArray) {
@@ -398,6 +409,7 @@ internal class ApiToolExecutor(
     }
     private val hasCustomOauthProvider = oauthAccessTokenProvider != null
     private val client = baseClient.newBuilder()
+        .guardSingleHttpDispatch()
         .followRedirects(false)
         .followSslRedirects(false)
         .callTimeout(90, TimeUnit.SECONDS)
@@ -405,6 +417,13 @@ internal class ApiToolExecutor(
     private val http = CapabilityHttpSession(client)
 
     override fun contains(toolName: String): Boolean = snapshot.resolve(toolName) != null
+
+    fun recipientCredentialRevision(connector: ApiConnectorDefinition): String? =
+        if (connector.authType == ApiConnectorAuthType.OAUTH2) {
+            oauthClient.grantRevision(connector.id)
+        } else {
+            secrets.encryptedSnapshot(apiConnectorSecretKey(connector.id))?.let { RunHostIdentity.of("api-grant", it).value }
+        }
 
     override fun execute(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
         if (http.isClosed) return failure("API_EXECUTOR_CLOSED", "该任务的外部连接已关闭")
@@ -431,7 +450,7 @@ internal class ApiToolExecutor(
     private fun connectorStillAuthorized(tool: ApiConnectorRunTool): Boolean = runCatching {
         val current = ApiConnectorStore(appContext).load().firstOrNull { it.id == tool.connector.id }
             ?: return@runCatching false
-        current.enabled && current.baseUrl == tool.connector.baseUrl &&
+        current.enabled && current.createdAt == tool.connector.createdAt && current.baseUrl == tool.connector.baseUrl &&
             current.authType == tool.connector.authType && current.authHeaderName == tool.connector.authHeaderName &&
             current.oauth == tool.connector.oauth && current.activeActions.any { it == tool.action } &&
             when (current.authType) {
@@ -525,19 +544,48 @@ internal class ApiToolExecutor(
             }
             .build()
         if (!connectorStillAuthorized(tool)) return failure("API_CREDENTIAL_REVOKED", "API 连接已断开或授权已撤销")
+        if (!io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope.isEgressRecipientCurrent()) {
+            return failure("SENSITIVE_DATA_EGRESS_REQUIRES_APPROVAL", "连接或授权已变化，本次未发送数据")
+        }
+        if (!action.isReadOnly) return executeMutation(tool, request)
         return http.execute(request) { response ->
-            if (response.isRedirect) {
-                failure("API_REDIRECT", "API 返回重定向，为避免凭据泄漏已拒绝")
-            } else if (response.code == 401 && tool.connector.authType == ApiConnectorAuthType.OAUTH2) {
-                if (!connectorStillAuthorized(tool)) return@execute failure("API_CREDENTIAL_REVOKED", "API 连接已断开或授权已撤销")
-                val retried = request.newBuilder()
-                    .header("Authorization", "Bearer " + oauthAccessToken(tool.connector, true))
-                    .build()
-                if (!connectorStillAuthorized(tool)) return@execute failure("API_CREDENTIAL_REVOKED", "API 连接已断开或授权已撤销")
-                http.execute(retried) { retryResponse -> responseResult(tool, action, retryResponse) }
-            } else responseResult(tool, action, response)
+            if (response.code != 401 || tool.connector.authType != ApiConnectorAuthType.OAUTH2) {
+                return@execute responseResult(tool, action, response)
+            }
+            if (!connectorStillAuthorized(tool)) return@execute failure("API_CREDENTIAL_REVOKED", "API 连接已断开或授权已撤销")
+            val retried = request.newBuilder()
+                .header("Authorization", "Bearer " + oauthAccessToken(tool.connector, true))
+                .build()
+            if (!connectorStillAuthorized(tool)) return@execute failure("API_CREDENTIAL_REVOKED", "API 连接已断开或授权已撤销")
+            if (!io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope.isEgressRecipientCurrent()) {
+                return@execute failure("SENSITIVE_DATA_EGRESS_REQUIRES_APPROVAL", "连接或授权已变化，本次未重发数据")
+            }
+            http.execute(retried) { retryResponse -> responseResult(tool, action, retryResponse) }
         }
     }
+
+    private fun executeMutation(tool: ApiConnectorRunTool, request: Request): AgentModelClient.ToolResult {
+        val dispatch = SingleHttpDispatch()
+        return try {
+            http.execute(request.withSingleHttpDispatch(dispatch)) { response ->
+                if (response.code in 500..599 || response.code == 408 ||
+                    response.code == 401 && tool.connector.authType == ApiConnectorAuthType.OAUTH2) {
+                    unknownMutationOutcome(response.code)
+                } else responseResult(tool, tool.action, response)
+            }
+        } catch (failure: IOException) {
+            if (dispatch.mayHaveBeenSent) unknownMutationOutcome() else throw failure
+        } catch (failure: ApiConnectorException) {
+            if (dispatch.mayHaveBeenSent) unknownMutationOutcome() else throw failure
+        }
+    }
+
+    private fun unknownMutationOutcome(status: Int? = null) = AgentModelClient.ToolResult(
+        JSONObject().put("ok", false).put("code", "ACTION_OUTCOME_UNKNOWN")
+            .put("outcome_unknown", true).put("http_status", status)
+            .put("message", "API 操作结果未确认。请先查询远端状态，避免重复执行。").toString(),
+        sensitive = true,
+    )
 
     private fun responseResult(
         tool: ApiConnectorRunTool,

@@ -1,7 +1,9 @@
 package io.github.mangi.nexo.fork.meeting
+import io.github.mangi.nexo.agent.runtime.AgentArtifactReferenceCodec
+
+import io.github.zhh_lgtm.nexo.kernel.api.RunArtifactReference
 
 import io.github.mangi.nexo.agent.runtime.AgentEvent
-import io.github.mangi.nexo.agent.runtime.AgentArtifactReference
 import org.json.JSONObject
 
 internal enum class MeetingStreamPhase(val wireValue: String) {
@@ -17,7 +19,7 @@ internal data class MeetingStreamActivity(
     val phase: MeetingStreamPhase,
     val content: String,
     val truncated: Boolean = false,
-    val artifacts: List<AgentArtifactReference> = emptyList(),
+    val artifacts: List<RunArtifactReference> = emptyList(),
 ) {
     val messageId: String = "meeting-stream-" + MeetingToolActivity.idFor(runId, round,
         "stream:$attempt:${kind.name}", false).removePrefix("meeting-tool-")
@@ -25,7 +27,7 @@ internal data class MeetingStreamActivity(
     fun encode(isHost: Boolean): String = JSONObject()
         .put("version", 1).put("run_id", runId).put("round", round).put("attempt", attempt)
         .put("kind", kind.name).put("phase", phase.wireValue).put("truncated", truncated)
-        .put("is_host", isHost).put("artifacts", AgentArtifactReference.encode(artifacts)).toString()
+        .put("is_host", isHost).put("artifacts", AgentArtifactReferenceCodec.encode(artifacts)).toString()
 
     companion object {
         const val EVENT_PREFIX = "stream_activity:"
@@ -42,7 +44,7 @@ internal data class MeetingStreamActivity(
                 },
                 phase = MeetingStreamPhase.entries.first { it.wireValue == json.getString("phase") },
                 content = content, truncated = json.optBoolean("truncated"),
-                artifacts = AgentArtifactReference.decode(json.optJSONArray("artifacts")),
+                artifacts = AgentArtifactReferenceCodec.decode(json.optJSONArray("artifacts")),
             )
         }.getOrNull()
     }
@@ -55,7 +57,7 @@ internal class MeetingStreamReducer(private val runId: String) {
     private class Segment {
         val blocks = sortedMapOf<Int, Block>()
         var interrupted = false
-        var artifacts: List<AgentArtifactReference> = emptyList()
+        var artifacts: List<RunArtifactReference> = emptyList()
     }
     private val attempts = mutableMapOf<Int, Int>()
     private val segments = linkedMapOf<Key, Segment>()

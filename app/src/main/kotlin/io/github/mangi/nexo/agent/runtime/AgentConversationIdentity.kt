@@ -5,6 +5,8 @@ import java.security.MessageDigest
 /** 入口、归档与浏览器共同使用的会话身份；外部归档标识保持已发布算法不变。 */
 internal object AgentConversationIdentity {
     const val EXTERNAL_ARCHIVE_PREFIX = "archive-"
+    // Earlier local databases may contain assistant IDs derived with this namespace.
+    private const val PERSISTED_VOICE_ARCHIVE_NAMESPACE = "eta_voice"
 
     fun fromHandoff(handoff: AgentRuntimeWire.EntryHandoff?, fallbackRunId: String): String {
         (RuntimeDirectMediaActions.subject(handoff) ?: RuntimePackageActions.subject(handoff))?.let {
@@ -22,8 +24,22 @@ internal object AgentConversationIdentity {
 
     fun archiveConversationId(source: String, conversationKey: String): String {
         val prefix = if (source == AgentRuntimeWire.NEXO_VOICE_HANDOFF_SOURCE) "assistant-" else EXTERNAL_ARCHIVE_PREFIX
+        return digestId(prefix, source, conversationKey)
+    }
+
+    /** Candidate IDs in preference order for this app's saved conversations. */
+    fun storedArchiveConversationIds(source: String, conversationKey: String): List<String> {
+        val primary = archiveConversationId(source, conversationKey)
+        if (source != AgentRuntimeWire.NEXO_VOICE_HANDOFF_SOURCE) return listOf(primary)
+        return listOf(primary, digestId("assistant-", PERSISTED_VOICE_ARCHIVE_NAMESPACE, conversationKey))
+    }
+
+    fun sourceFromStoredArchive(source: String): String =
+        if (source == PERSISTED_VOICE_ARCHIVE_NAMESPACE) AgentRuntimeWire.NEXO_VOICE_HANDOFF_SOURCE else source
+
+    private fun digestId(prefix: String, identityNamespace: String, conversationKey: String): String {
         val digest = MessageDigest.getInstance("SHA-256")
-            .digest("$source:$conversationKey".toByteArray(Charsets.UTF_8))
+            .digest("$identityNamespace:$conversationKey".toByteArray(Charsets.UTF_8))
             .take(12)
             .joinToString(separator = "") { byte -> "%02x".format(byte) }
         return prefix + digest

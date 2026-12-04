@@ -31,7 +31,7 @@ import java.util.concurrent.TimeUnit
 class PackageMessageProcessingTest {
     private val context get() = RuntimeEnvironment.getApplication()
     private fun row(kind: String) = JSONObject().put("kind", kind).put("id", kind.lowercase())
-        .put("function", JSONObject().put("nexus_callback", "$kind/${kind.lowercase()}/function"))
+        .put("function", JSONObject().put("nexo_callback", "$kind/${kind.lowercase()}/function"))
     private fun record() = CapabilityPackage("fixture.messages", "Messages", "", "1", "sandbox", "a".repeat(64), emptyList(), enabled = true,
         mainEntry = "main.js", timeoutSeconds = 20, registrations = JSONArray(listOf(row("MessageProcessingPlugin"), row("ChatRuntimeHook"))).toString(),
         enabledExtensions = setOf("MessageProcessingPlugin", "ChatRuntimeHook"))

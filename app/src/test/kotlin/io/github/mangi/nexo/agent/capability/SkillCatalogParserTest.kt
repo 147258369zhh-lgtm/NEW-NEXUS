@@ -103,6 +103,12 @@ class SkillCatalogParserTest {
                 source,
             )
         }
+        assertThrows(SkillCatalogException::class.java) {
+            SkillCatalogParser.parse(
+                JSONObject().put("schema", "eta-skill-catalog/v1").put("skills", JSONArray()),
+                source,
+            )
+        }
         val checksumEntry = JSONObject()
             .put("id", "alpha")
             .put("name", "Alpha")

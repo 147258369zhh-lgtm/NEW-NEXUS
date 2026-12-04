@@ -4,6 +4,12 @@ import android.app.Application
 import androidx.room.Room
 import io.github.mangi.nexo.agent.runtime.AgentRunController
 import io.github.mangi.nexo.agent.voice.pcmToWav
+import io.github.mangi.nexo.data.datastore.SettingsDataStore
+import io.github.mangi.nexo.data.model.AsrProvider
+import io.github.mangi.nexo.data.repository.SpeechSettingsRepository
+import io.github.mangi.nexo.fork.meeting.MeetingAuthorType
+import io.github.mangi.nexo.fork.meeting.MeetingParticipantDraft
+import io.github.mangi.nexo.fork.meeting.MeetingRepository
 import io.github.mangi.nexo.fork.tasks.AgentTaskDatabase
 import io.github.mangi.nexo.fork.tasks.AutomationRepository
 import io.github.mangi.nexo.fork.tasks.AutomationSpec
@@ -274,6 +280,92 @@ class NotebookRepositoryTest {
         assertTrue(prompt.contains("记录过的转写文字"))
         assertFalse(prompt.contains(wav))
         assertFalse(prompt.contains("周末购物清单"))
+    }
+
+    @Test fun meetingExportsRequireAnUnambiguousOriginBeforeAutomaticTransfer() = runBlocking(Dispatchers.IO) {
+        val room = MeetingRepository.createRoom(app, "Test", MeetingParticipantDraft("lead", "Lead", "host"), emptyList())
+        suspend fun host(text: String, restricted: Boolean?) {
+            MeetingRepository.appendMessage(app, room, MeetingAuthorType.HOST, "lead", "Lead", text, onDeviceOnly = restricted)
+        }
+        suspend fun export(id: String, text: String) = repo.save(NotepadEntry(id, 1234, text, source = "meeting:$room")).entry
+        host("ordinary", false)
+        host("restricted", true)
+        host("legacy", null)
+        host("duplicate", false)
+        host("duplicate", true)
+        val prefix = "p".repeat(250_000)
+        host(prefix + "tail", true)
+        assertEquals(false, export("a", "ordinary").onDeviceOnly)
+        assertEquals(true, export("b", "restricted").onDeviceOnly)
+        assertNull(export("c", "legacy").onDeviceOnly)
+        assertNull(export("d", "duplicate").onDeviceOnly)
+        assertEquals(true, export("e", prefix).onDeviceOnly)
+        // Handwritten content resembling an exported reply remains an independent note.
+        repo.save(note("hand", "restricted"))
+        repo.rememberEditor(null)
+        assertEquals(setOf("a", "hand"), repo.autoCandidates(0, null).map { it.id }.toSet())
+        assertEquals(listOf("hand"), repo.transferableSummaries("restricted", 20).first().map { it.id })
+        assertTrue(repo.autoCandidates(0, "b").isEmpty())
+    }
+
+    @Test fun privateNoteKeepsRecordingsTranscriptsAndRestrictionAcrossDerivedCopies() = runBlocking {
+        val audio = repo.saveAudio(pcmToWav(byteArrayOf(1, 2)))
+        val original = repo.save(note("private", "original").copy(onDeviceOnly = true, attachments = listOf(audio),
+            transcripts = mapOf(audio to "transcribed words"))).entry
+        val changed = repo.save(original.copy(text = "edited"), retainVersion = true).entry
+        val conflict = repo.save(original.copy(text = "stale")).entry
+        val restored = repo.restoreVersion(original.id, repo.versions(original.id).single().id, changed.revision).entry
+        val draft = repo.save(NotepadEntry("derived", 1234, "derived", source = "notepad:${original.id}")).entry
+        repo.mutate(setOf(original.id), "trash")
+        val journal = NotebookRecordingFiles(app)
+        val recording = journal.create(original.id, null)
+        val samples = byteArrayOf(3, 4)
+        NotebookWavWriter(journal.audio(recording)).use { it.append(samples) }
+        val fallback = requireNotNull(repo.completeRecording(recording))
+        repo.rememberEditor(null)
+        repo.mutate(setOf(original.id), "restore")
+        for (entry in listOf(restored, conflict, draft, fallback)) {
+            assertEquals(true, repo.read(entry.id)?.onDeviceOnly)
+            assertTrue(repo.autoCandidates(0, entry.id).isEmpty())
+        }
+        assertTrue(repo.hasRestrictedAttachment(audio))
+        assertTrue(repo.hasRestrictedAttachment(recording.audioName))
+        assertEquals(original.text, restored.text)
+        assertEquals(original.transcripts, restored.transcripts)
+        assertArrayEquals(pcmToWav(samples), repo.attachment(recording.audioName).readBytes())
+        assertArrayEquals(pcmToWav(byteArrayOf(1, 2)), repo.attachment(audio).readBytes())
+    }
+
+    @Test fun restrictedAudioStopsBeforeRemoteAsrOrReadingMissingFile() = runBlocking {
+        SettingsDataStore.init(app)
+        val previous = SpeechSettingsRepository.settings()
+        val name = "00000000-0000-0000-0000-000000000001.wav"
+        repo.save(note("private", "audio").copy(attachments = listOf(name), onDeviceOnly = true))
+        try {
+            for (provider in listOf(AsrProvider.QWEN_FILE, AsrProvider.QWEN_REALTIME)) {
+                SpeechSettingsRepository.save(previous.copy(asr = provider))
+                val error = runCatching { NotebookAi(app, repo).transcribe(name) }.exceptionOrNull()
+                assertEquals("该录音只能使用本机转写", error?.message)
+            }
+        } finally {
+            SpeechSettingsRepository.save(previous)
+        }
+    }
+
+    @Test fun privateOnlySelectionStopsBeforeModelResolution() = runBlocking {
+        val saved = repo.save(note("private", "original").copy(onDeviceOnly = true)).entry
+        val ai = NotebookAi(app, repo)
+        val controller = AgentRunController()
+        try {
+            val summary = runCatching {
+                ai.generateHome(NotebookHomeAiAction.SUMMARY, setOf(saved.id), "", controller)
+            }.exceptionOrNull()
+            assertEquals("没有可处理的笔记", summary?.message)
+            val extraction = runCatching { ai.extractStructured(setOf(saved.id), "", controller) }.exceptionOrNull()
+            assertEquals("没有可提取的有效笔记", extraction?.message)
+        } finally {
+            controller.cancel()
+        }
     }
 
     private fun note(id: String, text: String) = NotepadEntry(id, 1234, text)

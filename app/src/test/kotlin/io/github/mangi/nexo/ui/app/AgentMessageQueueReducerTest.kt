@@ -70,7 +70,7 @@ class AgentMessageQueueReducerTest {
     }
 
     @Test
-    fun promoteToInterruptMovesItemToFrontWhenStreamingAndPopsImmediatelyWhenIdle() {
+    fun promoteToInterruptMovesItemToFrontWhenStreamingAndSelectsItWhenIdle() {
         val queued = listOf(
             QueuedMessageUi(id = "q-1", content = "第一条"),
             QueuedMessageUi(id = "q-2", content = "第二条"),
@@ -82,10 +82,9 @@ class AgentMessageQueueReducerTest {
         assertTrue(promotedStreaming.queuedMessages.first().immediateInterrupt)
 
         val idleState = baseState(isStreaming = false).copy(queuedMessages = queued)
-        val (afterIdlePop, poppedItem) = AgentMessageQueueReducer.promoteToInterrupt(idleState, "q-2")
-        assertNotNull(poppedItem)
-        assertFalse(poppedItem!!.immediateInterrupt)
-        assertEquals(listOf("q-1"), afterIdlePop.queuedMessages.map { it.id })
+        val (idleSelection, selectedItem) = AgentMessageQueueReducer.promoteToInterrupt(idleState, "q-2")
+        assertEquals("q-2", selectedItem?.id)
+        assertEquals(queued, idleSelection.queuedMessages)
     }
 
     @Test
@@ -132,7 +131,7 @@ class AgentMessageQueueReducerTest {
     }
 
     @Test
-    fun pollNextToSendAfterRunRespectsUserStopExceptForImmediateInterrupt() {
+    fun nextToSendAfterRunRespectsUserStopIncludingImmediateInterrupt() {
         val normalQueue = listOf(
             QueuedMessageUi(id = "q-1", content = "第一条"),
             QueuedMessageUi(id = "q-2", content = "第二条"),
@@ -140,20 +139,20 @@ class AgentMessageQueueReducerTest {
         val state = baseState(isStreaming = false).copy(queuedMessages = normalQueue)
 
         // 用户主动点击停止按钮：队列保留，不自动发出
-        val (stoppedState, stoppedNext) = AgentMessageQueueReducer.pollNextToSendAfterRun(
+        val (stoppedState, stoppedNext) = AgentMessageQueueReducer.nextToSendAfterRun(
             state = state,
             stoppedByUser = true,
         )
         assertNull(stoppedNext)
         assertEquals(2, stoppedState.queuedMessages.size)
 
-        // 自然完成：自动弹出队首第 1 条
-        val (completedState, completedNext) = AgentMessageQueueReducer.pollNextToSendAfterRun(
+        // 自然完成：选出队首第 1 条，发送检查可能拒绝它。
+        val (completedState, completedNext) = AgentMessageQueueReducer.nextToSendAfterRun(
             state = state,
             stoppedByUser = false,
         )
         assertEquals("q-1", completedNext?.id)
-        assertEquals(listOf("q-2"), completedState.queuedMessages.map { it.id })
+        assertEquals(normalQueue, completedState.queuedMessages)
 
         // 显式停止优先于待发送的插话。
         val interruptState = state.copy(
@@ -162,13 +161,38 @@ class AgentMessageQueueReducerTest {
                 QueuedMessageUi(id = "q-1", content = "第一条"),
             ),
         )
-        val (afterInterruptState, interruptNext) = AgentMessageQueueReducer.pollNextToSendAfterRun(
+        val (afterInterruptState, interruptNext) = AgentMessageQueueReducer.nextToSendAfterRun(
             state = interruptState,
             stoppedByUser = true,
         )
         assertNull(interruptNext)
         assertFalse(afterInterruptState.queuedMessages.first().immediateInterrupt)
         assertEquals(listOf("q-interrupt", "q-1"), afterInterruptState.queuedMessages.map { it.id })
+    }
+
+    @Test fun fileReferenceRejectedAtDispatchStaysQueuedForManualRetryAfterStopOrNaturalCompletion() {
+        val file = PendingFileReferenceUi("file-1", AgentFileReference(
+            displayName = "notes.txt", absolutePath = "/sdcard/notes.txt", kind = AgentFileReferenceKind.File,
+        ))
+        val item = QueuedMessageUi("q-file", "读取附件", pendingFileReferences = listOf(file), selectedSkillIds = listOf("read"))
+        val tail = QueuedMessageUi("q-tail", "下一条")
+        val queued = AgentMessageQueueReducer.enqueue(
+            AgentMessageQueueReducer.enqueue(baseState(isStreaming = true), item), tail,
+        ).copy(isStreaming = false, input = "保留草稿")
+        for (stopped in listOf(false, true)) {
+            val (settled, automatic) = AgentMessageQueueReducer.nextToSendAfterRun(queued, stopped)
+            val (selected, candidate) = if (stopped) {
+                assertNull(automatic)
+                AgentMessageQueueReducer.promoteToInterrupt(settled, item.id)
+            } else settled to automatic
+            assertNull(AgentMessageQueueReducer.stateForDispatch(selected, requireNotNull(candidate), terminalToolsEnabled = false))
+            assertEquals(listOf(item, tail), selected.queuedMessages)
+            val (retry, sameItem) = AgentMessageQueueReducer.promoteToInterrupt(selected, item.id)
+            val accepted = requireNotNull(AgentMessageQueueReducer.stateForDispatch(retry, requireNotNull(sameItem), true))
+            assertEquals(listOf(tail), accepted.queuedMessages)
+            assertEquals("保留草稿", accepted.input)
+            assertNull(AgentMessageQueueReducer.promoteToInterrupt(accepted, item.id).second)
+        }
     }
 
     @Test fun onlyPureTextCanEnterAnExistingRuntimeWithoutRebindingCapabilities() {

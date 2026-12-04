@@ -1,57 +1,37 @@
 package io.github.mangi.nexo.ui.screens.terminal
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.isImeVisible
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.mangi.nexo.R
-import io.github.mangi.nexo.agent.terminal.TerminalKey
-import io.github.mangi.nexo.agent.terminal.TerminalModifiers
+import io.github.mangi.nexo.agent.terminal.terminalCharWidth
 import io.github.mangi.nexo.ui.app.ConsoleStore
-import io.github.mangi.nexo.ui.app.ConsoleUiState
 import io.github.mangi.nexo.ui.app.UserTerminalStore
 import io.github.mangi.nexo.ui.components.NexoMonospace
 import io.github.mangi.nexo.ui.components.nexoPageAtmosphere
-import kotlinx.coroutines.delay
+import io.github.zhh_lgtm.nexo.ui.terminal.TerminalConsoleContent
+import io.github.zhh_lgtm.nexo.ui.terminal.TerminalConsoleGridState
+import io.github.zhh_lgtm.nexo.ui.terminal.TerminalKeyLabels
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -100,7 +80,6 @@ internal fun TerminalEntryScreen(
  * 控制台：PTY 全屏视图，面向 TUI 与交互式 CLI。
  * 网格区域本身是输入目标，输入法与硬件键盘的输入直接编码为终端字节；键条补齐软键盘没有的按键。
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ConsoleScreen(
     store: ConsoleStore,
@@ -126,89 +105,75 @@ internal fun ConsoleScreen(
     val terminalState by terminalStore.uiState.collectAsState()
     var showTasks by remember { mutableStateOf(false) }
     var showSessions by remember { mutableStateOf(false) }
-    var composing by remember { mutableStateOf("") }
-    val modifierKeys = remember { ConsoleModifierKeys() }
-    val keyboard = remember { ConsoleKeyboardController() }
-    val keyboardVisible = WindowInsets.isImeVisible
     val clipboard = LocalClipboard.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val inputSink = remember(store, modifierKeys) {
-        object : ConsoleInputSink {
-            override fun onText(text: String, modifiers: TerminalModifiers) {
-                store.sendText(text, modifierKeys.consume(modifiers))
-            }
-
-            override fun onKey(key: TerminalKey, modifiers: TerminalModifiers) {
-                store.sendKey(key, modifierKeys.consume(modifiers))
-            }
-
-            override fun onComposingChange(text: String) {
-                composing = text
-            }
-        }
-    }
-    LaunchedEffect(keyboard) { keyboard.show() }
     val themeForeground = MiuixTheme.colorScheme.onSurface
     val themeBackground = MiuixTheme.colorScheme.surface
     LaunchedEffect(themeForeground, themeBackground) {
         store.setThemeColors(themeForeground.toArgb().toLong() and 0xFFFFFFFFL, themeBackground.toArgb().toLong() and 0xFFFFFFFFL)
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .nexoPageAtmosphere()
-            .imePadding()
-            .navigationBarsPadding(),
-    ) {
-        TerminalToolbar(
-            environment = state.environment,
-            linuxEnvironment = state.linuxEnvironment,
-            onSwitchEnvironment = store::switchEnvironment,
-            sessionCount = state.sessions.size,
-            daemonRunning = terminalState.daemonTasks.any { it.running },
-            onOpenSessions = { showSessions = true },
-            onOpenTasks = {
-                terminalStore.refreshDaemonTasks()
-                showTasks = true
-            },
-            modeTarget = TerminalModeTarget.BLOCKS,
-            onSwitchMode = onExitConsole,
-        )
-        ConsoleGrid(
-            state = state,
-            composing = composing,
-            onGridSize = { cols, rows -> store.open(state.environment, cols, rows) },
-            onReconnect = store::reconnect,
-            onOpenEnvironment = onOpenEnvironment,
-            modifier = Modifier
-                .weight(1f)
-                .consoleTextInput(inputSink, keyboard)
-                .pointerInput(keyboard) { detectTapGestures { keyboard.show() } },
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(0.5.dp)
-                .background(MiuixTheme.colorScheme.dividerLine),
-        )
-        ConsoleKeyBar(
-            modifierKeys = modifierKeys,
-            keyboardVisible = keyboardVisible,
-            onKey = { inputSink.onKey(it, TerminalModifiers.NONE) },
-            onText = { inputSink.onText(it, TerminalModifiers.NONE) },
-            onPaste = {
-                scope.launch {
-                    val clip = clipboard.getClipEntry()?.clipData ?: return@launch
-                    val text = (0 until clip.itemCount)
-                        .joinToString("") { clip.getItemAt(it).coerceToText(context) }
-                    if (text.isNotEmpty()) store.paste(text)
-                }
-            },
-            onToggleKeyboard = { if (keyboardVisible) keyboard.hide() else keyboard.show() },
-        )
-    }
+    TerminalConsoleContent(
+        state = TerminalConsoleGridState(
+            frame = state.frame,
+            hasSession = state.activeSessionId != null,
+            connected = state.connected,
+            exited = state.exited,
+            failMessage = state.failMessage,
+        ),
+        fontFamily = NexoMonospace,
+        keyLabels = TerminalKeyLabels(
+            left = stringResource(R.string.terminal_key_left),
+            up = stringResource(R.string.terminal_key_up),
+            down = stringResource(R.string.terminal_key_down),
+            right = stringResource(R.string.terminal_key_right),
+            enter = stringResource(R.string.terminal_key_enter),
+            paste = stringResource(R.string.terminal_key_paste),
+            showKeyboard = stringResource(R.string.terminal_keyboard_show),
+            hideKeyboard = stringResource(R.string.terminal_keyboard_hide),
+        ),
+        characterWidth = ::terminalCharWidth,
+        onGridSize = { cols, rows -> store.open(state.environment, cols, rows) },
+        onText = store::sendText,
+        onKey = store::sendKey,
+        onPaste = {
+            scope.launch {
+                val clip = clipboard.getClipEntry()?.clipData ?: return@launch
+                val text = (0 until clip.itemCount)
+                    .joinToString("") { clip.getItemAt(it).coerceToText(context) }
+                if (text.isNotEmpty()) store.paste(text)
+            }
+        },
+        toolbar = {
+            TerminalToolbar(
+                environment = state.environment,
+                linuxEnvironment = state.linuxEnvironment,
+                onSwitchEnvironment = store::switchEnvironment,
+                sessionCount = state.sessions.size,
+                daemonRunning = terminalState.daemonTasks.any { it.running },
+                onOpenSessions = { showSessions = true },
+                onOpenTasks = {
+                    terminalStore.refreshDaemonTasks()
+                    showTasks = true
+                },
+                modeTarget = TerminalModeTarget.BLOCKS,
+                onSwitchMode = onExitConsole,
+            )
+        },
+        placeholder = { failMessage, modifier ->
+            TerminalPlaceholder(
+                icon = Icons.Rounded.Terminal,
+                message = failMessage ?: stringResource(R.string.terminal_session_closed),
+                actionText = stringResource(R.string.terminal_reconnect),
+                onAction = store::reconnect,
+                secondaryActionText = failMessage?.let { stringResource(R.string.terminal_open_environment) },
+                onSecondaryAction = onOpenEnvironment,
+                modifier = modifier,
+            )
+        },
+        modifier = Modifier.fillMaxSize().nexoPageAtmosphere(),
+    )
 
     if (showTasks) {
         DaemonTasksDialog(
@@ -237,96 +202,5 @@ internal fun ConsoleScreen(
             onClose = store::closeSession,
             onNew = store::newSession,
         )
-    }
-}
-
-private val GRID_HORIZONTAL_PADDING = 8.dp
-
-/** 软键盘动画期间网格高度逐帧变化；停稳后再同步尺寸，避免程序被连续的 SIGWINCH 反复重绘。 */
-private const val RESIZE_SETTLE_MS = 120L
-
-@Composable
-private fun ConsoleGrid(
-    state: ConsoleUiState,
-    composing: String,
-    onGridSize: (cols: Int, rows: Int) -> Unit,
-    onReconnect: () -> Unit,
-    onOpenEnvironment: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val density = LocalDensity.current
-    val textMeasurer = rememberTextMeasurer()
-    val cellStyle = MiuixTheme.textStyles.footnote1.copy(fontFamily = NexoMonospace)
-    val glyphs = remember(textMeasurer, cellStyle) { ConsoleGlyphCache(textMeasurer, cellStyle) }
-    val metrics = remember(glyphs) { glyphs.metrics() }
-    val colors = MiuixTheme.colorScheme
-    val palette = remember(colors.onSurface, colors.surface, colors.primary) {
-        ConsolePalette(
-            foreground = colors.onSurface,
-            background = colors.surface,
-            composing = colors.primary,
-        )
-    }
-    val currentOnGridSize by rememberUpdatedState(onGridSize)
-    val hasSession by rememberUpdatedState(state.activeSessionId != null)
-
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val cols = with(density) { ((maxWidth - GRID_HORIZONTAL_PADDING * 2).toPx() / metrics.width).toInt() }
-        val rows = with(density) { (maxHeight.toPx() / metrics.height).toInt() }
-        LaunchedEffect(cols, rows) {
-            if (cols <= 0 || rows <= 0) return@LaunchedEffect
-            if (hasSession) delay(RESIZE_SETTLE_MS)
-            currentOnGridSize(cols, rows)
-        }
-
-        val frame = state.frame
-        val listState = rememberLazyListState()
-        val atBottom by remember {
-            derivedStateOf {
-                val layoutInfo = listState.layoutInfo
-                val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: Int.MAX_VALUE
-                lastVisible >= layoutInfo.totalItemsCount - 1
-            }
-        }
-        LaunchedEffect(frame) {
-            if (atBottom && frame.lines.isNotEmpty()) {
-                listState.scrollToItem(frame.lines.lastIndex)
-            }
-        }
-        val cursorLineIndex = frame.lines.size - frame.screenRows + frame.cursorRow
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = GRID_HORIZONTAL_PADDING),
-        ) {
-            itemsIndexed(
-                items = frame.lines,
-                key = { _, line -> "${frame.sessionId}:${line.id}" },
-                contentType = { _, _ -> "console-line" },
-            ) { index, line ->
-                val onCursorLine = state.connected && index == cursorLineIndex
-                ConsoleGridLine(
-                    line = line,
-                    cursorCol = if (onCursorLine && frame.cursorVisible) frame.cursorCol else null,
-                    composing = if (onCursorLine) composing else "",
-                    composingCol = frame.cursorCol,
-                    palette = palette,
-                    metrics = metrics,
-                    glyphs = glyphs,
-                )
-            }
-        }
-
-        if (state.exited || state.failMessage != null) {
-            TerminalPlaceholder(
-                icon = Icons.Rounded.Terminal,
-                message = state.failMessage ?: stringResource(R.string.terminal_session_closed),
-                actionText = stringResource(R.string.terminal_reconnect),
-                onAction = onReconnect,
-                secondaryActionText = state.failMessage?.let { stringResource(R.string.terminal_open_environment) },
-                onSecondaryAction = onOpenEnvironment,
-                modifier = Modifier.background(colors.surface),
-            )
-        }
     }
 }

@@ -4,10 +4,14 @@ import android.content.Context
 import io.github.mangi.nexo.agent.control.*
 import org.json.JSONObject
 
-internal data class LinuxExecutionLimits(val cpuSeconds: Int = 120, val memoryMb: Int = 1536, val maxShells: Int = 4) {
-    init { require(cpuSeconds in 1..3600 && memoryMb in 256..8192 && maxShells in 1..8) }
-    /** Per-process limits are inherited by descendants; this is not a machine-wide cgroup. */
-    fun command(command: String?): String = "ulimit -t $cpuSeconds || exit 125; ulimit -v ${memoryMb * 1024L} || exit 125; " +
+internal data class LinuxExecutionLimits(val cpuSeconds: Int = 300, val memoryMb: Int = 4096, val maxShells: Int = 4) {
+    init { require(cpuSeconds in 1..3600 && memoryMb in 256..16384 && maxShells in 1..8) }
+    /**
+     * Per-process CPU limit is inherited by descendants. Virtual address space (ulimit -v) is
+     * deliberately not capped on 64-bit ARM64 guests because OpenJDK, V8 (Node.js), Rust LLVM, and
+     * Chromium reserve multi-gigabyte virtual mappings while using modest physical RSS.
+     */
+    fun command(command: String?): String = "ulimit -t $cpuSeconds || exit 125; " +
         if (command == null) "exec /bin/sh" else command
     fun json() = JSONObject().put("cpu_seconds", cpuSeconds).put("memory_mb", memoryMb).put("max_shells", maxShells)
 }
@@ -16,7 +20,7 @@ internal object LinuxExecutionSettings {
     private const val PREFS = "nexo_linux_resources"
     fun read(context: Context): LinuxExecutionLimits {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        return LinuxExecutionLimits(prefs.getInt("cpu_seconds", 120).coerceIn(1, 3600), prefs.getInt("memory_mb", 1536).coerceIn(256, 8192),
+        return LinuxExecutionLimits(prefs.getInt("cpu_seconds", 300).coerceIn(1, 3600), prefs.getInt("memory_mb", 4096).coerceIn(256, 16384),
             prefs.getInt("max_shells", 4).coerceIn(1, 8))
     }
     fun save(context: Context, value: JSONObject) {
@@ -34,9 +38,9 @@ internal object LinuxExecutionSettings {
 internal object LinuxResourceControlProvider : NexoControlProvider {
     override val providerId = "linux-resources"
     override fun capabilities() = listOf(NexoControlRegistration(NexoControlCapabilityInfo("settings.linux.resources", "Linux 资源限制", "工具与设备",
-        "配置 Agent Linux 的单进程 CPU/地址空间上限与每个执行器的活动 Shell 上限", NexoControlDanger.WRITE,
+        "配置 Agent Linux 的单进程 CPU 上限、内存策略阈值与每个执行器的活动 Shell 上限", NexoControlDanger.WRITE,
         JSONObject().put("type", "object").put("properties", JSONObject()
-            .put("cpu_seconds", number(1, 3600)).put("memory_mb", number(256, 8192)).put("max_shells", number(1, 8)))
+            .put("cpu_seconds", number(1, 3600)).put("memory_mb", number(256, 16384)).put("max_shells", number(1, 8)))
             .put("required", org.json.JSONArray(listOf("cpu_seconds", "memory_mb", "max_shells"))).put("additionalProperties", false), true),
         read = { LinuxExecutionSettings.read(it).json() }, snapshot = { context, _ -> LinuxExecutionSettings.read(context).json() },
         rollback = { context, before -> LinuxExecutionSettings.save(context, before); JSONObject() },

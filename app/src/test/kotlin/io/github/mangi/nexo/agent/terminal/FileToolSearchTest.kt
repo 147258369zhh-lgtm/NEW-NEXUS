@@ -163,4 +163,19 @@ class FileToolSearchTest {
         assertTrue(FileToolGlob("**/*.txt").matches("a.txt"))
         assertTrue(FileToolGlob("**/*.txt").matches("nested/a.txt"))
     }
+
+    @Test fun grepRegexAndContextLinesWorkAndRejectInvalidSyntax() {
+        temporary.newFile("code.kt").writeText("line1\nfun alpha_123() {\n  return 42\n}\n")
+        val regexResult = JSONObject(operations().grepFiles("", "alpha_[0-9]+", regex = true, contextLines = 1))
+        assertTrue(regexResult.toString(), regexResult.getBoolean("ok"))
+        assertEquals(1, regexResult.getInt("count"))
+        val match = regexResult.getJSONArray("matches").getJSONObject(0)
+        assertEquals(2, match.getInt("line"))
+        assertEquals("line1", match.getJSONArray("before_context").getString(0))
+        assertEquals("  return 42", match.getJSONArray("after_context").getString(0))
+
+        val invalid = JSONObject(operations().grepFiles("", "[unclosed", regex = true))
+        assertFalse(invalid.getBoolean("ok"))
+        assertEquals("INVALID_QUERY", invalid.getString("code"))
+    }
 }

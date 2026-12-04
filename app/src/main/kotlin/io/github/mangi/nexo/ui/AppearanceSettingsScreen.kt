@@ -304,15 +304,11 @@ internal fun AppearanceSettingsScreen(onBack: () -> Unit, onOpenMessageTypograph
         if (hint.isNotBlank()) lastAdjustedHint = hint
         val write = AppearanceSettingsRepository.saveAppearanceChange(transform)
         coroutineScope.launch {
-            try {
-                write.await()
-                setLivePreview?.invoke(null)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                setLivePreview?.invoke(null)
-                Toast.makeText(context, saveFailedMessage, Toast.LENGTH_SHORT).show()
-            }
+            AppearancePreviewCommitCoordinator.commit(
+                save = { write.await() },
+                clearPreview = { setLivePreview?.invoke(null) },
+                reportFailure = { Toast.makeText(context, saveFailedMessage, Toast.LENGTH_SHORT).show() },
+            )
         }
     }
 

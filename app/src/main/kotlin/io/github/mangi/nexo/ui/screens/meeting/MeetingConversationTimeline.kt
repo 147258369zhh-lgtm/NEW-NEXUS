@@ -9,7 +9,7 @@ import io.github.mangi.nexo.fork.meeting.MeetingTaskStatus
 import io.github.mangi.nexo.fork.meeting.MeetingStreamActivity
 import io.github.mangi.nexo.fork.meeting.MeetingStreamPhase
 import io.github.mangi.nexo.agent.runtime.AgentEvent
-import io.github.mangi.nexo.agent.runtime.AgentArtifactReference
+import io.github.zhh_lgtm.nexo.kernel.api.RunArtifactReference
 import io.github.mangi.nexo.ui.app.nexoArtifactContentPart
 import io.github.mangi.nexo.agent.model.AgentSensitiveToolPolicy
 import io.github.mangi.nexo.ui.components.ConversationAuthorRole
@@ -202,7 +202,7 @@ internal fun MeetingRoomUiState.conversationTimeline(
     val withFiles = projected.flatMap { message ->
         val tool = decodedTools[message.id]
         val artifacts = tool?.takeIf { it.phase == MeetingToolPhase.SUCCESS }?.let { activity ->
-            activity.artifacts.ifEmpty { activity.artifactId?.let { id -> listOf(AgentArtifactReference(id, activity.artifactName ?: "文件")) }.orEmpty() }
+            activity.artifacts.ifEmpty { activity.artifactId?.let { id -> listOf(RunArtifactReference(id, activity.artifactName ?: "文件")) }.orEmpty() }
         }.orEmpty()
         listOf(message) + artifacts.distinctBy { it.id }.mapIndexed { index, artifact ->
             val id = if (index == 0) "${message.id}:file" else "${message.id}:file:${artifact.id}"

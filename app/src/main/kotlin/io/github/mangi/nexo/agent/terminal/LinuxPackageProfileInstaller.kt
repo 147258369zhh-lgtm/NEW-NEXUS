@@ -22,14 +22,14 @@ internal class LinuxPackageProfileInstaller(
     suspend fun cachedStatus(): LinuxPackageProfileStatus = withContext(Dispatchers.IO) { LinuxPackageProfileStatus.read(File(rootfs, profile.markerName), profile.revision) }
     suspend fun status(): LinuxPackageProfileStatus = withContext(Dispatchers.IO) { probe(profile) }
 
-    suspend fun install(force: Boolean = false, repair: Boolean = false, onProgress: suspend (PackageProfileInstallProgress) -> Unit = {}): PackageProfileInstallResult {
+    suspend fun install(force: Boolean = false, repair: Boolean = false, offlineOnly: Boolean = false, onProgress: suspend (PackageProfileInstallProgress) -> Unit = {}): PackageProfileInstallResult {
         // A global package lock can be held by a different screen/toolchain installation.
         onProgress(PackageProfileInstallProgress(PackageProfileInstallStage.WAITING, profileId = profile.id))
         installMutex.lock()
         return try {
             if (!LinuxEnvironmentPaths.rootfsReady(rootfs.absolutePath) || !File(rootfs, AlpineEnvironmentPaths.COMMON_TOOLS_MARKER).isFile)
                 PackageProfileInstallResult.EnvironmentNotReady
-            else withContext(Dispatchers.IO) { installLocked(profile, force, repair, onProgress, mutableSetOf()) }
+            else withContext(Dispatchers.IO) { installLocked(profile, force, repair, offlineOnly, onProgress, mutableSetOf()) }
         } finally { installMutex.unlock() }
     }
 
@@ -42,7 +42,7 @@ internal class LinuxPackageProfileInstaller(
         return status
     }
 
-    private suspend fun installLocked(target: LinuxPackageProfile, force: Boolean, repair: Boolean, onProgress: suspend (PackageProfileInstallProgress) -> Unit, visiting: MutableSet<String>): PackageProfileInstallResult {
+    private suspend fun installLocked(target: LinuxPackageProfile, force: Boolean, repair: Boolean, offlineOnly: Boolean, onProgress: suspend (PackageProfileInstallProgress) -> Unit, visiting: MutableSet<String>): PackageProfileInstallResult {
         if (!visiting.add(target.id)) return PackageProfileInstallResult.Failed(PackageProfileInstallStage.CHECKING, target.id, reason = "Dependency cycle: ${target.id}")
         var currentStage = PackageProfileInstallStage.CHECKING
         suspend fun report(stage: PackageProfileInstallStage, detail: String? = null) {
@@ -64,7 +64,7 @@ internal class LinuxPackageProfileInstaller(
             val alreadyReady = !force && !repair && probe(target).ready
             target.dependsOn?.let { dependency ->
                 // Upgrading the requested capability must not reinstall a large, healthy dependency.
-                val result = installLocked(dependency, false, false, onProgress, visiting)
+                val result = installLocked(dependency, false, false, offlineOnly, onProgress, visiting)
                 if (result != PackageProfileInstallResult.Installed && result != PackageProfileInstallResult.AlreadyReady) return result
             }
             if (alreadyReady) {
@@ -74,18 +74,29 @@ internal class LinuxPackageProfileInstaller(
                 val verified = runGuest(linuxProfileProbeScript(target, distribution, writeMarker = true), VERIFY_TIMEOUT_SECONDS)
                 if (!LinuxPackageProfileStatus.fromProbe(verified.exitCode, verified.output).ready)
                     return PackageProfileInstallResult.Failed(PackageProfileInstallStage.VERIFYING, target.id, verified.exitCode, linuxPackageFailureReason(verified))
+                if (target.id != "apk-analysis-java") {
+                    LinuxOfflinePackageStore.recordProfileInstalled(context, distribution, target.id)
+                }
                 report(PackageProfileInstallStage.COMPLETE)
                 return PackageProfileInstallResult.AlreadyReady
             }
             if (target.id == LinuxFridaClientProbe.PROFILE_ID) {
                 if (runGuest("test -x /usr/bin/python3 && /usr/bin/python3 -c 'import venv'", 20).exitCode != 0) {
-                    execute(packageInstallScript(LinuxPackageSpec(packages = listOf("python3")), false, false),
+                    if (offlineOnly && distribution == LinuxDistribution.DEBIAN) {
+                        val debCheck = LinuxOfflinePackageStore.verifyDebStoreForOfflineInstall(context, distribution)
+                        if (debCheck.rejectedCount > 0 || debCheck.verifiedCount == 0) {
+                            return PackageProfileInstallResult.Failed(PackageProfileInstallStage.CHECKING, target.id, reason = "Offline .deb verification failed")
+                        }
+                    }
+                    execute(packageInstallScript(LinuxPackageSpec(packages = listOf("python3")), false, false, offlineOnly),
                         PackageProfileInstallStage.DOWNLOADING)?.let { return it }
                 }
-                LinuxFridaClientProbe.install(context, distribution, backend, rootfs) { update ->
+                LinuxFridaClientProbe.install(context, distribution, backend, rootfs, offlineOnly) { update ->
                     currentStage = update.stage
                     onProgress(update)
                 }?.let { return it }
+                LinuxOfflinePackageStore.restoreStoreOwnership(context)
+                LinuxOfflinePackageStore.sealDebStore(context, distribution)
                 report(PackageProfileInstallStage.COMPLETE)
                 return PackageProfileInstallResult.Installed
             }
@@ -96,11 +107,17 @@ internal class LinuxPackageProfileInstaller(
                 runGuest(linuxRustLinkerProbe(), 30).exitCode == 0
             // Preserve a previous marker until the replacement has passed its live probes.
             if (spec.packages.isNotEmpty() && !rustLinkerReady) {
-                execute(packageInstallScript(spec, force, repair), PackageProfileInstallStage.DOWNLOADING)?.let { return it }
+                if (offlineOnly && distribution == LinuxDistribution.DEBIAN) {
+                    val debCheck = LinuxOfflinePackageStore.verifyDebStoreForOfflineInstall(context, distribution)
+                    if (debCheck.rejectedCount > 0 || debCheck.verifiedCount == 0) {
+                        return PackageProfileInstallResult.Failed(PackageProfileInstallStage.CHECKING, target.id, reason = "Offline .deb store unavailable or failed integrity verification")
+                    }
+                }
+                execute(packageInstallScript(spec, force, repair, offlineOnly), PackageProfileInstallStage.DOWNLOADING)?.let { return it }
             }
             val managedTools = (listOfNotNull(spec.managedTool) + spec.managedTools).distinct()
             managedTools.forEach { tool ->
-                val installed = managedToolInstaller.install(tool, distribution, rootfs,
+                val installed = managedToolInstaller.install(tool, distribution, rootfs, offlineOnly = offlineOnly,
                     onStage = { stage -> report(stage, tool.name) },
                     onProgress = { downloaded, total ->
                         currentStage = PackageProfileInstallStage.DOWNLOADING
@@ -108,10 +125,23 @@ internal class LinuxPackageProfileInstaller(
                     })
                 if (!installed) return PackageProfileInstallResult.Failed(currentStage, target.id, reason = "${tool.name}: download, checksum or activation failed")
             }
-            val setup = setupScript(target, spec)
-            if (setup.isNotBlank()) execute(setup, PackageProfileInstallStage.INSTALLING)?.let { return it }
+            val snapshotFile = LinuxOfflinePackageStore.snapshotFile(context, target.id)
+            val snapshotRestored = if (offlineOnly && snapshotItems(target.id).isNotEmpty() &&
+                LinuxOfflinePackageStore.verifySnapshot(context, target.id, snapshotFile)) {
+                val guestSnapshot = "${LinuxOfflinePackageStore.GUEST_STORE_PATH}/snapshots/${snapshotFile.name}"
+                execute("set -e\ntar -xzf ${shellQuote(guestSnapshot)} -C /\n", PackageProfileInstallStage.INSTALLING) == null
+            } else {
+                false
+            }
+            if (!snapshotRestored) {
+                val setup = setupScript(target, spec, offlineOnly)
+                if (setup.isNotBlank()) execute(setup, PackageProfileInstallStage.INSTALLING)?.let { return it }
+            }
             // Rust commits its marker in the same transaction as its verified launchers.
             if (target.id == LinuxCapabilityCatalog.RUST.id && managedTools == listOf(ManagedLinuxTool.RUST)) {
+                LinuxOfflinePackageStore.restoreStoreOwnership(context)
+                LinuxOfflinePackageStore.sealDebStore(context, distribution)
+                LinuxOfflinePackageStore.recordProfileInstalled(context, distribution, target.id)
                 report(PackageProfileInstallStage.COMPLETE)
                 return PackageProfileInstallResult.Installed
             }
@@ -120,6 +150,14 @@ internal class LinuxPackageProfileInstaller(
             AndroidAgentLogger.info("Package profile distribution=${distribution.wireName} backend=${backend.wireName} profile=${target.id} exitCode=${verified.exitCode}")
             if (!LinuxPackageProfileStatus.fromProbe(verified.exitCode, verified.output).ready)
                 return PackageProfileInstallResult.Failed(PackageProfileInstallStage.VERIFYING, target.id, verified.exitCode, linuxPackageFailureReason(verified))
+            if (!offlineOnly && distribution == LinuxDistribution.DEBIAN) {
+                captureVerifiedSnapshot(target.id, snapshotFile)
+            }
+            LinuxOfflinePackageStore.restoreStoreOwnership(context)
+            LinuxOfflinePackageStore.sealDebStore(context, distribution)
+            if (target.id != "apk-analysis-java") {
+                LinuxOfflinePackageStore.recordProfileInstalled(context, distribution, target.id)
+            }
             report(PackageProfileInstallStage.COMPLETE)
             return PackageProfileInstallResult.Installed
         } catch (cancelled: CancellationException) { throw cancelled }
@@ -128,24 +166,67 @@ internal class LinuxPackageProfileInstaller(
         } finally { visiting.remove(target.id) }
     }
 
+    private suspend fun captureVerifiedSnapshot(profileId: String, snapshotFile: File) {
+        val items = snapshotItems(profileId)
+        if (items.isEmpty()) return
+        val guestDir = "${LinuxOfflinePackageStore.GUEST_STORE_PATH}/snapshots"
+        val guestDest = "$guestDir/${snapshotFile.name}"
+        val script = buildString {
+            appendLine("set -e")
+            appendLine("mkdir -p ${shellQuote(guestDir)}")
+            appendLine("set --")
+            items.forEach { rel ->
+                appendLine("for nexo_item in /${rel}; do if [ -e \"${'$'}nexo_item\" ] || [ -L \"${'$'}nexo_item\" ]; then set -- \"${'$'}@\" \"${'$'}{nexo_item#/}\"; fi; done")
+            }
+            appendLine("if [ \"${'$'}#\" -gt 0 ]; then tar -czf ${shellQuote("$guestDest.tmp")} -C / \"${'$'}@\" && mv -f ${shellQuote("$guestDest.tmp")} ${shellQuote(guestDest)}; fi")
+        }
+        val res = runGuest(script, 300)
+        if (res.exitCode == 0) {
+            LinuxOfflinePackageStore.restoreStoreOwnership(context)
+            LinuxOfflinePackageStore.sealSnapshot(context, profileId, snapshotFile)
+        }
+    }
+
+    private fun snapshotItems(profileId: String): List<String> = when (profileId) {
+        "python" -> listOf("opt/nexo/python", "usr/local/bin/python*")
+        "python_dev" -> listOf("opt/nexo/uv-tools", "usr/local/bin/pytest", "usr/local/bin/py.test", "usr/local/bin/ruff")
+        "duckdb" -> listOf("opt/nexo/duckdb", "usr/local/bin/nexo-duckdb-python")
+        "node_dev" -> listOf("usr/local/lib/node_modules/pnpm", "usr/local/lib/node_modules/typescript", "usr/local/bin/pn*", "usr/local/bin/tsc", "usr/local/bin/tsserver")
+        "kimi" -> listOf("usr/local/lib/node_modules/@moonshot-ai", "usr/local/bin/kimi")
+        "playwright_browser" -> listOf("opt/nexo/playwright", "usr/local/bin/nexo-playwright-mcp")
+        else -> emptyList()
+    }
+
     private suspend fun runGuest(command: String, timeout: Long, onOutput: (suspend (String) -> Unit)? = null) = InstallerShellRunner.run(command, timeout, distribution.terminalEnvironment, rootfs.absolutePath,
         identity = if (backend == LinuxExecutionBackend.PROOT) "user" else "root", onOutput = onOutput)
 
-    private fun packageInstallScript(spec: LinuxPackageSpec, force: Boolean, repair: Boolean): String {
+    private fun packageInstallScript(spec: LinuxPackageSpec, force: Boolean, repair: Boolean, offlineOnly: Boolean = false): String {
         val kind = if (distribution == LinuxDistribution.ALPINE) LinuxSourceSettings.APK else LinuxSourceSettings.APT
         val sources = LinuxSourceSettings.ordered(context, distribution, kind)
         val script = when (distribution) {
             LinuxDistribution.ALPINE -> AlpineEnvironmentInstaller.apkMirrorScript(sources.filter { it.kind == LinuxSourceSettings.APK }.map { it.archiveUrl })
             LinuxDistribution.DEBIAN -> DebianEnvironmentInstaller.aptMirrorScript(sources.filter { it.kind == LinuxSourceSettings.APT }.map { DebianAptMirror(it.id, it.archiveUrl, it.securityUrl ?: it.archiveUrl) })
         }
-        return linuxPackageInstallScript(distribution, spec.packages, force, script, repair)
+        return linuxPackageInstallScript(distribution, spec.packages, force, script, repair, offlineOnly)
     }
 
-    private fun setupScript(target: LinuxPackageProfile, spec: LinuxPackageSpec): String {
+    private fun setupScript(target: LinuxPackageProfile, spec: LinuxPackageSpec, offlineOnly: Boolean = false): String {
         val script = spec.setupScript ?: return ""
+        val cacheEnv = """
+            if [ -d ${shellQuote("${LinuxOfflinePackageStore.GUEST_STORE_PATH}/cache")} ]; then
+              export UV_CACHE_DIR=${shellQuote("${LinuxOfflinePackageStore.GUEST_STORE_PATH}/cache/uv")}
+              export npm_config_cache=${shellQuote("${LinuxOfflinePackageStore.GUEST_STORE_PATH}/cache/npm")}
+              export PIP_CACHE_DIR=${shellQuote("${LinuxOfflinePackageStore.GUEST_STORE_PATH}/cache/pip")}
+              mkdir -p "${'$'}UV_CACHE_DIR" "${'$'}npm_config_cache" "${'$'}PIP_CACHE_DIR" 2>/dev/null || true
+            fi
+        """.trimIndent() + "\n"
         if (target.id == "python") {
+            if (offlineOnly) {
+                return cacheEnv + "set -e\nUV_OFFLINE=1 sh -e -c " + shellQuote(script) + "\n"
+            }
             val mirrors = LinuxSourceSettings.sourceUrls(context, distribution, LinuxSourceSettings.PYTHON)
             return buildString {
+                append(cacheEnv)
                 append("set -e\nfor nexo_source in ").append(mirrors.joinToString(" ") { shellQuote(it) }).append("; do\n")
                 append("export UV_PYTHON_INSTALL_MIRROR=\"${'$'}nexo_source\"\nif sh -e -c ").append(shellQuote(script)).append("; then exit 0; fi\ndone\n")
                 append("unset UV_PYTHON_INSTALL_MIRROR\n").append(script).append('\n')
@@ -154,12 +235,17 @@ internal class LinuxPackageProfileInstaller(
         val npm = target.id in setOf("kimi", "node_dev")
         val pypi = target.id in setOf("python_dev", "duckdb")
         val kind = if (npm) LinuxSourceSettings.NPM else if (pypi) LinuxSourceSettings.PYPI else null
-        if (kind == null) return "set -e\n$script"
+        if (kind == null) return cacheEnv + "set -e\n$script"
+        val action = if (target.id == "kimi") "npm install -g --prefix /usr/local @moonshot-ai/kimi-code@latest" else script
+        if (offlineOnly) {
+            return if (npm) cacheEnv + "set -e\nnpm_config_offline=true sh -e -c " + shellQuote(action) + "\n"
+            else cacheEnv + "set -e\nUV_OFFLINE=1 sh -e -c " + shellQuote(action) + "\n"
+        }
         val defaults = if (npm) listOf("https://registry.npmmirror.com", "https://registry.npmjs.org") else listOf("https://pypi.tuna.tsinghua.edu.cn/simple", "https://pypi.org/simple")
         val urls = (LinuxSourceSettings.sourceUrls(context, distribution, kind) + defaults).distinct()
-        val action = if (target.id == "kimi") "npm install -g --prefix /usr/local @moonshot-ai/kimi-code@latest" else script
         val variable = if (npm) "npm_config_registry" else "UV_DEFAULT_INDEX"
         return buildString {
+            append(cacheEnv)
             append("set -e\nfor nexo_source in ").append(urls.joinToString(" ") { shellQuote(it) }).append("; do\n")
             append("export ").append(variable).append("=\"${'$'}nexo_source\"\n")
             append("if sh -e -c ").append(shellQuote(action)).append("; then exit 0; fi\ndone\nexit 1\n")

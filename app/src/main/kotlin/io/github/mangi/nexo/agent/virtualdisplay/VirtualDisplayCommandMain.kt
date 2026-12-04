@@ -67,8 +67,27 @@ internal object VirtualDisplaySurfaceRegistry {
 internal object VirtualDisplayCommandMain {
     const val READY_PREFIX = "NEXO_VD_READY:"
     const val RESULT_PREFIX = "NEXO_VD_RESULT:"
+    const val CMD_PREFIX = "NEXO_VD_CMD:"
 
     internal data class DisplayReady(val displayId: Int, val flags: Int)
+    internal data class RpcCommand(val id: String, val cmd: String, val raw: JSONObject)
+
+    internal fun parseRpcCommand(line: String): RpcCommand? {
+        val trimmed = line.trim()
+        if (!trimmed.startsWith("{")) return null
+        val json = runCatching { JSONObject(trimmed) }.getOrNull() ?: return null
+        val id = json.optString("id").trim()
+        val cmd = json.optString("cmd").trim()
+        if (id.isEmpty() || cmd.isEmpty()) return null
+        return RpcCommand(id, cmd, json)
+    }
+
+    internal fun formatRpcReply(id: String, ok: Boolean, code: String? = null, extra: JSONObject? = null): String {
+        val out = extra ?: JSONObject()
+        out.put("id", id).put("ok", ok)
+        if (!code.isNullOrBlank()) out.put("code", code)
+        return "$CMD_PREFIX$out"
+    }
 
     internal fun parseDisplayReadyLine(line: String): DisplayReady? {
         if (!line.startsWith(READY_PREFIX)) return null
@@ -77,6 +96,16 @@ internal object VirtualDisplayCommandMain {
         val flags = parts.getOrNull(1)?.toIntOrNull() ?: return null
         return DisplayReady(displayId, flags)
     }
+
+    internal fun parseMoveResultOutput(output: String): JSONObject? =
+        output.lineSequence()
+            .map(String::trim)
+            .filter(String::isNotEmpty)
+            .mapNotNull { line ->
+                val payload = if (line.startsWith(RESULT_PREFIX)) line.removePrefix(RESULT_PREFIX).trim() else line
+                runCatching { JSONObject(payload) }.getOrNull()
+            }
+            .lastOrNull()
 
     private data class CreatedDisplay(
         val display: android.hardware.display.VirtualDisplay,
@@ -156,13 +185,20 @@ internal object VirtualDisplayCommandMain {
             exitProcess(1)
         }
 
+        configureDisplayImePolicyLocal(displayId)
         println("$READY_PREFIX$displayId:${created.flags}")
         System.out.flush()
 
         try {
             while (true) {
                 val line = reader.readLine() ?: break
-                if (line.trim() == "release") break
+                val trimmed = line.trim()
+                if (trimmed.isEmpty()) continue
+                if (trimmed == "release") break
+                val rpc = parseRpcCommand(trimmed) ?: continue
+                val reply = handleRpcCommand(displayId, rpc)
+                println(reply)
+                System.out.flush()
             }
         } catch (_: Throwable) {
             // 宿主关闭管道或取消任务
@@ -172,6 +208,193 @@ internal object VirtualDisplayCommandMain {
         }
         exitProcess(0)
     }
+
+    private fun configureDisplayImePolicyLocal(displayId: Int) {
+        runCatching {
+            val wmg = Class.forName("android.view.WindowManagerGlobal")
+            val iwm = wmg.getMethod("getWindowManagerService").invoke(null) ?: return
+            val method = iwm.javaClass.methods.firstOrNull {
+                it.name == "setDisplayImePolicy" && it.parameterCount == 2 &&
+                    it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                    it.parameterTypes[1] == Int::class.javaPrimitiveType
+            } ?: return
+            method.invoke(iwm, displayId, 0) // WindowManager.DISPLAY_IME_POLICY_LOCAL = 0
+        }
+    }
+
+    private fun handleRpcCommand(displayId: Int, rpc: RpcCommand): String = runCatching {
+        val params = rpc.raw
+        when (rpc.cmd) {
+            "ping" -> formatRpcReply(rpc.id, true)
+            "tap" -> {
+                val x = params.getDouble("x").toFloat()
+                val y = params.getDouble("y").toFloat()
+                injectTapDirect(displayId, x, y, 40L)
+                formatRpcReply(rpc.id, true)
+            }
+            "long_press" -> {
+                val x = params.getDouble("x").toFloat()
+                val y = params.getDouble("y").toFloat()
+                val durationMs = params.optLong("duration_ms", 650L).coerceIn(150L, 4_000L)
+                injectTapDirect(displayId, x, y, durationMs)
+                formatRpcReply(rpc.id, true)
+            }
+            "swipe" -> {
+                val x1 = params.getDouble("x1").toFloat()
+                val y1 = params.getDouble("y1").toFloat()
+                val x2 = params.getDouble("x2").toFloat()
+                val y2 = params.getDouble("y2").toFloat()
+                val durationMs = params.optLong("duration_ms", 360L).coerceIn(80L, 3_000L)
+                injectSwipeDirect(displayId, x1, y1, x2, y2, durationMs)
+                formatRpcReply(rpc.id, true)
+            }
+            "key" -> {
+                val keycode = params.getInt("keycode")
+                val meta = params.optInt("meta", 0)
+                injectKeyDirect(displayId, keycode, meta)
+                formatRpcReply(rpc.id, true)
+            }
+            "paste_text" -> {
+                val text = params.getString("text")
+                pasteUtf8ViaClipboard(displayId, text)
+                formatRpcReply(rpc.id, true)
+            }
+            "top_window" -> {
+                val pkg = queryTopPackageOnDisplay(displayId)
+                formatRpcReply(rpc.id, true, extra = JSONObject().put("package_name", pkg.orEmpty()))
+            }
+            else -> formatRpcReply(rpc.id, false, "UNKNOWN_CMD")
+        }
+    }.getOrElse { failure ->
+        val code = if (failure is UnsupportedOperationException) "UNSUPPORTED" else "CMD_FAILED"
+        formatRpcReply(rpc.id, false, code, JSONObject().put("message", failure.message ?: failure.javaClass.simpleName))
+    }
+
+    private fun injectInputEvent(event: android.view.InputEvent, displayId: Int) {
+        val setDisplayId = android.view.InputEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType)
+        setDisplayId.invoke(event, displayId)
+        val managerClass = runCatching { Class.forName("android.hardware.input.InputManagerGlobal") }.getOrNull()
+            ?: android.hardware.input.InputManager::class.java
+        val instance = managerClass.getMethod("getInstance").invoke(null)
+            ?: throw UnsupportedOperationException("InputManager unavailable")
+        val inject = managerClass.methods.firstOrNull {
+            it.name == "injectInputEvent" && it.parameterCount == 2 &&
+                android.view.InputEvent::class.java.isAssignableFrom(it.parameterTypes[0]) &&
+                it.parameterTypes[1] == Int::class.javaPrimitiveType
+        } ?: throw UnsupportedOperationException("injectInputEvent unavailable")
+        val ok = inject.invoke(instance, event, 2 /* INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH */) as? Boolean ?: false
+        if (!ok) error("injectInputEvent rejected")
+    }
+
+    private fun injectTapDirect(displayId: Int, x: Float, y: Float, holdMs: Long) {
+        val downTime = android.os.SystemClock.uptimeMillis()
+        val down = android.view.MotionEvent.obtain(downTime, downTime, android.view.MotionEvent.ACTION_DOWN, x, y, 0)
+        try {
+            down.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+            injectInputEvent(down, displayId)
+        } finally { down.recycle() }
+        Thread.sleep(holdMs.coerceIn(20L, 4_000L))
+        val upTime = android.os.SystemClock.uptimeMillis()
+        val up = android.view.MotionEvent.obtain(downTime, upTime, android.view.MotionEvent.ACTION_UP, x, y, 0)
+        try {
+            up.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+            injectInputEvent(up, displayId)
+        } finally { up.recycle() }
+    }
+
+    private fun injectSwipeDirect(displayId: Int, x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long) {
+        val downTime = android.os.SystemClock.uptimeMillis()
+        val down = android.view.MotionEvent.obtain(downTime, downTime, android.view.MotionEvent.ACTION_DOWN, x1, y1, 0)
+        try {
+            down.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+            injectInputEvent(down, displayId)
+        } finally { down.recycle() }
+        val steps = (durationMs / 16L).toInt().coerceIn(5, 40)
+        val stepSleep = (durationMs / steps).coerceAtLeast(8L)
+        for (i in 1..steps) {
+            Thread.sleep(stepSleep)
+            val fraction = i.toFloat() / steps
+            val cx = x1 + (x2 - x1) * fraction
+            val cy = y1 + (y2 - y1) * fraction
+            val move = android.view.MotionEvent.obtain(
+                downTime, android.os.SystemClock.uptimeMillis(), android.view.MotionEvent.ACTION_MOVE, cx, cy, 0,
+            )
+            try {
+                move.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                injectInputEvent(move, displayId)
+            } finally { move.recycle() }
+        }
+        val up = android.view.MotionEvent.obtain(
+            downTime, android.os.SystemClock.uptimeMillis(), android.view.MotionEvent.ACTION_UP, x2, y2, 0,
+        )
+        try {
+            up.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+            injectInputEvent(up, displayId)
+        } finally { up.recycle() }
+    }
+
+    private fun injectKeyDirect(displayId: Int, keyCode: Int, metaState: Int) {
+        val now = android.os.SystemClock.uptimeMillis()
+        val down = android.view.KeyEvent(
+            now, now, android.view.KeyEvent.ACTION_DOWN, keyCode, 0, metaState,
+            android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0, android.view.KeyEvent.FLAG_FROM_SYSTEM,
+        )
+        injectInputEvent(down, displayId)
+        val upTime = android.os.SystemClock.uptimeMillis()
+        val up = android.view.KeyEvent(
+            now, upTime, android.view.KeyEvent.ACTION_UP, keyCode, 0, metaState,
+            android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0, android.view.KeyEvent.FLAG_FROM_SYSTEM,
+        )
+        injectInputEvent(up, displayId)
+    }
+
+    private fun pasteUtf8ViaClipboard(displayId: Int, text: String) {
+        val systemContext = runCatching {
+            val at = Class.forName("android.app.ActivityThread")
+            val t = at.getMethod("systemMain").invoke(null)
+            at.getMethod("getSystemContext").invoke(t) as android.content.Context
+        }.getOrNull() ?: throw UnsupportedOperationException("System context unavailable")
+        val handler = android.os.Handler(Looper.getMainLooper())
+        val clipboard = systemContext.getSystemService(android.content.ClipboardManager::class.java)
+            ?: throw UnsupportedOperationException("Clipboard unavailable")
+        var previousClip: android.content.ClipData? = null
+        val setLatch = java.util.concurrent.CountDownLatch(1)
+        var clipErr: Throwable? = null
+        handler.post {
+            runCatching {
+                previousClip = clipboard.primaryClip
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("nexo_vd", text))
+            }.onFailure { clipErr = it }
+            setLatch.countDown()
+        }
+        setLatch.await(1_500, java.util.concurrent.TimeUnit.MILLISECONDS)
+        clipErr?.let { throw it }
+        try {
+            Thread.sleep(45L)
+            injectKeyDirect(displayId, android.view.KeyEvent.KEYCODE_PASTE, 0)
+            Thread.sleep(60L)
+        } finally {
+            val saved = previousClip
+            if (saved != null) {
+                handler.post { runCatching { clipboard.setPrimaryClip(saved) } }
+            }
+        }
+    }
+
+    private fun queryTopPackageOnDisplay(displayId: Int): String? = runCatching {
+        val atm = Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null) ?: return null
+        val infos = atm.javaClass.methods.firstOrNull {
+            it.name == "getAllRootTaskInfosOnDisplay" && it.parameterCount == 1
+        }?.invoke(atm, displayId) as? List<*> ?: return null
+        for (item in infos) {
+            if (item == null) continue
+            val visible = runCatching { item.javaClass.getField("visible").getBoolean(item) }.getOrDefault(true)
+            if (!visible) continue
+            val topActivity = runCatching { item.javaClass.getField("topActivity").get(item) as? android.content.ComponentName }.getOrNull()
+            if (topActivity != null && topActivity.packageName.isNotBlank()) return@runCatching topActivity.packageName
+        }
+        null
+    }.getOrNull()
 
     private fun acquireSurfaceFromApp(userId: Int, surfaceToken: String): Surface? {
         val activityManager = Class.forName("android.app.ActivityManager")

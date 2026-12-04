@@ -72,11 +72,10 @@ internal suspend fun transcribeComposerSpeech(context: Context, pcm: ByteArray):
 }
 
 private suspend fun transcribeNotebookPcm(context: Context, pcm: ByteArray, wav: ByteArray?,
-    profile: SpeechRecognitionProfile? = null,
+    profile: SpeechRecognitionProfile,
 ): String {
-    val active = profile ?: loadSpeechRecognitionProfile(context, SpeechSettingsRepository.settings(), requireEnabled = false)
-    val settings = active.settings
-    val secrets = active.credentials
+    val settings = profile.settings
+    val secrets = profile.credentials
     val result = when {
         settings.asr == AsrProvider.LOCAL -> LocalSpeechRuntime.transcribe(settings, pcm)
         settings.asr.supportsLiveRecognition() -> coroutineScope {
@@ -99,9 +98,15 @@ private suspend fun transcribeNotebookPcm(context: Context, pcm: ByteArray, wav:
 /** Uses the existing runtime owner, model choice, budget and cancellation policy. No tools or fallback. */
 internal class NotebookAi(private val context: Context, private val notes: NotebookRepository) {
     suspend fun transcribe(name: String): String = withContext(Dispatchers.IO) {
+        val settings = SpeechSettingsRepository.settings()
+        if (notes.hasRestrictedAttachment(name)) {
+            require(settings.asr == AsrProvider.LOCAL) { "该录音只能使用本机转写" }
+        }
+        // Pin the checked provider for all chunks, even if settings change during a long recording.
+        val profile = loadSpeechRecognitionProfile(context, settings, requireEnabled = false)
         val file = notes.attachment(name)
         require(file.length() <= NOTEBOOK_MAX_PCM_BYTES + 65536L) { "录音超过长度限制" }
-        if (file.length() <= SpeechRecorder.MAX_BYTES + 44L) return@withContext transcribeWav(file.readBytes())
+        if (file.length() <= SpeechRecorder.MAX_BYTES + 44L) return@withContext transcribeWav(file.readBytes(), profile)
         // Our long recordings use a fixed PCM WAV header. Decode one minute at a time, never the full recording in memory.
         RandomAccessFile(file, "r").use { input ->
             require(notebookRecordingPcmSize(input, requireCheckpoint = true) > 0) { "没有可转写的录音" }
@@ -111,14 +116,15 @@ internal class NotebookAi(private val context: Context, private val notes: Noteb
                     val bytes = ByteArray(minOf(SpeechRecorder.MAX_BYTES.toLong(), input.length() - input.filePointer).toInt())
                     input.readFully(bytes)
                     if (isNotEmpty()) appendLine()
-                    append(transcribeWav(pcmToWav(bytes)))
+                    append(transcribeWav(pcmToWav(bytes), profile))
                     require(length <= 256_000) { "转写文字超过单篇笔记上限，原录音已保留" }
                 }
             }
         }
     }
 
-    private suspend fun transcribeWav(wav: ByteArray): String = transcribeNotebookPcm(context, notepadWavPcm(wav), wav)
+    private suspend fun transcribeWav(wav: ByteArray, profile: SpeechRecognitionProfile): String =
+        transcribeNotebookPcm(context, notepadWavPcm(wav), wav, profile)
 
     suspend fun generateHome(action: NotebookHomeAiAction, ids: Set<String>, question: String,
         controller: AgentRunController): NotebookAiResult = withContext(Dispatchers.IO) {
@@ -131,7 +137,7 @@ internal class NotebookAi(private val context: Context, private val notes: Noteb
             }
         } else ids.toList()
         require(chosen.size in 1..20) { "请先选择 1～20 篇笔记" }
-        val entries = chosen.mapNotNull { notes.read(it)?.takeIf { note -> note.deletedAt == null } }
+        val entries = transferableEntries(chosen)
         require(entries.isNotEmpty()) { "没有可处理的笔记" }
         controller.throwIfCancelled()
         val input = notebookAiInput(entries, question, terms)
@@ -151,10 +157,10 @@ internal class NotebookAi(private val context: Context, private val notes: Noteb
         val targetIds = if (ids.isNotEmpty()) {
             ids.take(15)
         } else {
-            notes.summaries("all", "", 6).first().map { it.id }
+            notes.transferableSummaries("", 6).first().map { it.id }
         }
         require(targetIds.isNotEmpty()) { "记事本暂无可提取的笔记，请先记录内容" }
-        val entries = targetIds.mapNotNull { notes.read(it)?.takeIf { note -> note.deletedAt == null } }
+        val entries = transferableEntries(targetIds)
         require(entries.isNotEmpty()) { "没有可提取的有效笔记" }
         controller.throwIfCancelled()
 
@@ -205,6 +211,9 @@ internal class NotebookAi(private val context: Context, private val notes: Noteb
         )
     }
 
+    private suspend fun transferableEntries(ids: List<String>) =
+        ids.mapNotNull { notes.read(it)?.takeIf { entry -> entry.deletedAt == null && entry.onDeviceOnly == false } }
+
     private suspend fun notebookRuntimeConfig() = RuntimeConfigRepository.entryTextRuntimeConfig(EntryTextModelRole.NOTEBOOK)
         ?: error("请先在模型策略中配置可用的文本模型")
 
@@ -226,7 +235,7 @@ internal class NotebookAi(private val context: Context, private val notes: Noteb
         val scores = mutableMapOf<String, Int>()
         terms.take(12).forEach { term ->
             controller.throwIfCancelled()
-            notes.summaries("all", term, 24).first().forEach { note ->
+            notes.transferableSummaries(term, 24).first().forEach { note ->
                 val score = 1 + minOf(term.length, 8) + if (note.title.contains(term, ignoreCase = true)) 4 else 0
                 scores[note.id] = (scores[note.id] ?: 0) + score
             }

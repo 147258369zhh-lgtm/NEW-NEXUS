@@ -18,6 +18,7 @@ import io.github.mangi.nexo.data.db.NexoDatabase
 import io.github.mangi.nexo.data.db.openTextStream
 import io.github.mangi.nexo.data.model.ReasoningEffort
 import io.github.mangi.nexo.data.repository.ConversationSearchRepository
+import io.github.mangi.nexo.data.repository.ConversationAttachmentDrafts
 import io.github.mangi.nexo.core.AndroidAgentLogger
 import io.github.mangi.nexo.core.safeLogType
 import io.github.mangi.nexo.core.safeStackTrace
@@ -88,6 +89,14 @@ internal object AgentConversationStore {
                 var phase = "read_metadata"
                 val committedMessages = mutableListOf<io.github.mangi.nexo.agent.packages.PackagePersistedMessage>()
                 try {
+                    val queuedWrites = mutableMapOf<String, String?>()
+                    val attachmentDrafts by lazy { ConversationAttachmentDrafts.get(appContext) }
+                    for ((id, state) in current) {
+                        if (state.isConversationLoaded && state.queuedMessages != previous[id]?.queuedMessages) {
+                            phase = "encode_queued_messages"
+                            queuedWrites[id] = ConversationQueuedMessages.encode(state.queuedMessages, attachmentDrafts)
+                        }
+                    }
                     val database = NexoDatabase.get(appContext)
                     val dao = database.conversationDao()
                     database.withTransaction {
@@ -120,6 +129,10 @@ internal object AgentConversationStore {
                                 )
                                 phase = "write_metadata"
                                 dao.insertConversations(listOf(row))
+                            }
+                            if (id in queuedWrites) {
+                                phase = "write_queued_messages"
+                                ConversationQueuedMessages.write(dao, id, queuedWrites[id])
                             }
                             val historyChanged = old == null || state.history != old.history
                             val journalChanged = old == null || state.journal != old.journal
@@ -160,7 +173,11 @@ internal object AgentConversationStore {
                                     phase = "write_message"
                                     dao.insertMessages(listOf(row))
                                     val message = state.messages[index]
-                                    val changed = persistedRows[row.id] != row
+                                    val changed = persistedRows[row.id]?.copy(
+                                        promptOptimizedContent = row.promptOptimizedContent,
+                                        promptOptimizationAttempted = row.promptOptimizationAttempted,
+                                        promptOptimizationPendingRunId = row.promptOptimizationPendingRunId,
+                                    ) != row
                                     if (changed && row.type in setOf(TYPE_USER, TYPE_ASSISTANT) &&
                                         (message !is AgentMessageUi || !message.isStreaming)) {
                                         committedMessages += io.github.mangi.nexo.agent.packages.PackagePersistedMessage(
@@ -298,6 +315,7 @@ internal object AgentConversationStore {
                 journal = journal.ifEmpty { loadedHistory },
                 messages = page.messages,
                 history = loadedHistory,
+                queuedMessages = ConversationQueuedMessages.read(dao, conversationId, ConversationAttachmentDrafts.get(context)),
                 appliedRuntimeRunIds = conversation.appliedRuntimeRunIdsJson.toStringList(),
                 input = "", isStreaming = false,
                 thinkingEnabled = conversation.reasoningEffortValue.enablesReasoning,
@@ -473,7 +491,8 @@ internal object AgentConversationStore {
         val history = if (checkpoint != null && checkpoint.historyJson == checkpoint.journalJson &&
             !checkpoint.historyJson.startsWith(io.github.mangi.nexo.data.db.ChunkedTextDao.REFERENCE_PREFIX)
         ) journal else decodeCheckpoint(dao, id, "history", checkpoint?.historyJson)
-        return history.ifEmpty { loadLegacyHistory(dao, id) } to journal
+        val restored = history.ifEmpty { loadLegacyHistory(dao, id) }
+        return io.github.mangi.nexo.agent.model.ChatHistoryPrivacy.restoreFromJournal(restored, journal) to journal
     }
 
     private fun decodeCheckpoint(dao: ConversationDao, conversationId: String, field: String, stored: String?): List<AgentModelClient.ConversationMessage> {
@@ -511,6 +530,9 @@ internal object AgentConversationStore {
                 content = content,
                 imagesJson = images.toJsonArrayString(),
                 isEdited = isEdited,
+                promptOptimizedContent = promptOptimizedContent,
+                promptOptimizationAttempted = promptOptimizationAttempted,
+                promptOptimizationPendingRunId = promptOptimizationPendingRunId,
             )
 
             is AgentMessageUi -> {
@@ -589,6 +611,9 @@ internal object AgentConversationStore {
                 content = content,
                 images = imagesJson.toStringList(),
                 isEdited = isEdited,
+                promptOptimizedContent = promptOptimizedContent,
+                promptOptimizationAttempted = promptOptimizationAttempted,
+                promptOptimizationPendingRunId = promptOptimizationPendingRunId,
             )
 
             TYPE_ASSISTANT -> AgentMessageUi(
@@ -670,6 +695,7 @@ internal object AgentConversationStore {
             when (message.type) {
                 TYPE_USER -> AgentModelClient.ConversationMessage(
                     role = "user",
+                    messageId = message.id,
                     content = message.content,
                 )
                 TYPE_ASSISTANT -> message.content
@@ -677,6 +703,7 @@ internal object AgentConversationStore {
                     ?.let { content ->
                         AgentModelClient.ConversationMessage(
                             role = "assistant",
+                            messageId = message.id,
                             content = content,
                         )
                     }

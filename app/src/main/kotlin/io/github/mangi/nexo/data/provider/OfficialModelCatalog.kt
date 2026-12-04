@@ -1,13 +1,16 @@
 package io.github.mangi.nexo.data.provider
 
+import io.github.mangi.nexo.agent.model.ModelCapabilityInference
 import io.github.mangi.nexo.data.model.CustomProviderSetting
 import io.github.mangi.nexo.data.model.Model
 import io.github.mangi.nexo.data.model.ModelSource
 import io.github.mangi.nexo.data.model.OpenAiCompatibleProviderSetting
 import io.github.mangi.nexo.data.model.OpenAiEndpointMode
 import io.github.mangi.nexo.data.model.ProviderAuthModes
+import io.github.mangi.nexo.data.model.ProviderEndpoint
 import io.github.mangi.nexo.data.model.ProviderSetting
 import io.github.mangi.nexo.data.model.ProviderSourceTypes
+import io.github.mangi.nexo.data.model.catalogAcceptsChat
 import java.util.UUID
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -462,9 +465,22 @@ internal object OfficialModelCatalog {
         }
     }
 
+    private val allOfficialById: Map<String, Pair<String, Model>> by lazy {
+        buildMap {
+            modelsByCatalogId.forEach { (catalogId, models) ->
+                models.forEach { model -> putIfAbsent(model.modelId.lowercase(), catalogId to model) }
+            }
+        }
+    }
+
     fun enrich(provider: ProviderSetting, models: List<Model>): List<Model> {
         val catalogId = catalogIdFor(provider)
-        val enriched = enrich(catalogId, models)
+        val catalogEnriched = enrich(catalogId, models)
+        if (provider is io.github.mangi.nexo.data.model.GeminiProviderSetting) return catalogEnriched
+        val enriched = applyInferredDefaults(
+            models = catalogEnriched,
+            isLocal = ProviderEndpoint.isLocalOrPrivate(provider.baseUrl),
+        )
         if (!supportsBailianMediaCatalog(provider, catalogId)) return enriched
         // /models can be ID-only or report generic chat metadata. Normalize only the exact
         // published media IDs observed in this response; absence says nothing about entitlement.
@@ -490,13 +506,12 @@ internal object OfficialModelCatalog {
     }
 
     internal fun enrich(catalogId: String?, models: List<Model>): List<Model> {
-        if (catalogId == null) return models
-        val officialById = modelsByCatalogId[catalogId]
-            ?.associateBy { it.modelId.lowercase() }
-            .orEmpty()
-        if (officialById.isEmpty()) return models
+        val scopedById = catalogId?.let { id ->
+            modelsByCatalogId[id]?.associate { it.modelId.lowercase() to (id to it) }
+        }
         return models.map { model ->
-            val official = officialById[model.modelId.lowercase()] ?: return@map model
+            val key = model.modelId.lowercase()
+            val (resolvedCatalogId, official) = scopedById?.get(key) ?: allOfficialById[key] ?: return@map model
             model.copy(
                 displayName = model.displayName
                     .takeUnless { it.isBlank() || it == model.modelId }
@@ -512,10 +527,45 @@ internal object OfficialModelCatalog {
                     null
                 } else {
                     model.reasoningCapabilities
-                        ?: official.withCatalogReasoningCapabilities(catalogId).reasoningCapabilities
+                        ?: official.withCatalogReasoningCapabilities(resolvedCatalogId).reasoningCapabilities
                 },
                 structuredOutput = model.structuredOutput ?: official.structuredOutput,
                 supportsTemperature = model.supportsTemperature ?: official.supportsTemperature,
+            )
+        }
+    }
+
+    private fun applyInferredDefaults(models: List<Model>, isLocal: Boolean): List<Model> {
+        val catalogMedian = ModelCapabilityInference.medianContextWindow(models.mapNotNull { it.contextWindow })
+        return models.map { model ->
+            if (!model.catalogAcceptsChat()) return@map model
+            val inferred = ModelCapabilityInference.infer(
+                modelId = model.modelId,
+                ownedBy = model.ownedBy,
+                isLocal = isLocal,
+                catalogMedianContext = catalogMedian,
+            )
+            val resolvedAttachment = model.attachment ?: inferred.supportsVisionInput
+            val resolvedInputModalities = if (model.inputModalities.isEmpty()) {
+                buildList {
+                    add(Model.TEXT_MODALITY)
+                    if (resolvedAttachment == true) add(Model.IMAGE_MODALITY)
+                }
+            } else {
+                model.inputModalities
+            }
+            val resolvedOutputModalities = if (model.outputModalities.isEmpty() && inferred.supportsImageOutput == true) {
+                listOf(Model.TEXT_MODALITY, Model.IMAGE_MODALITY)
+            } else {
+                model.outputModalities
+            }
+            model.copy(
+                contextWindow = model.contextWindow ?: inferred.contextWindow,
+                toolCall = model.toolCall ?: inferred.supportsTools,
+                reasoning = model.reasoning ?: inferred.supportsReasoning,
+                attachment = resolvedAttachment,
+                inputModalities = resolvedInputModalities,
+                outputModalities = resolvedOutputModalities,
             )
         }
     }

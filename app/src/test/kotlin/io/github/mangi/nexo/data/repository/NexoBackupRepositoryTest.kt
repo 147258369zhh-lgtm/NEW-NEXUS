@@ -13,7 +13,6 @@ import io.github.mangi.nexo.data.model.ModelRoleSettings
 import io.github.zhh_lgtm.nexo.approval.AgentPermissionMode
 import io.github.mangi.nexo.data.model.OpenAiCompatibleProviderSetting
 import io.github.mangi.nexo.data.model.Model
-import io.github.mangi.nexo.data.model.withApiKey
 import io.github.mangi.nexo.data.provider.BuiltinProviders
 import io.github.mangi.nexo.data.provider.OfficialModelCatalog
 import io.github.mangi.nexo.agent.roleplay.CharacterCardCodec
@@ -27,6 +26,7 @@ import kotlinx.serialization.json.Json
 import java.util.Base64
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.job
@@ -46,7 +46,7 @@ class NexoBackupRepositoryTest {
     @Test
     fun modelRoleBindingsRoundTripWithoutChangingProviderSecrets() = runBlocking {
         ProviderRepository.addProvider(OpenAiCompatibleProviderSetting(
-            id = "role-provider", name = "角色提供商", baseUrl = "https://example.invalid/v1", apiKey = "fixture-key",
+            id = "role-provider", name = "角色提供商", baseUrl = "https://example.invalid/v1",
             models = listOf(
                 io.github.mangi.nexo.data.model.Model(id = "role-aux", modelId = "aux", displayName = "辅助"),
                 io.github.mangi.nexo.data.model.Model(id = "role-compact", modelId = "compact", displayName = "压缩"),
@@ -101,7 +101,7 @@ class NexoBackupRepositoryTest {
             SettingsDataStore.setSelection(null, null)
             SettingsDataStore.setOfficialModelCatalogRevision(0)
         }
-        ProviderRepository.init(context)
+        ProviderRepository.init(context, testProviderApiKeyCipher())
         AgentMemoryRepository.init(context)
     }
 
@@ -164,11 +164,9 @@ class NexoBackupRepositoryTest {
         ))
         val dao = NexoDatabase.get(context).providerDao()
         val stored = requireNotNull(dao.providerById("oauth-backup")).provider
-        dao.updateProvider(stored.copy(apiKey = "fixture-secret-in-legacy-column"))
         val output = ByteArrayOutputStream()
         NexoBackupRepository.export(context, output)
         val raw = output.toString(Charsets.UTF_8.name())
-        assertFalse(raw.contains("fixture-secret-in-legacy-column"))
         val exported = Json.decodeFromString<NexoBackupDocument>(raw)
         assertEquals(ProviderAuthModes.OPENAI_CHATGPT,
             exported.providers.single { it.provider.id == "oauth-backup" }.provider.authMode)
@@ -179,7 +177,55 @@ class NexoBackupRepositoryTest {
         NexoBackupRepository.import(context, ByteArrayInputStream(Json.encodeToString(imported).toByteArray()))
         val restored = requireNotNull(dao.providerById("oauth-backup")).provider
         assertEquals(ProviderAuthModes.OPENAI_CHATGPT, restored.authMode)
+        assertEquals("", restored.apiKeyCiphertext)
+    }
+
+    @Test
+    fun providerApiKeyOnlyTravelsInEncryptedExportAndReencryptsOnLegacyImport() = runBlocking {
+        val sourceCipher = ProviderApiKeyCipher { SecretKeySpec(ByteArray(32) { 1 }, "AES") }
+        val targetCipher = ProviderApiKeyCipher { SecretKeySpec(ByteArray(32) { 2 }, "AES") }
+        val id = "backup-api-provider"
+        val key = "credential-fixture-private"
+        val dao = NexoDatabase.get(context).providerDao()
+        ProviderRepository.addProvider(OpenAiCompatibleProviderSetting(
+            id = id, name = "Backup API provider", baseUrl = "https://example.invalid/v1",
+        ))
+        val row = requireNotNull(dao.providerById(id)).provider
+        val sourceCiphertext = sourceCipher.encrypt(id, key)
+        assertEquals(1, dao.setApiKeyCiphertext(id, sourceCiphertext))
+
+        val plain = ByteArrayOutputStream()
+        NexoBackupRepository.export(context, plain, setOf(NexoBackupContent.MODELS), providerKeyCipher = sourceCipher)
+        val plainText = plain.toString(Charsets.UTF_8.name())
+        assertFalse(plainText.contains(key))
+        assertFalse(plainText.contains(sourceCiphertext))
+        assertTrue(NexoBackupOperations.requiresPassword(context, NexoBackupOptions(NexoBackupFormat.JSON, setOf(NexoBackupContent.MODELS))))
+        val rejected = runCatching {
+            NexoBackupRepository.export(context, ByteArrayOutputStream(), includeProviderApiKeys = true)
+        }.exceptionOrNull()
+        assertTrue(rejected is IllegalArgumentException)
+
+        val encrypted = ByteArrayOutputStream()
+        val output = NexoBackupEncryptedOutputStream(encrypted, "fixture password")
+        NexoBackupRepository.export(context, output, setOf(NexoBackupContent.MODELS), includeProviderApiKeys = true, providerKeyCipher = sourceCipher)
+        output.finish()
+        assertFalse(encrypted.toString(Charsets.ISO_8859_1.name()).contains(key))
+        val restoredSummary = NexoFullBackupArchive.import(
+            context, ByteArrayInputStream(encrypted.toByteArray()), "fixture password", providerKeyCipher = targetCipher,
+        )
+        assertTrue(restoredSummary.encrypted)
+        val restored = requireNotNull(dao.providerById(id)).provider
         assertEquals("", restored.apiKey)
+        assertEquals(key, targetCipher.decrypt(id, restored.apiKeyCiphertext))
+        assertTrue(runCatching { sourceCipher.decrypt(id, restored.apiKeyCiphertext) }.isFailure)
+
+        val legacy = NexoBackupDocument(exportedAt = 0, includedContents = setOf(NexoBackupContent.MODELS), providers = listOf(
+            NexoBackupProvider(row.copy(apiKey = "legacy-key-fixture")),
+        ))
+        NexoBackupRepository.import(context, ByteArrayInputStream(Json.encodeToString(legacy).toByteArray()), providerKeyCipher = targetCipher)
+        val restoredLegacy = requireNotNull(dao.providerById(id)).provider
+        assertEquals("", restoredLegacy.apiKey)
+        assertEquals("legacy-key-fixture", targetCipher.decrypt(id, restoredLegacy.apiKeyCiphertext))
     }
 
     @Test
@@ -305,8 +351,7 @@ class NexoBackupRepositoryTest {
     @Test
     fun exportAndImportRestoresProvidersConversationsAndMemory() = runBlocking {
         ProviderRepository.ensureBuiltInsMerged()
-        val provider = ProviderRepository.allProviders().first().withApiKey("sk-backup-test")
-        ProviderRepository.updateProvider(provider)
+        val provider = ProviderRepository.allProviders().first()
         SettingsDataStore.setSelection(provider.id, provider.models.first().id)
         AgentMemoryRepository.replaceAll("# 核心记忆\n喜欢 Kotlin")
 
@@ -343,7 +388,6 @@ class NexoBackupRepositoryTest {
         assertTrue(exported.providerCount > 0)
         assertEquals("# 核心记忆\n喜欢 Kotlin", AgentMemoryRepository.snapshot().content)
 
-        ProviderRepository.updateProvider(provider.withApiKey("changed"))
         AgentMemoryRepository.replaceAll("changed")
         NexoDatabase.get(context).conversationDao().replaceAll(
             conversations = emptyList(),
@@ -365,15 +409,21 @@ class NexoBackupRepositoryTest {
         val restoredSettings = SettingsDataStore.settings()
         assertEquals(provider.id, restoredSettings.selectedProviderId)
         assertEquals(provider.models.first().id, restoredSettings.selectedModelId)
-        assertEquals("sk-backup-test", ProviderRepository.providerById(provider.id)?.apiKey)
         assertEquals(ModelSource.CATALOG, ProviderRepository.providerById(provider.id)?.models?.first()?.source)
     }
 
-    @Test(expected = NexoBackupException::class)
-    fun rejectsUnknownBackupFormatBeforeChangingData(): Unit = runBlocking {
-        NexoBackupRepository.inspect(context,
-            ByteArrayInputStream("{\"format\":\"other\",\"schemaVersion\":1,\"exportedAt\":0}".toByteArray())
-        )
+    @Test
+    fun rejectsRetiredBackupFormatBeforeChangingData() = runBlocking {
+        val dao = NexoDatabase.get(context).conversationDao()
+        dao.insertConversations(listOf(ConversationEntity("preserved", "保留会话", false, createdAt = 1, updatedAt = 1)))
+        val failure = runCatching {
+            NexoBackupRepository.import(context,
+                ByteArrayInputStream("""{"format":"retired-backup","schemaVersion":1,"exportedAt":0}""".toByteArray()),
+            )
+        }.exceptionOrNull()
+        assertTrue(failure is NexoBackupException)
+        assertTrue(failure?.message.orEmpty().contains("现有数据未更改"))
+        assertEquals(listOf("preserved"), dao.conversationIdentities().map { it.id })
     }
 
     @Test
@@ -416,7 +466,7 @@ class NexoBackupRepositoryTest {
     @Test
     fun versionOneBackupRemainsReadable() = runBlocking {
         val summary = NexoBackupRepository.inspect(context, ByteArrayInputStream(
-            """{"format":"eta-backup","schemaVersion":1,"exportedAt":0}""".toByteArray(),
+            """{"format":"nexo-backup","schemaVersion":1,"exportedAt":0}""".toByteArray(),
         ))
         assertEquals(0, summary.characterCount)
     }

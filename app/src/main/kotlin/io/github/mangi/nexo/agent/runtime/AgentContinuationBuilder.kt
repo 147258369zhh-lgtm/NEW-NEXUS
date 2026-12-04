@@ -15,9 +15,14 @@ internal object AgentContinuationBuilder {
         require(request.operation == AgentRuntimeWire.OP_CHAT) { "该运行不是可继续的对话回合" }
         val uiPayload = request.handoff?.takeIf { it.source == AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE }
             ?.let { AgentUiHandoffPayload.from(it.payload) }
+        val onDeviceOnly = RunProcessingConstraint.fromRequest(request) || RunProcessingConstraint.fromUserText(supplement)
         val baseHistory = response.contextSnapshot?.messages ?: (request.history +
             AgentModelClient.buildUserHistoryMessage(request.prompt, request.images).copy(
                 messageId = uiPayload?.promptMessageId(request.runId) ?: "user-${request.runId}",
+                sourcePluginIds = uiPayload?.let {
+                    it.sourcePluginIds + it.promptSupplement?.sourcePluginIds.orEmpty()
+                }.orEmpty(),
+                sourcePluginRequestIds = uiPayload?.promptSourcePluginRequestIds.orEmpty(),
             ) +
             response.transcript)
         val handoff = request.handoff?.let { original ->
@@ -37,11 +42,13 @@ internal object AgentContinuationBuilder {
                     workflowMode = payload.workflowMode,
                     selectedSkillIds = payload.selectedSkillIds,
                     promptSupplement = nextSupplement,
+                    onDeviceOnly = onDeviceOnly,
                 ).toJson(),
             )
         }
         return request.copy(
             runId = newRunId,
+            onDeviceOnly = onDeviceOnly,
             operation = AgentRuntimeWire.OP_CHAT,
             rewriteTargetMessageId = null,
             modelSessionId = request.effectiveModelSessionId,

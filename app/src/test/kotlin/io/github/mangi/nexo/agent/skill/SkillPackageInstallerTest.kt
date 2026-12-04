@@ -61,6 +61,39 @@ class SkillPackageInstallerTest {
     }
 
     @Test
+    fun localAndRepositoryZipRejectOldDisplayNameBeforeReplacingAnInstalledSkill() {
+        val case = fixture("retired-display-name")
+        val installed = File(case.skillsRoot, "stable/SKILL.md")
+        installed.parentFile!!.mkdirs()
+        val original = skill("stable", "Keep the installed Skill.").decodeToString()
+            .replace("description:", "nexo-display-name: Current title\ndescription:")
+        installed.writeText(original)
+        val old = skill("stable", "Must not replace the installed Skill.").decodeToString()
+            .replace("description:", "NeXa-DiSpLaY-NaMe: Retired title\ndescription:")
+        val archive = zip("repo/skills/stable/SKILL.md" to old.encodeToByteArray())
+
+        val local = case.installer.installLocalZip(
+            openStream = { archive.inputStream() }, replaceUserSkill = true,
+            expectedReplacementId = "stable", expectedArchiveSha256 = sha256(archive),
+        ) as SkillInstallResult.Failure
+        val repository = case.installer.installRepositoryZip(
+            openStream = { archive.inputStream() }, selectedPaths = listOf("skills/stable"),
+            replaceUserSkills = true, expectedReplacementIds = setOf("stable"), expectedArchiveSha256 = sha256(archive),
+        ) as SkillInstallResult.Failure
+        val preview = case.installer.inspectRepositoryZip(openStream = { archive.inputStream() }) as SkillArchiveInspectionResult.Failure
+        for (error in listOf(local.error, repository.error, preview.error)) {
+            assertEquals(SkillInstallErrorCode.INVALID_SKILL, error.code)
+            assertTrue(error.message.contains("不支持旧版 Skill 显示名字段"))
+        }
+        assertEquals(original, installed.readText())
+
+        val canonical = original.replace("name: stable", "name: current-skill")
+        val supported = zip("current/SKILL.md" to canonical.encodeToByteArray())
+        assertTrue(case.installer.installLocalZip({ supported.inputStream() }) is SkillInstallResult.Success)
+        assertEquals(canonical, File(case.skillsRoot, "current-skill/SKILL.md").readText())
+    }
+
+    @Test
     fun localZipRejectsMultipleSkillsWithoutChangingExistingSkill() {
         val fixture = fixture("local-multiple")
         val existing = File(fixture.skillsRoot, "stable/SKILL.md")

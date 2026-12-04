@@ -2,6 +2,7 @@ package io.github.mangi.nexo.agent.packages
 
 import android.content.Context
 import android.net.Uri
+import io.github.mangi.nexo.agent.plugin2.Plugin2ManifestParser
 import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
@@ -33,6 +34,7 @@ internal object PackageSourceAnalysis {
     fun analyze(input: InputStream): JSONObject {
         val raw = limited(input, 24 * 1024 * 1024).buffered()
         raw.mark(4); val magic = raw.readNBytes(4); raw.reset()
+        val isZip = magic.size >= 2 && magic[0] == 0x50.toByte() && magic[1] == 0x4b.toByte()
         val facts = Facts()
         var count = 0
         var partial = false
@@ -45,6 +47,7 @@ internal object PackageSourceAnalysis {
                 return
             }
             val basename = segments.last().lowercase()
+            if (basename == PLUGIN2_FILE && (!isZip || segments.last() != PLUGIN2_FILE)) return
             if (basename == "binding.gyp" || basename.endsWith(".node")) facts.observeNativeArtifact()
             if (basename in metadataFiles || basename.substringAfterLast('.', "") in sourceExtensions) {
                 val bytes = source.readNBytes(192 * 1024 + 1)
@@ -54,7 +57,7 @@ internal object PackageSourceAnalysis {
         }
         try {
             when {
-                magic.size >= 2 && magic[0] == 0x50.toByte() && magic[1] == 0x4b.toByte() -> ZipInputStream(raw).use { zip ->
+                isZip -> ZipInputStream(raw).use { zip ->
                     val decoded = limited(zip, 12 * 1024 * 1024)
                     while (count < 192) {
                         val entry = zip.nextEntry ?: break
@@ -91,6 +94,8 @@ internal object PackageSourceAnalysis {
         private var ambiguousRoot = false
         private val manifests = linkedMapOf<String, JSONObject>()
         private val manifestFiles = linkedSetOf<String>()
+        private val plugin2FileCounts = mutableMapOf<List<String>, Int>()
+        private var plugin2RequiresApproval = false
         private val mitRoots = mutableSetOf<List<String>>()
         private val signals = linkedSetOf<String>()
         private val declarations = linkedSetOf<String>()
@@ -103,6 +108,13 @@ internal object PackageSourceAnalysis {
 
         fun observe(basename: String, text: String, root: List<String>) {
             if (basename in manifestNames || basename == STANDALONE_JSON) {
+                val readable = basename != "manifest.hjson" && PackageWorkshopRecipe.safeJsonDepth(text, 32)
+                // An unrelated plugin.json must not claim the root of a different package.
+                val plugin2 = if (basename == PLUGIN2_FILE) {
+                    plugin2FileCounts[root] = (plugin2FileCounts[root] ?: 0) + 1
+                    if (!readable) return
+                    try { Plugin2ManifestParser.parse(text) } catch (_: Exception) { return }
+                } else null
                 val previous = manifestRoot
                 if (previous == null || root.size < previous.size) {
                     manifestRoot = root
@@ -114,7 +126,8 @@ internal object PackageSourceAnalysis {
                 if (root.size != manifestRoot?.size) return
                 if (manifestRoot != root || !manifestFiles.add(basename)) { ambiguousRoot = true; return }
                 // HJSON is recognized as a manifest, but is not interpreted as JSON here.
-                val parsed = if (basename != "manifest.hjson" && PackageWorkshopRecipe.safeJsonDepth(text, 32)) {
+                if (plugin2 != null) plugin2RequiresApproval = plugin2.requiresApprovalForUiOrPrivileged()
+                val parsed = if (readable) {
                     runCatching { JSONObject(text) }.getOrNull()
                 } else null
                 if (parsed == null) manifestReadFailures++ else manifests[basename] = parsed
@@ -143,14 +156,20 @@ internal object PackageSourceAnalysis {
         }
 
         fun report(entries: Int, partial: Boolean): JSONObject {
+            if (PLUGIN2_FILE in manifestFiles && (plugin2FileCounts[manifestRoot.orEmpty()] ?: 0) > 1) ambiguousRoot = true
             val trustedScope = if (ambiguousRoot) emptyMap() else manifests
             val hostCandidates = trustedScope.values.flatMap(::declaredHosts).toSortedSet()
+            if (PLUGIN2_FILE in trustedScope) {
+                hostCandidates += PLUGIN2_HOST
+                if (plugin2RequiresApproval) blockers += "declared_permissions_unverified"
+            }
             val host = hostCandidates.singleOrNull() ?: "未识别"
-            if (hostCandidates.any { it != "Nexo 流程插件" }) blockers += "foreign_host_manifest"
+            if (hostCandidates.any { it != "Nexo 流程插件" && it != PLUGIN2_HOST }) blockers += "foreign_host_manifest"
             if (ambiguousRoot || hostCandidates.size > 1) blockers += "ambiguous_manifest_scope"
             if (!ambiguousRoot && manifestReadFailures > 0) blockers += "unread_manifest"
             val packageManifest = trustedScope["package.json"]
-            val metadata = packageManifest ?: trustedScope["manifest.json"] ?: trustedScope[STANDALONE_JSON] ?: JSONObject()
+            val metadata = packageManifest ?: trustedScope["manifest.json"] ?: trustedScope[STANDALONE_JSON]
+                ?: trustedScope[PLUGIN2_FILE] ?: JSONObject()
             val name = (metadata.opt("name") as? String)?.takeIf { it.length <= 100 && packageName.matches(it) }
             val license = (metadata.opt("license") as? String)?.takeIf { it in setOf("MIT", "Apache-2.0", "GPL-3.0-only", "AGPL-3.0-only", "BSD-3-Clause", "ISC") }
             val dependencyEvidence = JSONObject()
@@ -263,9 +282,11 @@ internal object PackageSourceAnalysis {
         }
     }
     private const val STANDALONE_JSON = "standalone_json"
+    private const val PLUGIN2_FILE = "plugin.json"
+    private const val PLUGIN2_HOST = "Nexo Plugin2"
     private const val SHA256_SIGNAL = "SHA-256 引用"
     private const val NETWORK_SIGNAL = "网络请求引用（目的地与权限未确认）"
-    private val manifestNames = setOf("package.json", "manifest.json", "manifest.hjson")
+    private val manifestNames = setOf("package.json", "manifest.json", "manifest.hjson", PLUGIN2_FILE)
     private val licenseNames = setOf("license", "license.txt")
     private val metadataFiles = manifestNames + licenseNames
     private val sourceExtensions = setOf("js", "ts", "mjs", "cjs", "jsx", "tsx", "mts", "cts")

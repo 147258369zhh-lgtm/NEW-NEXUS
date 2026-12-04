@@ -63,6 +63,7 @@ internal class SubagentExecutor(
     private val capabilityDirectory: io.github.zhh_lgtm.nexo.application.api.CapabilityDirectory? = null,
     private val toolAvailable: (String) -> Boolean = { true },
     private val authorizeChildTool: (AgentModelClient.ToolCall, AgentRunController) -> AgentModelClient.ToolResult? = { _, _ -> null },
+    private val recordRejectedChildTool: (AgentModelClient.ToolCall, AgentRunController) -> Unit = { _, _ -> },
     private val childExecutionFactory: (String,String,RunBudget,AgentRunController) -> NexoExecutionRecorder? = { _,_,_,_ -> null },
     private val allowHighRiskTools: Boolean = true,
     private val providerFactory: (AgentModelClient.ModelConfig) -> AgentProviderClient = ProviderClientFactory::getClient,
@@ -157,8 +158,11 @@ internal class SubagentExecutor(
         }
 
         val baseProfile = entry.profile
+        // The child's answer and tool activity go back to its parent, even when the child uses an embedded model.
+        val replayHistory = if (parentController.isOnDeviceOnly) priorHistory
+            else io.github.mangi.nexo.agent.model.ChatHistoryPrivacy.cloudHistory(priorHistory)
         val subagentId = entry.subagentId
-        val childController = AgentRunController()
+        val childController = AgentRunController(instructionParent = parentController)
         val controllerBinding = parentController.register {
             val failure=parentController.abortFailure
             if(failure == null) childController.cancel() else childController.abort(failure)
@@ -168,7 +172,7 @@ internal class SubagentExecutor(
             // 子 Agent 的请求由 prompt、续接历史与 Profile 系统提示组成；在选出模型前
             // 已可完整估算，因此与主聊天使用同一份输入预算。
             val estimatedInputTokens = ContextBudgetPolicy.estimateTextTokens(prompt) +
-                ContextBudgetPolicy.estimateMessages(priorHistory) +
+                ContextBudgetPolicy.estimateMessages(replayHistory) +
                 ContextBudgetPolicy.estimateTextTokens(baseProfile.buildSystemPrompt())
             configProvider(
                 baseProfile.name,
@@ -227,12 +231,14 @@ internal class SubagentExecutor(
 
         val usedToolCalls = AtomicInteger(0)
         var extensions: AgentRunExtensions = AgentRunExtensions.NONE
+        fun childPolicy() = io.github.mangi.nexo.agent.runtime.OnDeviceToolBoundary.restrict(currentToolPolicy(), childController)
         lateinit var childToolExecutor: AgentModelClient.ToolExecutor
         childToolExecutor = AgentModelClient.ToolExecutor { subCall -> RuntimeInvocationScope.withController(childController) {
             RuntimeInvocationScope.withNestedTools(childToolExecutor) {
             childController.throwIfCancelled()
-            if (!profile.isToolAllowed(subCall.name) || !currentToolPolicy().isAllowed(subCall.name)) {
+            if (!profile.isToolAllowed(subCall.name) || !childPolicy().isAllowed(subCall.name)) {
                 extensions.permissionChecked(subCall, false)
+                recordRejectedChildTool(subCall, childController)
                 AgentModelClient.ToolResult(
                     content = JSONObject()
                         .put("ok", false)
@@ -248,6 +254,7 @@ internal class SubagentExecutor(
                 usedToolCalls.incrementAndGet() > resolved.maxToolCalls
             ) {
                 extensions.permissionChecked(subCall, false)
+                recordRejectedChildTool(subCall, childController)
                 AgentModelClient.ToolResult(
                     content = JSONObject()
                         .put("ok", false)
@@ -261,7 +268,10 @@ internal class SubagentExecutor(
             } else {
                 val denied = authorizeChildTool(subCall, childController)
                 extensions.permissionChecked(subCall, denied == null)
-                if (denied != null) denied else {
+                if (denied != null) {
+                    recordRejectedChildTool(subCall, childController)
+                    denied
+                } else {
                     extensions.toolStarting(subCall)
                     baseToolExecutor.execute(subCall)
                 }
@@ -284,7 +294,7 @@ internal class SubagentExecutor(
         return try {
             childExecution=childExecutionFactory(operationId,subagentId,AgentRunBudgets.forSubagent(resolved.maxToolCalls),childController)
             childExecution?.start()
-            childExecution?.prepareInput(priorHistory,prompt,0)
+            childExecution?.prepareInput(replayHistory,prompt,0)
             val childBudget = childExecution?.request?.budget ?: AgentRunBudgets.forSubagent(resolved.maxToolCalls)
             val childEffectiveBudget = java.util.concurrent.atomic.AtomicReference(childBudget)
             childBudgetBinding = childController.observeApprovedBudgetIncreases(childEffectiveBudget::set)
@@ -302,8 +312,8 @@ internal class SubagentExecutor(
             }?.let { directory ->
                 NexoLazyToolCatalog(
                     directory = directory,
-                    toolAllowed = { name -> currentToolPolicy().isAllowed(name) && profile.isToolAllowed(name) && toolAvailable(name) },
-                    discoveryAllowed = { currentToolPolicy().allowsToolDiscovery(NexoToolDiscoveryCatalog.NAMES) },
+                    toolAllowed = { name -> childPolicy().isAllowed(name) && profile.isToolAllowed(name) && toolAvailable(name) },
+                    discoveryAllowed = { childPolicy().allowsToolDiscovery(NexoToolDiscoveryCatalog.NAMES) },
                     additionalSchemas = additional,
                     validUntil = childGrantExpiresAt(),
                     validUntilProvider = ::childGrantExpiresAt,
@@ -329,7 +339,7 @@ internal class SubagentExecutor(
                     extensions.executeTool(call) { childToolExecutor.execute(call) }
                 },
                 extensions = extensions,
-                history = priorHistory,
+                history = replayHistory,
                 runController = childController,
                 skillContext = skillContext,
                 memoryContext = if (promptScope.characterId.isNotBlank()) AgentMemoryContext.DISABLED
@@ -340,7 +350,7 @@ internal class SubagentExecutor(
                 lazyToolCatalog = lazyToolCatalog,
                 sessionId = "$conversationKey-$subagentId",
                 operationId = operationId,
-                toolFilter = { currentToolPolicy().filterSchemas(profile.filterTools(it)) },
+                toolFilter = { childPolicy().filterSchemas(profile.filterTools(it)) },
                 metricsScope = metric,
                 // 子 Agent 继承父作用域对象，再叠加自己的 Profile 名；模型维度由本次 complete 的配置决定。
                 promptScope = promptScope.forSubagent(profile.name),
@@ -361,7 +371,8 @@ internal class SubagentExecutor(
                 },
             )
             val updatedHistory = priorHistory +
-                AgentModelClient.buildUserHistoryMessage(prompt, emptyList()) +
+                AgentModelClient.buildUserHistoryMessage(prompt, emptyList()).copy(
+                    historyRunId = operationId, onDeviceOnly = childController.isOnDeviceOnly) +
                 response.transcript
             SubagentSessionStore.complete(conversationKey, subagentId, updatedHistory)
             childExecution?.finish(AgentRuntimeWire.RunResult(operationId,true,response.content),cancelled=false)
@@ -398,7 +409,8 @@ internal class SubagentExecutor(
         } catch (throwable: Throwable) {
             val partial = (throwable as? AgentModelExecutionException)?.let { ex ->
                 val partialHistory = priorHistory +
-                    AgentModelClient.buildUserHistoryMessage(prompt, emptyList()) +
+                    AgentModelClient.buildUserHistoryMessage(prompt, emptyList()).copy(
+                        historyRunId = operationId, onDeviceOnly = childController.isOnDeviceOnly) +
                     ex.transcript
                 SubagentSessionStore.complete(conversationKey, subagentId, partialHistory)
                 tracker.partialOutput()

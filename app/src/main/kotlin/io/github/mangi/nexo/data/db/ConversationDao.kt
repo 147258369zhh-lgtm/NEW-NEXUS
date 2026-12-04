@@ -8,6 +8,11 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
 
+internal data class ConversationMessageCountRow(
+    val conversationId: String,
+    val messageCount: Int,
+)
+
 @Dao
 internal interface ConversationDao : ChunkedTextDao {
     @Query("SELECT m.id, COALESCE((SELECT substr(content, 1, 160) FROM agent_text_chunks WHERE owner_table = 'conversation_messages' AND owner_id = m.id AND field = 'content' AND chunk_index = 0), substr(m.content, 1, 160)) AS label FROM conversation_messages m WHERE conversation_id = :id AND type = 'user' ORDER BY sort_index")
@@ -97,6 +102,9 @@ internal interface ConversationDao : ChunkedTextDao {
     suspend fun conversationIdentities(): List<ConversationIdentity>
     @Query("SELECT id, title, created_at, updated_at, is_pinned FROM conversations")
     fun conversationIdentitiesFlow(): kotlinx.coroutines.flow.Flow<List<ConversationIdentity>>
+
+    @Query("SELECT conversation_id AS conversationId, COUNT(*) AS messageCount FROM conversation_messages GROUP BY conversation_id")
+    suspend fun conversationMessageCounts(): List<ConversationMessageCountRow>
 
     @Query("SELECT * FROM conversation_messages WHERE conversation_id = :conversationId AND id = :messageId")
     suspend fun messageRow(conversationId: String, messageId: String): ConversationMessageEntity?
@@ -316,6 +324,9 @@ internal interface ConversationDao : ChunkedTextDao {
                 content = storeText("conversation_messages", row.id, "content", row.content),
                 imagesJson = storeText("conversation_messages", row.id, "images", row.imagesJson),
                 contentPartsJson = storeText("conversation_messages", row.id, "content_parts", row.contentPartsJson),
+                promptOptimizedContent = row.promptOptimizedContent?.let {
+                    storeText("conversation_messages", row.id, "prompt_optimized_content", it)
+                },
             ))
         }
     }
@@ -324,6 +335,9 @@ internal interface ConversationDao : ChunkedTextDao {
         content = restoreText("conversation_messages", row.id, "content", row.content),
         imagesJson = restoreText("conversation_messages", row.id, "images", row.imagesJson),
         contentPartsJson = restoreText("conversation_messages", row.id, "content_parts", row.contentPartsJson),
+        promptOptimizedContent = row.promptOptimizedContent?.let {
+            restoreText("conversation_messages", row.id, "prompt_optimized_content", it)
+        },
     )
 
     @Upsert

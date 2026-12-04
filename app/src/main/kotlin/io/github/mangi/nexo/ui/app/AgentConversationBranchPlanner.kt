@@ -77,7 +77,9 @@ internal object AgentConversationBranchPlanner {
             val revision = source.roleplayMessages.revisions[message.id].takeIf { source.roleplay != null }
             when (message) {
                 is UserMessageUi -> message.copy(id = id, content = revision?.content ?: message.content,
-                    isEdited = message.isEdited || revision != null)
+                    isEdited = message.isEdited || revision != null,
+                    promptOptimizedContent = message.sentOptimizedPrompt.takeIf { revision == null },
+                    promptOptimizationPendingRunId = null)
                 is AgentMessageUi -> message.copy(id = id, content = revision?.content ?: message.content,
                     isStreaming = false, usage = null, searchSuggestionsHtml = emptyList())
                 is ThinkingMessageUi -> message.copy(id = id, isStreaming = false, collapsed = true)
@@ -140,7 +142,8 @@ internal object AgentConversationBranchPlanner {
     private fun reconstruct(messages: List<AgentChatMessageUi>): List<ConversationMessage> = buildList {
         add(ConversationMessage("system", "此分支由已保存的可见消息重建，旧执行历史无法精确对齐。工具摘要只表示原会话记录，不代表分支已执行这些操作。"))
         messages.forEach { message -> when (message) {
-            is UserMessageUi -> add(ConversationMessage("user", message.content + if (message.images.isEmpty()) "" else "\n[历史附件仍可在聊天中查看，未恢复旧模型图片状态]", messageId = message.id))
+            is UserMessageUi -> add(ConversationMessage("user", (message.sentOptimizedPrompt ?: message.content) +
+                if (message.images.isEmpty()) "" else "\n[历史附件仍可在聊天中查看，未恢复旧模型图片状态]", messageId = message.id))
             is AgentMessageUi -> add(ConversationMessage("assistant", message.content, messageId = message.id))
             is ToolActivityMessageUi -> add(ConversationMessage("system", "原会话工具记录：${message.toolName}；${message.status}；${message.resultSummary.orEmpty()}"))
             else -> Unit

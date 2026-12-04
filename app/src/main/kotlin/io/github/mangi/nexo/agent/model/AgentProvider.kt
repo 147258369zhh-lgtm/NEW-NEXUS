@@ -1,10 +1,8 @@
 package io.github.mangi.nexo.agent.model
 
 import io.github.mangi.nexo.agent.runtime.AgentRunController
-import io.github.mangi.nexo.agent.runtime.AgentTokenUsage
 import io.github.mangi.nexo.data.provider.ProviderConnectionProfile
 import org.json.JSONArray
-import org.json.JSONObject
 
 internal interface AgentProviderClient {
     val id: String
@@ -18,31 +16,6 @@ internal interface AgentProviderClient {
     ): ProviderResponse
 }
 
-internal data class ProviderCapabilities(
-    val endpoint: EndpointKind,
-    val streamingText: Boolean,
-    val streamingToolCalls: Boolean,
-    val imageInput: Boolean,
-    val toolResultImages: Boolean,
-    val strictTools: Boolean,
-    val parallelToolCalls: Boolean
-)
-
-internal enum class EndpointKind {
-    CHAT_COMPLETIONS,
-    RESPONSES,
-    ANTHROPIC_MESSAGES,
-    GEMINI_INTERACTIONS,
-    VERTEX_GENERATE_CONTENT,
-}
-
-internal enum class ProviderRequestPurpose {
-    CHAT, COMPACTION, REPLY_REWRITE, TRANSCRIPT_REFINE, FALLBACK, MEMORY_EXTRACTION, APPROVAL_REVIEW, TITLE_GENERATION;
-
-    val allowsTools: Boolean get() = this == CHAT
-    val acceptsSteering: Boolean get() = this == CHAT || this == FALLBACK
-}
-
 internal data class ProviderRequest(
     val config: AgentModelClient.ModelConfig,
     val messages: JSONArray,
@@ -51,6 +24,10 @@ internal data class ProviderRequest(
     val purpose: ProviderRequestPurpose = ProviderRequestPurpose.CHAT,
     val budgetOutputTokenCeiling: Int? = null,
     val contextOutputTokenCeiling: Int? = null,
+    /** Stable for this provider call and reused by AgentModelRetry; each new model round gets a new ID. */
+    val requestId: String = java.util.UUID.randomUUID().toString(),
+    val retryWithAnthropicAdaptiveThinking: Boolean = false,
+    val isEmptyCompletionReplay: Boolean = false,
 ) {
     val effectiveConfig: AgentModelClient.ModelConfig get() {
         val connected = ProviderConnectionProfile.forAuthMode(config.authMode)?.let { profile ->
@@ -72,91 +49,4 @@ internal data class ProviderRequest(
         } else {
             JSONArray()
         }
-}
-
-internal data class ProviderResponse(
-    val assistantMessage: JSONObject
-) {
-    val stopReason: AssistantStopReason
-        get() = AssistantStopReason.fromWireValue(assistantMessage.optString("finish_reason"))
-}
-
-internal enum class AssistantStopReason {
-    END_TURN,
-    TOOL_USE,
-    OUTPUT_LIMIT,
-    CONTENT_FILTER,
-    UNKNOWN;
-
-    companion object {
-        fun fromWireValue(value: String?): AssistantStopReason =
-            when (value?.trim()?.lowercase()) {
-                "stop", "end_turn" -> END_TURN
-                "tool_calls", "tool_use" -> TOOL_USE
-                "length", "max_tokens" -> OUTPUT_LIMIT
-                "content_filter", "refusal" -> CONTENT_FILTER
-                else -> UNKNOWN
-            }
-    }
-}
-
-internal enum class AssistantBlockKind {
-    TEXT,
-    THINKING,
-    TOOL_CALL,
-}
-
-internal sealed interface ProviderEvent {
-    data object RequestStarted : ProviderEvent
-
-    data class ResponseHeaders(
-        val httpCode: Int
-    ) : ProviderEvent
-
-    data class BlockStart(
-        val kind: AssistantBlockKind,
-        val index: Int,
-        val blockId: String? = null,
-        val name: String? = null,
-    ) : ProviderEvent
-
-    data class BlockDelta(
-        val kind: AssistantBlockKind,
-        val index: Int,
-        val delta: String,
-    ) : ProviderEvent
-
-    data class BlockEnd(
-        val kind: AssistantBlockKind,
-        val index: Int,
-        val blockId: String? = null,
-        val name: String? = null,
-        val content: String = "",
-        val replaceContent: Boolean = false,
-    ) : ProviderEvent
-
-    data class Usage(
-        val usage: AgentTokenUsage,
-        val contextInputTokens: Int? = usage.inputTokens,
-    ) : ProviderEvent
-
-    data class HostedToolStarted(
-        val id: String,
-        val name: String,
-    ) : ProviderEvent
-
-    data class HostedToolFinished(
-        val id: String,
-        val name: String,
-        val success: Boolean,
-    ) : ProviderEvent
-
-    data class SearchSuggestions(
-        val index: Int,
-        val html: String,
-    ) : ProviderEvent
-
-    data class Completed(
-        val reason: String?
-    ) : ProviderEvent
 }

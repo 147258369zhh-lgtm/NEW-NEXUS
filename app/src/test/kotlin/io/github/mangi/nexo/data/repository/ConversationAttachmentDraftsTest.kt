@@ -134,7 +134,7 @@ class ConversationAttachmentDraftsTest {
         val store = store()
         val privateFile = File(context.filesDir, "imports/测试.txt")
         val draft = ConversationAttachments(files = value().files + PendingFileReferenceUi("private",
-            AgentFileReference("测试", privateFile.path, AgentFileReferenceKind.File)))
+            AgentFileReference("测试", privateFile.path, AgentFileReferenceKind.File, "content://docs/1%2F2")))
         val encoded = store.encode(draft)
         assertFalse(encoded.contains(context.filesDir.path))
         assertEquals(draft, store.decode(encoded))

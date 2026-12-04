@@ -136,53 +136,6 @@ private data class CustomSubagentDraft(
     val reasoningEffort: String? = null,
 )
 
-private fun SubagentSettings.withProfileBinding(
-    profileName: String,
-    binding: SubagentProfileBinding?,
-): SubagentSettings {
-    val key = profileName.trim().lowercase()
-    val normalized = binding?.copy(
-        providerId = binding.providerId?.trim()?.takeIf(String::isNotEmpty),
-        modelId = binding.modelId?.trim()?.takeIf(String::isNotEmpty),
-        reasoningEffort = binding.reasoningEffort?.trim()?.takeIf(String::isNotEmpty),
-        tools = binding.tools
-            ?.map(String::trim)
-            ?.filter(String::isNotEmpty)
-            ?.distinct(),
-        disallowedTools = binding.disallowedTools
-            .map(String::trim)
-            .filter(String::isNotEmpty)
-            .distinct(),
-        contextWindow = binding.contextWindow?.takeIf { it > 0 },
-        maxToolCalls = binding.maxToolCalls?.takeIf { it > 0 },
-    )?.takeUnless {
-        it.providerId == null &&
-            it.modelId == null &&
-            it.reasoningEffort == null &&
-            it.candidateRoutingEnabled == null &&
-            it.tools == null &&
-            it.disallowedTools.isEmpty() &&
-            it.contextWindow == null &&
-            it.maxToolCalls == null
-    }
-    val updated = profiles.toMutableMap()
-    if (normalized == null) updated.remove(key) else updated[key] = normalized
-    return copy(profiles = updated)
-}
-
-private fun SubagentSettings.renamedProfileBinding(
-    oldName: String,
-    newName: String,
-): SubagentSettings {
-    val oldKey = oldName.trim().lowercase()
-    val binding = profiles[oldKey]
-    val updated = profiles.toMutableMap()
-    updated.remove(oldKey)
-    if (binding != null) updated[newName.trim().lowercase()] = binding
-    return copy(profiles = updated,
-        defaultMeetingHostProfile = if (defaultMeetingHostProfile == oldKey) newName.trim().lowercase() else defaultMeetingHostProfile)
-}
-
 private fun SubagentProfileBinding?.orEmpty(): SubagentProfileBinding =
     this ?: SubagentProfileBinding()
 
@@ -332,11 +285,7 @@ internal fun SubagentSettingsScreen(
                 SubagentProfileCatalog.deleteCustomProfile(profile.name)
             }
             RuntimeConfigRepository.setSubagentSettings(
-                subagentSettings.copy(
-                    profiles = subagentSettings.profiles - profile.name.lowercase(),
-                    defaultMeetingHostProfile = if (subagentSettings.defaultMeetingHostProfile == profile.name)
-                        SubagentProfile.TYPE_MEETING_HOST else subagentSettings.defaultMeetingHostProfile,
-                ),
+                SubagentProfileBindingPolicy.delete(subagentSettings, profile.name),
             )
             reloadCustomProfiles()
         }
@@ -435,7 +384,7 @@ internal fun SubagentSettingsScreen(
                             val updated = if (targetProfileName == null) {
                                 subagentSettings.copy(modelId = modelId)
                             } else {
-                                subagentSettings.withProfileBinding(
+                                SubagentProfileBindingPolicy.withBinding(subagentSettings,
                                     targetProfileName,
                                     targetBinding.orEmpty().copy(
                                         providerId = providerId,
@@ -495,7 +444,7 @@ internal fun SubagentSettingsScreen(
                             onConfirm = {
                                 scope.launch {
                                     RuntimeConfigRepository.setSubagentSettings(
-                                        subagentSettings.withProfileBinding(
+                                        SubagentProfileBindingPolicy.withBinding(subagentSettings,
                                             policyProfileName,
                                             policyBinding.orEmpty().copy(
                                                 tools = SubagentPermissionCatalog.normalizeSavedTools(
@@ -553,23 +502,21 @@ internal fun SubagentSettingsScreen(
                                 }
                                 result.fold(
                                     onSuccess = { (saved, oldName) ->
-                                        var nextSettings = if (oldName != null && oldName != saved.name) {
-                                            subagentSettings.renamedProfileBinding(oldName, saved.name)
-                                        } else {
-                                            subagentSettings
-                                        }
                                         val normalizedTools = SubagentPermissionCatalog.normalizeSavedTools(
                                             tools.toSet(),
                                         )
-                                        val previousBinding = nextSettings.profiles[saved.name]
-                                        val binding = (previousBinding ?: SubagentProfileBinding()).copy(
-                                            providerId = savedDraft.providerId,
-                                            modelId = savedDraft.modelId,
-                                            reasoningEffort = savedDraft.reasoningEffort,
-                                            tools = normalizedTools,
-                                            contextWindow = savedDraft.contextWindow,
+                                        val nextSettings = SubagentProfileBindingPolicy.edit(
+                                            settings = subagentSettings,
+                                            originalName = oldName,
+                                            savedName = saved.name,
+                                            edit = SubagentProfileBindingEdit(
+                                                providerId = savedDraft.providerId,
+                                                modelId = savedDraft.modelId,
+                                                reasoningEffort = savedDraft.reasoningEffort,
+                                                tools = normalizedTools,
+                                                contextWindow = savedDraft.contextWindow,
+                                            ),
                                         )
-                                        nextSettings = nextSettings.withProfileBinding(saved.name, binding)
                                         RuntimeConfigRepository.setSubagentSettings(nextSettings)
                                         editorDraft = null
                                         editorError = null
@@ -676,7 +623,7 @@ internal fun SubagentSettingsScreen(
                     onSelectEffort = { effort ->
                         scope.launch {
                             RuntimeConfigRepository.setSubagentSettings(
-                                subagentSettings.withProfileBinding(
+                                SubagentProfileBindingPolicy.withBinding(subagentSettings,
                                     selectedProfile.name,
                                     profileBinding.orEmpty().copy(
                                         reasoningEffort = effort?.wireValue,
@@ -688,7 +635,7 @@ internal fun SubagentSettingsScreen(
                     onSelectContextBudget = { value ->
                         scope.launch {
                             RuntimeConfigRepository.setSubagentSettings(
-                                subagentSettings.withProfileBinding(
+                                SubagentProfileBindingPolicy.withBinding(subagentSettings,
                                     selectedProfile.name,
                                     profileBinding.orEmpty().copy(contextWindow = value),
                                 ),
@@ -698,7 +645,7 @@ internal fun SubagentSettingsScreen(
                     onSelectToolCallBudget = { value ->
                         scope.launch {
                             RuntimeConfigRepository.setSubagentSettings(
-                                subagentSettings.withProfileBinding(
+                                SubagentProfileBindingPolicy.withBinding(subagentSettings,
                                     selectedProfile.name,
                                     profileBinding.orEmpty().copy(maxToolCalls = value),
                                 ),
@@ -708,7 +655,7 @@ internal fun SubagentSettingsScreen(
                     onCandidateRoutingChange = { enabled ->
                         scope.launch {
                             RuntimeConfigRepository.setSubagentSettings(
-                                subagentSettings.withProfileBinding(
+                                SubagentProfileBindingPolicy.withBinding(subagentSettings,
                                     selectedProfile.name,
                                     profileBinding.orEmpty().copy(candidateRoutingEnabled = enabled),
                                 ),

@@ -1,5 +1,6 @@
 package io.github.mangi.nexo.agent.terminal
 
+import io.github.mangi.nexo.agent.device.RootCommandRevocation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
@@ -22,5 +23,19 @@ class ShellFileResolutionFrameTest {
 
     @Test fun missingParentStillUsesOriginalPathWithinSelectedNamespace() {
         assertEquals("/workspace/link/../missing/new", backend("\u0000\u0000", 1).resolve("link/../missing/new"))
+    }
+
+    @Test fun preservesInFlightRevocationBeforeCheckingPermissionForTheNextFileStep() {
+        var dispatched = false
+        val reason = RootCommandRevocation.AFTER_DISPATCH
+        val backend = ShellFileToolBackend("android", "root", "/workspace", "/home", ensureActive = {
+            if (dispatched) throw FileToolException("ROOT_REVOKED", "fixture authorization lost")
+        }) { _, _, _ ->
+            dispatched = true
+            OneShotShellResult(-3, ByteArray(0), ByteArray(0), rootRevocation = reason)
+        }
+        val failure = assertThrows(FileToolException::class.java) { backend.stat("/workspace/a") }
+        assertEquals(reason.code, failure.code)
+        assertEquals(true, failure.outcomeUnknown)
     }
 }

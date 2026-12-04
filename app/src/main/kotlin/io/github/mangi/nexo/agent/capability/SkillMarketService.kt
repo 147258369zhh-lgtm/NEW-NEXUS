@@ -1516,7 +1516,7 @@ private class HttpsSkillCatalogAdapter(
 /** 独立解析器便于在不访问网络的情况下验证来源清单格式。 */
 internal object SkillCatalogParser {
     fun parse(root: JSONObject, source: SkillSourceDefinition): List<SkillMarketItem> {
-        if (root.optString("schema") !in setOf(SCHEMA, LEGACY_SCHEMA)) {
+        if (root.optString("schema") != SCHEMA) {
             throw SkillCatalogException(
                 "INVALID_CATALOG_SCHEMA",
                 "目录必须声明 schema=" + SCHEMA,
@@ -1629,7 +1629,6 @@ internal object SkillCatalogParser {
     }
 
     const val SCHEMA = "nexo-skill-catalog/v1"
-    private const val LEGACY_SCHEMA = "eta-skill-catalog/v1"
     private const val MAX_ITEMS = 500
     private val SKILL_ID = Regex("[a-z0-9]+(?:-[a-z0-9]+)*")
     private val SHA256 = Regex("[a-f0-9]{64}")

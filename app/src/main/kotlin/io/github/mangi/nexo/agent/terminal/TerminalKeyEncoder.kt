@@ -1,28 +1,11 @@
 package io.github.mangi.nexo.agent.terminal
 
-/** 控制台可发送的非文本按键；文本输入走 [TerminalKeyEncoder.text]。 */
-internal enum class TerminalKey {
-    ENTER, TAB, BACKSPACE, ESCAPE,
-    UP, DOWN, LEFT, RIGHT,
-    HOME, END, PAGE_UP, PAGE_DOWN, INSERT, DELETE,
-    F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
-}
+internal typealias TerminalKey = io.github.zhh_lgtm.nexo.application.api.TerminalKey
+internal typealias TerminalModifiers = io.github.zhh_lgtm.nexo.application.api.TerminalModifiers
 
-internal data class TerminalModifiers(
-    val ctrl: Boolean = false,
-    val alt: Boolean = false,
-    val shift: Boolean = false,
-) {
-    val isEmpty: Boolean get() = !ctrl && !alt && !shift
-
-    /** xterm 修饰参数：1 + Shift + 2·Alt + 4·Ctrl，出现在 `ESC [ 1 ; m A` 一类序列里。 */
-    val xtermParameter: Int
-        get() = 1 + (if (shift) 1 else 0) + (if (alt) 2 else 0) + (if (ctrl) 4 else 0)
-
-    companion object {
-        val NONE = TerminalModifiers()
-    }
-}
+/** xterm 修饰参数：1 + Shift + 2·Alt + 4·Ctrl。 */
+private val TerminalModifiers.xtermParameter: Int
+    get() = 1 + (if (shift) 1 else 0) + (if (alt) 2 else 0) + (if (ctrl) 4 else 0)
 
 /**
  * 按键到终端字节的 xterm 编码。光标键是否使用 SS3 取决于程序是否开启 DECCKM，

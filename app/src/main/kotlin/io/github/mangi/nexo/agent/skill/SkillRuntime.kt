@@ -12,7 +12,7 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption
 
-// Accepted only from imported frontmatter; edits replace it with nexo-display-name.
+// One-time migration key for existing user-authored Skill frontmatter.
 private const val LEGACY_DISPLAY_NAME_KEY = "nexa-display-name"
 private const val BUILTIN_SKILL_MANIFEST_ASSET = "builtin_skills/manifest.json"
 internal const val BUILTIN_SKILL_SOURCE = "builtin"
@@ -705,7 +705,7 @@ class SkillIndexService(
         val skillFile = File(canonicalDir, "SKILL.md")
         if (Files.isSymbolicLink(skillFile.toPath())) return null
         val parsed = SkillParser.parseSkillFile(skillFile) ?: return null
-        val frontmatter = parsed.frontmatter
+        val frontmatter = migrateLegacySkillDisplayName(skillFile, parsed.frontmatter)
         val id = SkillParser.sanitizeSkillId(canonicalDir.name, frontmatter["name"])
         val metadata = frontmatter["metadata"]?.let { SkillParser.parseIndentedBlock(it) } ?: emptyMap()
         val registryState = registry[id]
@@ -772,6 +772,43 @@ class SkillIndexService(
         else -> 2
     }
 
+    private fun migrateLegacySkillDisplayName(
+        skillFile: File,
+        frontmatter: Map<String, String>,
+    ): Map<String, String> {
+        val legacy = frontmatter[LEGACY_DISPLAY_NAME_KEY]?.trim()?.takeIf(String::isNotEmpty) ?: return frontmatter
+        val current = frontmatter["nexo-display-name"]?.trim()?.takeIf(String::isNotEmpty)
+        if (current != null) {
+            if (current != legacy) {
+                io.github.mangi.nexo.core.AndroidAgentLogger.warn("Skill display-name migration conflict; preserved original file")
+            }
+            return frontmatter - LEGACY_DISPLAY_NAME_KEY
+        }
+        return try {
+            val normalized = skillFile.readText().removePrefix("\uFEFF").replace("\r\n", "\n")
+            val marker = if (normalized.startsWith("---\n")) Regex("""(?m)^---\s*$""").find(normalized, 4) else null
+            require(marker != null) { "Skill frontmatter is unavailable" }
+            val header = normalized.substring(4, marker.range.first)
+            val migratedHeader = Regex("""(?m)^([\t ]*)nexa-display-name(?=[\t ]*:)""").replace(header) { match ->
+                match.groupValues[1] + "nexo-display-name"
+            }
+            require(migratedHeader != header) { "Legacy Skill display-name field is malformed" }
+            val atomic = android.util.AtomicFile(skillFile)
+            val output = atomic.startWrite()
+            try {
+                output.write(("---\n" + migratedHeader + normalized.substring(marker.range.first)).toByteArray(Charsets.UTF_8))
+                atomic.finishWrite(output)
+            } catch (failure: Throwable) {
+                atomic.failWrite(output)
+                throw failure
+            }
+            (frontmatter - LEGACY_DISPLAY_NAME_KEY) + ("nexo-display-name" to legacy)
+        } catch (failure: Exception) {
+            io.github.mangi.nexo.core.AndroidAgentLogger.warn("Legacy Skill display-name was not migrated: ${failure.javaClass.simpleName}")
+            frontmatter - LEGACY_DISPLAY_NAME_KEY
+        }
+    }
+
     private fun resolveHumanSkillDisplayName(
         id: String,
         frontmatter: Map<String, String>,
@@ -780,7 +817,6 @@ class SkillIndexService(
         fallbackDescription: String? = null,
     ): String {
         val explicitDisplay = frontmatter["nexo-display-name"]?.trim()?.takeIf { it.isNotEmpty() }
-            ?: frontmatter[LEGACY_DISPLAY_NAME_KEY]?.trim()?.takeIf { it.isNotEmpty() }
         if (explicitDisplay != null) {
             return explicitDisplay
         }

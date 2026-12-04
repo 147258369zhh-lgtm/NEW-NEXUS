@@ -117,6 +117,33 @@ class McpRunContextTest {
         }
     }
 
+    @Test
+    fun httpFailureAfterToolDispatchReturnsUnconfirmedReceiptWithoutResending() {
+        val requests = AtomicInteger()
+        val server = localServer { exchange ->
+            requests.incrementAndGet()
+            exchange.requestBody.use { it.readBytes() }
+            exchange.responseHeaders.set("Retry-After", "0")
+            exchange.sendResponseHeaders(503, -1)
+            exchange.close()
+        }
+        try {
+            val definition = McpToolDefinition("write_fixture", inputSchemaJson = """{"type":"object"}""")
+            val setting = McpServerSetting("fixture", "Fixture", server.url(), protocolMode = McpProtocolMode.LATEST)
+            val tool = McpRunTool("mcp_fixture_write", setting, definition, null)
+            McpToolExecutor(McpRunSnapshot(listOf(tool)), available = { true }).use { executor ->
+                val result = executor.execute(AgentModelClient.ToolCall("call", tool.modelName, "{}"))
+                val receipt = JSONObject(result.content)
+                assertEquals("ACTION_OUTCOME_UNKNOWN", receipt.getString("code"))
+                assertTrue(receipt.getBoolean("outcome_unknown"))
+                assertTrue(result.sensitive)
+            }
+            assertEquals(1, requests.get())
+        } finally {
+            server.stop(0)
+        }
+    }
+
     private fun localServer(handler: (HttpExchange) -> Unit): HttpServer =
         HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             createContext("/mcp", handler)

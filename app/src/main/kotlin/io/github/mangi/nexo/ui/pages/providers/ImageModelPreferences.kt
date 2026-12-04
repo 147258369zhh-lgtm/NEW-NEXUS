@@ -13,34 +13,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import io.github.mangi.nexo.agent.cloud.OnlineImageGeneration
 import io.github.mangi.nexo.data.model.ImageModelBinding
-import io.github.mangi.nexo.data.model.ProviderSetting
 import io.github.mangi.nexo.data.repository.CloudToolsSettingsRepository
 import io.github.mangi.nexo.ui.components.NexoSettingsDropdownPreference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun ImageModelPreferences(providers: List<ProviderSetting>) {
+internal fun ImageModelPreferences(generation: List<ModelSettingsOption>, editing: List<ModelSettingsOption>) {
     val settings by remember { CloudToolsSettingsRepository.settingsFlow() }.collectAsState(initial = null)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var saving by remember { mutableStateOf(false) }
-    val generation = remember(providers) {
-        OnlineImageGeneration.candidates(providers).filter(OnlineImageGeneration::candidateValid)
-    }
-    val editing = remember(providers) {
-        OnlineImageGeneration.candidates(providers, edit = true).filter(OnlineImageGeneration::candidateValid)
-    }
     ProviderSection(title = "图片模型") {
         for (edit in listOf(false, true)) {
             val entries = if (edit) editing else generation
             val selected = if (edit) settings?.defaultImageEditing else settings?.defaultImageGeneration
             val disabledByPolicy = settings?.routes?.get(if (edit) "image_edit" else "image_generate")?.enabled == false
-            val bindings = entries.map { (provider, model) -> ImageModelBinding(provider.id, model.id) }
+            val bindings = entries.map { ImageModelBinding(it.providerId, it.modelId) }
             val missing = selected != null && selected !in bindings
-            val labels = listOf("未指定默认") + entries.map { (provider, model) -> "${model.displayName} · ${provider.name}" } +
+            val labels = listOf("未指定默认") + entries.map { "${it.modelName} · ${it.providerName}" } +
                 if (missing) listOf("已选模型不可用") else emptyList()
             key(bindings, labels) {
                 NexoSettingsDropdownPreference(

@@ -106,7 +106,6 @@ import io.github.mangi.nexo.ui.components.nexoPressScale
 import io.github.mangi.nexo.ui.components.nexoControlSurface
 import io.github.mangi.nexo.ui.components.nexoFieldSurface
 import io.github.mangi.nexo.ui.components.nexoGlassSurface
-import io.github.mangi.nexo.ui.components.AgentTimelineEntry
 import io.github.mangi.nexo.ui.components.toTimelineEntries
 import io.github.mangi.nexo.ui.components.ConversationTextEditor
 import io.github.mangi.nexo.ui.components.ConversationDraftFeedback
@@ -121,15 +120,12 @@ import io.github.mangi.nexo.ui.components.PendingFileReferenceStrip
 import io.github.mangi.nexo.ui.components.ConversationComposerSurface
 import io.github.mangi.nexo.ui.components.nexoPageAtmosphere
 import io.github.mangi.nexo.ui.components.LocalNexoBackdrop
-import io.github.mangi.nexo.ui.components.rememberGlassRenderPolicy
 import io.github.mangi.nexo.ui.components.NexoSettingsTheme
 import io.github.mangi.nexo.ui.components.NexoSettingsCard
 import io.github.mangi.nexo.ui.components.NexoSettingsArrowPreference
 import io.github.mangi.nexo.ui.app.LocalNexoDesignTokens
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.runtime.mutableIntStateOf
 import io.github.mangi.nexo.ui.components.rememberConversationEditor
 import androidx.compose.ui.text.TextRange
 import io.github.mangi.nexo.ui.components.ListEmptyState
@@ -329,11 +325,7 @@ private fun MeetingRoomContent(
     } else null
     var submitting by remember(state.room.id) { mutableStateOf(false) }
     val mentionMatches = remember(activeMention?.query, state.mentionCandidates) {
-        val query = activeMention?.query.orEmpty()
-        state.mentionCandidates.filter { participant ->
-            query.isBlank() || participant.profileName.contains(query, ignoreCase = true) ||
-                participant.displayName.contains(query, ignoreCase = true)
-        }
+        projectMeetingMentionCandidates(state.mentionCandidates, activeMention?.query.orEmpty())
     }
     val toolInterruptedDetail = stringResource(R.string.meeting_tool_interrupted)
     val sensitiveToolDetail = stringResource(R.string.meeting_tool_sensitive_hidden)
@@ -1306,6 +1298,7 @@ private fun MeetingComposer(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(io.github.mangi.nexo.ui.components.ComposerActionGap),
             ) {
                 if (attachments.ready) AgentAttachmentPickerButton(
                     popupAnchorTopPx = anchorTop,
@@ -1315,7 +1308,6 @@ private fun MeetingComposer(
                     onAttachFolder = attachments::folder,
                     onAttachFilePath = attachments::path,
                     showSkillPicker = false,
-                    modifier = Modifier.size(40.dp),
                     directMediaContent = { close ->
                         val ready = draftStatus == ConversationDraftStatus.READY || draftStatus == ConversationDraftStatus.SAVE_FAILED
                         DirectMediaOptions(directMediaSubject,
@@ -1338,60 +1330,35 @@ private fun MeetingComposer(
                         if (dictation.state.value.active) dictation.finish() else speechInsertion.detach()
                     },
                 )
-                Spacer(Modifier.width(4.dp))
-                if (running || directMediaRunning) {
-                    IconButton(onClick = onStop, minWidth = 40.dp, minHeight = 40.dp) {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(MiuixTheme.colorScheme.surfaceContainerHigh),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                Icons.Rounded.Stop,
-                                contentDescription = stringResource(R.string.chat_stop),
-                                modifier = Modifier.size(12.dp),
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(2.dp))
-                }
                 val sendEnabled = canSend &&
                     (editor.field.text.isNotBlank() || !attachments.value.isEmpty) &&
                     attachments.ready && attachments.pending == 0 &&
                     (draftStatus == ConversationDraftStatus.READY || draftStatus == ConversationDraftStatus.SAVE_FAILED)
-                val sendInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .nexoPressScale(sendInteraction, enabled = sendEnabled, pressedScale = 0.90f, label = "meeting-send")
-                        .clip(CircleShape)
-                        .background(
-                            if (sendEnabled) MiuixTheme.colorScheme.primary
-                            else MiuixTheme.colorScheme.surfaceContainerHigh,
-                        )
-                        .clickable(
-                            interactionSource = sendInteraction,
-                            indication = null,
-                            enabled = sendEnabled,
-                            role = Role.Button,
-                            onClick = {
-                                speechInsertion.detach()
-                                dictation.cancel()
-                                onSend()
-                            },
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = if (running) "排队发送" else stringResource(R.string.meeting_room_send),
-                        modifier = Modifier.size(17.dp),
-                        tint = if (sendEnabled) MiuixTheme.colorScheme.onPrimary
-                        else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                val isBusy = running || directMediaRunning
+                val showSecondaryStop = isBusy && sendEnabled
+                val showPrimaryStop = isBusy && !sendEnabled
+                if (showSecondaryStop) {
+                    io.github.mangi.nexo.ui.components.ComposerStopButton(
+                        onClick = onStop,
+                        contentDescription = stringResource(R.string.chat_stop),
                     )
                 }
+                io.github.mangi.nexo.ui.components.ComposerSendButton(
+                    canSend = sendEnabled,
+                    isStreaming = isBusy,
+                    showPrimaryStop = showPrimaryStop,
+                    sendContentDescription = if (running) "排队发送" else stringResource(R.string.meeting_room_send),
+                    stopContentDescription = stringResource(R.string.chat_stop),
+                    onClick = {
+                        if (showPrimaryStop) {
+                            onStop()
+                        } else {
+                            speechInsertion.detach()
+                            dictation.cancel()
+                            onSend()
+                        }
+                    },
+                )
             }
         }
     }

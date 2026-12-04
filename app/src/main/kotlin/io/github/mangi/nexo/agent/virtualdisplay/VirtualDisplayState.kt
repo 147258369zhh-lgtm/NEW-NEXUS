@@ -1,8 +1,8 @@
 package io.github.mangi.nexo.agent.virtualdisplay
 
+import android.graphics.Bitmap
 import android.view.Display
 import androidx.compose.runtime.Immutable
-import androidx.compose.ui.graphics.ImageBitmap
 
 /** 虚拟屏生命周期。底层显示不存在或桥进程退出后，由控制器进入恢复流程。 */
 internal enum class VirtualDisplayLifecycle {
@@ -93,7 +93,7 @@ internal data class VirtualDisplaySnapshot(
     /** 是否正在执行从虚拟屏到物理主屏的破壁全屏放大动画。 */
     val materializingToMain: Boolean = false,
     /** 最新采集的画面帧。 */
-    val frame: ImageBitmap? = null,
+    val frame: Bitmap? = null,
     /** 最近一次在虚拟屏内发生的手势光效。 */
     val touchEffect: VirtualTouchEffect? = null,
     /** 与 [displayId] 同生命周期的不透明会话标识，供诊断和恢复关联。 */
@@ -204,6 +204,6 @@ internal data class VirtualDisplayGestureTarget(
 
 /** UI can subscribe to a session and state its preview size; it never owns a runtime controller. */
 internal class VirtualDisplayPreviewSource(
-    val frames: kotlinx.coroutines.flow.StateFlow<ImageBitmap?>,
+    val frames: kotlinx.coroutines.flow.StateFlow<Bitmap?>,
     val requestHeight: (Int) -> Unit,
 )

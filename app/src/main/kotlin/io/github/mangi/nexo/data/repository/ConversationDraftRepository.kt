@@ -3,6 +3,7 @@ package io.github.mangi.nexo.data.repository
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
+import io.github.mangi.nexo.agent.approval.PluginChatAudit
 import io.github.mangi.nexo.data.model.ConversationSubject
 import java.io.Closeable
 import java.util.LinkedHashMap
@@ -18,8 +19,15 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.completeWith
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import org.json.JSONArray
 
-internal data class ConversationDraft(val text: String, val selectionStart: Int = text.length, val selectionEnd: Int = selectionStart) {
+internal data class ConversationDraft(
+    val text: String,
+    val selectionStart: Int = text.length,
+    val selectionEnd: Int = selectionStart,
+    val sourcePluginIds: Set<String> = emptySet(),
+    val sourcePluginRequestIds: Set<String> = emptySet(),
+) {
     fun normalized() = copy(selectionStart = selectionStart.coerceIn(0, text.length), selectionEnd = selectionEnd.coerceIn(0, text.length))
 }
 
@@ -121,13 +129,23 @@ internal class ConversationDraftRepository(
         return editor?.read?.invoke()
     }
 
+    fun cachedDraft(subject: ConversationSubject, text: String): ConversationDraft? = synchronized(lock) {
+        recent[subject.key]?.takeIf { it.text.trim() == text.trim() }
+    }
+
     /** The mounted editor is changed synchronously; no delayed model snapshot can overwrite typing. */
     @androidx.annotation.MainThread
-    suspend fun insertExternal(subject: ConversationSubject, text: String, stillCurrent: () -> Boolean = { true }): Boolean {
+    suspend fun insertExternal(
+        subject: ConversationSubject,
+        text: String,
+        sourcePluginId: String? = null,
+        sourcePluginRequestId: String? = null,
+        stillCurrent: () -> Boolean = { true },
+    ): Boolean {
         require(text.isNotEmpty() && text.codePointCount(0, text.length) <= 2000)
         val lease = open(subject)
         val stored = load(lease)
-        if (!stillCurrent()) return false
+        if (!stillCurrent() || !synchronized(lock) { valid(lease) }) return false
         val active = synchronized(lock) { activeEditors.values.lastOrNull { it.lease.subject == subject && valid(it.lease) } }
         if (active != null && (active.replace == null || active.read() == null)) return false
         val current = (active?.read?.invoke() ?: stored ?: ConversationDraft("")).normalized()
@@ -135,7 +153,9 @@ internal class ConversationDraftRepository(
         val end = maxOf(current.selectionStart, current.selectionEnd)
         val content = current.text.substring(0, start) + text + current.text.substring(end)
         if (content.length > 64_000) return false
-        val changed = ConversationDraft(content, start + text.length)
+        val changed = ConversationDraft(content, start + text.length,
+            sourcePluginIds = current.sourcePluginIds + listOfNotNull(sourcePluginId),
+            sourcePluginRequestIds = current.sourcePluginRequestIds + listOfNotNull(sourcePluginRequestId))
         active?.replace?.invoke(changed)
         save(lease, changed).await()
         return true
@@ -217,14 +237,21 @@ internal class ConversationDraftRepository(
         val encoded = preferences.getString(key, null) ?: return null
         val json = JSONObject(encoded)
         require(json.getInt("version") == 1) { "Unsupported draft version" }
-        return ConversationDraft(json.getString("text"), json.getInt("start"), json.getInt("end")).normalized()
+        val sources = json.optJSONArray("sourcePluginIds")
+        return ConversationDraft(
+            json.getString("text"), json.getInt("start"), json.getInt("end"),
+            sources?.let { array -> (0 until array.length()).mapNotNull { array.opt(it) as? String }.toSet() }.orEmpty(),
+            PluginChatAudit.readRequestIds(json),
+        ).normalized()
     }
 
     @SuppressLint("UseKtx") // Persistence failures must remain visible; KTX edit hides commit's result.
     private fun write(key: String, draft: ConversationDraft?) {
         val editor = preferences.edit()
         if (draft == null) editor.remove(key) else editor.putString(key, JSONObject()
-            .put("version", 1).put("text", draft.text).put("start", draft.selectionStart).put("end", draft.selectionEnd).toString())
+            .put("version", 1).put("text", draft.text).put("start", draft.selectionStart).put("end", draft.selectionEnd)
+            .put("sourcePluginIds", JSONArray(draft.sourcePluginIds))
+            .put("sourcePluginRequestIds", JSONArray(draft.sourcePluginRequestIds)).toString())
         check(editor.commit()) { "Draft write failed" }
     }
 

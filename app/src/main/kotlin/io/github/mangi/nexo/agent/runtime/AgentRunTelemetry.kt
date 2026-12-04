@@ -205,10 +205,14 @@ internal class AgentRunTelemetry(
             if (id.isEmpty()) accept(event) else if (isMetricEvent(event)) synchronized(lock) {
                 val child = children[id]
                 if (status == AgentMetricStatus.RUNNING && child?.status == AgentMetricStatus.RUNNING) {
-                    val before = child.metrics.snapshot()
                     val requestChanged = child.requests.accept(event, child.model.modelConfig, child.model.price, child.model.priceCaptured)
-                    child.metrics.accept(event)
-                    if (before != child.metrics.snapshot() || requestChanged) {
+                    // Streaming text changes only the request's first-text timestamp.
+                    val countersChanged = if (event is AgentEvent.AssistantBlockDelta) false else {
+                        val before = child.metrics.snapshot()
+                        child.metrics.accept(event)
+                        before != child.metrics.snapshot()
+                    }
+                    if (countersChanged || requestChanged) {
                         child.revision++
                         if (monotonicClock() - lastFlush >= CHECKPOINT_INTERVAL_MS) publish()
                     }
@@ -243,7 +247,7 @@ internal class AgentRunTelemetry(
         is AgentEvent.RunStarted, is AgentEvent.RoundStarted, is AgentEvent.UsageReceived,
         is AgentEvent.ProviderRequestStarted, is AgentEvent.ProviderResponseStarted, is AgentEvent.AssistantBlockDelta,
         is AgentEvent.AssistantReceived, is AgentEvent.ModelRetryScheduled, is AgentEvent.RunFailed,
-        is AgentEvent.ContextCompaction, is AgentEvent.AccessibilityWaiting,
+        is AgentEvent.ContextCompaction, is AgentEvent.AccessibilityWaiting, is AgentEvent.ApprovalChanged,
         is AgentEvent.ToolStarted, is AgentEvent.ToolFinished, is AgentEvent.HostedToolStarted,
         is AgentEvent.HostedToolFinished, is AgentEvent.ToolImagesAttached -> true
         else -> false

@@ -1,8 +1,7 @@
 package io.github.mangi.nexo.agent.model
 
 import io.github.mangi.nexo.agent.runtime.AgentEvent
-
-internal enum class ModelFailureKind { NETWORK, AUTHENTICATION, RATE_LIMIT, SERVER, INVALID_REQUEST, UNKNOWN }
+import io.github.mangi.nexo.agent.runtime.RunDataBoundary
 
 internal data class ModelFallbackDecision(
     val useFallback: Boolean,
@@ -30,29 +29,16 @@ internal object AgentModelFallbackPolicy {
         }
     }
 
-    /** A provider rejecting authentication is safe to skip in an explicitly configured order. */
-    fun canTryNextOrderedModel(cause: Throwable?): Boolean = when (classify(cause)) {
-        ModelFailureKind.NETWORK, ModelFailureKind.RATE_LIMIT, ModelFailureKind.SERVER -> true
-        ModelFailureKind.AUTHENTICATION -> (cause as? AgentModelFailure)?.code in setOf("HTTP_401", "PROVIDER_AUTH_FAILED")
-        ModelFailureKind.INVALID_REQUEST, ModelFailureKind.UNKNOWN -> false
+    fun canTryNextOrderedModel(cause: Throwable?): Boolean = OrderedModelFallback.canTryNext(cause)
+
+    fun allowsAutomaticAlternate(boundary: RunDataBoundary, history: List<AgentModelClient.ConversationMessage>): Boolean {
+        if (boundary.containsSensitiveData()) return false
+        val savedOrigins = RunDataBoundary()
+        savedOrigins.recordTranscript(history)
+        return !savedOrigins.containsSensitiveData()
     }
 
-    /** Retry exhaustion wraps the classified failure; quota/permission and unknown errors stay permanent. */
-    fun classify(cause: Throwable?): ModelFailureKind {
-        var failure = cause as? AgentModelFailure ?: return ModelFailureKind.UNKNOWN
-        repeat(8) {
-            val original = failure.cause as? AgentModelFailure
-            if (original != null && original.code == failure.code) failure = original
-        }
-        if (failure.code in setOf("PROVIDER_AUTH_FAILED", "HTTP_401", "HTTP_403")) return ModelFailureKind.AUTHENTICATION
-        if (!failure.retryable) return ModelFailureKind.INVALID_REQUEST
-        return when (failure.code) {
-            "MODEL_CONNECTION_FAILED", "MODEL_TIMEOUT", "STREAM_INCOMPLETE", "HTTP_408" -> ModelFailureKind.NETWORK
-            "HTTP_429" -> ModelFailureKind.RATE_LIMIT
-            "HTTP_500", "HTTP_502", "HTTP_503", "HTTP_504", "HTTP_524", "HTTP_529", "PROVIDER_STREAM_ERROR" -> ModelFailureKind.SERVER
-            else -> ModelFailureKind.UNKNOWN
-        }
-    }
+    fun classify(cause: Throwable?): ModelFailureKind = OrderedModelFallback.classify(cause)
 
     fun constrainConfig(primary: AgentModelClient.ModelConfig, fallback: AgentModelClient.ModelConfig): AgentModelClient.ModelConfig {
         val window = listOfNotNull(primary.knownContextWindow, fallback.knownContextWindow).minOrNull()
@@ -78,20 +64,20 @@ internal object AgentModelFallbackPolicy {
 
 /** Restarting the original request is safe only before any output, tool, steering or compaction. */
 internal class ModelFallbackProgress {
-    var canRestart: Boolean = true
-        private set
-    var lastRound: Int = 0
-        private set
+    val state = OrderedModelFallback.Progress()
+    val canRestart: Boolean get() = state.canRestart
+    val lastRound: Int get() = state.lastRound
 
     fun accept(event: AgentEvent) {
-        if (event is AgentEvent.RoundStarted) lastRound = maxOf(lastRound, event.round)
         when (event) {
-            is AgentEvent.AssistantBlockStart, is AgentEvent.AssistantBlockDelta,
-            is AgentEvent.AssistantBlockEnd, is AgentEvent.AssistantReceived,
+            is AgentEvent.RoundStarted -> state.roundStarted(event.round)
+            is AgentEvent.AssistantBlockDelta -> state.observeContent(event.deltaChars)
+            is AgentEvent.AssistantBlockEnd -> state.observeContent(event.contentChars)
+            is AgentEvent.AssistantReceived,
             is AgentEvent.ToolStarted, is AgentEvent.ToolFinished,
             is AgentEvent.HostedToolStarted, is AgentEvent.HostedToolFinished,
             is AgentEvent.UserSupplementReceived, is AgentEvent.ContextCompaction,
-            is AgentEvent.SearchSuggestions, is AgentEvent.SubagentProgress -> canRestart = false
+            is AgentEvent.SearchSuggestions, is AgentEvent.SubagentProgress -> state.commitProgress()
             else -> Unit
         }
     }

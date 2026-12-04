@@ -24,6 +24,8 @@ import java.io.ByteArrayOutputStream
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import io.github.mangi.nexo.agent.capability.CapabilityHttpSession
+import io.github.mangi.nexo.agent.capability.guardSingleHttpDispatch
+import io.github.mangi.nexo.agent.capability.withSingleHttpDispatch
 
 /** HTTP client for the A2A 1.0 JSON-RPC binding. All URLs pass through [A2APeerPolicy]. */
 internal class A2AHttpClient(
@@ -33,7 +35,9 @@ internal class A2AHttpClient(
     private val requestIdFactory: () -> String = { UUID.randomUUID().toString() },
 ) : AutoCloseable {
     private val client: OkHttpClient = baseClient.newBuilder()
-        .dns(policy.secureDns(baseClient.dns))
+        .guardSingleHttpDispatch()
+        .dns(policy.a2aDns(baseClient.dns))
+        .proxy(java.net.Proxy.NO_PROXY)
         .followRedirects(false)
         .followSslRedirects(false)
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -46,7 +50,7 @@ internal class A2AHttpClient(
 
     suspend fun discoverAgentCard(cardUrl: String, bearerToken: String? = null): A2AAgentCard =
         withContext(Dispatchers.IO) {
-            val url = policy.validateUrl(cardUrl)
+            val url = policy.validateA2AUrl(cardUrl)
             val request = Request.Builder()
                 .url(url)
                 .get()
@@ -93,7 +97,7 @@ internal class A2AHttpClient(
             params = json.encodeToJsonElement(request),
             bearerToken = bearerToken,
         )
-        return json.decodeFromJsonElement(result)
+        return decodeTaskReceipt(result, request.id)
     }
 
     suspend fun cancelTask(
@@ -107,7 +111,13 @@ internal class A2AHttpClient(
             params = json.encodeToJsonElement(request),
             bearerToken = bearerToken,
         )
-        return json.decodeFromJsonElement(result)
+        return decodeTaskReceipt(result, request.id)
+    }
+
+    private fun decodeTaskReceipt(result: JsonObject, expectedTaskId: String): A2ATask {
+        val task = json.decodeFromJsonElement<A2ATask>(result)
+        if (task.id != expectedTaskId) throw A2AProtocolException("A2A response belongs to a different task")
+        return task
     }
 
     /** Pull fallback for peers without SSE or push notifications. */
@@ -158,7 +168,7 @@ internal class A2AHttpClient(
         params: JsonElement,
         bearerToken: String?,
     ): JsonObject = withContext(Dispatchers.IO) {
-        val url = policy.validateUrl(endpointUrl)
+        val url = policy.validateA2AUrl(endpointUrl)
         val requestId = requestIdFactory()
         val rpcRequest = A2AJsonRpcRequest(id = requestId, method = method, params = params)
         val request = Request.Builder()
@@ -168,7 +178,8 @@ internal class A2AHttpClient(
             .header("A2A-Version", A2A_PROTOCOL_VERSION)
             .applyBearer(bearerToken)
             .build()
-        http.executeSuspending(request) { response ->
+        val outgoing = if (method == "SendMessage" || method == "CancelTask") request.withSingleHttpDispatch() else request
+        http.executeSuspending(outgoing) { response ->
             ensureSuccessful(response)
             decodeRpcResponse(
                 readBoundedUtf8(response, MAX_RPC_RESPONSE_BYTES),
@@ -183,7 +194,7 @@ internal class A2AHttpClient(
         params: JsonElement,
         bearerToken: String?,
     ): Flow<A2AStreamResponse> = channelFlow {
-        val url = policy.validateUrl(endpointUrl)
+        val url = policy.validateA2AUrl(endpointUrl)
         val requestId = requestIdFactory()
         val rpcRequest = A2AJsonRpcRequest(id = requestId, method = method, params = params)
         val request = Request.Builder()
@@ -193,7 +204,8 @@ internal class A2AHttpClient(
             .header("A2A-Version", A2A_PROTOCOL_VERSION)
             .applyBearer(bearerToken)
             .build()
-        streamingHttp.executeSuspending(request) { response ->
+        val outgoing = if (method == "SendStreamingMessage") request.withSingleHttpDispatch() else request
+        streamingHttp.executeSuspending(outgoing) { response ->
             ensureSuccessful(response)
             val contentType = response.header("Content-Type").orEmpty().lowercase()
             if (contentType.startsWith("application/json")) {

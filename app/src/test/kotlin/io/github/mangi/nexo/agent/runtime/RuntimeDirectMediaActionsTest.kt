@@ -1,5 +1,7 @@
 package io.github.mangi.nexo.agent.runtime
 
+import io.github.zhh_lgtm.nexo.kernel.api.RunArtifactReference
+
 import io.github.mangi.nexo.agent.cloud.CloudApiException
 import io.github.mangi.nexo.agent.cloud.CloudAtomicFileRenameShadow
 import io.github.mangi.nexo.agent.model.AgentModelClient
@@ -110,7 +112,7 @@ class RuntimeDirectMediaActionsTest {
         assertThrows(IllegalArgumentException::class.java) {
             RuntimeDirectMediaActions.request(RuntimeDirectMediaActions.Action.Speech(TtsProvider.NONE), text, subject, requestId)
         }
-        val ref = AgentArtifactReference("artifact-voice", "speech.wav", "audio/wav")
+        val ref = RunArtifactReference("artifact-voice", "speech.wav", "audio/wav")
         val events = mutableListOf<AgentEvent>()
         val result = RuntimeDirectMediaActions.execute(restored, command, authorize = { call ->
             assertEquals("voice_synthesize", call.name)
@@ -178,7 +180,7 @@ class RuntimeDirectMediaActionsTest {
         val request = request()
         val events = mutableListOf<AgentEvent>()
         val telemetry = AgentRunTelemetry(request, priceResolver = { _, _ -> error("No model price lookup") })
-        val ref = AgentArtifactReference("artifact-1", "image.png", "image/png")
+        val ref = RunArtifactReference("artifact-1", "image.png", "image/png")
         val calls = mutableListOf<AgentModelClient.ToolCall>()
         val result = RuntimeDirectMediaActions.execute(request, RuntimeDirectMediaActions.command(request),
             authorize = { calls += it; CapabilityAuthorization.Allowed }, dispatch = {

@@ -1,5 +1,6 @@
 package io.github.mangi.nexo.ui
 
+import android.annotation.SuppressLint
 import android.app.UiModeManager
 import android.content.Intent
 import android.os.Bundle
@@ -141,6 +142,7 @@ open class MainActivity : ComponentActivity() {
         return super.dispatchTouchEvent(event)
     }
 
+    @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) StartupFirstFrame.interaction()
         return super.dispatchKeyEvent(event)

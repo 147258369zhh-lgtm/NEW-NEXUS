@@ -54,6 +54,25 @@ class AutomaticTitleGeneratorTest {
         assertNull(viaPayload.generate(config, "request", "answer"))
     }
 
+    @Test fun finalLocalityAndOriginalIntentEachKeepPrivateReplyOutOfTitleProvider() = runBlocking {
+        var calls = 0
+        val titles = generator { _, _, _ -> calls++; response("普通标题") }
+        assertNull(titles.generate(config, "继续汇总", "工资表附件统计", onDeviceOnly = true))
+        assertNull(titles.generate(config, "字".repeat(2000) + "，仅在本机处理", "工资表附件统计"))
+        assertEquals(0, calls)
+        assertEquals("普通标题", titles.generate(config, "总结这段文字", "普通回复"))
+        assertEquals(1, calls)
+    }
+
+    @Test fun historicalUserIntentIncludesMultimodalTextAndOpaqueSummaries() {
+        val privateText = "仅在本机处理工资表"
+        val image = AgentModelClient.ModelImage(reference = "data:image/png;base64,AQ==", mimeType = "image/png", bytes = 1)
+        assertTrue(AuxiliaryHistoryPrivacy.requiresDevice(listOf(AgentModelClient.buildUserHistoryMessage(privateText, listOf(image)))))
+        val tool = AgentModelClient.ConversationMessage("tool", privateText)
+        assertFalse(AuxiliaryHistoryPrivacy.requiresDevice(listOf(tool)))
+        assertTrue(AuxiliaryHistoryPrivacy.requiresDevice(listOf(tool.copy(role = "system", contextSummary = true))))
+    }
+
     @Test fun keepsFallbackForErrorsInvalidTitlesOrUnfinishedOutput() = runBlocking {
         assertNull(generator { _, _, _ -> error("network failure") }.generate(config, "request", "answer"))
         assertNull(generator { _, _, _ -> response("Truncated title", "length") }.generate(config, "request", "answer"))

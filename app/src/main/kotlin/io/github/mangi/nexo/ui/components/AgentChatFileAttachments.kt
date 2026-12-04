@@ -6,7 +6,6 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -73,7 +72,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.unit.dp
 import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
@@ -95,6 +93,8 @@ import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.layout.DialogDefaults
 import io.github.mangi.nexo.ui.components.NexoWindowDialog as WindowDialog
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.unit.dp
 
 internal val ChatInputPopupMargin = 8.dp
 internal val ChatInputActionSize = 48.dp
@@ -163,10 +163,10 @@ internal fun AgentAttachmentPickerButton(
         animationSpec = NexoMotion.jellyBounceSpring(),
         label = "attach-plus-rotate",
     )
-    Box(modifier = modifier.padding(end = 4.dp)) {
+    Box(modifier = modifier) {
         NexoGlassIconButton(
             onClick = { popupSection = null; showPopup = !showPopup },
-            size = 36.dp,
+            size = ComposerActionButtonSize,
             selected = showPopup,
             elevated = true,
             shadowElevation = 1.dp,
@@ -174,7 +174,7 @@ internal fun AgentAttachmentPickerButton(
             NexoSculptedIcon(
                 icon = ConversationActionIcons.AttachAndTools,
                 contentDescription = "附件与工具",
-                size = 20.dp,
+                size = ComposerActionGlyphSize,
                 tint = if (showPopup) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
                 modifier = Modifier.graphicsLayer { rotationZ = iconRotation },
             )

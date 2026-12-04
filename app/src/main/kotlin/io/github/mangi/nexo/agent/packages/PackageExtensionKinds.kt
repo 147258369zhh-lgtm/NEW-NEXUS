@@ -20,7 +20,7 @@ internal object PackageExtensionKinds {
         val array = JSONArray(record.registrations)
         return (0 until array.length()).mapNotNull { array.optJSONObject(it)?.optString("kind")?.takeIf(labels::containsKey) }.toSet()
     }
-    fun callback(row: JSONObject): String? = row.optJSONObject("function")?.let { source -> source.optString("nexo_callback").ifBlank { source.optString("nexus_callback") } }?.takeIf {
+    fun callback(row: JSONObject): String? = row.optJSONObject("function")?.let { source -> source.optString("nexo_callback") }?.takeIf {
         it == "${row.optString("kind")}/${row.optString("id")}/function"
     }
 }

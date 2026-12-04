@@ -52,7 +52,9 @@ internal fun AgentTaskState.canTransitionTo(target: AgentTaskState): Boolean = w
         AgentTaskState.CANCELED,
         AgentTaskState.A2A_REVIEW,
     )
-    AgentTaskState.A2A_REVIEW -> target in setOf(AgentTaskState.CANCELED, AgentTaskState.REVIEW_DECIDED)
+    AgentTaskState.A2A_REVIEW -> target in setOf(
+        AgentTaskState.CANCELED, AgentTaskState.REVIEW_DECIDED, AgentTaskState.WAITING_REMOTE,
+    )
     AgentTaskState.WAITING_INPUT,
     AgentTaskState.WAITING_AUTH,
     -> target in setOf(AgentTaskState.RUNNING, AgentTaskState.CANCELED)
@@ -268,9 +270,15 @@ internal sealed interface AgentTaskExecutionResult {
 internal fun interface AgentTaskRunner {
     suspend fun execute(request: AgentTaskExecutionRequest): AgentTaskExecutionResult
 
+    /** Detached Runtime attempts; null when the owner cannot be queried. */
+    suspend fun activeRuntimeIds(): Set<String>? = emptySet()
+
     /** Reads only an already persisted terminal result; never executes or reattaches a model run. */
     suspend fun readTerminalResult(runtimeRunId: String, definitionId: String):
         io.github.mangi.nexo.agent.runtime.AgentRuntimeWire.RunResult? = null
+
+    /** Reads a persisted receipt for the original dispatch; never submits or queries the peer. */
+    suspend fun readA2ADispatchReceipt(run: AgentTaskRunEntity): AgentTaskA2ADispatchReceipt? = null
 
     /** Called only after the task state or settled workflow checkpoint is durable. */
     suspend fun acknowledge(result: AgentTaskExecutionResult) { }
@@ -292,6 +300,8 @@ internal data class AgentTaskLeaseRecoverySummary(
     val resumedWorkflowRuns: Int = 0,
     val recoveredReceiptRuns: Int = 0,
 )
+
+internal data class AgentTaskA2ADispatchReceipt(val taskId: String, val contextId: String?)
 
 /**
  * Durable binding between one logical [AgentTaskRunEntity] and the remote A2A work it started.

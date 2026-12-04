@@ -35,7 +35,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.NexoApp
 import io.github.mangi.nexo.R
 import io.github.mangi.nexo.data.model.GeminiEndpointMode
@@ -46,12 +45,15 @@ import io.github.mangi.nexo.data.model.OpenAiEndpointMode
 import io.github.mangi.nexo.data.model.ProviderSetting
 import io.github.mangi.nexo.data.model.withId
 import io.github.mangi.nexo.data.model.hasUsableConnection
+import io.github.mangi.nexo.data.model.isChatModel
+import io.github.mangi.nexo.data.repository.ModelHealthKey
 import io.github.mangi.nexo.data.repository.ProviderRepository
 import io.github.mangi.nexo.data.repository.ProviderConnectionHealthStore
 import io.github.mangi.nexo.data.repository.ProviderConnectionProbe
 import io.github.mangi.nexo.data.repository.ProviderHealthRecord
 import io.github.mangi.nexo.data.repository.ProviderHealthState
 import io.github.mangi.nexo.data.repository.connectionHealthFailure
+import io.github.mangi.nexo.data.repository.providerSingleProbeTargets
 import io.github.mangi.nexo.ui.model.healthCheckedAt
 import io.github.mangi.nexo.ui.model.healthIsStale
 import io.github.mangi.nexo.data.repository.RemoteModelFetcher
@@ -71,6 +73,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -85,6 +88,7 @@ import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+import androidx.compose.ui.unit.dp
 
 @Composable
 internal fun ModelProviderDetailScreen(
@@ -94,19 +98,25 @@ internal fun ModelProviderDetailScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val providerLoadState by remember { io.github.mangi.nexo.ui.providerSettingsLoadState(ProviderRepository.providersFlow()) }
-        .collectAsState(initial = io.github.mangi.nexo.ui.cachedProviderSettingsLoadState())
-    val providers = (providerLoadState as? io.github.mangi.nexo.ui.ProviderSettingsLoadState.Loaded)?.providers.orEmpty()
     val connectionHealth by ProviderConnectionHealthStore.records.collectAsState()
+    val modelHealth by ProviderConnectionHealthStore.modelRecords.collectAsState()
     LaunchedEffect(context) {
         withContext(Dispatchers.IO) { ProviderConnectionHealthStore.observe(context) }
     }
     var createdId by remember { mutableStateOf<String?>(null) }
     var testingProviderId by remember { mutableStateOf<String?>(null) }
     val effectiveId = providerId ?: createdId
-    val provider = remember(providers, effectiveId) {
-        effectiveId?.let { id -> providers.firstOrNull { it.id == id } }
-    }
+    val providerLoadState by remember(effectiveId) {
+        effectiveId?.let { id -> io.github.mangi.nexo.ui.providerSettingsLoadState(
+            ProviderRepository.providerByIdFlow(id).map { listOfNotNull(it) },
+        ) } ?: kotlinx.coroutines.flow.flowOf(io.github.mangi.nexo.ui.ProviderSettingsLoadState.Loaded(emptyList()))
+    }.collectAsState(initial = io.github.mangi.nexo.ui.ProviderSettingsLoadState.Loading)
+    val provider = (providerLoadState as? io.github.mangi.nexo.ui.ProviderSettingsLoadState.Loaded)
+        ?.providers?.singleOrNull()?.takeIf { it.id == effectiveId }
+    var batchProbeJob by remember(effectiveId) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var batchProbeProgress by remember(effectiveId) { mutableIntStateOf(0) }
+    var batchProbeTotal by remember(effectiveId) { mutableIntStateOf(0) }
+    var activeProbingModelId by remember(effectiveId) { mutableStateOf<String?>(null) }
     val draft = remember(newType) {
         when (newType) {
             NewProviderType.OpenAiCompatible -> CustomProviderSetting(
@@ -186,10 +196,29 @@ internal fun ModelProviderDetailScreen(
                 .padding(top = paddingValues.calculateTopPadding()),
         ) {
             if (!isNew) {
+                val probeTargets = remember(initial) { providerSingleProbeTargets(initial) }
+                val okCount = probeTargets.count { model ->
+                    val rec = modelHealth[ModelHealthKey(initial.id, model.id)]
+                    rec != null && rec.wireModelId == model.modelId && !healthIsStale(rec.checkedAt) && rec.verified
+                }
+                val failCount = probeTargets.count { model ->
+                    val rec = modelHealth[ModelHealthKey(initial.id, model.id)]
+                    rec != null && rec.wireModelId == model.modelId && !healthIsStale(rec.checkedAt) && !rec.verified
+                }
                 ProviderDetailStatusCard(
                     provider = initial,
                     health = connectionHealth[initial.id],
                     checking = testingProviderId == initial.id,
+                    probingModels = batchProbeJob?.isActive == true,
+                    probeProgress = batchProbeProgress,
+                    probeTotal = batchProbeTotal,
+                    canProbeModels = probeTargets.isNotEmpty() && initial.isEnabled && initial.hasUsableConnection(),
+                    modelProbeSummary = when {
+                        okCount > 0 && failCount > 0 -> "模型测通：已通 $okCount · 不通 $failCount"
+                        okCount > 0 -> "模型测通：已通 $okCount/${probeTargets.size}"
+                        failCount > 0 -> "模型测通：不通 $failCount 个"
+                        else -> null
+                    },
                     onTest = {
                         if (testingProviderId != null) return@ProviderDetailStatusCard
                         testingProviderId = initial.id
@@ -198,6 +227,38 @@ internal fun ModelProviderDetailScreen(
                                 ProviderConnectionProbe.testCatalog(context, initial)
                             } finally {
                                 testingProviderId = null
+                            }
+                        }
+                    },
+                    onProbeModels = {
+                        if (batchProbeJob?.isActive == true) {
+                            batchProbeJob?.cancel()
+                            batchProbeJob = null
+                            activeProbingModelId = null
+                            return@ProviderDetailStatusCard
+                        }
+                        if (probeTargets.isEmpty()) return@ProviderDetailStatusCard
+                        batchProbeProgress = 0
+                        batchProbeTotal = probeTargets.size
+                        batchProbeJob = scope.launch {
+                            try {
+                                probeTargets.forEachIndexed { index, target ->
+                                    batchProbeProgress = index + 1
+                                    activeProbingModelId = target.id
+                                    val latestProvider = withContext(Dispatchers.IO) {
+                                        ProviderRepository.providerById(initial.id)
+                                    } ?: return@forEachIndexed
+                                    val latestModel = latestProvider.models.firstOrNull { it.id == target.id }
+                                        ?: return@forEachIndexed
+                                    if (latestProvider.isEnabled && latestModel.isEnabled && latestModel.isChatModel()) {
+                                        ProviderConnectionProbe.test(context, latestProvider, latestModel)
+                                    }
+                                }
+                            } finally {
+                                batchProbeJob = null
+                                batchProbeProgress = 0
+                                batchProbeTotal = 0
+                                activeProbingModelId = null
                             }
                         }
                     },
@@ -238,6 +299,7 @@ internal fun ModelProviderDetailScreen(
                         scope = scope,
                         scrollBehavior = scrollBehavior,
                         contentSidePadding = sidePadding,
+                        externalProbingModelId = activeProbingModelId,
                     )
                 }
             }
@@ -250,7 +312,13 @@ private fun ProviderDetailStatusCard(
     provider: ProviderSetting,
     health: ProviderHealthRecord?,
     checking: Boolean,
+    probingModels: Boolean,
+    probeProgress: Int,
+    probeTotal: Int,
+    canProbeModels: Boolean,
+    modelProbeSummary: String?,
     onTest: () -> Unit,
+    onProbeModels: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val currentHealth = health?.takeIf { it.modelId.isBlank() }
@@ -258,60 +326,77 @@ private fun ProviderDetailStatusCard(
         !GeminiEndpointMode.isVertex(provider.geminiEndpointMode)
     val stale = currentHealth?.let { healthIsStale(it.checkedAt) } == true
     Card(modifier.fillMaxWidth()) {
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .squircleSurface(MiuixTheme.colorScheme.secondaryContainer, 12.dp),
-                contentAlignment = Alignment.Center,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                ProviderIcon(provider)
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    text = "服务商连接 · 模型目录",
-                    style = MiuixTheme.textStyles.body1,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = currentHealth?.let { "${it.message} · ${healthCheckedAt(it.checkedAt)}" }
-                        ?: if (catalogSupported) "目录检测不验证单个模型" else "此连接需在模型页验证文本调用",
-                    style = MiuixTheme.textStyles.footnote2,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    maxLines = 2,
-                )
-            }
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .squircleSurface(MiuixTheme.colorScheme.secondaryContainer, 11.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ProviderIcon(provider)
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "服务商连接状态",
+                        style = MiuixTheme.textStyles.body1,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = modelProbeSummary
+                            ?: currentHealth?.let { "${it.message} · ${healthCheckedAt(it.checkedAt)}" }
+                            ?: if (catalogSupported) "支持目录探测与逐模型测通" else "请在模型列表中单独测通",
+                        style = MiuixTheme.textStyles.footnote1,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        maxLines = 1,
+                    )
+                }
                 NexoStatusPill(
                     text = when {
                         !provider.isEnabled -> "停用"
+                        probingModels -> "测通 $probeProgress/$probeTotal"
+                        checking -> "查目录中"
                         !catalogSupported -> "无目录检测"
-                        checking -> "检查中"
-                        stale -> "记录已过期"
+                        stale -> "记录过期"
                         currentHealth?.state == ProviderHealthState.CATALOG_AVAILABLE -> "目录可用"
-                        currentHealth?.state == ProviderHealthState.FAILED -> "目录检测失败"
+                        currentHealth?.state == ProviderHealthState.FAILED -> "目录失败"
                         provider.hasUsableConnection() -> "待检查"
                         else -> "待配置"
                     },
                     tone = when {
                         !provider.isEnabled -> NexoStatusTone.Neutral
-                        checking -> NexoStatusTone.Warning
+                        probingModels || checking -> NexoStatusTone.Warning
                         stale -> NexoStatusTone.Neutral
                         currentHealth?.state == ProviderHealthState.CATALOG_AVAILABLE -> NexoStatusTone.Positive
                         currentHealth?.state == ProviderHealthState.FAILED -> NexoStatusTone.Danger
                         else -> NexoStatusTone.Neutral
                     },
                 )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 TextButton(
-                    text = if (checking) "检查中" else "检测目录",
-                    enabled = catalogSupported && !checking && provider.hasUsableConnection(),
+                    text = if (checking) "检测中…" else "检测目录",
+                    enabled = catalogSupported && !checking && !probingModels && provider.hasUsableConnection(),
                     onClick = onTest,
-                    minWidth = 0.dp,
-                    minHeight = 32.dp,
+                    minHeight = 34.dp,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    text = if (probingModels) "停止测通 ($probeProgress/$probeTotal)" else "全部测通",
+                    enabled = (canProbeModels || probingModels) && !checking,
+                    onClick = onProbeModels,
+                    minHeight = 34.dp,
+                    modifier = Modifier.weight(1f),
                 )
             }
         }

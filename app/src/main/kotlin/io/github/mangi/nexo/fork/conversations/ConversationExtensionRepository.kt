@@ -2,6 +2,7 @@ package io.github.mangi.nexo.fork.conversations
 
 import android.content.Context
 import androidx.room.withTransaction
+import io.github.mangi.nexo.data.db.NexoDatabase
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -356,11 +357,13 @@ internal object ConversationExtensionRepository {
         val database = ConversationExtensionDatabase.get(context)
         val settings = database.conversationExtensionDao().archiveSettings()?.toModel()
             ?: ConversationArchiveSettings()
+        val shortSettings = ShortConversationArchiveSettingsStore.read(context)
         val eligible = ConversationArchivePolicy.eligibleConversationIds(
             extensions = database.conversationExtensionDao().extensions().map { it.toModel() },
             settings = settings,
             nowMillis = now,
             eligibility = eligibility,
+            shortSettings = shortSettings,
         )
         eligible.forEach { id ->
             archiveConversation(context, id, IDLE_ARCHIVE_REASON, isAutomatic = true, now = now)
@@ -379,6 +382,145 @@ internal object ConversationExtensionRepository {
             dao.deleteArchiveEvents(conversationId)
             dao.deleteExtension(conversationId)
         }
+    }
+
+    internal data class SemanticScanResult(
+        val archivedIds: List<String>,
+        val suggestions: List<SuggestedArchiveEntry>,
+        val scannedCount: Int,
+    )
+
+    suspend fun scanSemanticCandidatesNow(
+        context: Context,
+        now: Long = System.currentTimeMillis(),
+    ): SemanticScanResult {
+        val dao = NexoDatabase.get(context).conversationDao()
+        val identities = dao.conversationIdentities()
+        val counts = dao.conversationMessageCounts().associate { it.conversationId to it.messageCount }
+        val pinnedIds = identities.asSequence().filter { it.isPinned }.mapTo(hashSetOf()) { it.id }
+        val activeIds = when (
+            val query = io.github.mangi.nexo.agent.runtime.AgentRuntimeClient(
+                context,
+                io.github.mangi.nexo.core.AndroidAgentLogger,
+            ).queryActiveRuns()
+        ) {
+            is io.github.mangi.nexo.agent.runtime.AgentRuntimeClient.ActiveRunsQuery.Known ->
+                query.runs.mapTo(hashSetOf()) { it.conversationId }
+            io.github.mangi.nexo.agent.runtime.AgentRuntimeClient.ActiveRunsQuery.Unavailable -> emptySet()
+        }
+        return evaluateSemanticCandidates(
+            context = context,
+            now = now,
+            eligibility = { conversationId ->
+                ConversationArchiveEligibility(
+                    isPinned = conversationId in pinnedIds,
+                    isMeeting = false,
+                    isRunning = conversationId in activeIds,
+                    isExempt = false,
+                    messageCount = counts[conversationId] ?: 0,
+                )
+            },
+        )
+    }
+
+    suspend fun evaluateSemanticCandidates(
+        context: Context,
+        eligibility: (String) -> ConversationArchiveEligibility,
+        now: Long = System.currentTimeMillis(),
+        classifier: SemanticConversationArchiveClassifier = SemanticConversationArchiveClassifier(),
+    ): SemanticScanResult {
+        val semanticSettings = SemanticArchiveSettingsStore.read(context)
+        if (semanticSettings.mode == SemanticArchiveMode.OFF) {
+            return SemanticScanResult(emptyList(), emptyList(), 0)
+        }
+        val extDao = ConversationExtensionDatabase.get(context).conversationExtensionDao()
+        val archiveSettings = extDao.archiveSettings()?.toModel() ?: ConversationArchiveSettings()
+        val extensions = extDao.extensions().map { it.toModel() }
+        val activeExtensions = extensions.filter { it.archivedAt == null && !it.autoArchiveExempt }
+        val protectedIds = SemanticArchiveSettingsStore.readProtectedIds(context)
+        val nexoDao = NexoDatabase.get(context).conversationDao()
+        val identities = nexoDao.conversationIdentities().associateBy { it.id }
+        val messageCounts = nexoDao.conversationMessageCounts().associate { it.conversationId to it.messageCount }
+
+        val archivedIds = mutableListOf<String>()
+        val suggestions = mutableListOf<SuggestedArchiveEntry>()
+        var scanned = 0
+        for (extension in activeExtensions) {
+            if (extension.conversationId in protectedIds) continue
+            val state = eligibility(extension.conversationId)
+            if (state.isExempt) continue
+            val identity = identities[extension.conversationId] ?: continue
+            val title = identity.title
+            val messageCount = messageCounts[extension.conversationId] ?: state.messageCount
+            val lastActive = maxOf(extension.lastActiveAt, identity.updatedAt)
+            val ageDays = ((now - lastActive).coerceAtLeast(0L) / (24L * 60L * 60L * 1000L)).toInt()
+            val questions = runCatching { nexoDao.questionIndex(extension.conversationId).take(3).map { it.label } }
+                .getOrDefault(emptyList())
+            val preview = runCatching { nexoDao.archivePreview(extension.conversationId) }.getOrNull()
+            val excerpts = (questions + listOfNotNull(preview)).distinct().take(4)
+
+            scanned++
+            val decision = classifier.classify(
+                context = context,
+                conversationId = extension.conversationId,
+                title = title,
+                lastActiveAt = lastActive,
+                messageCount = messageCount,
+                ageDays = ageDays,
+                excerpts = excerpts,
+            )
+            when (
+                val outcome = ConversationArchivePolicy.evaluateSemanticDecision(
+                    conversationId = extension.conversationId,
+                    title = title.ifBlank { "未命名对话" },
+                    lastActiveAt = lastActive,
+                    nowMillis = now,
+                    eligibility = state,
+                    archiveSettings = archiveSettings,
+                    semanticSettings = semanticSettings,
+                    decision = decision,
+                    protectedIds = protectedIds,
+                    isMeetingExtension = extension.kind == MEETING_CONVERSATION_KIND,
+                )
+            ) {
+                SemanticArchiveOutcome.ProtectedOrSkipped -> Unit
+                is SemanticArchiveOutcome.AutoArchive -> {
+                    archiveConversation(context, extension.conversationId, outcome.reason, isAutomatic = true, now = now)
+                    SemanticArchiveSettingsStore.removeSuggestion(context, extension.conversationId)
+                    archivedIds += extension.conversationId
+                }
+                is SemanticArchiveOutcome.Suggest -> {
+                    suggestions += outcome.entry
+                }
+            }
+        }
+        SemanticArchiveSettingsStore.saveSuggestions(context, suggestions)
+        val summary = "已扫描 $scanned 个活跃会话 · 自动归档 ${archivedIds.size} 个 · 生成建议 ${suggestions.size} 条"
+        SemanticArchiveSettingsStore.recordScanStatus(context, summary, now)
+        return SemanticScanResult(archivedIds, suggestions, scanned)
+    }
+
+    suspend fun applySuggestionArchive(
+        context: Context,
+        conversationId: String,
+        now: Long = System.currentTimeMillis(),
+    ) {
+        archiveConversation(context, conversationId, "semantic_suggested", isAutomatic = false, now = now)
+        SemanticArchiveSettingsStore.removeSuggestion(context, conversationId)
+    }
+
+    fun dismissSuggestion(context: Context, conversationId: String) {
+        SemanticArchiveSettingsStore.removeSuggestion(context, conversationId)
+    }
+
+    suspend fun protectConversation(
+        context: Context,
+        conversationId: String,
+        protected: Boolean,
+        now: Long = System.currentTimeMillis(),
+    ) {
+        SemanticArchiveSettingsStore.setProtected(context, conversationId, protected)
+        runCatching { setAutoArchiveExempt(context, conversationId, protected, now) }
     }
 
     suspend fun recordArchiveCheck(

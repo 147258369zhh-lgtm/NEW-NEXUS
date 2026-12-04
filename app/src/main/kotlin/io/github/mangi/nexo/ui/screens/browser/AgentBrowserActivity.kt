@@ -14,7 +14,7 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.lifecycleScope
 import io.github.mangi.nexo.agent.browser.AgentBrowserSession
 import io.github.mangi.nexo.agent.browser.BrowserInteractionPolicy
-import io.github.mangi.nexo.agent.browser.BrowserSessionRegistry
+import io.github.mangi.nexo.appBrowserSessions
 import io.github.mangi.nexo.R
 import io.github.mangi.nexo.core.AndroidAgentLogger
 import io.github.mangi.nexo.core.safeLogType
@@ -42,7 +42,7 @@ open class AgentBrowserActivity : ComponentActivity() {
             return
         }
         enableEdgeToEdge()
-        val session = BrowserSessionRegistry.get(sessionKey)
+        val session = appBrowserSessions.get(sessionKey)
         browserSession = session
         interactionController = BrowserInteractionController(this, session).also(session::bindInteractionHost)
         if (savedInstanceState == null) enqueueInitialNavigation(intent)

@@ -14,6 +14,7 @@ enum class RunSource {
 }
 
 enum class RunMode {
+    SIMPLE,
     CHAT,
     PLAN,
     GOAL,

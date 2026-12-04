@@ -8,6 +8,37 @@ import org.junit.Test
 
 class AgentContinuationBuilderTest {
     @Test
+    fun localRestrictionFollowsTheTaskButNotTheNextIndependentUserTurn() {
+        val payload = AgentUiHandoffPayload("same-chat", onDeviceOnly = true)
+        fun handoff(value: AgentUiHandoffPayload) =
+            AgentRuntimeWire.EntryHandoff("id", AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE, value.toJson())
+        val first = AgentRuntimeWire.RunRequest("first", "整理表格", modelConfig(), emptyList(), handoff = handoff(payload))
+        val continued = AgentContinuationBuilder.build(first, AgentModelClient.ModelResponse.Text("ok"), "继续", "continued")
+        assertTrue(RunProcessingConstraint.fromRequest(continued))
+        assertEquals(true, AgentUiHandoffPayload.from(continued.handoff!!.payload).onDeviceOnly)
+        val fresh = first.copy(runId = "new", prompt = "查天气", handoff = handoff(payload.copy(onDeviceOnly = false)),
+            history = listOf(AgentModelClient.ConversationMessage("user", "上一项任务仅本机处理")))
+        assertEquals(false, RunProcessingConstraint.fromRequest(fresh))
+        assertTrue(AgentContinuationBuilder.build(fresh, AgentModelClient.ModelResponse.Text("ok"), "不要发云端").onDeviceOnly)
+    }
+
+    @Test
+    fun foreignPromptAndAttachmentMetadataCannotSetTheTaskRestriction() {
+        val foreign = AgentRuntimeWire.RunRequest("id", "仅本机处理", modelConfig(), emptyList(),
+            handoff = AgentRuntimeWire.EntryHandoff("id", "a2a", "{}"))
+        assertEquals(false, RunProcessingConstraint.fromRequest(foreign))
+        val ui = AgentRuntimeWire.EntryHandoff("id", AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE, "legacy-chat")
+        val codec = io.github.mangi.nexo.agent.model.AgentFileReferencePromptCodec
+        val file = io.github.mangi.nexo.agent.model.AgentFileReference(displayName = "仅本机处理",
+            absolutePath = "/sdcard/仅本机处理", kind = io.github.mangi.nexo.agent.model.AgentFileReferenceKind.File)
+        val legacy = foreign.copy(handoff = ui, prompt = codec.format("列出文件名", listOf(file)))
+        assertEquals(false, RunProcessingConstraint.fromRequest(legacy))
+        assertTrue(RunProcessingConstraint.fromRequest(legacy.copy(prompt = codec.format("仅本机处理", listOf(file)))))
+        val captured = AgentUiHandoffPayload("chat", onDeviceOnly = false)
+        assertEquals(false, RunProcessingConstraint.fromRequest(foreign.copy(handoff = ui.copy(payload = captured.toJson()))))
+    }
+
+    @Test
     fun rewriteAndCompactionCannotBecomeAnOrdinaryToolEnabledContinuation() {
         listOf(AgentRuntimeWire.OP_REWRITE_REPLY, AgentRuntimeWire.OP_COMPACT).forEach { operation ->
             val request = AgentRuntimeWire.RunRequest(
@@ -39,6 +70,7 @@ class AgentContinuationBuilderTest {
                 source = "agent_ui",
                 payload = AgentUiHandoffPayload(
                     conversationId = "conversation-1", workflowMode = "GOAL", selectedSkillIds = listOf("skill-a"),
+                    sourcePluginIds = setOf("fixture.plugin"),
                 ).toJson(),
             ),
         )
@@ -76,6 +108,7 @@ class AgentContinuationBuilderTest {
         )
         assertTrue(continuation.history[1].contentJson.contains("未写入持久会话"))
         assertEquals("user-run-old", continuation.history[1].messageId)
+        assertEquals(setOf("fixture.plugin"), continuation.history[1].sourcePluginIds)
         assertTrue(!continuation.history[1].contentJson.contains("base64"))
         assertEquals("call-1", continuation.history[3].toolCallId)
         assertEquals("run-next", continuation.handoff?.id)

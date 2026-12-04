@@ -1,6 +1,7 @@
 package io.github.mangi.nexo.agent.mcp
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
 import io.github.mangi.nexo.data.model.McpServerSetting
 import kotlinx.coroutines.CompletableDeferred
@@ -9,15 +10,20 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.Challenge
+import okhttp3.FormBody
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import javax.crypto.KeyGenerator
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
@@ -27,6 +33,15 @@ class McpOAuthAndroidFlowTest {
     private val tokenUrl = "$issuer/token"
     private val metadata = "https://mcp.example/metadata"
     private val context get() = RuntimeEnvironment.getApplication()
+    @get:Rule val temporary = TemporaryFolder()
+    private val key by lazy { KeyGenerator.getInstance("AES").generateKey() }
+    private val coordinators = mutableListOf<McpOAuthAndroidCoordinator>()
+    private fun openStore() = EncryptedMcpOAuthPendingStore(temporary.root, key)
+    private fun recoveryFixture() = Fixture(storeFor = { openStore() })
+
+    @After fun releaseBrowserWaits() {
+        coordinators.forEach { it.cancel() }
+    }
 
     @Test fun validCallbackPersistsOnceWithCapturedRepositoryRevision() = runBlocking {
         val fixture = Fixture()
@@ -163,15 +178,115 @@ class McpOAuthAndroidFlowTest {
         assertEquals(1, fixture.commits)
     }
 
-    private inner class Fixture(target: McpServerSetting? = null) {
+    @Test fun coldPrivateSchemeCallbackConsumesCheckpointAndCommitsOnlyOnce() = runBlocking {
+        val fixture = recoveryFixture()
+        val callback = fixture.begin("cold-attempt")
+        val restored = fixture.newFlow()
+        fixture.tokenGate = { assertNull(openStore().read()) }
+
+        val connected = restored.complete(context, callback)
+        assertEquals(McpOAuthAndroidPhase.CONNECTED, connected.phase)
+        assertTrue(connected.belongsTo(server.id, "cold-attempt"))
+        assertEquals("Bearer test-token", fixture.savedAuthorization)
+        assertNull(openStore().read())
+        assertNull(restored.complete(context, callback).serverId)
+        assertNull(fixture.newFlow().complete(context, callback).serverId)
+        assertEquals(1, fixture.exchanges)
+        assertEquals(1, fixture.catalogReads)
+        assertEquals(1, fixture.commits)
+    }
+
+    @Test fun coldBeginPreservesWaitingAttemptAndRestoredCancellationSurvivesRestart() = runBlocking {
+        val fixture = recoveryFixture()
+        val callback = fixture.begin("original")
+        val restored = fixture.newFlow()
+        val duplicate = runCatching { restored.begin(context, server, issuer, "nexo-id", "replacement") }.exceptionOrNull()
+        assertEquals(McpOAuthError.ATTEMPT_IN_PROGRESS, (duplicate as McpOAuthException).reason)
+        assertEquals("original", openStore().read()?.attemptId)
+        assertTrue(restored.status.value.belongsTo(server.id, "original"))
+
+        assertTrue(restored.cancel(server.id, "original"))
+        assertEquals(McpOAuthAndroidPhase.CANCELLED, restored.status.value.phase)
+        fixture.assertDiscarded(callback, "Bearer original")
+    }
+
+    @Test fun expiredCheckpointCannotExchangeOnColdCallback() = runBlocking {
+        val fixture = recoveryFixture()
+        val callback = fixture.begin()
+        fixture.now += MCP_OAUTH_ATTEMPT_AGE_MILLIS + 1
+        val restored = fixture.newFlow()
+        assertEquals(McpOAuthAndroidPhase.FAILED, restored.complete(context, callback).phase)
+        assertEquals(McpOAuthError.EXPIRED_ATTEMPT, restored.status.value.error)
+        fixture.assertDiscarded(callback, "Bearer original")
+    }
+
+    @Test fun corruptedEncryptedCheckpointCannotExchangeOnColdCallback() = runBlocking {
+        val fixture = recoveryFixture()
+        val callback = fixture.begin()
+        val file = temporary.root.resolve("pending.bin")
+        val bytes = file.readBytes()
+        bytes[bytes.lastIndex] = (bytes.last().toInt() xor 1).toByte()
+        file.writeBytes(bytes)
+
+        val restored = fixture.newFlow()
+        assertEquals(McpOAuthAndroidPhase.FAILED, restored.complete(context, callback).phase)
+        assertEquals(McpOAuthError.INVALID_CONFIGURATION, restored.status.value.error)
+        fixture.assertDiscarded(callback, "Bearer original")
+    }
+
+    @Test fun accountChangedBeforeColdCallbackKeepsReplacementGrantWithoutExchange() = runBlocking {
+        val fixture = recoveryFixture()
+        val callback = fixture.begin()
+        fixture.revision = "another-account"
+        fixture.savedAuthorization = "Bearer replacement"
+        val restored = fixture.newFlow()
+        assertEquals(McpOAuthAndroidPhase.FAILED, restored.complete(context, callback).phase)
+        assertEquals(McpOAuthError.BINDING_MISMATCH, restored.status.value.error)
+        fixture.assertDiscarded(callback, "Bearer replacement")
+    }
+
+    @Test fun accountChangedAfterRestoreIsRecheckedBeforeExchange() = runBlocking {
+        val fixture = recoveryFixture()
+        val callback = fixture.begin("restored")
+        val restored = fixture.newFlow()
+        restored.restore(context)
+        assertTrue(restored.status.value.belongsTo(server.id, "restored"))
+        assertEquals(McpOAuthAndroidPhase.AWAITING_BROWSER, restored.status.value.phase)
+        fixture.revision = "another-account"
+        fixture.savedAuthorization = "Bearer replacement"
+        assertEquals(McpOAuthError.BINDING_MISMATCH, restored.complete(context, callback).error)
+        fixture.assertDiscarded(callback, "Bearer replacement")
+    }
+
+    @Test fun accountChangedDuringTokenExchangeSkipsOldCatalogAndKeepsReplacementGrant() = runBlocking {
+        val fixture = recoveryFixture()
+        val callback = fixture.begin()
+        fixture.tokenGate = {
+            fixture.revision = "another-account"
+            fixture.savedAuthorization = "Bearer replacement"
+        }
+
+        val result = fixture.newFlow().complete(context, callback)
+        assertEquals(McpOAuthError.BINDING_MISMATCH, result.error)
+        fixture.assertDiscarded(callback, "Bearer replacement", expectedExchanges = 1)
+    }
+
+    private inner class Fixture(
+        target: McpServerSetting? = null,
+        private val storeFor: ((Context) -> McpOAuthPendingStore)? = null,
+    ) {
         private val server = target ?: this@McpOAuthAndroidFlowTest.server
         var exchanges = 0
+        var catalogReads = 0
         var commits = 0
         var now = 0L
         var allowCommit = true
         var allowVerification = true
+        var revision = "before-sign-in"
+        var savedAuthorization: String? = "Bearer original"
+        private var challenge: String? = null
         var tokenGate: suspend () -> Unit = {}
-        val flow = McpOAuthAndroidCoordinator(McpOAuthClient(McpOAuthTransport { request ->
+        private val transport = McpOAuthTransport { request ->
             when (request.url.toString()) {
                 server.url -> McpOAuthResponse(401, challenges = listOf(Challenge("Bearer", mapOf("resource_metadata" to metadata))))
                 metadata -> McpOAuthResponse(200, """{"resource":"${server.url}","authorization_servers":["$issuer"]}""")
@@ -180,27 +295,53 @@ class McpOAuthAndroidFlowTest {
                         "code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"]}""")
                 tokenUrl -> {
                     exchanges++
+                    val form = request.body as FormBody
+                    val verifier = form.value((0 until form.size).single { form.name(it) == "code_verifier" })
+                    assertEquals(challenge, oauthBase64(sha256(verifier.toByteArray(Charsets.US_ASCII))))
                     tokenGate()
                     McpOAuthResponse(200, """{"access_token":"test-token","token_type":"Bearer"}""")
                 }
                 else -> McpOAuthResponse(404)
             }
-        }, clock = { now }), verifyResource = { expected, credential ->
-            assertEquals(server, expected)
-            assertEquals("Bearer test-token", credential.bearerAuthorization(server.url))
-            check(allowVerification)
-        }) { _, id -> server.takeIf { id == server.id } to "before-sign-in" }.apply {
-            installRepositoryBridge { _, expected, revision, provider, credential ->
+        }
+
+        val flow = newFlow()
+
+        fun newFlow() = McpOAuthAndroidCoordinator(
+            client = McpOAuthClient(transport, clock = { now }),
+            pendingStore = storeFor,
+            verifyResource = { expected, credential ->
+                catalogReads++
                 assertEquals(server, expected)
-                assertEquals("before-sign-in", revision)
-                assertEquals(provider.binding, credential.binding)
+                assertEquals("Bearer test-token", credential.bearerAuthorization(server.url))
+                check(allowVerification)
+            },
+            savedConnection = { _, id -> server.takeIf { id == server.id } to revision },
+        ).apply {
+            installRepositoryBridge { _, expected, capturedRevision, provider, credential ->
                 commits++
+                assertEquals(server, expected)
+                assertEquals(revision, capturedRevision)
+                assertEquals(provider.binding, credential.binding)
+                if (allowCommit) savedAuthorization = credential.bearerAuthorization(server.url)
                 allowCommit
             }
+            coordinators.add(this)
+        }
+
+        suspend fun assertDiscarded(callback: Uri, expectedAuthorization: String, expectedExchanges: Int = 0) {
+            assertNull(openStore().read())
+            assertEquals(McpOAuthAndroidPhase.FAILED, newFlow().complete(context, callback).phase)
+            assertEquals(expectedExchanges, exchanges)
+            assertEquals(0, catalogReads)
+            assertEquals(0, commits)
+            assertEquals(expectedAuthorization, savedAuthorization)
         }
 
         suspend fun begin(attemptId: String = "fixture-${java.util.UUID.randomUUID()}"): Uri {
             val authorization = Uri.parse(flow.begin(context, server, issuer, "nexo-id", attemptId))
+            challenge = requireNotNull(authorization.getQueryParameter("code_challenge"))
+            storeFor?.let { assertEquals(attemptId, it(context).read()?.attemptId) }
             return Uri.parse(NEXO_MCP_OAUTH_REDIRECT_URI).buildUpon()
                 .appendQueryParameter("state", authorization.getQueryParameter("state"))
                 .appendQueryParameter("iss", issuer)

@@ -30,7 +30,7 @@ class MemoryBackupTest {
     @Before fun reset() {
         NexoDatabase.closeForTests(); context.deleteDatabase("nexo.db")
         LearningDatabase.closeForTests(); context.deleteDatabase("nexo_learning.db")
-        SettingsDataStore.init(context); ProviderRepository.init(context); AgentMemoryRepository.init(context)
+        SettingsDataStore.init(context); ProviderRepository.init(context, testProviderApiKeyCipher()); AgentMemoryRepository.init(context)
         runBlocking { SettingsDataStore.setSelection(null, null); SettingsDataStore.setOfficialModelCatalogRevision(0) }
     }
     @After fun close() { LearningDatabase.closeForTests(); NexoDatabase.closeForTests() }

@@ -53,7 +53,7 @@ class PackageStateAndToggleTest {
         }
         val record = store.install(store.stage(Uri.fromFile(archive)))
         store.saveRegistration(record, JSONArray().put(JSONObject().put("kind", "InputMenuTogglePlugin").put("id", "switch")
-            .put("function", JSONObject().put("nexus_callback", "InputMenuTogglePlugin/switch/function"))))
+            .put("function", JSONObject().put("nexo_callback", "InputMenuTogglePlugin/switch/function"))))
         store.configure(record.id, enabled = true, enabledExtensions = setOf("InputMenuTogglePlugin"))
         return store.list().single()
     }

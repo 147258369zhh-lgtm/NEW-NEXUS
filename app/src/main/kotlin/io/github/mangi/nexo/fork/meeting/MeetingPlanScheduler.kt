@@ -1,10 +1,33 @@
 package io.github.mangi.nexo.fork.meeting
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+
 internal data class PlanStepResult(val content: String, val error: String? = null) {
     val succeeded get() = error == null && content.isNotBlank()
 }
 
 internal object MeetingPlanScheduler {
+    suspend fun <T> execute(
+        plan: Map<String, List<String>>,
+        maxParallel: Int,
+        run: suspend (String, Map<String, T>) -> T,
+    ): List<T> = coroutineScope {
+        check(validDependencies(plan)) { "Invalid meeting dependencies" }
+        val permits = Semaphore(maxParallel.coerceAtLeast(1))
+        val results = plan.keys.associateWith { CompletableDeferred<T>() }
+        plan.forEach { (name, dependencies) ->
+            launch {
+                val inputs = dependencies.associateWith { results.getValue(it).await() }
+                results.getValue(name).complete(permits.withPermit { run(name, inputs) })
+            }
+        }
+        results.values.map { it.await() }
+    }
+
     fun validDependencies(pending: Map<String, List<String>>): Boolean {
         if (pending.values.any { dependencies -> dependencies.distinct().size != dependencies.size || dependencies.any { it !in pending } }) return false
         val done = mutableSetOf<String>()

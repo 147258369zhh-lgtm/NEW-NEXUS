@@ -10,12 +10,12 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.encodeToJsonElement
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.security.MessageDigest
 import java.util.UUID
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /** Persists remote agents and tasks while keeping credentials and artifacts quarantined by default. */
 internal class A2AAgentRepository(
@@ -25,6 +25,7 @@ internal class A2AAgentRepository(
     private val secretStore: A2ASecretStore = A2ASecretStore(context),
     private val clock: () -> Long = System::currentTimeMillis,
     private val idFactory: () -> String = { UUID.randomUUID().toString() },
+    private val boundPeer: A2AAgentEntity? = null,
 ) {
     fun observeAgents() = dao.observeAgents()
     fun observeTasks() = dao.observeTasks()
@@ -37,18 +38,14 @@ internal class A2AAgentRepository(
         bearerToken: String? = null,
         endpointOverride: String? = null,
     ): A2AAgentEntity {
+        val id = stableId("agent", cardUrl)
+        val existing = dao.agent(id)
         val card = client.discoverAgentCard(cardUrl, bearerToken)
         val selectedInterface = card.supportedInterfaces.firstOrNull {
             it.protocolVersion == A2A_PROTOCOL_VERSION && it.protocolBinding.equals("JSONRPC", ignoreCase = true)
         } ?: throw A2AProtocolException("Agent Card has no JSON-RPC interface for A2A 1.0")
         val interfaceUrl = resolveAgentEndpoint(cardUrl, selectedInterface.url, endpointOverride)
         val now = clock()
-        val id = stableId("agent", cardUrl)
-        val secretAlias = bearerToken?.takeIf(String::isNotBlank)?.let { token ->
-            val alias = "agent-${stableId("token", id).take(24)}"
-            secretStore.save(alias, token)
-        }
-        val existing = dao.agent(id)
         val entity = A2AAgentEntity(
             id = id,
             displayName = displayName.trim().ifBlank { card.name },
@@ -56,45 +53,36 @@ internal class A2AAgentRepository(
             endpointUrl = interfaceUrl,
             tenant = selectedInterface.tenant,
             protocolVersion = A2A_PROTOCOL_VERSION,
-            authSecretAlias = secretAlias ?: existing?.authSecretAlias,
+            authSecretAlias = existing?.authSecretAlias,
             trustState = "MANUAL_ALLOWLIST",
-            cardJson = storedAgentCard(card, interfaceUrl.takeIf { !endpointOverride.isNullOrBlank() }),
-            enabled = true,
+            cardJson = storedAgentCard(card, interfaceUrl.takeIf { !endpointOverride.isNullOrBlank() }, displayName.isNotBlank()),
+            enabled = existing?.enabled ?: true,
             discoveredAt = now,
             updatedAt = now,
         )
-        dao.upsertAgent(entity)
-        return entity
+        return saveConnection(existing, entity, bearerToken)
     }
 
     suspend fun refreshAgentCard(agentId: String): A2AAgentEntity {
         val current = dao.agent(agentId) ?: throw A2AProtocolException("Unknown A2A agent")
-        val token = secretStore.load(current.authSecretAlias)
+        val token = credential(current)
         val card = client.discoverAgentCard(current.cardUrl, token)
         val selectedInterface = card.supportedInterfaces.firstOrNull {
             it.protocolVersion == A2A_PROTOCOL_VERSION && it.protocolBinding.equals("JSONRPC", ignoreCase = true)
         } ?: throw A2AProtocolException("Agent Card has no JSON-RPC interface for A2A 1.0")
-        val previousDeclaredEndpoint = runCatching {
-            A2A_JSON.decodeFromString<A2AAgentCard>(current.cardJson).supportedInterfaces.firstOrNull {
-                it.protocolVersion == A2A_PROTOCOL_VERSION && it.protocolBinding.equals("JSONRPC", ignoreCase = true)
-            }?.url
-        }.getOrNull()
-        val manualEndpoint = runCatching {
-            A2A_JSON.parseToJsonElement(current.cardJson).jsonObject[LOCAL_ENDPOINT_OVERRIDE]?.jsonPrimitive?.contentOrNull
-        }.getOrNull() ?: current.endpointUrl.takeIf {
-            previousDeclaredEndpoint != null && it.toHttpUrlOrNull() != previousDeclaredEndpoint.toHttpUrlOrNull()
-        }
+        val previousCard = runCatching { A2A_JSON.parseToJsonElement(current.cardJson).jsonObject }.getOrNull()
+        val manualEndpoint = current.approvedEndpointOverride(previousCard)
         val endpoint = resolveAgentEndpoint(current.cardUrl, selectedInterface.url, manualEndpoint)
+        val namedByUser = current.hasLocalName(previousCard)
         val updated = current.copy(
-            displayName = card.name,
+            displayName = if (namedByUser) current.displayName else card.name,
             endpointUrl = endpoint,
             tenant = selectedInterface.tenant,
-            cardJson = storedAgentCard(card, endpoint.takeIf { manualEndpoint != null }),
+            cardJson = storedAgentCard(card, endpoint.takeIf { manualEndpoint != null }, namedByUser),
             discoveredAt = clock(),
             updatedAt = clock(),
         )
-        dao.upsertAgent(updated)
-        return updated
+        return saveConnection(current, updated)
     }
 
     /** Repairs an existing pairing in place, retaining task ownership and the saved credential. */
@@ -110,21 +98,30 @@ internal class A2AAgentRepository(
             it.protocolVersion == A2A_PROTOCOL_VERSION && it.protocolBinding.equals("JSONRPC", ignoreCase = true)
         }?.url ?: throw A2AProtocolException("Agent Card has no JSON-RPC interface for A2A 1.0")
         val endpoint = resolveAgentEndpoint(current.cardUrl, declaredEndpoint, endpointOverride)
-        // Editing this pairing may repair its path/port but cannot silently authorize a new host.
-        a2aPeerPolicyForManualEndpoint(current.cardUrl).validateUrl(endpoint)
-        val alias = bearerToken?.takeIf(String::isNotBlank)?.let { token ->
-            secretStore.save(current.authSecretAlias ?: "agent-${stableId("token", agentId).take(24)}", token)
-        } ?: current.authSecretAlias
+        val name = displayName.trim()
+        val namedByUser = name.isNotEmpty() && (name != current.displayName || current.hasLocalName(A2A_JSON.parseToJsonElement(current.cardJson).jsonObject))
         val updated = current.copy(
-            displayName = displayName.trim().ifBlank { card.name },
+            displayName = name.ifBlank { card.name },
             endpointUrl = endpoint,
-            authSecretAlias = alias,
-            cardJson = storedAgentCard(card, endpoint.takeIf { !endpointOverride.isNullOrBlank() }),
+            cardJson = storedAgentCard(card, endpoint.takeIf { !endpointOverride.isNullOrBlank() }, namedByUser),
             updatedAt = clock(),
         )
-        dao.upsertAgent(updated)
-        return updated
+        return saveConnection(current, updated, bearerToken)
     }
+
+    private suspend fun saveConnection(previous: A2AAgentEntity?, updated: A2AAgentEntity, token: String? = null): A2AAgentEntity =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            val newAlias = token?.takeIf(String::isNotBlank)?.let { secretStore.save("agent-${UUID.randomUUID()}", it) }
+            val replacement = if (newAlias == null) updated else updated.copy(authSecretAlias = newAlias)
+            try {
+                if (!dao.saveAgentIfCurrent(previous, replacement)) throw A2AProtocolException("连接已变化，请重新读取后重试")
+            } catch (failure: Exception) {
+                secretStore.delete(newAlias)
+                throw failure
+            }
+            if (newAlias != null) secretStore.delete(previous?.authSecretAlias)
+            replacement
+        }
 
     suspend fun removeAgent(agentId: String) {
         val current = dao.agent(agentId) ?: return
@@ -147,6 +144,7 @@ internal class A2AAgentRepository(
     ): A2ASendMessageResponse {
         require(message.role == A2ARole.USER) { "Messages sent to a remote agent must use ROLE_USER" }
         val agent = enabledAgent(agentId)
+        val token = credential(agent)
         val continuation = message.taskId != null
         if (continuation) {
             val current = clientTaskId?.let { dao.task(it) }
@@ -180,7 +178,6 @@ internal class A2AAgentRepository(
                     null
                 },
         )
-        val token = secretStore.load(agent.authSecretAlias)
         // Some peers (including Hermes) wait for completion despite returnImmediately. Their
         // stream exposes a durable task handle first. Keep draining it: some peers incorrectly
         // fail work on disconnect, even though disconnect is not a CancelTask request.
@@ -188,17 +185,22 @@ internal class A2AAgentRepository(
             A2A_JSON.parseToJsonElement(agent.cardJson).jsonObject["capabilities"]
                 ?.jsonObject?.get("streaming")?.jsonPrimitive?.booleanOrNull == true
         }.getOrDefault(false)
+        if (boundPeer != null) requireCurrent(agent)
         val response = if (returnImmediately && streaming) {
             var receivedTask: A2ATask? = null
             try {
                 val terminal = client.sendStreamingMessage(agent.endpointUrl, request, token).onEach { event ->
+                    val expectedId = receivedTask?.id ?: message.taskId
+                    val eventId = event.task?.id ?: event.statusUpdate?.taskId ?: event.artifactUpdate?.taskId ?: event.message?.taskId
+                    if (expectedId != null && eventId != null && eventId != expectedId) {
+                        throw A2AProtocolException("Stream changed its task id")
+                    }
                     val task = event.task ?: event.statusUpdate?.let {
                         (receivedTask ?: A2ATask(it.taskId, it.status, it.contextId)).copy(status = it.status)
                     } ?: event.artifactUpdate?.let {
                         receivedTask ?: A2ATask(it.taskId, A2ATaskStatus(A2ATaskState.WORKING), it.contextId)
                     }
                     if (task != null) {
-                        if (receivedTask != null && receivedTask!!.id != task.id) throw A2AProtocolException("Stream changed its task id")
                         val firstReceipt = receivedTask == null
                         receivedTask = task
                         val localId = persistTask(agent.id, task, reservedId ?: clientTaskId)
@@ -209,8 +211,11 @@ internal class A2AAgentRepository(
                     event.message != null || receivedTask?.status?.state?.let { it.isTerminal || it.isInterrupted } == true
                 }
                 if (terminal.message != null) A2ASendMessageResponse(message = terminal.message)
-                else A2ASendMessageResponse(task = client.getTask(agent.endpointUrl,
-                    A2AGetTaskRequest(requireNotNull(receivedTask).id, tenant = agent.tenant), token))
+                else {
+                    requireCurrent(agent)
+                    A2ASendMessageResponse(task = client.getTask(agent.endpointUrl,
+                        A2AGetTaskRequest(requireNotNull(receivedTask).id, tenant = agent.tenant), token))
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -220,6 +225,7 @@ internal class A2AAgentRepository(
                     A2ASendMessageResponse(task = task)
                 } else {
                     if ((failure as? A2AProtocolException)?.rpcErrorCode != -32601) throw failure
+                    requireCurrent(agent)
                     client.sendMessage(agent.endpointUrl, request, token)
                 }
             }
@@ -259,10 +265,11 @@ internal class A2AAgentRepository(
         val local = dao.task(localTaskId) ?: throw A2AProtocolException("Unknown local A2A task")
         require(local.agentId == agentId) { "A2A task belongs to a different peer" }
         val remoteId = local.remoteTaskId ?: throw A2AProtocolException("Task is not backed by a remote task")
+        if (boundPeer != null) requireCurrent(agent)
         val task = client.getTask(
             endpointUrl = agent.endpointUrl,
             request = A2AGetTaskRequest(id = remoteId, tenant = agent.tenant),
-            bearerToken = secretStore.load(agent.authSecretAlias),
+            bearerToken = credential(agent),
         )
         persistTask(agent.id, task, localTaskId)
         return task
@@ -273,12 +280,14 @@ internal class A2AAgentRepository(
         val local = dao.task(localTaskId) ?: throw A2AProtocolException("Unknown local A2A task")
         require(local.agentId == agentId) { "A2A task belongs to a different peer" }
         val remoteId = local.remoteTaskId ?: throw A2AProtocolException("Task is not backed by a remote task")
+        val token = credential(agent)
+        if (boundPeer != null) requireCurrent(agent)
         dao.markCancelRequested(localTaskId, clock())
         return try {
             val task = client.cancelTask(
                 endpointUrl = agent.endpointUrl,
                 request = A2ACancelTaskRequest(id = remoteId),
-                bearerToken = secretStore.load(agent.authSecretAlias),
+                bearerToken = token,
             )
             persistTask(agent.id, task, localTaskId)
             task
@@ -413,7 +422,21 @@ internal class A2AAgentRepository(
     private suspend fun enabledAgent(agentId: String): A2AAgentEntity {
         val agent = dao.agent(agentId) ?: throw A2AProtocolException("Unknown A2A agent")
         if (!agent.enabled) throw A2AProtocolException("A2A agent is disabled")
+        if (boundPeer != null && !agent.acceptsBinding(boundPeer)) throw A2AProtocolException("A2A connection changed")
+        val localCard = runCatching { A2A_JSON.parseToJsonElement(agent.cardJson).jsonObject }.getOrNull()
+        resolveAgentEndpoint(agent.cardUrl, agent.endpointUrl, agent.approvedEndpointOverride(localCard))
         return agent
+    }
+
+    private suspend fun requireCurrent(agent: A2AAgentEntity) {
+        if (!enabledAgent(agent.id).acceptsBinding(agent) ||
+            (boundPeer != null && !io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope.isEgressRecipientCurrent())) {
+            throw A2AProtocolException("A2A connection changed")
+        }
+    }
+
+    private fun credential(agent: A2AAgentEntity): String? = agent.authSecretAlias?.let { alias ->
+        secretStore.load(alias) ?: throw A2AProtocolException("A2A credential unavailable")
     }
 
     private fun stableId(namespace: String, value: String): String {
@@ -428,12 +451,20 @@ internal class A2AAgentRepository(
     }
 }
 
-/** A card cannot silently move a manually paired peer to another host. */
+/** A card cannot change the confirmed scheme, host or port on its own. */
 internal fun resolveAgentEndpoint(cardUrl: String, declaredEndpoint: String, endpointOverride: String?): String {
+    val cardPolicy = a2aPeerPolicyForManualEndpoint(cardUrl)
+    val card = cardPolicy.validateA2AUrl(cardUrl)
     val explicitEndpoint = endpointOverride?.trim()?.takeIf(String::isNotBlank)
-    if (explicitEndpoint != null) return a2aPeerPolicyForManualEndpoint(explicitEndpoint).validateUrl(explicitEndpoint).toString()
+    if (explicitEndpoint != null) {
+        val endpoint = a2aPeerPolicyForManualEndpoint(explicitEndpoint).validateA2AUrl(explicitEndpoint)
+        if (endpoint.scheme != card.scheme || endpoint.host != card.host) {
+            throw A2AProtocolException("A2A task endpoint must use the paired scheme and host")
+        }
+        return endpoint.toString()
+    }
     return try {
-        a2aPeerPolicyForManualEndpoint(cardUrl).validateUrl(declaredEndpoint).toString()
+        cardPolicy.validateA2AUrl(declaredEndpoint).toString()
     } catch (failure: A2AProtocolException) {
         throw A2AProtocolException("Agent Card 公布的任务地址与配对主机不一致或不可用；请填写已确认的任务地址（例如与卡片相同的局域网主机及端口）", failure)
     }
@@ -442,9 +473,18 @@ internal fun resolveAgentEndpoint(cardUrl: String, declaredEndpoint: String, end
 // Local-only metadata keeps an explicitly chosen endpoint stable even when it initially matches
 // the card. It is never sent on the wire and needs no database migration.
 private const val LOCAL_ENDPOINT_OVERRIDE = "_nexoEndpointOverride"
-private fun storedAgentCard(card: A2AAgentCard, endpointOverride: String?): String {
+private const val LOCAL_DISPLAY_NAME = "_nexoLocalDisplayName"
+private fun A2AAgentEntity.approvedEndpointOverride(card: JsonObject?): String? =
+    card?.get(LOCAL_ENDPOINT_OVERRIDE)?.jsonPrimitive?.contentOrNull?.takeIf {
+        it.toHttpUrlOrNull() == endpointUrl.toHttpUrlOrNull()
+    }
+private fun A2AAgentEntity.hasLocalName(card: JsonObject?): Boolean =
+    card?.get(LOCAL_DISPLAY_NAME)?.jsonPrimitive?.booleanOrNull ?: (displayName.isNotBlank() && displayName != card?.get("name")?.jsonPrimitive?.contentOrNull)
+
+private fun storedAgentCard(card: A2AAgentCard, endpointOverride: String?, namedByUser: Boolean): String {
     val values = A2A_JSON.encodeToJsonElement(card).jsonObject.toMutableMap()
     if (endpointOverride != null) values[LOCAL_ENDPOINT_OVERRIDE] = JsonPrimitive(endpointOverride)
+    values[LOCAL_DISPLAY_NAME] = JsonPrimitive(namedByUser)
     return A2A_JSON.encodeToString(JsonObject(values))
 }
 

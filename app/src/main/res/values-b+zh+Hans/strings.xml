@@ -1135,7 +1135,7 @@
   <string name="linux_distribution_alpine">Alpine</string>
   <string name="linux_distribution_alpine_summary">轻量的 musl 环境</string>
   <string name="linux_distribution_debian">Debian</string>
-  <string name="linux_distribution_debian_summary">软件兼容性更好的 glibc 环境</string>
+  <string name="linux_distribution_debian_summary">推荐：Debian 13 (Trixie) 完整 glibc 环境，完整支持 APT 生态与桌面工具链</string>
   <string name="linux_install_base">安装基础环境</string>
   <string name="linux_install_base_tools">安装基础工具</string>
   <string name="linux_upgrade_tools">升级工具</string>

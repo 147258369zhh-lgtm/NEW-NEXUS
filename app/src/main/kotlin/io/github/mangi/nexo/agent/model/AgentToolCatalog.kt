@@ -22,7 +22,7 @@ internal object AgentToolCatalog {
         capabilities.project(JSONArray().also { tools ->
             AgentContextAppToolCatalog.appendTo(tools)
             AgentGestureToolCatalog.appendTo(tools)
-            AgentTextSystemToolCatalog.appendTo(tools)
+            AgentTextSystemToolCatalog.appendTo(tools, includeWirelessTextInput = capabilities.wirelessAdbAvailable)
             AgentDeviceToolCatalog.appendTo(
                 tools,
                 directTools = deviceDirectTools,

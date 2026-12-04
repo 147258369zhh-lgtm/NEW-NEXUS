@@ -75,8 +75,12 @@ internal object McpServerManager {
 
     /** Explicit, user initiated tool probe used by the MCP detail screen. */
     suspend fun callTool(serverId: String, toolName: String, arguments: JSONObject): JSONObject {
+        // Check before resolving credentials, which can refresh an OAuth token over the network.
+        val saved = requireNotNull(McpServerRepository.serverById(serverId)) { "MCP 服务器不存在" }
+        require(saved.enabled) { "MCP 服务器已停用" }
         val connection = requireNotNull(McpServerRepository.connectionSnapshot(serverId)) { "MCP 服务器不存在" }
         val server = connection.server
+        require(server.enabled) { "MCP 服务器已停用" }
         val tool = server.tools.singleOrNull { it.name == toolName }
             ?: error("工具不存在或名称重复，请修正服务后刷新")
         require(tool.name in server.enabledToolNames) { "请先启用此工具" }

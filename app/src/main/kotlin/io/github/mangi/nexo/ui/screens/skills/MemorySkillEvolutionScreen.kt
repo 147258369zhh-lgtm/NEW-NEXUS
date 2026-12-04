@@ -20,8 +20,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
-import io.github.mangi.nexo.agent.overlay.toolDisplayName
+import io.github.mangi.nexo.ui.components.toolDisplayName
 import io.github.mangi.nexo.agent.skill.SkillEvolution
 import io.github.mangi.nexo.agent.skill.SkillExperience
 import io.github.mangi.nexo.agent.skill.SkillRecipe
@@ -39,6 +38,7 @@ import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import androidx.compose.ui.unit.dp
 
 private val inactiveSkillStates = setOf("rejected", "merged", "conflict")
 

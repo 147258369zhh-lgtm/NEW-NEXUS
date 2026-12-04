@@ -13,7 +13,7 @@ class LinuxCapabilityCatalogTest {
     )
 
     @Test fun profilesRespectConfiguredDistributionRepositories() {
-        assertEquals(31, LinuxPackageProfiles.ALL.size)
+        assertEquals(30, LinuxPackageProfiles.ALL.size)
         assertTrue(LinuxPackageProfiles.ALL.containsAll(expanded))
         assertEquals(setOf(LinuxDistribution.DEBIAN), LinuxCapabilityCatalog.WEB_SQLMAP.specs.keys)
         assertEquals(setOf(LinuxDistribution.ALPINE), LinuxCapabilityCatalog.WEB_NIKTO.specs.keys)

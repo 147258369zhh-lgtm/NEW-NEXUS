@@ -72,10 +72,17 @@ internal class PackageSandboxClient(context: Context) : Closeable {
                     require(getCallingUid() == sandboxUid) { "PACKAGE_HOST_CALLER_INVALID" }
                     val tool = requireNotNull(data.readString()).also { require(it.length <= 128) }
                     val arguments = requireNotNull(data.readString()).also { require(it.toByteArray().size <= 64 * 1024) }
+                    if (tool == PackageSandboxService.CHECK_HOOK_ACCESS) {
+                        val allowed = synchronized(lock) { !closed && controller?.isOnDeviceOnly != true }
+                        reply?.writeNoException()
+                        reply?.writeString(JSONObject().put("ok", allowed).toString())
+                        return true
+                    }
                     val operation = { RuntimeInvocationScope.withResources(scope) { controller?.throwIfCancelled(); host(tool, JSONObject(arguments)) } }
                     val routed = { if (invoker == null) operation() else RuntimeInvocationScope.withNestedTools(invoker, operation) }
                     val result = if (controller == null) routed() else RuntimeInvocationScope.withController(controller, routed)
                     val encoded = result.toString()
+                    check(controller?.isOnDeviceOnly != true) { "PACKAGE_HOOK_REVOKED" }
                     require(encoded.toByteArray().size <= 64 * 1024) { "PACKAGE_BRIDGE_OUTPUT_LIMIT" }
                     reply?.writeNoException(); reply?.writeString(encoded)
                     return true

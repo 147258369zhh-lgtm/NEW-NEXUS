@@ -13,7 +13,12 @@ internal data class NotepadEntry(val id: String, val createdAt: Long, val text: 
     val attachments: List<String> = emptyList(), val draft: String = "", val source: String = "",
     val transcripts: Map<String, String> = emptyMap(), val transcriptsInText: Set<String> = emptySet(),
     val title: String = "", val updatedAt: Long = createdAt, val folderId: String? = null,
-    val pinned: Boolean = false, val deletedAt: Long? = null, val revision: Long = 0)
+    val pinned: Boolean = false, val deletedAt: Long? = null, val revision: Long = 0,
+    val onDeviceOnly: Boolean? = notebookOriginDefault(id, source))
+
+// Older derived notes have no run-level provenance. An independent entry or recording needs none.
+internal fun notebookOriginDefault(id: String, source: String): Boolean? =
+    if (source.isEmpty() || (source.startsWith("recording:") && id != "recording-${source.substringAfter(':')}")) false else null
 internal data class NotepadSnapshot(val revision: Long, val entries: List<NotepadEntry>)
 internal class NotepadRevisionConflict : IllegalStateException("记事本版本已更改")
 
@@ -45,7 +50,9 @@ internal class IndependentNotepadStore(context: Context) {
             NotepadEntry(item.getString("id"), item.getLong("created_at"), item.getString("text"),
                 (0 until files.length()).map { files.getString(it) }, item.optString("draft"), item.optString("source"),
                 transcripts.keys().asSequence().associateWith { transcripts.getString(it) },
-                (0 until included.length()).map { included.getString(it) }.toSet())
+                (0 until included.length()).map { included.getString(it) }.toSet(),
+                onDeviceOnly = if (item.has("onDeviceOnly")) item.opt("onDeviceOnly") as? Boolean
+                    else notebookOriginDefault(item.getString("id"), item.optString("source")))
         })
     }
 
@@ -59,6 +66,7 @@ internal class IndependentNotepadStore(context: Context) {
         val json = JSONObject().put("version", 1).put("revision", next.revision).put("entries", JSONArray(normalized.map {
             JSONObject().put("id", it.id).put("created_at", it.createdAt).put("text", it.text)
                 .put("attachments", JSONArray(it.attachments)).put("draft", it.draft).put("source", it.source)
+                .put("onDeviceOnly", it.onDeviceOnly ?: JSONObject.NULL)
                 .put("transcripts", JSONObject(it.transcripts))
                 .put("transcripts_in_text", JSONArray(it.transcriptsInText))
         }))

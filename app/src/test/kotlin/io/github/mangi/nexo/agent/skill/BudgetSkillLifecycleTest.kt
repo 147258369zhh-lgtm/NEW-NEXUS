@@ -19,6 +19,7 @@ import io.github.mangi.nexo.data.repository.AgentMemoryRepository
 import io.github.mangi.nexo.data.repository.NexoBackupOperations
 import io.github.mangi.nexo.data.repository.NexoExecutionStore
 import io.github.mangi.nexo.data.repository.ProviderRepository
+import io.github.mangi.nexo.data.repository.testProviderApiKeyCipher
 import io.github.mangi.nexo.fork.learning.LearningDatabase
 import io.github.zhh_lgtm.nexo.toolpermissions.AgentToolPolicy
 import java.io.File
@@ -45,7 +46,7 @@ class BudgetSkillLifecycleTest {
 
     @Before fun setUp() {
         SettingsDataStore.init(context)
-        ProviderRepository.init(context)
+        ProviderRepository.init(context, testProviderApiKeyCipher())
         AgentMemoryRepository.resetForTests(context)
         SkillRuntime.resetForTests()
         resetSkillTestLearningDatabase(context)
@@ -136,6 +137,22 @@ class BudgetSkillLifecycleTest {
             call("skills_read", "skillId", v2.id)).single().getString("bodyMarkdown")
         assertTrue(reread.contains(CORRECTED_STEP))
         assertFalse(reread.contains(ORIGINAL_STEP))
+
+        // A later accepted source restricts this recipe, even with earlier shareable evidence.
+        val prior = checkNotNull(dao.experience("budget-correction"))
+        dao.insert(prior.copy(runId = "fixture-private-source", digest = JSONObject(prior.digest)
+            .put("on_device_only", true).toString()))
+        assertTrue(SkillEvolution.visibleForRun(context, v2.id, emptySet(), ownerChat = true, onDeviceOnly = true))
+        assertFalse(SkillEvolution.visibleForRun(context, v2.id, emptySet(), ownerChat = false, onDeviceOnly = true))
+        val hidden = chat(runtime, "budget-remote", "budget-remote-session", "核对新的预算表",
+            call("skills_list", "query", "模拟预算表核对"), call("skills_read", "skillId", v2.id),
+            deniedRead = true, inspectFirstRequest = { request ->
+                val messages = request.getJSONArray("messages").toString()
+                assertFalse(messages.contains(v2.id))
+                assertFalse(messages.contains(v2.description))
+            })
+        assertEquals(0, hidden.first().getJSONArray("items").length())
+        assertFalse(hidden.last().has("bodyMarkdown"))
     }
 
     private suspend fun review(runId: String, reply: JSONObject): SkillRecipe {
@@ -158,7 +175,8 @@ class BudgetSkillLifecycleTest {
     private fun JSONArray.objects() = (0 until length()).map { getJSONObject(it) }
 
     /** Isolated scripted transport only; the chat, tool dispatch, and tool receipts are production code. */
-    private fun chat(runtime: AgentRuntimeRunExecutor, runId: String, session: String, prompt: String, vararg calls: Call): List<JSONObject> {
+    private fun chat(runtime: AgentRuntimeRunExecutor, runId: String, session: String, prompt: String, vararg calls: Call,
+        deniedRead: Boolean = false, inspectFirstRequest: (JSONObject) -> Unit = {}): List<JSONObject> {
         val script = calls.map { call("tool_activate", "tool_id", it.name) } + calls
         val rounds = AtomicInteger()
         val requests = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
@@ -202,8 +220,10 @@ class BudgetSkillLifecycleTest {
             assertTrue("$runId: ${result.error}", result.ok)
             assertEquals("$runId did not finish the scripted rounds", "Fixture complete", result.content)
             assertEquals(script.size + 1, requests.size)
+            inspectFirstRequest(requests.first())
             return script.indices.map { index ->
-                toolReceipt(requests[index + 1], index).also { assertTrue(it.toString(), it.getBoolean("ok")) }
+                val expectedSuccess = !(deniedRead && script[index].name == "skills_read")
+                toolReceipt(requests[index + 1], index).also { assertEquals(it.toString(), expectedSuccess, it.getBoolean("ok")) }
             }.drop(calls.size)
         } finally {
             server.stop(0)

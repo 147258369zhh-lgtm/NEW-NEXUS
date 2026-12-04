@@ -8,6 +8,27 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableIntStateOf
 import android.content.Intent
 import io.github.mangi.nexo.application.tasks.AutomationTaskActions
+import io.github.mangi.nexo.application.tasks.AutomationTaskReads
+import io.github.mangi.nexo.application.tasks.AutomationSetupChecks
+import io.github.zhh_lgtm.nexo.ui.automation.AutomationCardChrome
+import io.github.zhh_lgtm.nexo.ui.automation.AutomationWorkflowStepEditor
+import io.github.zhh_lgtm.nexo.ui.automation.StepAction
+import io.github.zhh_lgtm.nexo.ui.automation.StepEditorSkill
+import io.github.zhh_lgtm.nexo.ui.automation.WorkflowStepDraft
+import io.github.zhh_lgtm.nexo.ui.automation.AutomationEditorBasicsState
+import io.github.zhh_lgtm.nexo.ui.automation.AutomationEditorChrome
+import io.github.zhh_lgtm.nexo.ui.automation.AutomationEditorHeaderState
+import io.github.zhh_lgtm.nexo.ui.automation.AutomationEditorMemoryOption
+import io.github.zhh_lgtm.nexo.ui.automation.AutomationEditorMemoryState
+import io.github.zhh_lgtm.nexo.ui.automation.AutomationEditorPreviewState
+import io.github.zhh_lgtm.nexo.ui.automation.AutomationEditorQuickScheduleState
+import io.github.zhh_lgtm.nexo.ui.automation.AutomationEditorSectionCard
+import io.github.zhh_lgtm.nexo.ui.automation.AutomationEditorSetupCheckState
+import io.github.zhh_lgtm.nexo.ui.automation.automationEditorBasicsItems
+import io.github.zhh_lgtm.nexo.ui.automation.AutomationOverviewCard
+import io.github.zhh_lgtm.nexo.ui.automation.AutomationOverviewCardState
+import io.github.zhh_lgtm.nexo.ui.automation.AutomationTaskCard
+import io.github.zhh_lgtm.nexo.ui.automation.AutomationTaskCardState
 import io.github.mangi.nexo.ui.navigation.EntryBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -15,7 +36,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -24,11 +44,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.core.content.ContextCompat
 import io.github.mangi.nexo.fork.tasks.*
-import io.github.mangi.nexo.agent.runtime.AgentRuntimeClient
-import io.github.mangi.nexo.core.AndroidAgentLogger
 import io.github.mangi.nexo.ui.components.*
 import io.github.mangi.nexo.ui.pages.providers.TagChip
 import io.github.mangi.nexo.ui.pages.providers.TagChipTone
@@ -40,7 +60,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
-import kotlinx.coroutines.flow.first
 import top.yukonga.miuix.kmp.basic.*
 import io.github.mangi.nexo.ui.components.NexoSettingsCard as Card
 import io.github.mangi.nexo.ui.components.NexoSettingsSmallTitle as SmallTitle
@@ -134,16 +153,15 @@ internal data class AutomationConversationDraft(
 internal fun AgentTaskCenterScreen(initialTaskId: String? = null, initialDraft: AutomationConversationDraft? = null, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val db = remember { AgentTaskDatabase.get(context) }
-    val dao = db.agentTaskDao()
-    val definitions by remember(dao) { dao.observeDefinitions() }.collectAsState(emptyList())
-    val runs by remember(dao) { dao.observeRecentRuns() }.collectAsState(emptyList())
-    val latestRuns by remember(dao) { dao.observeLatestRuns() }.collectAsState(emptyList())
-    val attentionRuns by remember(dao) { dao.observeAttentionRuns() }.collectAsState(emptyList())
-    val attention by remember(dao) { dao.observeOpenAttention() }.collectAsState(emptyList())
-    val reviewRuns by remember(dao) { dao.observeReviewRuns() }.collectAsState(emptyList())
-    val schedules by remember(dao) { dao.observeSchedules() }.collectAsState(emptyList())
-    val triggers by remember(db) { db.triggerDao().observe() }.collectAsState(emptyList())
+    val reads = remember { AutomationTaskReads.center(context) }
+    val definitions by reads.definitions.collectAsState(emptyList())
+    val runs by reads.recentRuns.collectAsState(emptyList())
+    val latestRuns by reads.latestRuns.collectAsState(emptyList())
+    val attentionRuns by reads.attentionRuns.collectAsState(emptyList())
+    val attention by reads.openAttention.collectAsState(emptyList())
+    val reviewRuns by reads.reviewRuns.collectAsState(emptyList())
+    val schedules by reads.schedules.collectAsState(emptyList())
+    val triggers by reads.triggers.collectAsState(emptyList())
     var editing by remember { mutableStateOf<AgentTaskDefinitionEntity?>(null) }
     var creating by remember { mutableStateOf(initialDraft != null) }
     var showCreateChoice by remember { mutableStateOf(false) }
@@ -205,12 +223,16 @@ internal fun AgentTaskCenterScreen(initialTaskId: String? = null, initialDraft: 
         }) {
         item(key = "automation_overview") {
             AutomationOverviewCard(
-                enabledCount = definitions.count { it.enabled },
-                totalCount = definitions.size,
-                recentRuns = runs.size,
-                monitor = monitor,
-                monitorRunning = monitorRunning,
-                maxConcurrentRuns = maxConcurrentRuns,
+                state = AutomationOverviewCardState(
+                    enabledCount = definitions.count { it.enabled },
+                    totalCount = definitions.size,
+                    recentRuns = runs.size,
+                    monitor = monitor,
+                    monitorRunning = monitorRunning,
+                    maxConcurrentRuns = maxConcurrentRuns,
+                    concurrentRunRange = 1..AgentTaskSchedulerSettings.MAX_CONCURRENT_RUNS,
+                ),
+                chrome = AppAutomationCardChrome,
                 onMonitorChange = { value ->
                     runCatching { AutomationMonitorService.setEnabled(context, value) }
                         .onSuccess { monitor = value }
@@ -265,18 +287,22 @@ internal fun AgentTaskCenterScreen(initialTaskId: String? = null, initialDraft: 
             val needsAttention = attentionRuns.any { it.definitionId == definition.id } ||
                 reviewRuns.any { it.definitionId == definition.id }
             AutomationTaskCard(
-                title = definition.title,
-                enabled = definition.enabled,
-                triggerLabel = (listOfNotNull(schedule?.let { scheduleLabel(it.kind) }) + taskTriggers.map {
-                    runCatching { AutomationTrigger.valueOf(it.type).label }.getOrDefault("事件")
-                }).joinToString(" ＋ ").ifBlank { "手动" },
-                stepCount = spec?.steps?.size ?: 0,
-                prompt = definition.promptTemplate,
-                detail = trigger?.detail?.takeIf(String::isNotBlank),
-                nextRunAt = schedule?.takeIf { definition.enabled && !it.paused }?.nextRunAt,
-                latestRun = latestRun,
-                needsAttention = needsAttention,
-                icon = taskIcon,
+                state = AutomationTaskCardState(
+                    title = definition.title,
+                    enabled = definition.enabled,
+                    triggerLabel = (listOfNotNull(schedule?.let { scheduleLabel(it.kind) }) + taskTriggers.map {
+                        runCatching { AutomationTrigger.valueOf(it.type).label }.getOrDefault("事件")
+                    }).joinToString(" ＋ ").ifBlank { "手动" },
+                    stepCount = spec?.steps?.size ?: 0,
+                    prompt = definition.promptTemplate,
+                    detail = trigger?.detail?.takeIf(String::isNotBlank),
+                    nextRunTime = schedule?.takeIf { definition.enabled && !it.paused }?.nextRunAt?.let(::automationTime),
+                    latestRunSummary = latestRun?.let { "${taskStateLabel(it.state)} · ${automationTime(it.createdAt)}" },
+                    needsAttention = needsAttention,
+                    icon = taskIcon,
+                ),
+                attentionColor = StatusWarning,
+                chrome = AppAutomationCardChrome,
                 onOpen = { editing = definition },
                 onOpenRun = { latestRun?.let { history = it } },
                 onToggle = { action { AutomationTaskActions.setEnabled(context, definition.id, !definition.enabled) } },
@@ -335,8 +361,7 @@ internal fun AgentTaskCenterScreen(initialTaskId: String? = null, initialDraft: 
                                 attentionBusy = true
                                 scope.launch {
                                     try {
-                                        val coordinator = taskCoordinator(context, dao)
-                                        if (coordinator.cancelRun(pending.runId)) selectedAttention = null else attentionError = "任务状态已变化，请返回后重试。"
+                                        if (AutomationTaskActions.cancelRun(context, pending.runId)) selectedAttention = null else attentionError = "任务状态已变化，请返回后重试。"
                                     } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                                     catch (_: Exception) { attentionError = "无法处理，请重试。" }
                                     finally { attentionBusy = false }
@@ -348,8 +373,7 @@ internal fun AgentTaskCenterScreen(initialTaskId: String? = null, initialDraft: 
                                 attentionBusy = true
                                 scope.launch {
                                     try {
-                                        if (taskCoordinator(context, dao).queueMissedRun(pending.runId)) {
-                                            AutomationTaskActions.dispatchMissed(context, pending.runId)
+                                        if (AutomationTaskActions.queueMissedRun(context, pending.runId)) {
                                             selectedAttention = null
                                         } else attentionError = "任务状态已变化，请返回后重试。"
                                     } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
@@ -365,7 +389,7 @@ internal fun AgentTaskCenterScreen(initialTaskId: String? = null, initialDraft: 
                         minLines = 3, maxLines = 6, modifier = Modifier.fillMaxWidth())
                     MiuixDialogActions(confirmText = "继续执行", confirmEnabled = attentionInput.isNotBlank() && !attentionBusy,
                         onCancel = { selectedAttention = null }, onConfirm = {
-                            if (AgentTaskBackgroundExecutor.resumeWaiting(context, pending.runId, attentionInput)) {
+                            if (AutomationTaskActions.resumeWaiting(context, pending.runId, attentionInput)) {
                                 selectedAttention = null
                                 android.widget.Toast.makeText(context, "已提交继续执行，请在运行详情查看状态。", android.widget.Toast.LENGTH_SHORT).show()
                             } else attentionError = "任务正在处理或输入为空，请稍后重试。"
@@ -376,235 +400,36 @@ internal fun AgentTaskCenterScreen(initialTaskId: String? = null, initialDraft: 
     }
 }
 
-@Composable
-private fun AutomationOverviewCard(
-    enabledCount: Int,
-    totalCount: Int,
-    recentRuns: Int,
-    monitor: Boolean,
-    monitorRunning: Boolean,
-    maxConcurrentRuns: Int,
-    onMonitorChange: (Boolean) -> Unit,
-    onMaxConcurrentRunsChange: (Int) -> Unit,
-) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    Card(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-        insideMargin = PaddingValues(0.dp),
-    ) {
-        Column(Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                NexoIconTile(Icons.Rounded.Bolt, tone = NexoIconTone.AUTOMATION, size = 36.dp, glyphSize = 20.dp)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("运行设置", style = MiuixTheme.textStyles.main, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "$enabledCount/$totalCount 个任务启用 · $recentRuns 条最近运行",
-                        style = MiuixTheme.textStyles.footnote1,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
-                }
-                NexoStatusPill(
-                    text = if (monitorRunning) "监听中" else if (monitor) "待启动" else "按周期检查",
-                    tone = if (monitorRunning) NexoStatusTone.Positive else NexoStatusTone.Neutral,
-                )
-                Icon(
-                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    contentDescription = if (expanded) "收起运行设置" else "展开运行设置",
-                    modifier = Modifier.size(18.dp),
-                    tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                )
-            }
-            if (expanded) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(start = 64.dp, end = 16.dp),
-                    thickness = 0.5.dp,
-                    color = MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.55f),
-                )
-                Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().squircleSurface(MiuixTheme.colorScheme.surfaceContainerHigh, 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f).padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("实时监听", style = MiuixTheme.textStyles.body2, fontWeight = FontWeight.Medium)
-                            Text(
-                                if (monitorRunning) "设备事件与应用目录正常监听" else "连接、文件与系统事件",
-                                style = MiuixTheme.textStyles.footnote1,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                maxLines = 1,
-                            )
-                        }
-                        Switch(
-                            checked = monitor,
-                            onCheckedChange = onMonitorChange,
-                            colors = nexoGlassSwitchColors(),
-                            modifier = Modifier.padding(end = 12.dp),
-                        )
-                    }
-                    AutomationNumber(
-                        title = "同时运行上限",
-                        value = maxConcurrentRuns,
-                        range = 1..AgentTaskSchedulerSettings.MAX_CONCURRENT_RUNS,
-                        onChange = onMaxConcurrentRunsChange,
-                    )
-                    Text(
-                        "超出的任务继续排队，不会并行执行同一个运行实例。",
-                        style = MiuixTheme.textStyles.footnote1,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        modifier = Modifier.padding(horizontal = 4.dp),
-                    )
-                }
-            }
-        }
+private object AppAutomationCardChrome : AutomationCardChrome {
+    @Composable
+    override fun Card(modifier: Modifier, insideMargin: PaddingValues, content: @Composable ColumnScope.() -> Unit) {
+        io.github.mangi.nexo.ui.components.NexoSettingsCard(modifier = modifier, insideMargin = insideMargin, content = content)
     }
-}
 
-@Composable
-private fun AutomationTaskCard(
-    title: String,
-    enabled: Boolean,
-    triggerLabel: String,
-    stepCount: Int,
-    prompt: String,
-    detail: String?,
-    nextRunAt: Long?,
-    latestRun: AgentTaskRunEntity?,
-    needsAttention: Boolean,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    onOpen: () -> Unit,
-    onOpenRun: () -> Unit,
-    onToggle: () -> Unit,
-    onRun: () -> Unit,
-    onDuplicate: () -> Unit,
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp),
-        insideMargin = PaddingValues(0.dp),
-    ) {
-        Column(Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onOpen)
-                    .padding(horizontal = 16.dp, vertical = 13.dp),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                NexoIconTile(
-                    icon = icon,
-                    tone = if (enabled) NexoIconTone.AUTOMATION else NexoIconTone.MODEL,
-                    size = 34.dp,
-                    glyphSize = 19.dp,
-                )
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            title,
-                            modifier = Modifier.weight(1f),
-                            style = MiuixTheme.textStyles.main,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        NexoStatusPill(
-                            text = if (enabled) "已启用" else "已暂停",
-                            tone = if (enabled) NexoStatusTone.Positive else NexoStatusTone.Neutral,
-                        )
-                    }
-                    if (prompt.isNotBlank()) {
-                        Text(
-                            prompt,
-                            style = MiuixTheme.textStyles.body2,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    val metaSummary = buildList {
-                        add(triggerLabel)
-                        add("$stepCount 步")
-                        detail?.takeIf(String::isNotBlank)?.let(::add)
-                        nextRunAt?.let { add("下次 ${automationTime(it)}") }
-                    }.joinToString(" · ")
-                    Text(
-                        text = metaSummary,
-                        style = MiuixTheme.textStyles.footnote1,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (needsAttention) {
-                        Text(
-                            text = "有事项需要处理",
-                            style = MiuixTheme.textStyles.footnote1.copy(fontWeight = FontWeight.Medium),
-                            color = StatusWarning,
-                        )
-                    }
-                }
-            }
-            HorizontalDivider(
-                modifier = Modifier.padding(start = 62.dp, end = 16.dp),
-                thickness = 0.5.dp,
-                color = MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.55f),
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 12.dp, top = 7.dp, bottom = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Box(modifier = Modifier.weight(1f)) {
-                    if (latestRun != null) {
-                        Text(
-                            text = "最近运行 · ${taskStateLabel(latestRun.state)} · ${automationTime(latestRun.createdAt)}",
-                            modifier = Modifier.clickable(onClick = onOpenRun),
-                            style = MiuixTheme.textStyles.footnote1.copy(fontWeight = FontWeight.Medium),
-                            color = MiuixTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    } else {
-                        Text(
-                            text = "尚未产生运行记录",
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                            maxLines = 1,
-                        )
-                    }
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    NexoCompactAction(
-                        text = if (enabled) "暂停" else "恢复",
-                        icon = if (enabled) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        onClick = onToggle,
-                    )
-                    NexoCompactAction(
-                        text = "立即运行",
-                        icon = Icons.Rounded.PlayCircle,
-                        onClick = onRun,
-                    )
-                    NexoCompactAction(
-                        text = "复制",
-                        icon = Icons.Rounded.ContentCopy,
-                        onClick = onDuplicate,
-                    )
-                }
-            }
-        }
+    @Composable
+    override fun IconTile(icon: ImageVector, emphasized: Boolean, size: Dp, glyphSize: Dp) {
+        NexoIconTile(icon, tone = if (emphasized) NexoIconTone.AUTOMATION else NexoIconTone.MODEL,
+            size = size, glyphSize = glyphSize)
+    }
+
+    @Composable
+    override fun StatusPill(text: String, positive: Boolean) {
+        NexoStatusPill(text, tone = if (positive) NexoStatusTone.Positive else NexoStatusTone.Neutral)
+    }
+
+    @Composable
+    override fun Action(text: String, icon: ImageVector, onClick: () -> Unit) {
+        NexoCompactAction(text, icon = icon, onClick = onClick)
+    }
+
+    @Composable
+    override fun MonitorSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Modifier) {
+        Switch(checked, onCheckedChange, colors = nexoGlassSwitchColors(), modifier = modifier)
+    }
+
+    @Composable
+    override fun ConcurrentRunLimit(title: String, value: Int, range: IntRange, onChange: (Int) -> Unit) {
+        AutomationNumber(title, value, range, onChange = onChange)
     }
 }
 
@@ -613,8 +438,6 @@ private fun AutomationEditorScreen(initial: AgentTaskDefinitionEntity?, duplicat
     conversationDraft: AutomationConversationDraft? = null, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val db = remember { AgentTaskDatabase.get(context) }
-    val dao = db.agentTaskDao()
     var title by remember { mutableStateOf(initial?.title.orEmpty() + if (duplicate) " 副本" else "") }
     var prompt by remember { mutableStateOf(initial?.promptTemplate ?: conversationDraft?.prompt.orEmpty()) }
     var spec by remember { mutableStateOf(runCatching { AutomationSpec.parse(initial?.policyJson ?: "{}") }
@@ -662,8 +485,8 @@ private fun AutomationEditorScreen(initial: AgentTaskDefinitionEntity?, duplicat
     }
     var definitions by remember { mutableStateOf(emptyList<AgentTaskDefinitionEntity>()) }
     var editorReady by remember(initial?.id) { mutableStateOf(initial == null) }
-    val memoryTargets by androidx.compose.runtime.produceState(emptyList<io.github.mangi.nexo.fork.projects.ProjectSubjectOption>(), context) {
-        value = try { io.github.mangi.nexo.fork.projects.ProjectRepository.fileSubjectOptions(context) }
+    val memoryTargets by androidx.compose.runtime.produceState(emptyList<AutomationTaskReads.MemoryOption>(), context) {
+        value = try { AutomationTaskReads.memoryOptions(context) }
         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { emptyList() }
     }
@@ -675,34 +498,34 @@ private fun AutomationEditorScreen(initial: AgentTaskDefinitionEntity?, duplicat
     var quickMode by rememberSaveable { mutableStateOf(quickCreate && initial == null) }
     var deleteConfirm by remember { mutableStateOf(false) }
     val actual = initial?.takeUnless { duplicate }
+    fun triggerDraft() = AutomationTriggerEditorDraft.Draft(
+        trigger = trigger,
+        group = triggerGroup,
+        source = source,
+        extension = extension,
+        cooldown = cooldown,
+        dependencySourceIds = dependencySourceIds,
+        dependencyMode = dependencyMode,
+        batteryThreshold = batteryThreshold,
+        locationLatitude = locationLatitude,
+        locationLongitude = locationLongitude,
+        locationRadius = locationRadius,
+    )
+    fun applyTriggerDraft(draft: AutomationTriggerEditorDraft.Draft) {
+        trigger = draft.trigger
+        triggerGroup = draft.group
+        source = draft.source
+        extension = draft.extension
+        cooldown = draft.cooldown
+        dependencySourceIds = draft.dependencySourceIds
+        dependencyMode = draft.dependencyMode
+        batteryThreshold = draft.batteryThreshold
+        locationLatitude = draft.locationLatitude
+        locationLongitude = draft.locationLongitude
+        locationRadius = draft.locationRadius
+    }
     fun readEvent(next: AutomationTrigger, event: AutomationTriggerEntity?) {
-        trigger = next
-        triggerGroup = automationTriggerGroup(next)
-        source = event?.source.orEmpty()
-        extension = event?.extension ?: "xlsx"
-        cooldown = event?.cooldownSeconds ?: 900
-        dependencySourceIds = emptyList()
-        dependencyMode = TaskDependencyConfig.Mode.ALL
-        batteryThreshold = event?.source?.toIntOrNull()?.coerceIn(1, 100) ?: 20
-        locationLatitude = ""
-        locationLongitude = ""
-        locationRadius = 300
-        if (event != null && next in setOf(AutomationTrigger.LOCATION_ENTER, AutomationTrigger.LOCATION_EXIT)) {
-            runCatching { LocationAutomationConfig.parse(event.source) }.getOrNull()?.let { area ->
-                locationLatitude = area.latitude.toString()
-                locationLongitude = area.longitude.toString()
-                locationRadius = area.radiusMeters
-            }
-        }
-        if (event != null && next in setOf(AutomationTrigger.TASK_SUCCEEDED, AutomationTrigger.TASK_FAILED)) {
-            runCatching {
-                if (TaskDependencyConfig.isConfig(event.source)) TaskDependencyConfig.parse(event.source)
-                else TaskDependencyConfig(listOf(event.source), TaskDependencyConfig.Mode.ALL)
-            }.getOrNull()?.let { dependency ->
-                dependencySourceIds = dependency.taskIds
-                dependencyMode = dependency.mode
-            }
-        }
+        applyTriggerDraft(AutomationTriggerEditorDraft.restore(next, event))
     }
     fun configuredEvent(): AutomationTriggerEntity {
         val eventSource = when (trigger) {
@@ -721,10 +544,12 @@ private fun AutomationEditorScreen(initial: AgentTaskDefinitionEntity?, duplicat
     }
     fun editEvent(next: AutomationTrigger) {
         if (next == trigger) return
-        runCatching {
-            if (trigger in selectedEvents) selectedEvents = selectedEvents + (trigger to configuredEvent())
-            readEvent(next, selectedEvents[next])
-        }.onFailure { message = it.message ?: "当前事件条件填写不完整" }
+        AutomationTriggerEditorDraft.switch(triggerDraft(), next, selectedEvents, ::configuredEvent)
+            .onSuccess { switched ->
+                selectedEvents = switched.selected
+                applyTriggerDraft(switched.draft)
+            }
+            .onFailure { message = it.message ?: "当前事件条件填写不完整" }
     }
     LaunchedEffect(title, prompt, spec, timed, scheduleKind, hour, minute, interval, monthDay, weekdays, date, trigger, source, selectedEvents, dayInterval, dayAnchor, dateMode, dateFilter, markedDates,
         excludedDates, holidayDates, makeupDates, locationRule, areaLat, areaLon, areaRadius) {
@@ -734,9 +559,10 @@ private fun AutomationEditorScreen(initial: AgentTaskDefinitionEntity?, duplicat
     LaunchedEffect(initial?.id) {
         try {
         withContext(Dispatchers.IO) {
-            definitions = dao.definitionsNow().filter { it.id != actual?.id }
-            val schedule = initial?.let { task -> dao.schedulesNow().firstOrNull { it.definitionId == task.id } }
-            val events = initial?.let { task -> db.triggerDao().forDefinition(task.id).filter { it.enabled && it.type != AutomationTrigger.STATE.name } }.orEmpty()
+            val editor = AutomationTaskReads.editor(context, initial?.id, actual?.id)
+            definitions = editor.definitions
+            val schedule = editor.schedule
+            val events = editor.events
             if (schedule != null) {
                 timed = true; scheduleKind = schedule.kind; hour = schedule.localHour ?: 8; minute = schedule.localMinute ?: 0
                 interval = (schedule.intervalMinutes ?: 60).toInt(); monthDay = schedule.monthDay ?: 1
@@ -846,7 +672,7 @@ private fun AutomationEditorScreen(initial: AgentTaskDefinitionEntity?, duplicat
                             areaLat.trim().toDoubleOrNull() ?: error("请输入区域纬度"),
                             areaLon.trim().toDoubleOrNull() ?: error("请输入区域经度"), areaRadius),
                         outsideLocation = locationRule == 2)
-                    val chosen = (if (trigger in selectedEvents) selectedEvents + (trigger to configuredEvent()) else selectedEvents).values.toList()
+                    val chosen = AutomationTriggerEditorDraft.mergeForSave(triggerDraft(), selectedEvents, ::configuredEvent)
                     val events = if (chosen.isEmpty() && rule == null && condition != AutomationCondition())
                         listOf(AutomationTriggerEntity("", "", AutomationTrigger.STATE.name)) else chosen
                     AutomationTaskActions.save(context, actual, title, prompt, spec.copy(condition = condition), events.firstOrNull(), rule,
@@ -857,6 +683,36 @@ private fun AutomationEditorScreen(initial: AgentTaskDefinitionEntity?, duplicat
                 throw cancelled
             } catch (e: Exception) { message = e.message ?: "保存失败" }
             finally { saving = false }
+        }
+    }
+    fun checkCurrentSetup() {
+        checkingSetup = true
+        setupResult = null
+        val checkVersion = setupCheckVersion
+        val currentTitle = title
+        val currentPrompt = prompt
+        val currentSpec = spec
+        val currentTarget = initial?.targetId ?: "default"
+        val currentKind = initial?.runKind ?: AgentTaskRunKind.CHAT
+        scope.launch {
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    val issues = AutomationSetupChecks.inspect(context, currentTitle, currentPrompt, currentSpec,
+                        currentKind, currentTarget) { subject -> memoryTargets.any { "${it.type}:${it.id}" == subject } }
+                    if (issues.isEmpty()) "基础配置已检查；实际连接、任务条件和授权以运行时为准。" else issues.joinToString("；") { issue ->
+                        when (issue) {
+                            AutomationSetupChecks.Issue.MissingInput -> "请填写任务名称与目标"
+                            is AutomationSetupChecks.Issue.Model -> "请检查 ${issue.target} 的模型与登录配置"
+                            AutomationSetupChecks.Issue.RemoteAgent -> "远端 Agent 不存在或已停用"
+                            AutomationSetupChecks.Issue.Room -> "会议室不可用"
+                            AutomationSetupChecks.Issue.Memory -> "记忆来源不可用，请重新选择"
+                        }
+                    }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { "检查暂不可用，请稍后重试。" }
+            if (checkVersion == setupCheckVersion) setupResult = result
+            checkingSetup = false
         }
     }
     var editorCategory by rememberSaveable(actual?.id) { mutableIntStateOf(0) }
@@ -888,152 +744,68 @@ private fun AutomationEditorScreen(initial: AgentTaskDefinitionEntity?, duplicat
             })
         }
     }) {
-        if (editorCategory == 0) item(key = "editor_header") {
-            AutomationEditorHeader(
-                title = title.ifBlank { if (actual == null) "新的自动任务" else "自动任务" },
-                timed = timed,
-                stepCount = spec.steps.size,
-            )
-        }
-        if (editorCategory == 0) item(key = "editor_basics") {
-            AutomationSectionCard("任务", Icons.Rounded.EditNote) {
-                AutomationField(title, { title = it }, "任务名称")
-                AutomationField(prompt, { prompt = it }, "任务目标与输出要求", 3)
-                val targets = memoryTargets.map { subject -> "${subject.type}:${subject.id}" to subject }
-                val selected = targets.indexOfFirst { it.first == spec.memorySubject }
-                val missing = spec.memorySubject != null && selected < 0
-                if (initial?.runKind !in setOf(AgentTaskRunKind.MEETING, AgentTaskRunKind.A2A)) OverlayDropdownPreference(
-                    title = "使用哪处记忆",
-                    items = listOf("独立运行（全局与本任务）") + targets.map { (_, subject) ->
-                        "${if (subject.type == "meeting") "会议室" else "会话"} · ${subject.title}"
-                    } + if (missing) listOf("原来源暂不可用") else emptyList(),
-                    selectedIndex = if (missing) targets.size + 1 else selected + 1,
-                    onSelectedIndexChange = { index ->
-                        if (index == 0) spec = spec.copy(projectId = null, memorySubject = null)
-                        else targets.getOrNull(index - 1)?.let { spec = spec.copy(projectId = null, memorySubject = it.first) }
-                    },
+        if (editorCategory == 0) automationEditorBasicsItems(
+            quickMode = quickMode,
+            chrome = AppAutomationEditorChrome,
+            header = {
+                AutomationEditorHeaderState(
+                    title = title.ifBlank { if (actual == null) "新的自动任务" else "自动任务" },
+                    timed = timed,
+                    stepCount = spec.steps.size,
                 )
-                if (conversationDraft != null) Text(
-                    "任务使用自动任务的模型与执行设置，不带入原会话历史和已选技能。",
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            },
+            basics = {
+                AutomationEditorBasicsState(
+                    title = title,
+                    prompt = prompt,
+                    memory = if (initial?.runKind in setOf(AgentTaskRunKind.MEETING, AgentTaskRunKind.A2A)) null else
+                        AutomationEditorMemoryState(
+                            options = memoryTargets.map { subject ->
+                                AutomationEditorMemoryOption(
+                                    key = "${subject.type}:${subject.id}",
+                                    label = "${if (subject.type == "meeting") "会议室" else "会话"} · ${subject.title}",
+                                )
+                            },
+                            selectedKey = spec.memorySubject,
+                        ),
+                    fromConversation = conversationDraft != null,
+                    omittedAttachments = conversationDraft?.omittedAttachments == true,
                 )
-                if (conversationDraft?.omittedAttachments == true) Text(
-                    "原消息的图片或文件未加入任务，请补充任务所需资料。",
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = StatusWarning,
-                )
-            }
-        }
-        if (editorCategory == 0 && quickMode) item(key = "quick_schedule") {
-            AutomationSectionCard("执行时间", Icons.Rounded.Schedule) {
-                SwitchPreference(title = "按时间执行", summary = if (timed) "每天执行" else "仅手动执行",
-                    checked = timed, onCheckedChange = { timed = it })
-                if (timed) {
-                    AutomationTimeWheelPicker(
-                        hour = hour,
-                        minute = minute,
-                        onTimeChange = { h, m -> hour = h; minute = m },
-                    )
-                }
-                ArrowPreference(title = "更多设置", summary = "其他时间、事件、多步骤与工具", onClick = { quickMode = false })
-            }
-        }
-        if (editorCategory == 0) item(key = "editor_preview") {
-            val now = System.currentTimeMillis()
-            val preview = if (timed) runCatching {
-                val rule = scheduleRule(now)
-                val times = mutableListOf<Long>()
-                var cursor = maxOf(now - 1, rule.startAt - 1)
-                repeat(3) {
-                    val next = TaskScheduleCalculator.nextOccurrence(rule, cursor)
-                    if (next != null) { times += next; cursor = next }
-                }
-                times
-            } else null
-            val whenText = when {
-                !timed && selectedEvents.isNotEmpty() -> selectedEvents.keys.joinToString(" ＋ ") { it.label }
-                !timed && (spec.condition != AutomationCondition() || locationRule != 0) -> "全部状态条件满足时触发"
-                !timed -> "手动运行"
-                preview?.isFailure == true -> "执行时间尚未设置完整"
-                selectedEvents.isNotEmpty() -> "时间 ＋ ${selectedEvents.keys.joinToString(" ＋ ") { it.label }}"
-                else -> "按${scheduleLabel(scheduleKind)}计划运行"
-            }
-            AutomationSectionCard("保存前查看", Icons.Rounded.FactCheck) {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("$whenText · ${title.ifBlank { "未命名任务" }}", style = MiuixTheme.textStyles.body2)
-                    Text(prompt.ifBlank { "请填写任务目标与输出要求" }, style = MiuixTheme.textStyles.footnote1,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 4, overflow = TextOverflow.Ellipsis)
-                    Text("结果保存在自动任务运行详情；生成的文件可从详情打开。", style = MiuixTheme.textStyles.footnote1,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                    if (spec.steps.isNotEmpty()) Text("当前包含 ${spec.steps.size} 个步骤；各步骤在“步骤”中配置。",
-                        style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                    preview?.getOrNull()?.takeIf { it.isNotEmpty() }?.let { times ->
-                        Text("预计执行：${times.joinToString("、") { automationTime(it) }}", style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            },
+            quickSchedule = { AutomationEditorQuickScheduleState(timed, hour, minute) },
+            preview = {
+                val now = System.currentTimeMillis()
+                val preview = if (timed) runCatching {
+                    val rule = scheduleRule(now)
+                    val times = mutableListOf<Long>()
+                    var cursor = maxOf(now - 1, rule.startAt - 1)
+                    repeat(3) {
+                        val next = TaskScheduleCalculator.nextOccurrence(rule, cursor)
+                        if (next != null) { times += next; cursor = next }
                     }
+                    times
+                } else null
+                val whenText = when {
+                    !timed && selectedEvents.isNotEmpty() -> selectedEvents.keys.joinToString(" ＋ ") { it.label }
+                    !timed && (spec.condition != AutomationCondition() || locationRule != 0) -> "全部状态条件满足时触发"
+                    !timed -> "手动运行"
+                    preview?.isFailure == true -> "执行时间尚未设置完整"
+                    selectedEvents.isNotEmpty() -> "时间 ＋ ${selectedEvents.keys.joinToString(" ＋ ") { it.label }}"
+                    else -> "按${scheduleLabel(scheduleKind)}计划运行"
                 }
-            }
-        }
-        if (editorCategory == 0) item(key = "editor_check") {
-            AutomationSectionCard("运行前检查", Icons.Rounded.ManageSearch) {
-                ArrowPreference(title = if (checkingSetup) "正在检查" else "检查当前配置",
-                    summary = setupResult ?: "检查任务、模型设置与记忆来源",
-                    enabled = !checkingSetup && editorReady, onClick = {
-                        checkingSetup = true
-                        setupResult = null
-                        val checkVersion = setupCheckVersion
-                        val currentTitle = title
-                        val currentPrompt = prompt
-                        val currentSpec = spec
-                        val currentTarget = initial?.targetId ?: "default"
-                        val currentKind = initial?.runKind ?: AgentTaskRunKind.CHAT
-                        scope.launch {
-                            val result = try {
-                                withContext(Dispatchers.IO) {
-                                    val issues = mutableListOf<String>()
-                                    if (currentTitle.isBlank() || currentPrompt.isBlank()) issues += "请填写任务名称与目标"
-                                    if (currentKind in setOf(AgentTaskRunKind.CHAT, AgentTaskRunKind.MAINTENANCE)) {
-                                        val targets = if (currentSpec.steps.isEmpty()) listOf(currentTarget to currentPrompt) else {
-                                            currentSpec.steps.filter { it.kind in setOf(WorkflowStepKind.AGENT, WorkflowStepKind.SKILL) }
-                                                .map { (it.target.ifBlank { "default" }) to (currentPrompt + "\n" + it.prompt) }
-                                        }
-                                        for ((target, taskPrompt) in targets.distinct()) {
-                                            try {
-                                                val config = io.github.mangi.nexo.agent.model.AgentModelClient.loadConfig()
-                                                val tokens = io.github.mangi.nexo.agent.model.ContextBudgetPolicy.estimateTextTokens(taskPrompt) +
-                                                    io.github.mangi.nexo.agent.model.ContextBudgetPolicy.estimateTextTokens(config.systemPrompt)
-                                                val resolved = io.github.mangi.nexo.data.repository.RuntimeConfigRepository.automationRuntimeConfig(
-                                                    config, profileName = target, estimatedInputTokens = tokens,
-                                                )
-                                                with(io.github.mangi.nexo.agent.model.AgentModelClient) { resolved.config.validate() }
-                                            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                                            catch (_: Exception) { issues += "请检查 $target 的模型与登录配置" }
-                                        }
-                                    }
-                                    if (currentKind == AgentTaskRunKind.A2A) {
-                                        val agent = io.github.mangi.nexo.fork.a2a.A2ADatabase.get(context).dao().agent(currentTarget)
-                                        if (agent == null || !agent.enabled) issues += "远端 Agent 不存在或已停用"
-                                    }
-                                    if (currentKind == AgentTaskRunKind.MEETING) {
-                                        val room = io.github.mangi.nexo.fork.meeting.MeetingRepository.room(context, currentTarget).first()
-                                        if (room == null || room.archivedAt != null) issues += "会议室不可用"
-                                    }
-                                    if (currentSpec.memorySubject != null && memoryTargets.none { "${it.type}:${it.id}" == currentSpec.memorySubject }) {
-                                        issues += "记忆来源不可用，请重新选择"
-                                    }
-                                    if (issues.isEmpty()) "基础配置已检查；实际连接、任务条件和授权以运行时为准。" else issues.joinToString("；")
-                                }
-                            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                            catch (_: Exception) { "检查暂不可用，请稍后重试。" }
-                            if (checkVersion == setupCheckVersion) setupResult = result
-                            checkingSetup = false
-                        }
-                    })
-            }
-        }
+                AutomationEditorPreviewState(whenText, title, prompt, spec.steps.size,
+                    preview?.getOrNull()?.takeIf { it.isNotEmpty() }?.joinToString("、") { automationTime(it) })
+            },
+            setupCheck = { AutomationEditorSetupCheckState(checkingSetup, editorReady, setupResult) },
+            attentionColor = StatusWarning,
+            onTitleChange = { title = it },
+            onPromptChange = { prompt = it },
+            onMemoryChange = { spec = spec.copy(projectId = null, memorySubject = it) },
+            onTimedChange = { timed = it },
+            onTimeChange = { h, m -> hour = h; minute = m },
+            onMoreSettings = { quickMode = false },
+            onCheckSetup = ::checkCurrentSetup,
+        )
         if (editorCategory == 1) item(key = "editor_trigger") {
             AutomationSectionCard("触发条件", if (timed) Icons.Rounded.Schedule else Icons.Rounded.Bolt) {
                 SwitchPreference(title = "时间计划", checked = timed, onCheckedChange = { timed = it })
@@ -1203,9 +975,8 @@ private fun AutomationEditorScreen(initial: AgentTaskDefinitionEntity?, duplicat
                 }
                 if (trigger != AutomationTrigger.MANUAL) {
                     SwitchPreference(title = "选用这项事件", checked = trigger in selectedEvents, onCheckedChange = { enabled ->
-                        if (!enabled) selectedEvents = selectedEvents - trigger
-                        else runCatching { configuredEvent() }
-                            .onSuccess { selectedEvents = selectedEvents + (trigger to it); message = "" }
+                        AutomationTriggerEditorDraft.setSelected(triggerDraft(), selectedEvents, enabled, ::configuredEvent)
+                            .onSuccess { selectedEvents = it; message = "" }
                             .onFailure { message = it.message ?: "请先填完这项事件" }
                     })
                     AutomationNumber("冷却秒数", cooldown, 60..86400, 60) { cooldown = it }
@@ -1293,7 +1064,7 @@ private fun AutomationEditorScreen(initial: AgentTaskDefinitionEntity?, duplicat
         }
         if (editorCategory == 3) item(key = "editor_tools") {
             AutomationSectionCard("工具范围", Icons.Rounded.Extension) {
-                io.github.mangi.nexo.agent.runtime.AgentBoundaryStore.groups.forEach { (name, patterns) ->
+                AutomationTaskReads.toolGroups.forEach { (name, patterns) ->
                     val policy = io.github.zhh_lgtm.nexo.toolpermissions.AgentToolPolicy(spec.allowedTools, spec.disallowedTools)
                     SwitchPreference(
                         title = name,
@@ -1339,67 +1110,50 @@ private fun AutomationEditorScreen(initial: AgentTaskDefinitionEntity?, duplicat
     }
 }
 
-@Composable
-private fun AutomationEditorHeader(title: String, timed: Boolean, stepCount: Int) {
-    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            NexoIconTile(
-                icon = if (timed) Icons.Rounded.Schedule else Icons.Rounded.Bolt,
-                tone = NexoIconTone.AUTOMATION,
-                size = 40.dp,
-                glyphSize = 21.dp,
-            )
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    title,
-                    style = MiuixTheme.textStyles.title3,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    if (timed) "按时间自动执行" else "按设备状态或事件执行",
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                )
-            }
-            NexoStatusPill(if (stepCount > 0) "$stepCount 步" else "未编排")
-        }
+private object AppAutomationEditorChrome : AutomationEditorChrome {
+    @Composable
+    override fun Card(modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
+        io.github.mangi.nexo.ui.components.NexoSettingsCard(modifier = modifier, content = content)
     }
+
+    @Composable
+    override fun IconTile(icon: ImageVector) = NexoIconTile(icon, tone = NexoIconTone.AUTOMATION)
+
+    @Composable
+    override fun HeaderIconTile(icon: ImageVector, size: Dp, glyphSize: Dp) =
+        NexoIconTile(icon, tone = NexoIconTone.AUTOMATION, size = size, glyphSize = glyphSize)
+
+    @Composable
+    override fun StatusPill(text: String) = NexoStatusPill(text)
+
+    @Composable
+    override fun Field(value: String, onChange: (String) -> Unit, label: String, lines: Int) =
+        AutomationField(value, onChange, label, lines)
+
+    @Composable
+    override fun Dropdown(title: String, items: List<String>, selectedIndex: Int, onSelect: (Int) -> Unit) =
+        OverlayDropdownPreference(title = title, items = items, selectedIndex = selectedIndex, onSelectedIndexChange = onSelect)
+
+    @Composable
+    override fun ScheduleSwitch(title: String, summary: String, checked: Boolean, onChange: (Boolean) -> Unit) =
+        SwitchPreference(title = title, summary = summary, checked = checked, onCheckedChange = onChange)
+
+    @Composable
+    override fun TimeWheel(hour: Int, minute: Int, onChange: (Int, Int) -> Unit) =
+        AutomationTimeWheelPicker(hour = hour, minute = minute, onTimeChange = onChange)
+
+    @Composable
+    override fun Action(title: String, summary: String, enabled: Boolean, onClick: () -> Unit) =
+        ArrowPreference(title = title, summary = summary, enabled = enabled, onClick = onClick)
 }
 
 @Composable
 private fun AutomationSectionCard(
     title: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     trailing: String? = null,
     content: @Composable ColumnScope.() -> Unit,
-) {
-    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-        Column {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 13.dp, bottom = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                NexoIconTile(icon, tone = NexoIconTone.AUTOMATION)
-                Text(
-                    title,
-                    modifier = Modifier.weight(1f),
-                    style = MiuixTheme.textStyles.body1,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                trailing?.let { NexoStatusPill(it) }
-            }
-            HorizontalDivider(color = MiuixTheme.colorScheme.dividerLine.copy(alpha = .55f))
-            Column(Modifier.fillMaxWidth().padding(vertical = 5.dp), content = content)
-        }
-    }
-}
+) = AutomationEditorSectionCard(title, icon, AppAutomationEditorChrome, trailing, content)
 
 @Composable
 private fun AutomationWorkflowStepRow(
@@ -1490,82 +1244,45 @@ private fun AutomationCompactIconButton(
     }
 }
 
+internal fun WorkflowStep.toEditorDraft() = WorkflowStepDraft(
+    kind = StepAction.valueOf(kind.name), title = title, prompt = prompt, target = target, skillId = skillId,
+    waitSeconds = waitSeconds, conditions = conditions, skipOnFalse = skipOnFalse, repeats = repeats,
+    retries = retries, timeoutSeconds = timeoutSeconds, failureIndex = failure.ordinal, loopIndex = loopMode.ordinal,
+)
+
+internal fun WorkflowStep.withEditorDraft(draft: WorkflowStepDraft<AutomationCondition>) = copy(
+    kind = WorkflowStepKind.valueOf(draft.kind.name), title = draft.title, prompt = draft.prompt,
+    target = draft.target, skillId = draft.skillId, waitSeconds = draft.waitSeconds, conditions = draft.conditions,
+    skipOnFalse = draft.skipOnFalse, repeats = draft.repeats, retries = draft.retries, timeoutSeconds = draft.timeoutSeconds,
+    failure = WorkflowFailure.entries[draft.failureIndex], loopMode = WorkflowLoopMode.entries[draft.loopIndex],
+)
+
+private val stepKindLabels = WorkflowStepKind.entries.associate { StepAction.valueOf(it.name) to it.label }
+private val stepLoopLabels = WorkflowLoopMode.entries.map { it.label }
+private val stepFailureLabels = WorkflowFailure.entries.map { it.label }
+
 @Composable
 private fun WorkflowStepEditor(initial: WorkflowStep, onBack: () -> Unit, onSave: (WorkflowStep) -> Unit) {
     val context = LocalContext.current
-    var skills by remember { mutableStateOf(emptyList<io.github.mangi.nexo.agent.skill.SkillIndexEntry>()) }
-    LaunchedEffect(Unit) { skills = withContext(Dispatchers.IO) { io.github.mangi.nexo.agent.skill.SkillRuntime.createIndexService(context).listInstalledSkills().filter { it.enabled } } }
-    var step by remember { mutableStateOf(initial) }; var message by remember { mutableStateOf("") }
-    MiuixScaffoldPage("编辑步骤", onBack, actions = {
-        IconButton(onClick = { runCatching { AutomationSpec(listOf(step)).validate() }.onSuccess { onSave(step) }.onFailure { message = it.message.orEmpty() } }) { Icon(Icons.Rounded.Check, "保存步骤") }
-    }) {
-        item(key = "step_action") {
-            AutomationSectionCard("步骤动作", automationStepIcon(step.kind), trailing = step.kind.label) {
-                AutomationField(step.title, { step = step.copy(title = it) }, "步骤名称")
-                OverlayDropdownPreference(
-                    title = "动作",
-                    items = WorkflowStepKind.entries.map { it.label },
-                    selectedIndex = step.kind.ordinal,
-                    onSelectedIndexChange = { step = step.copy(kind = WorkflowStepKind.entries[it]) },
-                )
-                if (step.kind in setOf(WorkflowStepKind.AGENT, WorkflowStepKind.SKILL, WorkflowStepKind.NOTIFY)) {
-                    AutomationField(
-                        step.prompt,
-                        { step = step.copy(prompt = it) },
-                        if (step.kind == WorkflowStepKind.NOTIFY) "通知正文，留空使用前一步结果" else "执行要求",
-                        4,
-                    )
-                }
-                if (step.kind in setOf(WorkflowStepKind.AGENT, WorkflowStepKind.SKILL)) {
-                    AutomationField(step.target, { step = step.copy(target = it) }, "Agent 配置名称")
-                }
-                if (step.kind == WorkflowStepKind.SKILL) {
-                    OverlayDropdownPreference(
-                        title = "选择 Skill",
-                        items = listOf("请选择") + skills.map { it.name },
-                        selectedIndex = skills.indexOfFirst { it.id == step.skillId } + 1,
-                        onSelectedIndexChange = { step = step.copy(skillId = skills.getOrNull(it - 1)?.id.orEmpty()) },
-                    )
-                }
-                if (step.kind == WorkflowStepKind.WAIT) {
-                    AutomationNumber("等待秒数", step.waitSeconds, 0..300, 5) { step = step.copy(waitSeconds = it) }
-                }
-            }
-        }
-        if (step.kind == WorkflowStepKind.CONDITION) {
-            item(key = "step_condition") {
-                AutomationSectionCard("判断条件", Icons.AutoMirrored.Rounded.CallSplit) {
-                    AutomationConditionEditor(step.conditions) { step = step.copy(conditions = it) }
-                    AutomationNumber("不满足时跳过后续步骤数", step.skipOnFalse, 0..20) { step = step.copy(skipOnFalse = it) }
-                }
-            }
-        }
-        item(key = "step_control") {
-            AutomationSectionCard("执行控制", Icons.Rounded.Tune) {
-                if (step.kind != WorkflowStepKind.CONDITION) {
-                    OverlayDropdownPreference(
-                        title = "循环方式",
-                        items = WorkflowLoopMode.entries.map { it.label },
-                        selectedIndex = step.loopMode.ordinal,
-                        onSelectedIndexChange = { step = step.copy(loopMode = WorkflowLoopMode.entries[it]) },
-                    )
-                    AutomationNumber("最多执行次数", step.repeats, 1..5) { step = step.copy(repeats = it) }
-                    if (step.loopMode != WorkflowLoopMode.COUNT) {
-                        AutomationConditionEditor(step.conditions) { step = step.copy(conditions = it) }
-                    }
-                }
-                AutomationNumber("可安全重试次数", step.retries, 0..2) { step = step.copy(retries = it) }
-                AutomationNumber("步骤超时（秒）", step.timeoutSeconds, 10..300, 10) { step = step.copy(timeoutSeconds = it) }
-                OverlayDropdownPreference(
-                    title = "失败后",
-                    items = WorkflowFailure.entries.map { it.label },
-                    selectedIndex = step.failure.ordinal,
-                    onSelectedIndexChange = { step = step.copy(failure = WorkflowFailure.entries[it]) },
-                )
-            }
-        }
-        if (message.isNotBlank()) item { AutomationMessage(message) }
+    var skills by remember { mutableStateOf(emptyList<StepEditorSkill>()) }
+    LaunchedEffect(Unit) {
+        skills = withContext(Dispatchers.IO) { AutomationTaskReads.enabledSkills(context).map { StepEditorSkill(it.id, it.name) } }
     }
+    AutomationWorkflowStepEditor(
+        initial = remember(initial) { initial.toEditorDraft() }, skills = skills,
+        kindLabels = stepKindLabels, loopLabels = stepLoopLabels, fixedLoopIndex = WorkflowLoopMode.COUNT.ordinal,
+        failureLabels = stepFailureLabels, chrome = AppAutomationEditorChrome,
+        validate = { draft -> initial.withEditorDraft(draft).also { AutomationSpec(listOf(it)).validate() } },
+        onSave = onSave,
+        page = { onCommit, content ->
+            MiuixScaffoldPage("编辑步骤", onBack, actions = {
+                IconButton(onClick = onCommit) { Icon(Icons.Rounded.Check, "保存步骤") }
+            }, content = content)
+        },
+        number = { label, value, range, delta, change -> AutomationNumber(label, value, range, delta, change) },
+        condition = { value, change -> AutomationConditionEditor(value, onChange = change) },
+        notice = { AutomationMessage(it) },
+    )
 }
 
 @Composable
@@ -1754,21 +1471,7 @@ internal fun automationRunTimeSummary(run: AgentTaskRunEntity, now: Long = Syste
         else -> "${automationTime(run.createdAt)}开始"
     }
 
-private fun taskCoordinator(context: android.content.Context, dao: AgentTaskDao): AgentTaskCoordinator =
-    AgentTaskCoordinator(
-        dao, DefaultAgentTaskRunner(context),
-        runtimeCanceller = AgentTaskRuntimeCanceller(AgentRuntimeClient(context, AndroidAgentLogger)::cancelRun),
-        remoteCanceller = AgentTaskRemoteCanceller { agentId, remoteTaskId -> cancelRemoteA2ATask(context, agentId, remoteTaskId) },
-        resultStore = AgentTaskResultStore(context),
-    )
 private fun automationTime(time: Long) = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MM-dd HH:mm"))
-private fun automationStepIcon(kind: WorkflowStepKind): androidx.compose.ui.graphics.vector.ImageVector = when (kind) {
-    WorkflowStepKind.AGENT -> Icons.Rounded.SupportAgent
-    WorkflowStepKind.SKILL -> Icons.Rounded.Extension
-    WorkflowStepKind.WAIT -> Icons.Rounded.HourglassTop
-    WorkflowStepKind.CONDITION -> Icons.AutoMirrored.Rounded.CallSplit
-    WorkflowStepKind.NOTIFY -> Icons.Rounded.Notifications
-}
 
 private data class AutomationHistoryEvent(
     val event: AgentTaskEventEntity,
@@ -1819,10 +1522,10 @@ private fun observeArtifactIndex(context: android.content.Context) = callbackFlo
 
 @Composable private fun AutomationHistoryScreen(run: AgentTaskRunEntity, onBack: () -> Unit) {
     val context = LocalContext.current; val scope = rememberCoroutineScope()
-    val dao = remember { AgentTaskDatabase.get(context).agentTaskDao() }
-    val current by remember(dao, run.id) { dao.runFlow(run.id) }.collectAsState(run)
-    val history by produceState(AutomationHistoryProjection(), dao, run.id) {
-        dao.observeEvents(run.id).conflate().collect { events ->
+    val reads = remember(run.id) { AutomationTaskReads.history(context, run.id) }
+    val current by reads.run.collectAsState(run)
+    val history by produceState(AutomationHistoryProjection(), reads, run.id) {
+        reads.events.conflate().collect { events ->
             value = withContext(Dispatchers.Default) { projectAutomationHistory(events) }
         }
     }
@@ -1852,7 +1555,7 @@ private fun observeArtifactIndex(context: android.content.Context) = callbackFlo
         value = null
         value = try {
             Result.success(withContext(Dispatchers.IO) {
-                AutomationRepository(AgentTaskDatabase.get(context)).savedOutput(context, run.id)
+                AutomationTaskReads.savedOutput(context, run.id)
             })
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (failure: Exception) { Result.failure(failure) }
@@ -1866,7 +1569,7 @@ private fun observeArtifactIndex(context: android.content.Context) = callbackFlo
     }
     MiuixScaffoldPage("运行详情", onBack, actions = {
         if (current?.state?.terminal == false) IconButton(onClick = { scope.launch {
-            taskCoordinator(context, dao).cancelRun(run.id)
+            AutomationTaskActions.cancelRun(context, run.id)
         } }) { Icon(Icons.Rounded.Stop, "停止任务") }
     }) {
         item(key = "run_summary") {
@@ -1907,7 +1610,7 @@ private fun observeArtifactIndex(context: android.content.Context) = callbackFlo
                 listOf("CHECKED" to "已核对", "RESTART_REQUESTED" to "记录重新发起", "CANCELED" to "取消任务").forEach { (decision, label) ->
                     TextButton(text = label, onClick = { scope.launch {
                         try {
-                            if (!taskCoordinator(context, dao).recordA2AReviewDecision(run.id, decision)) actionError = "任务状态已变化，请返回后重试。"
+                            if (!AutomationTaskActions.recordA2AReviewDecision(context, run.id, decision)) actionError = "任务状态已变化，请返回后重试。"
                         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                         catch (_: Exception) { actionError = "无法保存决定，请重试。" }
                     } })

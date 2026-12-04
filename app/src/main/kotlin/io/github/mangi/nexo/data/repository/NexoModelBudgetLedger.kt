@@ -18,7 +18,9 @@ internal class NexoModelBudgetLedger(
             return it
         }
         val run = find(db, request.runId) ?: throw ModelBudgetDenied("MODEL_RUN_NOT_FOUND")
-        if (run.state != RunState.RUNNING) throw ModelBudgetDenied("MODEL_RUN_NOT_ACTIVE")
+        if (run.state !in setOf(RunState.RUNNING, RunState.VERIFYING)) {
+            throw ModelBudgetDenied("MODEL_RUN_NOT_ACTIVE")
+        }
         val family = root(db, run)
         if (family.state in terminal) throw ModelBudgetDenied("MODEL_PARENT_ALREADY_TERMINAL")
         checkLimits(db, family, "family_run_id", family.request.runId.value, request)

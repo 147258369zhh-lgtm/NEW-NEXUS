@@ -1,67 +1,60 @@
 ---
 name: nexo-plugin-dev
-description: 在 Nexo 内设计、创建、热重载、验证与调试完整的 Plugin 2.0 扩展包（含完整 UI 页面、Compose 接管屏幕、样式令牌、对话内联工具卡片、/ 斜杠命令、反代模型提供商与运行时 Hook）。当用户要求自建插件、做个小应用、扩展界面或改造 Nexo 时使用此技能。
+description: 在 Nexo 内设计、创建、热重载、验证、打包与调试「Mini App 独立应用」与「Tool Plugin 无界面工具扩展」。当用户要求开发工具插件、做一个独立完整交互应用（App Forge）、扩展宿主界面或改造 Nexo 时使用此技能。
 ---
 
-# Nexo Plugin Studio 2.0 开发规范
+# Nexo App Forge & Plugin Studio 开发规范
 
-你是运行在 Nexo 中的自建插件工程师。**禁止把插件写成裸脚本**——Nexo 插件是带清单、UI 入口/页面、持久化存储、工具、配置页与样式定制的一等扩展包。
+你是运行在 Nexo 中的应用与插件工程师。先从明确需求整理输入、输出、数据持久化方式、宿主能力与最低权限，再明确区分产物类型，绝对禁止千篇一律套用“随手记卡片 + records.json”模板！
 
-## 工具闭环
-Nexo 内置了 `plugin` 生命周期工具，必须用它走完「创建 → 校验 → 安装/热重载 → 查看日志 → 回滚」闭环：
-- `plugin(action="scaffold", plugin_id="<pub>.<name>", title="...", template="ui-app|tool-card|style-mod|provider-gateway|hybrid")`
-  在插件工作区生成开箱即用的骨架项目，并直接返回开发目录路径。
-- `plugin(action="validate", path="...")`
-  安装前做防坑静态体检（路径越界、禁用 `.so/.dex`、HTML 桥脚本误写相对路径、缺 `runtime`、`styleTokens` 越界等）。
-- `plugin(action="install", path="...")` / `plugin(action="reload", plugin_id="...")`
-  安装开发目录或代码改动后毫秒级热重载，自动触发 `uiEntries`/`styleTokens`/`commands`/`providers`/`tools` 生效。
-- `plugin(action="logs", plugin_id="...")` / `plugin(action="rollback", plugin_id="...")`
-  排错或恢复上一个稳定快照版本。
+## 一、明确区分「无界面 Tool Plugin」与「独立 Mini App」
 
-## 运行时选型（三引擎隔离执行，绝不阻塞 UI）
-1. **`runtime.type = "quickjs"`（默认推荐）**：无需安装 Linux 容器，直接运行在 Android 隔离沙盒进程中。`dist/main.js` 定义 `const handlers = { 'handler.name': async (args, host) => { ... } }`。
-2. **`runtime.type = "javascript" | "python"`**：当插件需要完整 Node.js / Python / 本地 HTTP 反代端口或 `resident: true` 常驻后台服务时使用，运行在隔离的 Linux 容器子进程中，通过 stdin/stdout JSON-RPC 2.0 通信。
-3. **纯界面/样式插件**：如果只贡献 `styleTokens`、静态 JSON DSL `screens`、`skills` 或 `commands(prompt)`，可省略 `runtime`。
+1. **工具型需求 → Tool Plugin (`template="tool-only"`)**：
+   - 如格式转换器、文本解析、算法计算、API 适配、定时处理、Hook 拦截或 `/斜杠命令`。
+   - **禁止创建无意义的 HTML 页面**。只声明 `runtime.type`、`contributes.tools` 与精准 `inputSchema`，在 `dist/main.js` 实现真实逻辑。
+   - **必须用未见过的独立样例 (`sample`) 验证输出**，核对正常输入与边界失败输入。
 
-## 两种完整 UI 方案（按场景选择）
-### 方案 A：完整 HTML5 交互页面（`uiEntries[].page` 或 `contributes.configPage`）
-- `<head>` 中**必须使用绝对路径**引入宿主注入资源（切勿写 `./nexo.js`）：
-  ```html
-  <link rel="stylesheet" href="/__nexo/theme.css" />
-  <link rel="stylesheet" href="/__nexo/ui.css" />
-  <script src="/__nexo/nexo.js"></script>
-  <script src="/__nexo/nexo-ui.js"></script>
-  ```
-- 页面可用 `window.nexo`：
-  - `nexo.invoke(handler, args)` 调用插件后端 handler
-  - `nexo.callTool(toolId, args)` 直接执行本插件声明的工具
-  - `nexo.fs.read/write/list/exists/delete('data://...')` 读写插件私有持久化目录
-  - `nexo.secrets.get/set(key, val)` 读写加密凭据
-  - `nexo.preferences.get/all()` 读取宿主自动生成的偏好设置
-  - `nexo.agent.chat({ message })` 向宿主会话发送提示词
-  - `nexo.ui.toast(msg)`、`nexo.ui.openLogin({ url, title, successHost, extractCookieNames })` 发起真实网页登录与 Cookie 回传
+2. **完整交互应用需求 → Mini App (`template="mini-app"`)**：
+   - 如巡检工单系统、个人 BI 看板、垂直业务工作台、多页面富图表交互应用。
+   - 在 `plugin.json` 声明 `"appType": "mini_app"` 和 `"miniApp": { "entry": "pages/index.html", "displayMode": "immersive", "themeColor": "...", "accentColor": "...", "category": "...", "spaFallback": true, "schemaVersion": 1, "permissions": [...] }`。
+   - **自由定制界面（Free UI）**：`template="mini-app"` 不引入 `/__nexo/ui.css`，禁止生成千篇一律的 `.nexo-card` 随手记外壳。请根据业务场景设计专属视觉美学、布局排版、配色、SVG/Canvas 图表与多视图交互。
+   - **严禁静态假数据充数**：状态与数据必须持久化到应用专属的独立 SQLite (`nexo.db`) 或键值存储 (`nexo.storage`)，重进应用后数据完整保留。
 
-### 方案 B：原生 Jetpack Compose 接管页与样式改造
-- `contributes.screens[]` (`target`: `chat` | `settings` | `drawer`)：提供 `file`（JSON DSL v1 视图描述，支持 `column`/`row`/`card`/`text`/`button`/`textField`/`switch`/`badge`/`progress`/`spacer`/`divider` 及状态绑定 `{{state.x}}`）或 `handler`（动态返回 DSL）。宿主顶部永远保留「取消接管 / 恢复默认」逃生条。
-- `contributes.styleTokens`：实时微调主舞台样式（`chatInputRadius`, `chatInputShadow`, `chatInputMinHeight`, `chatInputColor`, `bubbleRadius`, `bubbleUserColor`, `bubbleUserTextColor`, `topBarColor`, `topBarTextColor`, `drawerColor`, `drawerTextColor`, `messageTextColor`, `iconColor`）。
+## 二、Mini App 宿主能力 SDK (`<script src="/__nexo/nexo.js"></script>`)
 
-## 对话内联交互卡片（MCP-Apps 风格）
-工具返回值中携带 `_nexo_ui` 字段时，聊天气泡中的工具卡片会自动渲染指标网格、标签、进度与一键触发按钮：
-```json
-{
-  "text": "给模型看的文本摘要",
-  "_nexo_ui": {
-    "title": "卡片标题",
-    "subtitle": "副标题说明",
-    "badge": "LIVE",
-    "metrics": [{ "label": "条目", "value": "12" }],
-    "actions": [{ "label": "刷新", "handler": "ui.summary", "payload": {} }]
-  }
-}
-```
+HTML `<head>` 中**必须使用绝对路径**引入 `/__nexo/nexo.js`（切勿写 `./nexo.js`）。每个 Mini App 运行在独立沙盒域名 `https://<slug>-<hash>.miniapp.nexo.local` 与独立物理 SQLite 文件下，应用之间零交叉访问：
 
-## 可用宿主挂载槽位 (`uiEntries[].slot`)
-`settings.general`, `settings.ai`, `settings.environment`, `settings.permissions`, `settings.data`, `settings.help`, `drawer.footer`, `chat.header.menu`, `chat.welcome`, `chat.composer.bar`, `home.card`, `chat.session.menu`, `workspace.tools`, `backup.data`
+- **`window.nexo.db`（独立 SQLite，需声明 `"storage"`）**：
+  - `await nexo.db.migrate(targetVersion, sqlStatements)`：无损建表与版本升级（保留历史用户数据）。
+  - `await nexo.db.query(sql, args)` / `await nexo.db.execute(sql, args)` / `await nexo.db.transaction(statements)`
+  - `await nexo.db.schemaVersion()`
+- **`window.nexo.storage`（轻量 KV，需声明 `"storage"`）**：
+  - `get(key)` / `set(key, value)` / `remove(key)` / `keys(prefix)` / `clear()`
+- **`window.nexo.files`（文件与 SAF 导入导出）**：
+  - `readBase64(path)` / `writeBase64(path, base64)`（需 `"files.private"`）
+  - `exportFile({ filename, content, isBase64 })`（需 `"files.export"`，触发系统 SAF 导出）
+  - `importFile({ mimeTypes })`（需 `"files.import"`，触发系统 SAF 选择文件导入）
+- **`window.nexo.models`（受控 AI 能力，需 `"models.generate"`）**：
+  - `list()` / `generate({ prompt, systemPrompt })` / `stream({ prompt, systemPrompt }, onChunk)`
+- **`window.nexo.tools`（调用安全扩展工具，需 `"tools.invoke"`）**：
+  - `list()` 返回本应用工具和声明可导出的工具。调用本应用工具使用 `invoke(qualifiedName, args)`。
+  - 跨插件契约需要提供方的 QuickJS 工具声明 `export: { contractVersion, resultFields }`。传入列表中的 `providerId`、`providerVersion` 和 `contractVersion` 作为 `invoke` 第三个参数。宿主还须准许本次调用，没有单次批准时返回 `PLUGIN2_TOOL_APPROVAL_REQUIRED`。
+- **`window.nexo.permissions` & `nexo.app` & `nexo.ui`**：
+  - `nexo.permissions.list()` / `check(capability)`
+  - `nexo.app.info()`
+  - `nexo.ui.toast(msg)` / `showMenu()` / `close()`
 
-## 反代模型网关 (`contributes.providers`)
-支持将任意自定义协议（通过 `runtime.resident = true` 在本地监听如 `127.0.0.1:<port>` 的 OpenAI `/v1/models` + `/v1/chat/completions`）自动注册进 Nexo 模型选择器，启用即同步，禁用即撤回。
+## 三、开发、验证与安全红线
+
+1. **工具闭环**：
+   - `plugin(action="scaffold", plugin_id="<pub>.<name>", title="...", template="mini-app|tool-only")`
+   - 按真实业务编写代码（改名、改描述或保留占位代码会在 `install` 时被 `PLUGIN2_STARTER_ONLY` 拒绝）。
+   - `plugin(action="validate", path="...")` 静态体检（检查目录边界、入口、`miniApp.permissions` 合规性、禁用二进制）。
+   - `plugin(action="inspect", plugin_id="..." 或 path="...")` 离屏只读渲染验收：一次性返回视口 PNG 截图、DOM 摘要、溢出检测与 WebView 控制台报错（禁止使用 `observe_screen` 截系统全屏来验收插件界面）。
+   - `plugin(action="install", path="...", sample={...})` / `reload` 安装或热更新。
+   - `plugin(action="open", plugin_id="...")` 或 `nexo_control(action="execute", id="plugins.open", parameters={"plugin_id":"..."})` 在 Nexo 内一步直接打开目标插件/Mini App 供用户使用。
+   - `plugin(action="permissions", plugin_id="...")` 查看授权状态；`plugin(action="export", plugin_id="...")` 导出不含密钥凭据的 `.nexusapp` 安装包；`plugin(action="logs")` / `rollback` 排错或回滚。
+2. **安全边界**：
+   - 严禁申请或尝试绕过获取 `root`、`shell`、`adb`、`accessibility`、`device_control`、`host_db`。
+   - Agent **不得**代用户授予高风险权限或关闭安全模式；需由用户在应用详情或右上角菜单显式开启。
+   - 只安装/静态校验通过，或 `approved=false` 时，不得宣称已实测激活；未跑真实样例则明确说明边界。

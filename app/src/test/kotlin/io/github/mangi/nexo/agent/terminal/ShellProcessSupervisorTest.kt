@@ -51,7 +51,7 @@ class ShellProcessSupervisorTest {
         assertTrue(payload.contains("unshare -m --propagation private"))
         assertTrue(payload.contains("mount -t proc"))
         assertTrue(payload.contains("nexo_mount_required /data/local/tmp"))
-        assertTrue(payload.contains("nexo_mount_required /data/local/tmp/nexo"))
+        assertTrue(payload.contains(TerminalRuntime.userWorkspacePath))
         assertTrue(payload.contains("nexo_rootfs/workspace"))
         assertTrue(payload.contains("chroot"))
         assertTrue(payload.contains(AlpineEnvironmentPaths.READY_MARKER))

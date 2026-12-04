@@ -25,6 +25,7 @@ internal object AgentFileReferencePromptCodec {
     private const val FILES_HEADER = "# Files mentioned by the user:"
     private const val REQUEST_HEADER = "## My request:"
     private const val ENTRY_PREFIX = "## "
+    private const val SOURCE_URI_PREFIX = "Source URI: "
 
     fun format(
         request: String,
@@ -42,6 +43,7 @@ internal object AgentFileReferencePromptCodec {
                 append(reference.displayLabel)
                 append(": ")
                 appendLine(reference.absolutePath)
+                reference.sourceUri?.takeIf(::isSourceUri)?.let { appendLine(SOURCE_URI_PREFIX + it) }
             }
             appendLine()
             append(REQUEST_HEADER)
@@ -83,8 +85,14 @@ internal object AgentFileReferencePromptCodec {
         )
     }
 
-    private fun parseReference(line: String): AgentFileReference? {
-        if (!line.startsWith(ENTRY_PREFIX) || line.contains('\n')) return null
+    private fun parseReference(entry: String): AgentFileReference? {
+        val line = entry.substringBefore('\n')
+        val sourceUri = if ('\n' in entry) {
+            val info = entry.substringAfter('\n')
+            if (!info.startsWith(SOURCE_URI_PREFIX)) return null
+            info.removePrefix(SOURCE_URI_PREFIX).takeIf(::isSourceUri) ?: return null
+        } else null
+        if (!line.startsWith(ENTRY_PREFIX)) return null
         val body = line.removePrefix(ENTRY_PREFIX)
         val delimiterIndex = body.lastIndexOf(": /")
         if (delimiterIndex <= 0) return null
@@ -104,8 +112,11 @@ internal object AgentFileReferencePromptCodec {
             displayName = displayName,
             absolutePath = absolutePath,
             kind = if (isDirectory) AgentFileReferenceKind.Directory else AgentFileReferenceKind.File,
+            sourceUri = sourceUri,
         )
     }
+
+    private fun isSourceUri(uri: String) = uri.startsWith("content://") && !uri.hasUnsupportedControlCharacter()
 
     private val AgentFileReference.displayLabel: String
         get() = displayName + if (kind == AgentFileReferenceKind.Directory) "/" else ""

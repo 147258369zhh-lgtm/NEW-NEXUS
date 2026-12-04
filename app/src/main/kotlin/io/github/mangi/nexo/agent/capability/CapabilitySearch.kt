@@ -1,44 +1,104 @@
 package io.github.mangi.nexo.agent.capability
 
 import io.github.zhh_lgtm.nexo.application.api.CapabilitySummary
+import java.text.Normalizer
 import java.util.Locale
+import kotlin.math.ln
 
-/** Local search hints only; matching never grants access or claims a package is installed. */
 internal object CapabilitySearch {
-    private val terms = Regex("[\\p{L}\\p{N}_-]+")
-    private val hints = mapOf(
-        "terminal" to "linux shell bash python node npm pip uv git pdf ffmpeg pandoc tex 编程 脚本 终端 命令 文档 视频 转换",
-        "terminal_job" to "linux shell python node 后台 脚本 长任务",
-        "terminal_daemon" to "linux 服务 后台 web server",
-        "skills_list" to "skill skills 技能 技能库",
-        "skills_read" to "skill skills 技能 指令",
-        "skills_read_resource" to "skill skills 技能 资源 参考",
-        "web_search" to "web search 联网 搜索 网页 资料",
-        "fetch_url" to "web fetch 网页 抓取 读取 链接",
-        "read_file" to "file files 文件 读取 文本",
-        "write_file" to "file files 文件 写入 保存",
-        "glob_files" to "file files find 文件 查找 路径",
-        "grep_files" to "file files search 文件 搜索 内容",
-        "cloud_document" to "ocr 识别 文档 解析 表格 翻译 向量 embedding rerank",
-        "cloud_media" to "image video 图片 视频 绘图 生成 媒体",
-        "connector_call" to "connector api rest graphql websocket 连接 服务",
-    )
+    private const val K1 = 1.2
+    private const val B = 0.75
+    private const val MAX_QUERY_CHARS = 512
+    private const val MAX_QUERY_TERMS = 32
+    private const val MAX_CACHED_ROWS = 2048
+
+    private val noise = setOf("请问", "帮我", "如何", "怎么", "一下", "the", "and", "for")
+    @Volatile private var cached: Index? = null
 
     fun rank(query: String, rows: List<CapabilitySummary>): List<CapabilitySummary> {
-        val phrase = query.trim().lowercase(Locale.ROOT)
-        val words = terms.findAll(phrase).map { it.value }.distinct().take(12).toList()
-        if (words.isEmpty()) return emptyList()
-        return rows.mapNotNull { row ->
-            val id = row.id.lowercase(Locale.ROOT)
-            val text = "$id ${row.namespace} ${row.description}".lowercase(Locale.ROOT)
-            val aliases = hints[row.id].orEmpty()
-            val matched = words.count { it in text || it in aliases }
-            if (matched == 0) return@mapNotNull null
-            val exact = when { id == phrase -> 500; phrase in text -> 150; else -> 0 }
-            val score = exact + matched * 25 + (if (matched == words.size) 80 else 0) +
-                words.count { it in id } * 10
-            row to score
-        }.sortedWith(compareByDescending<Pair<CapabilitySummary, Int>> { it.first.available }
-            .thenByDescending { it.second }.thenBy { it.first.id }).map { it.first }
+        if (rows.isEmpty()) return emptyList()
+        val phrase = normalize(query.take(MAX_QUERY_CHARS)).trim()
+        val words = tokens(phrase).filterNot(noise::contains).distinct().take(MAX_QUERY_TERMS).toList()
+        if (phrase.isEmpty()) return emptyList()
+        val exact = phrase.takeIf { query.length <= MAX_QUERY_CHARS }
+        val index = cached?.takeIf { it.rows == rows } ?: Index(rows.toList()).also {
+            if (rows.size <= MAX_CACHED_ROWS) cached = it
+        }
+        return index.search(words, exact)
     }
+
+    private data class Posting(val row: Int, val frequency: Int)
+
+    /** One immutable snapshot of the caller's filtered summaries, including current availability. */
+    private class Index(val rows: List<CapabilitySummary>) {
+        private val postings = HashMap<String, MutableList<Posting>>()
+        private val exactIds = HashMap<String, MutableList<Int>>()
+        private val lengths = IntArray(rows.size)
+        private val averageLength: Double
+
+        init {
+            rows.forEachIndexed { i, row ->
+                val id = normalize(row.id)
+                exactIds.getOrPut(id) { mutableListOf() }.add(i)
+                val namespace = normalize(row.namespace.take(128))
+                val description = row.description.take(512)
+                val text = listOf(id, namespace, normalize(description), CapabilitySearchAliases.purpose(id),
+                    CapabilitySearchAliases.source(id, namespace), CapabilitySearchAliases.taskTerms(row.id, description)).joinToString(" ")
+                val counts = tokens(text).groupingBy { it }.eachCount()
+                lengths[i] = counts.values.sum()
+                counts.forEach { (term, tf) -> postings.getOrPut(term) { mutableListOf() }.add(Posting(i, tf)) }
+            }
+            averageLength = lengths.average().coerceAtLeast(1.0)
+        }
+
+        fun search(words: List<String>, exact: String?): List<CapabilitySummary> {
+            val scores = HashMap<Int, Double>()
+            for (term in words) {
+                val hits = postings[term] ?: continue
+                val idf = ln(1.0 + (rows.size - hits.size + 0.5) / (hits.size + 0.5))
+                for ((row, tf) in hits) {
+                    val norm = K1 * (1.0 - B + B * lengths[row] / averageLength)
+                    scores[row] = (scores[row] ?: 0.0) + idf * tf * (K1 + 1.0) / (tf + norm)
+                }
+            }
+            val exactRows = exactIds[exact].orEmpty().toSet()
+            exactRows.forEach { scores.putIfAbsent(it, 0.0) }
+            return scores.keys.sortedWith(compareByDescending<Int> { rows[it].available }
+                .thenByDescending { it in exactRows }
+                .thenByDescending {
+                    val raw = scores.getValue(it)
+                    if (rows[it].id.startsWith("pkg_")) raw * 0.85 else raw
+                }
+                .thenBy { rows[it].id }).map(rows::get)
+        }
+    }
+
+    private fun normalize(value: String): String =
+        Normalizer.normalize(value, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
+
+    /** Emit overlapping Han pairs, keeping mixed-script boundaries and supplementary characters intact. */
+    private fun tokens(text: String): Sequence<String> = sequence {
+        var start = 0
+        while (start < text.length) {
+            val first = text.codePointAt(start)
+            var end = start + Character.charCount(first)
+            if (Character.isLetterOrDigit(first)) {
+                val han = isHan(first)
+                var previous = start
+                while (end < text.length) {
+                    val next = text.codePointAt(end)
+                    if (!Character.isLetterOrDigit(next) || isHan(next) != han) break
+                    val nextEnd = end + Character.charCount(next)
+                    if (han) yield(text.substring(previous, nextEnd))
+                    previous = end
+                    end = nextEnd
+                }
+                if (!han || previous == start) yield(text.substring(start, end))
+            }
+            start = end
+        }
+    }
+
+    private fun isHan(codePoint: Int): Boolean =
+        codePoint >= 0x2E80 && Character.UnicodeScript.of(codePoint) == Character.UnicodeScript.HAN
 }

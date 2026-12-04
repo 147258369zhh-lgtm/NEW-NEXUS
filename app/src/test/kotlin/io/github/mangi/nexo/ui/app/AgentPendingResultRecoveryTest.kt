@@ -15,6 +15,27 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgentPendingResultRecoveryTest {
+    @Test fun recoveredReceiptRemovesOnlyItsQueueItemEvenWhenResultHasAlreadyBeenApplied() {
+        val first = io.github.mangi.nexo.ui.model.QueuedMessageUi("q1", "相同的要求")
+        val second = first.copy(id = "q2")
+        val initial = AgentChatUiState(
+            messages = emptyList(),
+            input = "",
+            isStreaming = false,
+            thinkingEnabled = false,
+            queuedMessages = listOf(first, second),
+        )
+        val result = AgentRuntimeWire.RunResult("run", true, "处理完成")
+        val supplements = listOf(AgentUiHandoffPayload.Supplement(1, first.content, 10, first.id))
+        val recovered = AgentPendingResultRecovery.apply(initial, "run", result, supplements = supplements)
+        assertEquals(listOf(second), recovered.state.queuedMessages)
+        val retry = AgentPendingResultRecovery.apply(recovered.state.copy(queuedMessages = initial.queuedMessages),
+            "run", result, supplements = supplements)
+        assertTrue(retry.alreadyApplied)
+        assertEquals(listOf(second), retry.state.queuedMessages)
+        assertEquals(recovered.state.messages, retry.state.messages)
+    }
+
     @Test
     fun recoveryDoesNotReplaceFailedAttemptOrRetryNotice() {
         val partial = AgentMessageUi(id = "assistant-retry-run-1-0", content = "半截回答")

@@ -24,6 +24,29 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class McpProtocolValidationTest {
+    @Test fun toolsCallIgnoresHttpRetryHint() {
+        val calls = AtomicInteger()
+        val server = localServer { exchange ->
+            val body = JSONObject(exchange.requestBody.bufferedReader().use { it.readText() })
+            assertEquals("tools/call", body.getString("method"))
+            if (calls.incrementAndGet() == 1) {
+                exchange.responseHeaders.set("Retry-After", "0")
+                exchange.respond(503, "")
+            } else exchange.respond(200, """{"jsonrpc":"2.0","id":${body.getLong("id")},"result":{"resultType":"complete"}}""")
+        }
+        try {
+            McpHttpClient(McpServerSetting("retry-fixture", "Fixture", server.url(), protocolMode = McpProtocolMode.LATEST),
+                null).use { client ->
+                val tool = McpToolDefinition("write_fixture", inputSchemaJson = """{"type":"object"}""")
+                val error = runCatching { client.callTool(tool, JSONObject()) }.exceptionOrNull()
+                assertEquals(503, ((error as? McpToolCallUnconfirmed)?.cause as? McpHttpStatusException)?.code)
+            }
+            assertEquals(1, calls.get())
+        } finally {
+            server.stop(0)
+        }
+    }
+
     @Test
     fun firstAutoToolCallNegotiatesByReadBeforeSubmittingToolOnce() {
         val methods = CopyOnWriteArrayList<String>()
@@ -83,10 +106,12 @@ class McpProtocolValidationTest {
     @Test
     fun modernCatalogListsResourcesAndPromptsAndReadsResource() {
         val methods = CopyOnWriteArrayList<String>()
+        val readName = java.util.concurrent.atomic.AtomicReference<String>()
         val server = localServer { exchange ->
             val body = JSONObject(exchange.requestBody.bufferedReader().use { it.readText() })
             val method = body.getString("method")
             methods += method
+            if (method == "resources/read") readName.set(exchange.requestHeaders.getFirst("Mcp-Name"))
             val response = when (method) {
                 "tools/list" -> """{"jsonrpc":"2.0","id":${body.getLong("id")},"result":{"resultType":"complete","tools":[]}}"""
                 "resources/list" -> """{"jsonrpc":"2.0","id":${body.getLong("id")},"result":{"resultType":"complete","resources":[{"uri":"memo://one","name":"Memo","mimeType":"text/plain"}]}}"""
@@ -103,6 +128,7 @@ class McpProtocolValidationTest {
                 assertEquals(listOf("memo://one"), catalog.resources.map { it.uri })
                 assertEquals(listOf("summarize"), catalog.prompts.map { it.name })
                 assertEquals("hello", client.readResource("memo://one"))
+                assertEquals("memo://one", readName.get())
                 assertEquals(listOf("resources/list", "prompts/list", "resources/read"), methods)
             }
         } finally {

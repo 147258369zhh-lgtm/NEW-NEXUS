@@ -20,6 +20,13 @@ internal interface A2ADao {
     @Query("SELECT * FROM a2a_agents WHERE id = :id")
     suspend fun agent(id: String): A2AAgentEntity?
 
+    @Transaction
+    suspend fun saveAgentIfCurrent(previous: A2AAgentEntity?, replacement: A2AAgentEntity): Boolean {
+        if (agent(replacement.id) != previous) return false
+        upsertAgent(replacement)
+        return true
+    }
+
     @Query("SELECT * FROM a2a_agents WHERE cardUrl = :cardUrl LIMIT 1")
     suspend fun agentByCardUrl(cardUrl: String): A2AAgentEntity?
 

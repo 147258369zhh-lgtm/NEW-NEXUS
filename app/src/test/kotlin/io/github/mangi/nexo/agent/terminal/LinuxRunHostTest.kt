@@ -104,7 +104,7 @@ class LinuxRunHostTest {
         val limits = LinuxExecutionLimits(45, 1024, 2)
         val payload = ShellProcessSupervisor(workspacePath = "/project-copy", linuxLimits = limits)
             .buildLinuxPayload("/rootfs", "python3 script.py")
-        assertTrue(payload.contains("ulimit -t 45")); assertTrue(payload.contains("ulimit -v 1048576"))
+        assertTrue(payload.contains("ulimit -t 45")); assertFalse(payload.contains("ulimit -v"))
         assertTrue(payload.indexOf("ulimit -t 45") < payload.indexOf("python3 script.py"))
         assertTrue(payload.contains("project-copy")); assertFalse(payload.contains("ulimit -u"))
         val process = ProcessBuilder("sh", "-n").start()

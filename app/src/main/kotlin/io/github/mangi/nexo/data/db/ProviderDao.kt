@@ -29,6 +29,10 @@ internal interface ProviderDao {
     suspend fun providerById(id: String): ProviderWithModels?
 
     @Transaction
+    @Query("SELECT * FROM model_providers WHERE id = :id")
+    fun providerByIdFlow(id: String): Flow<ProviderWithModels?>
+
+    @Transaction
     @Query(
         """
         SELECT model_providers.*
@@ -57,9 +61,12 @@ internal interface ProviderDao {
 
     @Query(
         "UPDATE model_providers SET auth_mode = :authMode, is_enabled = :isEnabled " +
-            "WHERE id = :providerId AND auth_mode = 'api_key' AND api_key = '' AND is_enabled = 0"
+            "WHERE id = :providerId AND auth_mode = 'api_key' AND api_key_ciphertext = '' AND is_enabled = 0"
     )
     suspend fun activateRestoredOAuthProvider(providerId: String, authMode: String, isEnabled: Boolean): Int
+
+    @Query("UPDATE model_providers SET api_key_ciphertext = :ciphertext WHERE id = :providerId AND auth_mode = 'api_key'")
+    suspend fun setApiKeyCiphertext(providerId: String, ciphertext: String): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertModels(models: List<ProviderModelEntity>)

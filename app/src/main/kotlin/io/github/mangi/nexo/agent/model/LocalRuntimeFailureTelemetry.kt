@@ -36,6 +36,7 @@ internal object LocalRuntimeFailureTelemetry {
         stats: JSONObject? = null,
         contextWindow: Int? = null,
         totalMs: Long? = null,
+        engineFirstTokenMs: Long? = null,
     ): LocalRuntimeMetrics {
         val promptTokens = stats?.optInt("promptTokens", -1)?.takeIf { it >= 0 }
         val generatedTokens = stats?.optInt("generatedTokens", -1)?.takeIf { it >= 0 }
@@ -50,7 +51,10 @@ internal object LocalRuntimeFailureTelemetry {
             modelId = modelId,
             backendDetail = backendDetail,
             loadMs = loadMs,
-            firstTokenMs = firstTokenMs,
+            firstTokenMs = firstTokenMs ?: engineFirstTokenMs,
+            observedFirstTokenMs = firstTokenMs,
+            engineFirstTokenMs = engineFirstTokenMs,
+            decodeRateSource = if ((generatedTokens ?: 0) > 0 && (generateUs ?: 0L) > 0L) "engine" else null,
             promptTokens = promptTokens,
             generatedTokens = generatedTokens,
             tokensPerSecond = generatedTokens?.takeIf { it > 0 }?.let { tokens ->

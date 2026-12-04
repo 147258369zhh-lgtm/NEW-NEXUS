@@ -97,13 +97,25 @@ open class AgentAccessibilityService : AccessibilityService() {
         ThreadPoolExecutor.DiscardOldestPolicy(),
     )
     private val windowContentGenerations = AccessibilityWindowGenerations()
+    private val textWaitSignal = TextWaitSignal()
     private val serviceToken = SERVICE_TOKENS.incrementAndGet()
 
     override fun onServiceConnected() {
         instance = this
+        // ColorOS / Android 15+ may strip flags across process restarts; safely assert them after bind.
+        runCatching {
+            serviceInfo?.let { info ->
+                val desired = android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+                    android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+                if ((info.flags and desired) != desired) {
+                    info.flags = info.flags or desired
+                    serviceInfo = info
+                }
+            }
+        }
         AgentAccessibilityHealth.onConnected(this)
         RootAccessibilityRecovery.clearPendingAfterUserConnection(this)
-        runCatching { contentResolver.notifyChange(AgentAccessibilityBridge.STATE_URI, null) }
+        runCatching { contentResolver.notifyChange(AgentAccessibilityBridge.stateUri(this), null) }
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -121,9 +133,17 @@ open class AgentAccessibilityService : AccessibilityService() {
         if (instance === this) {
             instance = null
             AgentAccessibilityHealth.onDisconnected(this, reason)
-            runCatching { contentResolver.notifyChange(AgentAccessibilityBridge.STATE_URI, null) }
+            runCatching { contentResolver.notifyChange(AgentAccessibilityBridge.stateUri(this), null) }
         }
         scrollEventObservationGate.clear()
+        synchronized(cachedSnapshots) { cachedSnapshots.clear() }
+        scrollEventLock.lock()
+        try {
+            recentScrollSignals.clear()
+            scrollEventSequence = 0L
+            scrollEventArrived.signalAll()
+        } finally { scrollEventLock.unlock() }
+        textWaitSignal.onChange(android.view.Display.DEFAULT_DISPLAY)
         signalWindowChanged()
     }
 
@@ -150,16 +170,20 @@ open class AgentAccessibilityService : AccessibilityService() {
                 // The callback runs on the app main thread. Never call getWindows() here:
                 // the platform may block while a display is starting/removing its windows.
                 windowContentGenerations.bump(event.windowId)
+                textWaitSignal.onChange(event.displayId)
                 signalWindowChanged()
             }
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
                 bumpWindowContentGeneration(event.windowId)
+                textWaitSignal.onChange(event.displayId)
                 observeScrollEvent(event)
             }
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
             AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED,
-            AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED ->
+            AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED -> {
                 bumpWindowContentGeneration(event.windowId)
+                textWaitSignal.onChange(event.displayId)
+            }
         }
     }
 
@@ -172,22 +196,27 @@ open class AgentAccessibilityService : AccessibilityService() {
     fun captureNodeSnapshot(
         maxNodes: Int,
         displayId: Int = android.view.Display.DEFAULT_DISPLAY,
+        cacheSnapshot: Boolean = true,
     ): NodeSnapshot? = runOnMainSync {
         val startedAt = SystemClock.elapsedRealtime()
-        val root = activeRootOnDisplay(displayId) ?: return@runOnMainSync null
+        val roots = rootsOnDisplay(displayId)
+        val root = roots.firstOrNull() ?: return@runOnMainSync null
         val nodeLimit = maxNodes.coerceIn(1, 120)
         val indexedNodes = mutableListOf<IndexedNode>()
         val traversal = NodeTraversalState(
             maxVisitedNodes = (nodeLimit * UI_TREE_VISIT_MULTIPLIER)
                 .coerceIn(MIN_UI_TREE_VISITED_NODES, MAX_UI_TREE_VISITED_NODES),
         )
-        collectNodes(
-            node = root,
-            out = indexedNodes,
-            maxNodes = nodeLimit,
-            depth = 0,
-            traversal = traversal,
-        )
+        for (windowRoot in roots) {
+            if (indexedNodes.size >= nodeLimit) break
+            collectNodes(
+                node = windowRoot,
+                out = indexedNodes,
+                maxNodes = nodeLimit,
+                depth = 0,
+                traversal = traversal,
+            )
+        }
         NodeSnapshot(
             id = "o${SNAPSHOT_IDS.incrementAndGet()}",
             serviceToken = serviceToken,
@@ -199,10 +228,12 @@ open class AgentAccessibilityService : AccessibilityService() {
             indexedNodes = indexedNodes.toList(),
             displayId = displayId,
         ).also { snapshot ->
-            synchronized(cachedSnapshots) { cachedSnapshots[snapshot.id] = snapshot }
+            if (cacheSnapshot) {
+                synchronized(cachedSnapshots) { cachedSnapshots[snapshot.id] = snapshot }
+            }
             AndroidAgentLogger.debug {
                 "Agent accessibility action=observe_tree observation=${snapshot.id} " +
-                    "display=$displayId nodes=${snapshot.nodes.size} visited=${traversal.visitedNodes} " +
+                    "display=$displayId windows=${roots.size} nodes=${snapshot.nodes.size} visited=${traversal.visitedNodes} " +
                     "truncated=${traversal.truncated} " +
                     "elapsed_ms=${SystemClock.elapsedRealtime() - startedAt}"
             }
@@ -214,7 +245,36 @@ open class AgentAccessibilityService : AccessibilityService() {
         maxNodes: Int,
         displayId: Int = android.view.Display.DEFAULT_DISPLAY,
     ): List<UiNode> =
-        captureNodeSnapshot(maxNodes, displayId)?.nodes.orEmpty()
+        captureNodeSnapshot(maxNodes, displayId, cacheSnapshot = false)?.nodes.orEmpty()
+
+    internal fun queryMainText(query: TextWaitQuery, previous: Long?, waitMs: Long): TextWaitSample? {
+        if (Looper.myLooper() == Looper.getMainLooper() || instance !== this) return null
+        val revision = textWaitSignal.beforeScan(previous, waitMs, android.view.Display.DEFAULT_DISPLAY)
+        if (instance !== this) return null
+        val root = rootInActiveWindow
+        val mainDisplay = android.view.Display.DEFAULT_DISPLAY
+        val rootDisplay = root?.window?.displayId
+        val onMainDisplay = rootDisplay == mainDisplay || (root != null && rootDisplay == null &&
+            windows.orEmpty().any { it.displayId == mainDisplay && it.id == root.windowId })
+        val nodes = mutableListOf<IndexedNode>()
+        if (root != null && onMainDisplay) {
+            val limit = 120
+            val traversal = NodeTraversalState((limit * UI_TREE_VISIT_MULTIPLIER)
+                .coerceIn(MIN_UI_TREE_VISITED_NODES, MAX_UI_TREE_VISITED_NODES))
+            collectNodes(root, nodes, limit, 0, traversal)
+        }
+        if (instance !== this) return null
+        return TextWaitSample(revision, nodes.isEmpty() && (root == null || onMainDisplay),
+            nodes.firstOrNull { query.matches(it.text, it.desc) }?.toUiNode())
+    }
+
+    internal fun displayChangeRevision(displayId: Int, previous: Long?, waitMs: Long): Long? =
+        try {
+            textWaitSignal.beforeScan(previous, waitMs, displayId)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
+        }
 
     // Read-only framework queries run on the calling tool/health thread. Do not hand the
     // synchronous accessibility Binder lookup back to the app's input thread.
@@ -252,6 +312,37 @@ open class AgentAccessibilityService : AccessibilityService() {
         windowManager.defaultDisplay.getRealSize(point)
         if (point.x > 0 && point.y > 0) point.x to point.y else null
     }.getOrNull()
+
+    private fun rootsOnDisplay(displayId: Int): List<AccessibilityNodeInfo> {
+        val primary = activeRootOnDisplay(displayId)
+        val displayWindows = runCatching {
+            if (displayId == android.view.Display.DEFAULT_DISPLAY) windows else windowsOnAllDisplays.get(displayId)
+        }.getOrNull().orEmpty()
+        if (displayWindows.isEmpty()) return listOfNotNull(primary)
+        val extras = displayWindows
+            .filter {
+                it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY &&
+                    it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD
+            }
+            .sortedWith(
+                compareByDescending<AccessibilityWindowInfo> {
+                    it.type == AccessibilityWindowInfo.TYPE_APPLICATION && (it.isFocused || it.isActive)
+                }
+                    .thenByDescending { it.isFocused || it.isActive }
+                    .thenByDescending { it.layer },
+            )
+            .mapNotNull { runCatching { it.root }.getOrNull() }
+        val result = ArrayList<AccessibilityNodeInfo>(4)
+        val seenWindowIds = HashSet<Int>(4)
+        if (primary != null && seenWindowIds.add(primary.windowId)) {
+            result += primary
+        }
+        for (root in extras) {
+            if (result.size >= 4) break
+            if (seenWindowIds.add(root.windowId)) result += root
+        }
+        return result
+    }
 
     private fun activeRootOnDisplay(displayId: Int): AccessibilityNodeInfo? {
         if (displayId == android.view.Display.DEFAULT_DISPLAY) {
@@ -507,8 +598,18 @@ open class AgentAccessibilityService : AccessibilityService() {
                     displayId = snapshot.displayId, verifyLeaseInProcess = verifyLeaseInProcess,
                 )) {
                     ActionDispatch.ACCEPTED -> NodeActionResult.success(method = "ACTION_CLICK")
-                    ActionDispatch.REJECTED ->
-                        NodeActionResult.failure("ACTION_FAILED", "目标节点拒绝点击动作")
+                    ActionDispatch.REJECTED -> {
+                        val bounds = clippedNodeBounds(node, snapshot.displayId)
+                        if (!bounds.isEmpty) {
+                            gestureTap(
+                                bounds.centerX().toFloat(), bounds.centerY().toFloat(),
+                                displayId = snapshot.displayId, expectedLease = expectedLease,
+                                verifyLeaseInProcess = verifyLeaseInProcess,
+                            )
+                        } else {
+                            NodeActionResult.failure("ACTION_FAILED", "目标节点拒绝点击动作")
+                        }
+                    }
                     ActionDispatch.LEASE_EXPIRED -> displayLeaseExpiredAction()
                     ActionDispatch.OUTCOME_UNKNOWN -> NodeActionResult.outcomeUnknown()
                 }
@@ -947,10 +1048,18 @@ open class AgentAccessibilityService : AccessibilityService() {
         if (directResult.code != "ACTION_FAILED") {
             return@runNodeActionOnMainSync directResult
         }
+        pasteClipboardOnNode(node, text, plan.text)
+    }
+
+    private fun pasteClipboardOnNode(
+        node: AccessibilityNodeInfo,
+        textToPaste: String,
+        expectedFullText: String,
+    ): NodeActionResult {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val originalClip = runCatching { clipboard.primaryClip }.getOrNull()
         val temporaryLabel = "$CLIP_LABEL:${CLIP_IDS.incrementAndGet()}"
-        val temporaryClip = ClipData.newPlainText(temporaryLabel, text).apply {
+        val temporaryClip = ClipData.newPlainText(temporaryLabel, textToPaste).apply {
             description.extras = PersistableBundle().apply {
                 putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
             }
@@ -959,15 +1068,22 @@ open class AgentAccessibilityService : AccessibilityService() {
             clipboard.setPrimaryClip(temporaryClip)
         }.isSuccess
         if (!copied) {
-            return@runNodeActionOnMainSync NodeActionResult.failure(
+            return NodeActionResult.failure(
                 "CLIPBOARD_WRITE_FAILED",
                 "写入剪贴板失败",
             )
         }
         val pasteResult = try {
+            if (!node.isFocused) {
+                runCatching { node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+            }
             if (node.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
-                val verified = runCatching { node.refresh() }.getOrDefault(false) &&
-                    node.realText() == plan.text
+                var refreshed = runCatching { node.refresh() }.getOrDefault(false)
+                if (!refreshed || node.realText() != expectedFullText) {
+                    SystemClock.sleep(80L)
+                    refreshed = runCatching { node.refresh() }.getOrDefault(false)
+                }
+                val verified = refreshed && node.realText() == expectedFullText
                 if (verified) {
                     NodeActionResult.success(method = "ACTION_PASTE", verified = true)
                 } else {
@@ -984,7 +1100,7 @@ open class AgentAccessibilityService : AccessibilityService() {
             temporaryLabel = temporaryLabel,
             originalClip = originalClip,
         )
-        if (!restored) {
+        return if (!restored) {
             NodeActionResult.outcomeUnknown().copy(clipboardWritten = true)
         } else {
             pasteResult.copy(clipboardWritten = true)
@@ -1440,10 +1556,24 @@ open class AgentAccessibilityService : AccessibilityService() {
         text: String,
         cursor: Int,
     ): NodeActionResult {
+        if (!node.isFocused) {
+            runCatching { node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+        }
         val setTextArgs = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
-        if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setTextArgs)) {
+        var dispatched = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setTextArgs)
+        if (!dispatched) {
+            // 部分自定义输入框在获得点击聚焦后才接受 ACTION_SET_TEXT
+            runCatching { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+            SystemClock.sleep(50L)
+            dispatched = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setTextArgs)
+        }
+        if (!dispatched) {
+            if (text.isNotEmpty() && !node.isPassword && node.realText().isEmpty()) {
+                val pasteFallback = pasteClipboardOnNode(node, text, text)
+                if (pasteFallback.ok || pasteFallback.code == "ACTION_OUTCOME_UNKNOWN") return pasteFallback
+            }
             return NodeActionResult.failure("ACTION_FAILED", "输入节点拒绝文本修改动作")
         }
         val safeCursor = cursor.coerceIn(0, text.length)
@@ -1451,7 +1581,11 @@ open class AgentAccessibilityService : AccessibilityService() {
             putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, safeCursor)
             putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, safeCursor)
         }
-        val refreshed = runCatching { node.refresh() }.getOrDefault(false)
+        var refreshed = runCatching { node.refresh() }.getOrDefault(false)
+        if (!node.isPassword && (!refreshed || node.realText() != text)) {
+            SystemClock.sleep(80L)
+            refreshed = runCatching { node.refresh() }.getOrDefault(false)
+        }
         if (!node.isPassword && (!refreshed || node.realText() != text)) {
             return NodeActionResult.outcomeUnknown()
         }
@@ -1472,30 +1606,33 @@ open class AgentAccessibilityService : AccessibilityService() {
     private fun findFocusedEditableNode(
         displayId: Int = android.view.Display.DEFAULT_DISPLAY,
     ): AccessibilityNodeInfo? {
-        val root = activeRootOnDisplay(displayId) ?: return null
-        val inputFocus = runCatching {
-            root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-        }.getOrNull()
-        if (inputFocus?.isUsableInputTarget() == true) return inputFocus
-        return findNode(root) { node -> node.isFocused && node.isUsableInputTarget() }
+        for (root in rootsOnDisplay(displayId)) {
+            val inputFocus = runCatching {
+                root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            }.getOrNull()
+            if (inputFocus?.isUsableInputTarget() == true) return inputFocus
+            val fallback = findNode(root) { node -> node.isFocused && node.isUsableInputTarget() }
+            if (fallback != null) return fallback
+        }
+        return null
     }
 
     private fun AccessibilityNodeInfo.isUsableInputTarget(): Boolean =
         isEditable && isEnabled && isVisibleToUser
 
     private fun AccessibilityNodeInfo.incrementalTextValidationError(): NodeActionResult? {
-        val currentText = text
-        if (isPassword || currentText == null) {
+        if (isPassword) {
             return NodeActionResult.failure(
                 "TEXT_CONTENT_UNAVAILABLE",
                 "当前输入框不允许可靠读取已有文本；请用 replace_text 提供完整值",
             )
         }
+        val currentLen = realText().length
         if (
             !TextEditPlanner.canSafelyReconstruct(
                 password = false,
                 textAvailable = true,
-                textLength = currentText.length,
+                textLength = currentLen,
                 selectionStart = textSelectionStart,
                 selectionEnd = textSelectionEnd,
             )

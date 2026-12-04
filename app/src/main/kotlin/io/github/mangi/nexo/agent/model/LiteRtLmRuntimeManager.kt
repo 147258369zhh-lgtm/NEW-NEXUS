@@ -1,25 +1,11 @@
 package io.github.mangi.nexo.agent.model
 
 import android.content.Context
-import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.SystemClock
-import android.util.Base64
 import com.google.ai.edge.litertlm.Backend
-import com.google.ai.edge.litertlm.BenchmarkInfo
-import com.google.ai.edge.litertlm.Content
-import com.google.ai.edge.litertlm.Contents
-import com.google.ai.edge.litertlm.Conversation
-import com.google.ai.edge.litertlm.ConversationConfig
-import com.google.ai.edge.litertlm.Engine
-import com.google.ai.edge.litertlm.EngineConfig
-import com.google.ai.edge.litertlm.ExperimentalApi
-import com.google.ai.edge.litertlm.LiteRtLmJniException
-import com.google.ai.edge.litertlm.Message
-import com.google.ai.edge.litertlm.SamplerConfig
-import com.google.ai.edge.litertlm.SpeculativeDecodingConfig
 import com.google.ai.edge.litertlm.SpeculativeDecodingMode
-import com.google.ai.edge.litertlm.ThinkingConfig
 import io.github.mangi.nexo.data.repository.LocalModelPerformanceMonitor
 import io.github.mangi.nexo.data.repository.LocalModelRepository
 import io.github.mangi.nexo.data.repository.LocalModelRuntimeSettings
@@ -29,10 +15,11 @@ import io.github.mangi.nexo.data.repository.LocalRuntimeBackendPolicy
 import io.github.mangi.nexo.data.repository.LocalRuntimePowerPolicy
 import io.github.mangi.nexo.data.repository.LocalRuntimeThermalPolicy
 import io.github.mangi.nexo.agent.runtime.AgentRunController
+import io.github.mangi.nexo.agent.runtime.AgentRunCancelledException
 import io.github.zhh_lgtm.nexo.metrics.LocalRuntimeBackend
 import io.github.zhh_lgtm.nexo.metrics.LocalRuntimeMetrics
 import java.io.Closeable
-import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -40,14 +27,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
@@ -72,12 +56,14 @@ internal object LiteRtLmRuntimeManager {
     @Volatile private var appContext: Context? = null
     private var active: ActiveRuntime? = null
     private var idleJob: Job? = null
+    @Volatile private var runJournal: LiteRtRunJournal? = null
 
     fun initialize(context: Context) {
         appContext = context.applicationContext
         LocalModelRepository.init(context.applicationContext)
         LocalModelNativeCrashGuard.initialize(context.applicationContext)
         QualcommNpuRuntimeManager.initialize(context.applicationContext)
+        runJournal = LiteRtRunJournal(LiteRtRunFilePersistence(context.applicationContext))
     }
 
     suspend fun warmUp(
@@ -117,8 +103,36 @@ internal object LiteRtLmRuntimeManager {
         systemPrompt: String,
         messages: JSONArray,
         runController: AgentRunController,
+        requestId: String,
         outputTokenCeiling: Int? = null,
         allowSpeculativeText: Boolean = false,
+        onDelta: (String) -> Unit,
+    ): LocalRuntimeCompletion {
+        val runId = requestId
+        val digest = LiteRtRunJournal.digest(runId, recordId, systemPrompt, messages.toString(), outputTokenCeiling, allowSpeculativeText)
+        val journal = checkNotNull(runJournal) { "LITERT_RUN_JOURNAL_NOT_INITIALIZED" }
+        check(journal.admit(runId, recordId, digest) == LiteRtRunAdmission.NEW) { "LITERT_RUN_NO_REPLAY_OR_ID_CONFLICT" }
+        return try {
+            completeInternal(recordId, systemPrompt, messages, runController, requestId, outputTokenCeiling, allowSpeculativeText, onDelta)
+                .also { journal.finish(runId, LiteRtRunOutcome.SUCCESS) }
+        } catch (failure: Throwable) {
+            if (journal.record(runId)?.outcome == LiteRtRunOutcome.RUNNING) {
+                val outcome = if (failure is AgentRunCancelledException || runController.isCancelled) LiteRtRunOutcome.CANCELED
+                    else LiteRtRunOutcome.FAILED
+                journal.finish(runId, outcome, failure.javaClass.simpleName)
+            }
+            throw failure
+        }
+    }
+
+    private fun completeInternal(
+        recordId: String,
+        systemPrompt: String,
+        messages: JSONArray,
+        runController: AgentRunController,
+        requestId: String,
+        outputTokenCeiling: Int?,
+        allowSpeculativeText: Boolean,
         onDelta: (String) -> Unit,
     ): LocalRuntimeCompletion = runBlocking(inferenceDispatcher) {
         mutex.withLock {
@@ -141,11 +155,11 @@ internal object LiteRtLmRuntimeManager {
                 hasImages = parsedTurns.any { it.images.isNotEmpty() },
             )
             val reusable = runtime.conversation?.takeIf { conversation ->
-                conversation.isAlive && runtime.history.isNotEmpty() &&
+                conversation.alive && runtime.history.isNotEmpty() &&
                     runtime.conversationSpeculationMode == speculationMode &&
                     continuesRuntimeHistory(rawHistory, runtime.history) &&
                     runCatching {
-                        val used = conversation.getTokenCount()
+                        val used = conversation.tokenCount()
                         val currentInput = LocalRuntimePromptBudget.estimateInputTokens(
                             listOf(rawPrompt),
                             LiteRtLmTurn::role,
@@ -173,11 +187,9 @@ internal object LiteRtLmRuntimeManager {
             }
             require(turns.any { it.role == "user" }) { "本地模型请求中没有用户消息" }
             val lastUserIndex = turns.indexOfLast { it.role == "user" }
-            val initial = turns.take(lastUserIndex).mapNotNull { turn ->
-                when (turn.role) {
-                    "user" -> turn.toUserMessage()
-                    "assistant" -> Message.model(Contents.of(turn.text))
-                    else -> null
+            val initial = JSONArray().also { history ->
+                turns.take(lastUserIndex).filter { it.role == "user" || it.role == "assistant" }.forEach { turn ->
+                    history.put(LiteRtHostPayload.turn(turn.role, turn.text, turn.images))
                 }
             }
             val prompt = turns[lastUserIndex].text.trim()
@@ -214,13 +226,14 @@ internal object LiteRtLmRuntimeManager {
                 engine = NativeModelEngine.LITERT_LM,
                 backend = runtime.backendId,
                 phase = "conversation-create",
+                processId = runtime.engine.hostPid,
+                processName = runtime.engine.hostProcessName,
             )
             val conversation = try {
                 reusable ?: run {
-                    val (replacement, actualMode) = LiteRtLmSpeculationPolicy.createWithFallback(speculationMode) { mode ->
-                        runController.throwIfStopped()
-                        createConversation(runtime, systemInstruction, initial, mode)
-                    }
+                    runController.throwIfStopped()
+                    val replacement = createConversation(runtime, systemInstruction, initial, speculationMode)
+                    val actualMode = SpeculativeDecodingMode.valueOf(replacement.speculationMode)
                     if (actualMode != speculationMode) runtime.availableSpeculationMode = actualMode
                     runCatching { runtime.conversation?.close() }
                     runtime.conversation = replacement
@@ -229,11 +242,13 @@ internal object LiteRtLmRuntimeManager {
                     replacement
                 }
             } catch (failure: Throwable) {
+                if (!runtime.engine.alive) throw handleHostLoss(runtime, turnLease, requestId, failure)
                 LocalModelNativeCrashGuard.failed(turnLease)
+                restoreIdleRuntime(runtime)
                 throw failure
             }
             val cancelBinding = runController.register {
-                runCatching { conversation.cancelProcess() }
+                runCatching { conversation.cancel(requestId) }
             }
             val rendered = StringBuilder()
             val generationStartedAt = SystemClock.elapsedRealtime()
@@ -258,38 +273,31 @@ internal object LiteRtLmRuntimeManager {
                     maxOutputTokens = outputBudget,
                     thinking = runtime.settings.thinkingEnabled,
                 )
-                val thinking = if (runtime.settings.thinkingEnabled) {
-                    ThinkingConfig(true, THINKING_BUDGET_TOKENS)
-                } else {
-                    ThinkingConfig(false)
+                val generationConfig = Bundle().apply {
+                    putInt("maxOutputTokens", outputBudget)
+                    putBoolean("thinkingEnabled", runtime.settings.thinkingEnabled)
+                    putInt("thinkingBudgetTokens", THINKING_BUDGET_TOKENS)
                 }
-                val stream = conversation.sendMessageAsync(
-                    LiteRtLmTurn("user", prompt, promptImages).toUserMessage(),
-                    mapOf("enable_thinking" to runtime.settings.thinkingEnabled),
-                    maxOutputToken = outputBudget,
-                    thinkingConfig = thinking,
+                val requestDigest = LiteRtRunJournal.digest(
+                    requestId, recordId, systemPrompt, messages.toString(), outputTokenCeiling, allowSpeculativeText,
                 )
-                stream.collect { message ->
-                    runController.throwIfCancelled()
-                    val snapshot = message.contents.contents
-                        .filterIsInstance<Content.Text>()
-                        .joinToString("") { it.text }
-                    if (snapshot.isEmpty()) return@collect
-                    // LiteRT-LM 0.19.1 emits incremental chunks. Repeated text must remain
-                    // visible; treating a chunk as a cumulative snapshot corrupts long replies.
-                    val delta = liteRtStreamDelta(rendered.toString(), snapshot)
-                    if (delta.isNotEmpty()) {
-                        if (firstTokenAt == null) {
-                            firstTokenAt = SystemClock.elapsedRealtime()
-                            LocalRuntimePromptBudget.firstToken(
-                                "LiteRT-LM", recordId, firstTokenAt!! - generationStartedAt,
-                            )
-                        }
-                        turnLease.firstTokenReceived()
-                        rendered.append(delta)
-                        livePublisher(rendered.toString(), firstTokenAt)
-                        onDelta(delta)
+                runController.throwIfStopped()
+                val generation = conversation.generate(
+                    requestId = requestId,
+                    requestDigest = requestDigest,
+                    turn = LiteRtHostPayload.turn("user", prompt, promptImages),
+                    config = generationConfig,
+                ) { delta ->
+                    if (runController.isCancelled) return@generate false
+                    if (firstTokenAt == null) {
+                        firstTokenAt = SystemClock.elapsedRealtime()
+                        LocalRuntimePromptBudget.firstToken("LiteRT-LM", recordId, firstTokenAt!! - generationStartedAt)
                     }
+                    turnLease.firstTokenReceived()
+                    rendered.append(delta)
+                    livePublisher(rendered, firstTokenAt)
+                    onDelta(delta)
+                    true
                 }
                 runController.throwIfCancelled()
                 val visible = LocalRuntimePromptBudget.visibleOutput(rendered.toString())
@@ -306,9 +314,8 @@ internal object LiteRtLmRuntimeManager {
                     LiteRtLmTurn("assistant", visible),
                 )
                 scheduleIdleUnload(recordId, runtime)
-                val benchmark = benchmarkInfo(conversation)
-                val contextTokenCount = runCatching<Int?> { conversation.getTokenCount() }
-                    .getOrNull()?.takeIf { it > 0 }
+                val benchmark = runCatching { conversation.benchmark() }.getOrNull()
+                val contextTokenCount = generation.getInt("tokenCount", -1).takeIf { it > 0 }
                 val nativePromptTokens = benchmark?.lastPrefillTokenCount?.takeIf { it >= 0 }
                 val nativeTokenCount = benchmark?.lastDecodeTokenCount?.takeIf { it > 0 }
                 val prefillRate = benchmark?.lastPrefillTokensPerSecond?.takeIf { it > 0.0 }
@@ -322,8 +329,7 @@ internal object LiteRtLmRuntimeManager {
                     loadMs = runtime.loadDurationMs,
                     generationStartedAt = generationStartedAt,
                     firstTokenAt = firstTokenAt,
-                    nativeFirstTokenMs = benchmark?.timeToFirstTokenInSecond
-                        ?.times(1_000.0)?.toLong()?.takeIf { it > 0L },
+                    nativeFirstTokenMs = benchmark?.firstTokenMillis(),
                     nativePromptTokens = nativePromptTokens,
                     nativeGeneratedTokens = nativeTokenCount,
                     nativeDecodeRate = decodeRate,
@@ -374,24 +380,27 @@ internal object LiteRtLmRuntimeManager {
                     metrics = metrics,
                 )
             } catch (failure: Throwable) {
-                LocalModelNativeCrashGuard.failed(turnLease)
-                if (failure is LiteRtLmJniException && runtime.conversationSpeculationMode != SpeculativeDecodingMode.OFF) {
-                    // No replay: JNI may have mutated the conversation or emitted text already.
-                    runtime.availableSpeculationMode = SpeculativeDecodingMode.OFF
+                val hostLost = !runtime.engine.alive
+                val mapped = if (hostLost) {
+                    handleHostLoss(runtime, turnLease, requestId, failure)
+                } else {
+                    LocalModelNativeCrashGuard.failed(turnLease)
+                    if (runtime.conversationSpeculationMode != SpeculativeDecodingMode.OFF) {
+                        // Generation may have emitted text or mutated native state. Do not replay.
+                        runtime.availableSpeculationMode = SpeculativeDecodingMode.OFF
+                    }
+                    LocalRuntimePromptBudget.failure("LiteRT-LM", recordId, failure)
                 }
-                // The flow wrapper may cancel while the native worker is still finishing. Stop it
-                // first and close on the inference dispatcher instead of racing the callback.
-                runCatching { conversation.cancelProcess() }
+                val benchmark = if (hostLost) null else runCatching { conversation.benchmark() }.getOrNull()
+                val contextTokenCount = runCatching<Int?> { conversation.tokenCount() }
+                    .getOrNull()?.takeIf { it > 0 }
                 if (runtime.conversation === conversation) runtime.conversation = null
                 runtime.history = emptyList()
-                scope.launch {
-                    delay(100)
-                    runCatching { conversation.close() }
+                runCatching { conversation.close() }
+                if (!hostLost) {
+                    restoreIdleRuntime(runtime)
+                    runController.throwIfStopped()
                 }
-                val mapped = LocalRuntimePromptBudget.failure("LiteRT-LM", recordId, failure)
-                val benchmark = benchmarkInfo(conversation)
-                val contextTokenCount = runCatching<Int?> { conversation.getTokenCount() }
-                    .getOrNull()?.takeIf { it > 0 }
                 val promptTokens = benchmark?.lastPrefillTokenCount?.takeIf { it >= 0 }
                 val generatedTokens = benchmark?.lastDecodeTokenCount?.takeIf { it >= 0 }
                 val prefillRate = benchmark?.lastPrefillTokensPerSecond?.takeIf { it > 0.0 }
@@ -413,8 +422,8 @@ internal object LiteRtLmRuntimeManager {
                     backend = runtime.metricBackend(),
                     backendDetail = runtime.backendName,
                     loadMs = runtime.loadDurationMs,
-                    firstTokenMs = firstTokenAt?.let { it - generationStartedAt }
-                        ?: benchmark?.timeToFirstTokenInSecond?.times(1_000.0)?.toLong(),
+                    firstTokenMs = firstTokenAt?.let { it - generationStartedAt },
+                    engineFirstTokenMs = benchmark?.firstTokenMillis(),
                     stats = failureStats,
                     contextWindow = runtime.settings.contextWindow,
                     totalMs = SystemClock.elapsedRealtime() - generationStartedAt,
@@ -429,39 +438,21 @@ internal object LiteRtLmRuntimeManager {
     private fun createConversation(
         runtime: ActiveRuntime,
         systemInstruction: String,
-        initial: List<Message>,
+        initial: JSONArray,
         speculationMode: SpeculativeDecodingMode,
-    ): Conversation {
-        fun config(thinkingConfig: ThinkingConfig?) = ConversationConfig(
-            systemInstruction = systemInstruction.takeIf(String::isNotBlank)?.let(Contents::of),
-            initialMessages = initial,
-            samplerConfig = if (runtime.backendId == "npu") null else SamplerConfig(
-                topK = runtime.settings.topK,
-                topP = runtime.settings.topP.toDouble(),
-                temperature = runtime.settings.temperature.toDouble(),
-                seed = -1,
-            ),
-            thinkingConfig = thinkingConfig,
-            speculativeDecodingConfig = SpeculativeDecodingConfig(speculationMode),
-        )
-
-        val requestedThinking = if (runtime.settings.thinkingEnabled) {
-            ThinkingConfig(true, THINKING_BUDGET_TOKENS)
-        } else {
-            ThinkingConfig(false)
+    ): LiteRtRemoteConversation {
+        val config = Bundle().apply {
+            putBoolean("thinkingEnabled", runtime.settings.thinkingEnabled)
+            putInt("thinkingBudgetTokens", THINKING_BUDGET_TOKENS)
+            putBoolean("isNpu", runtime.backendId == "npu")
+            putInt("topK", runtime.settings.topK)
+            putDouble("topP", runtime.settings.topP.toDouble())
+            putDouble("temperature", runtime.settings.temperature.toDouble())
+            putString("speculationMode", speculationMode.name)
         }
-        return try {
-            runtime.engine.createConversation(config(requestedThinking))
-        } catch (failure: LiteRtLmJniException) {
-            if (speculationMode != SpeculativeDecodingMode.OFF) throw failure
-            // Preserve the existing plain conversation compatibility path for thinking config.
-            try {
-                runtime.engine.createConversation(config(null))
-            } catch (fallback: LiteRtLmJniException) {
-                failure.addSuppressed(fallback)
-                throw failure
-            }
-        }
+        val payload = JSONArray().put(LiteRtHostPayload.turn("system", systemInstruction))
+        for (index in 0 until initial.length()) payload.put(initial.getJSONObject(index))
+        return runtime.engine.createConversation("conversation:${UUID.randomUUID()}", payload, config)
     }
 
     private suspend fun acquire(
@@ -477,7 +468,7 @@ internal object LiteRtLmRuntimeManager {
         active?.let { current ->
             if (!forceReload && current.recordId == recordId &&
                 !current.requestedSettings.requiresNativeEngineReload(requestedSettings) &&
-                current.engine.isInitialized()
+                current.engine.alive
             ) {
                 val effective = requestedSettings.withLoadedNativeConstraints(current.settings)
                 if (current.settings != effective) {
@@ -607,56 +598,61 @@ internal object LiteRtLmRuntimeManager {
             val loadStartedAt = SystemClock.elapsedRealtime()
             for (backend in requestedBackend) {
                 currentCoroutineContext().ensureActive()
-                var candidate: Engine? = null
+                var candidateHost: LiteRtBoundHostClient? = null
+                var candidateEngine: LiteRtRemoteEngine? = null
+                var attempt: NativeAttemptLease? = null
                 val backendKey = when (backend) {
                     is Backend.NPU -> "npu"
                     is Backend.GPU -> "gpu"
                     else -> "cpu-${effectiveSettings.threads}"
                 }
-                val attempt = LocalModelNativeCrashGuard.beginAttempt(
-                    record = descriptor.record,
-                    engine = NativeModelEngine.LITERT_LM,
-                    backend = backendKey,
-                    phase = "engine-constructor",
-                    launchKind = launchKind,
-                )
                 try {
+                    val host = LiteRtBoundHostClient.bind(context) { onLiteRtHostDisconnected(recordId) }
+                    candidateHost = host
+                    val lease = LocalModelNativeCrashGuard.beginAttempt(
+                        record = descriptor.record,
+                        engine = NativeModelEngine.LITERT_LM,
+                        backend = backendKey,
+                        phase = "engine-constructor",
+                        launchKind = launchKind,
+                        processId = host.hostPid,
+                        processName = host.hostProcessName,
+                    )
+                    attempt = lease
                     val visionBackend = backend.takeIf {
                         backend !is Backend.NPU && descriptor.record.supportsVision && effectiveSettings.imageInputEnabled
                     }
                     val preferredMode = LiteRtLmSpeculationPolicy.engineMode(backend, visionBackend) {
-                        LocalModelNativeCrashGuard.phase(attempt, "mtp-model-info")
-                        LiteRtLmSpeculationPolicy.bundleSupportsMtp(descriptor.file.absolutePath)
-                    }
-                    val startupContext = currentCoroutineContext()
-                    val (engine, actualMode) = LiteRtLmSpeculationPolicy.createWithFallback(preferredMode) { mode ->
-                        startupContext.ensureActive()
-                        // Do not reuse a failed speculative compilation's cache for the plain retry.
-                        val cacheKey = if (mode == SpeculativeDecodingMode.OFF) backendKey else "$backendKey-mtp"
-                        val backendCache = if (backend is Backend.NPU) null else context.filesDir.resolve(
-                            "local_models/litert-cache/0.19.1/${descriptor.record.sha256.take(24)}/$cacheKey",
-                        ).apply { mkdirs() }
-                        val newEngine = Engine(
-                            EngineConfig(
-                                modelPath = descriptor.file.absolutePath,
-                                backend = backend,
-                                visionBackend = visionBackend,
-                                maxNumTokens = effectiveSettings.contextWindow,
-                                maxNumImages = 1,
-                                cacheDir = backendCache?.absolutePath,
-                                speculativeDecodingConfig = SpeculativeDecodingConfig(mode),
-                            ),
-                        )
-                        // If initialize throws a JNI exception, Engine has not acquired a handle.
-                        candidate = newEngine
-                        LocalModelNativeCrashGuard.phase(
-                            attempt,
-                            if (mode == SpeculativeDecodingMode.OFF) "engine-initialize" else "mtp-engine-initialize",
-                        )
-                        newEngine.initialize()
-                        newEngine
+                        LocalModelNativeCrashGuard.phase(lease, "mtp-model-info")
+                        host.bundleSupportsMtp(descriptor.file.absolutePath)
                     }
                     currentCoroutineContext().ensureActive()
+                    val cacheKey = if (preferredMode == SpeculativeDecodingMode.OFF) backendKey else "$backendKey-mtp"
+                    val backendCache = if (backend is Backend.NPU) null else context.filesDir.resolve(
+                        "local_models/litert-cache/0.19.1/${descriptor.record.sha256.take(24)}/$cacheKey",
+                    ).apply { mkdirs() }
+                    val engineConfig = Bundle().apply {
+                        putString("modelPath", descriptor.file.absolutePath)
+                        putString("backend", when (backend) { is Backend.NPU -> "npu"; is Backend.GPU -> "gpu"; else -> "cpu" })
+                        putString("visionBackend", visionBackend?.let { if (it is Backend.GPU) "gpu" else "cpu" }.orEmpty())
+                        putString("npuRuntimeDirectory", npuRuntimeDirectory?.absolutePath.orEmpty())
+                        putInt("threads", effectiveSettings.threads)
+                        putInt("maxNumTokens", effectiveSettings.contextWindow)
+                        putInt("maxNumImages", 1)
+                        putString("cacheDir", backendCache?.absolutePath.orEmpty())
+                        putString("fallbackCacheDir", if (backend is Backend.NPU) "" else context.filesDir.resolve(
+                            "local_models/litert-cache/0.19.1/${descriptor.record.sha256.take(24)}/$backendKey",
+                        ).apply { mkdirs() }.absolutePath)
+                        putString("speculationMode", preferredMode.name)
+                    }
+                    LocalModelNativeCrashGuard.phase(
+                        lease,
+                        if (preferredMode == SpeculativeDecodingMode.OFF) "engine-initialize" else "mtp-engine-initialize",
+                    )
+                    val engine = host.openEngine(engineConfig)
+                    candidateEngine = engine
+                    val actualMode = runCatching { SpeculativeDecodingMode.valueOf(engine.speculationMode) }
+                        .getOrDefault(SpeculativeDecodingMode.OFF)
                     val backendName = when (backend) {
                         is Backend.NPU -> "NPU · Hexagon V${QualcommNpuRuntimeManager.arch ?: "?"} · LiteRT-LM"
                         is Backend.GPU -> "GPU"
@@ -673,37 +669,34 @@ internal object LiteRtLmRuntimeManager {
                         loadedAt = System.currentTimeMillis(),
                         loadDurationMs = SystemClock.elapsedRealtime() - loadStartedAt,
                     )
-                    LocalModelNativeCrashGuard.phase(attempt, "conversation-create")
+                    LocalModelNativeCrashGuard.phase(lease, "conversation-create")
                     val warmupCacheKey = "${descriptor.record.sha256.take(24)}:$backendKey"
                     val nativeContext = if (isWarmupVerified(context, warmupCacheKey)) {
-                        attempt.firstTokenReceived()
-                        attempt.completed()
+                        lease.firstTokenReceived()
+                        lease.completed()
                         0
                     } else {
-                        verifyConversationWarmUp(loaded, attempt, startup).also {
-                            markWarmupVerified(context, warmupCacheKey)
-                        }
+                        verifyConversationWarmUp(loaded, lease, startup).also { markWarmupVerified(context, warmupCacheKey) }
                     }
-                    if (nativeContext > 0) {
-                        loaded.settings = loaded.settings.copy(
-                            contextWindow = minOf(loaded.settings.contextWindow, nativeContext),
-                        )
-                    }
-                    active = loaded
-                    startup.publish(
-                        LocalModelRuntimeSnapshot(
-                            recordId = recordId,
-                            state = LocalModelRuntimeState.READY,
-                            backend = backendName,
-                            message = "已就绪",
-                            loadedAt = loaded.loadedAt,
-                        ),
+                    if (nativeContext > 0) loaded.settings = loaded.settings.copy(
+                        contextWindow = minOf(loaded.settings.contextWindow, nativeContext),
                     )
+                    active = loaded
+                    candidateEngine = null
+                    candidateHost = null
+                    startup.publish(LocalModelRuntimeSnapshot(
+                        recordId = recordId, state = LocalModelRuntimeState.READY, backend = backendName,
+                        message = "已就绪", loadedAt = loaded.loadedAt,
+                    ))
                     scheduleIdleUnload(recordId, loaded)
                     return@trackRuntimeStartup loaded
                 } catch (failure: Throwable) {
-                    LocalModelNativeCrashGuard.failed(attempt)
-                    runCatching { candidate?.close() }
+                    attempt?.let { lease ->
+                        if (candidateHost?.alive == false) LocalModelNativeCrashGuard.hostDisconnected(lease)
+                        else LocalModelNativeCrashGuard.failed(lease)
+                    }
+                    runCatching { candidateEngine?.close() }
+                    if (candidateEngine == null) runCatching { candidateHost?.close() }
                     if (failure is CancellationException) throw failure
                     lastFailure = failure
                 }
@@ -727,56 +720,89 @@ internal object LiteRtLmRuntimeManager {
                 loadedAt = runtime.loadedAt,
             ),
         )
-        val conversation = runtime.engine.createConversation(
-            ConversationConfig(
-                systemInstruction = Contents.of("Reply OK."),
-                samplerConfig = if (runtime.backendId == "npu") null else SamplerConfig(
-                    topK = 1,
-                    topP = 1.0,
-                    temperature = 0.0,
-                    seed = -1,
-                ),
-                thinkingConfig = ThinkingConfig(false),
-                // Startup validates the ordinary conversation contract, not MTP performance.
-                speculativeDecodingConfig = SpeculativeDecodingConfig(SpeculativeDecodingMode.OFF),
-            ),
-        )
-        var nativeContext = 0
-        try {
-            LocalModelNativeCrashGuard.phase(attempt, "warmup-generate")
-            var receivedChunk = false
-            val finished = withTimeoutOrNull(WARM_UP_TIMEOUT_MS) {
-                conversation.sendMessageAsync(
-                    "OK",
-                    mapOf("enable_thinking" to false),
-                    maxOutputToken = WARM_UP_OUTPUT_TOKENS,
-                    thinkingConfig = ThinkingConfig(false),
-                ).collect { message ->
-                    receivedChunk = true
-                    val produced = message.contents.contents
-                        .filterIsInstance<Content.Text>()
-                        .any { it.text.isNotBlank() }
-                    if (produced) attempt.firstTokenReceived()
-                }
-                true
-            }
-            check(finished == true) { "本地对话预热超时" }
-            // A clean stream completion proves the JNI conversation contract even when a model
-            // bundle does not expose a visible text chunk. Real engine crashes still propagate.
-            if (!receivedChunk) attempt.firstTokenReceived()
-            nativeContext = benchmarkInfo(conversation)?.maxNumTokens ?: 0
-        } catch (failure: Throwable) {
-            runCatching { conversation.cancelProcess() }
-            if (failure is CancellationException) throw failure
-            throw IllegalStateException(
-                "本地对话预热失败：${failure.message ?: failure.javaClass.simpleName}",
-                failure,
-            )
-        } finally {
-            runCatching { conversation.close() }
+        val config = Bundle().apply {
+            putBoolean("isNpu", runtime.backendId == "npu")
+            putInt("topK", 1)
+            putDouble("topP", 1.0)
+            putDouble("temperature", 0.0)
+            putString("speculationMode", SpeculativeDecodingMode.OFF.name)
         }
-        attempt.completed()
-        return nativeContext
+        val requestId = "warmup:${UUID.randomUUID()}"
+        val digest = LiteRtRunJournal.digest(requestId, runtime.recordId, "Reply OK.", "OK", WARM_UP_OUTPUT_TOKENS, false)
+        val initial = JSONArray().put(LiteRtHostPayload.turn("system", "Reply OK."))
+        return runtime.engine.createConversation(requestId, initial, config).use { conversation ->
+            try {
+                LocalModelNativeCrashGuard.phase(attempt, "warmup-generate")
+                val generation = Bundle().apply {
+                    putInt("maxOutputTokens", WARM_UP_OUTPUT_TOKENS)
+                    putLong("timeoutMs", WARM_UP_TIMEOUT_MS)
+                }
+                conversation.generate(requestId, digest, LiteRtHostPayload.turn("user", "OK"), generation) { delta ->
+                    if (delta.isNotBlank()) attempt.firstTokenReceived()
+                    true
+                }
+                // A terminal response without text still proves the conversation contract.
+                attempt.firstTokenReceived()
+                val contextSize = runCatching { conversation.benchmark()?.maxNumTokens }.getOrNull() ?: 0
+                attempt.completed()
+                contextSize
+            } catch (failure: Throwable) {
+                if (failure is CancellationException) throw failure
+                throw IllegalStateException(
+                    "本地对话预热失败：${failure.message ?: failure.javaClass.simpleName}",
+                    failure,
+                )
+            }
+        }
+    }
+
+    private fun handleHostLoss(
+        runtime: ActiveRuntime,
+        lease: NativeAttemptLease,
+        requestId: String,
+        failure: Throwable,
+    ): AgentModelFailure {
+        LocalModelNativeCrashGuard.hostDisconnected(lease)
+        runJournal?.markUnknown(requestId, "BINDER_DIED")
+        releaseDisconnectedRuntime(runtime)
+        return AgentModelFailure(
+            "LITERT_OUTCOME_UNKNOWN", false,
+            "LiteRT 引擎进程已退出；本次生成结果未知，已停止自动重放。", failure,
+        )
+    }
+
+    private fun onLiteRtHostDisconnected(recordId: String) {
+        scope.launch {
+            mutex.withLock {
+                active?.takeIf { it.recordId == recordId && !it.engine.alive }?.let(::releaseDisconnectedRuntime)
+            }
+        }
+    }
+
+    // All callers hold the runtime mutex. Ignore death notifications from an obsolete connection.
+    private fun releaseDisconnectedRuntime(runtime: ActiveRuntime) {
+        if (active !== runtime) return
+        idleJob?.cancel()
+        idleJob = null
+        active = null
+        runCatching { runtime.close() }
+        LocalModelRepository.publishRuntimeSnapshot(LocalModelRuntimeSnapshot(
+            recordId = runtime.recordId,
+            state = LocalModelRuntimeState.FAILED,
+            backend = runtime.backendName,
+            message = "LiteRT 引擎进程已退出",
+        ))
+    }
+
+    private fun restoreIdleRuntime(runtime: ActiveRuntime) {
+        if (active !== runtime || !runtime.engine.alive) return
+        LocalModelRepository.publishRuntimeSnapshot(LocalModelRuntimeSnapshot(
+            recordId = runtime.recordId,
+            state = LocalModelRuntimeState.READY,
+            backend = runtime.backendName,
+            loadedAt = runtime.loadedAt,
+        ))
+        scheduleIdleUnload(runtime.recordId, runtime)
     }
 
     /** Releases an idle model under memory pressure; a running generation finishes first. */
@@ -886,52 +912,9 @@ internal object LiteRtLmRuntimeManager {
         }
     }
 
-    private fun LiteRtLmTurn.toUserMessage(): Message {
-        if (images.isEmpty()) return Message.user(text)
-        val content = images.map(::decodeImage) + Content.Text(text)
-        return Message.user(Contents.of(content))
-    }
-
-    private fun decodeImage(reference: String): Content {
-        if (reference.startsWith("data:image/", ignoreCase = true)) {
-            val comma = reference.indexOf(',')
-            require(comma > 0 && reference.substring(0, comma).endsWith(";base64", true)) {
-                "本地视觉模型只支持 base64 data URL 图片"
-            }
-            val bytes = runCatching {
-                Base64.decode(reference.substring(comma + 1), Base64.DEFAULT)
-            }.getOrElse { failure ->
-                throw AgentModelFailure(
-                    code = "INVALID_IMAGE",
-                    retryable = false,
-                    message = "图片数据无效，请重新选择图片后重试。",
-                    cause = failure,
-                )
-            }
-            require(bytes.isNotEmpty()) { "图片数据为空" }
-            return Content.ImageBytes(bytes)
-        }
-        val file = when {
-            reference.startsWith("file://", ignoreCase = true) -> Uri.parse(reference).path?.let(::File)
-            reference.startsWith('/') -> File(reference)
-            else -> null
-        }
-        if (file?.isFile == true) return Content.ImageFile(file.absolutePath)
-        throw AgentModelFailure(
-            code = "UNSUPPORTED_IMAGE_REFERENCE",
-            retryable = false,
-            message = "本地视觉模型只支持本机图片或 data URL；远程图片请先下载后再附加。",
-        )
-    }
-
-    @OptIn(ExperimentalApi::class)
-    private fun benchmarkInfo(conversation: Conversation): BenchmarkInfo? = runCatching {
-        conversation.getBenchmarkInfo()
-    }.getOrNull()
-
     private data class ActiveRuntime(
         val recordId: String,
-        val engine: Engine,
+        val engine: LiteRtRemoteEngine,
         var availableSpeculationMode: SpeculativeDecodingMode,
         var settings: LocalModelRuntimeSettings,
         var requestedSettings: LocalModelRuntimeSettings,
@@ -940,7 +923,7 @@ internal object LiteRtLmRuntimeManager {
         val loadedAt: Long,
         val loadDurationMs: Long,
     ) : Closeable {
-        var conversation: Conversation? = null
+        var conversation: LiteRtRemoteConversation? = null
         var conversationSpeculationMode = SpeculativeDecodingMode.OFF
         var history: List<LiteRtLmTurn> = emptyList()
 
@@ -989,5 +972,5 @@ internal fun <T> continuesRuntimeHistory(requested: List<T>, represented: List<T
         requested.size >= represented.size && requested.takeLast(represented.size) == represented
     )
 
-/** LiteRT-LM 0.19.1 reports deltas. Repeated text must remain visible. */
-internal fun liteRtStreamDelta(@Suppress("UNUSED_PARAMETER") rendered: String, snapshot: String): String = snapshot
+private fun LiteRtRemoteBenchmark.firstTokenMillis(): Long? = timeToFirstTokenInSecond
+    .takeIf { it.isFinite() && it > 0.0 }?.times(1_000.0)?.toLong()?.takeIf { it > 0L }

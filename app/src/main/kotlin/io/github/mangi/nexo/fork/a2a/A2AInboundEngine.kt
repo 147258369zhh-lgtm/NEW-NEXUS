@@ -153,6 +153,10 @@ internal class A2AInboundEngine(
 
     private fun handle(socket: Socket) {
         try {
+            if (!socket.inetAddress.isLoopbackAddress) {
+                socket.closeQuietly()
+                return
+            }
             runtimeBootstrap?.invoke()
             socket.use { connection ->
                 connection.soTimeout = READ_TIMEOUT_MS
@@ -178,7 +182,7 @@ internal class A2AInboundEngine(
                 return@use writeResponse(
                     connection,
                     200,
-                    agentCardJson(requestHost = headers["host"]),
+                    agentCardJson(),
                     origin = origin,
                 )
             }
@@ -198,7 +202,8 @@ internal class A2AInboundEngine(
                     origin = origin,
                 )
             }
-            if (!isAuthorized(headers["authorization"])) {
+            val peerId = authenticatedPeer(headers["authorization"])
+            if (peerId == null) {
                 return@use writeResponse(
                     connection,
                     401,
@@ -209,7 +214,6 @@ internal class A2AInboundEngine(
             }
             // A display header is not an authenticated node identity. This transport currently
             // has one credential, so all authority must remain bound to that credential.
-            val peerId = peerIdForCurrentToken()
             val access = accessProvider(peerId)
             peerObserver(peerId)
 
@@ -301,6 +305,7 @@ internal class A2AInboundEngine(
             return
         }
         runBlocking {
+            checkPeerActive(access.peerId)
             val output = socket.getOutputStream().buffered()
             writeEventStreamHeaders(output, origin)
             runCatching {
@@ -341,6 +346,7 @@ internal class A2AInboundEngine(
         peerId: String,
     ) {
         var task = initialTask
+        checkPeerActive(peerId)
         writeTaskEvent(output, requestId, task)
         var lastSignature = task.streamSignature()
         val deadline = System.nanoTime() + STREAM_TIMEOUT_MS * 1_000_000L
@@ -349,8 +355,10 @@ internal class A2AInboundEngine(
                 error("A2A stream timed out while waiting for task completion")
             }
             delay(STREAM_POLL_INTERVAL_MS)
+            checkPeerActive(peerId)
             tasks.authorizeTask(task.id, peerId)
             task = tasks.getTask(task.id, historyLength = null)
+            checkPeerActive(peerId)
             val signature = task.streamSignature()
             if (signature == lastSignature) continue
             lastSignature = signature
@@ -362,6 +370,7 @@ internal class A2AInboundEngine(
             val result = A2A_JSON.encodeToJsonElement(A2AStreamResponse(statusUpdate = update)).toJsonObject()
             writeSseEvent(output, A2A_JSON.encodeToString(A2AJsonRpcResponse(id = requestId, result = result)))
         }
+        checkPeerActive(peerId)
         if (task != initialTask) writeTaskEvent(output, requestId, task)
     }
 
@@ -404,10 +413,9 @@ internal class A2AInboundEngine(
         else -> method
     }
 
-    private fun agentCardJson(requestHost: String? = null): String {
+    private fun agentCardJson(): String {
         val endpoint = advertisedEndpointProvider()
-            ?.takeIf(::isValidHttpEndpoint)
-            ?: endpointFromHost(requestHost)
+            ?.takeIf(A2AInboundConfigStore::isValidAdvertisedEndpoint)
             ?: "http://127.0.0.1:$port/a2a"
         val authRequirement = buildJsonObject { put("bearerAuth", kotlinx.serialization.json.JsonArray(emptyList())) }
         val card = A2AAgentCard(
@@ -461,35 +469,22 @@ internal class A2AInboundEngine(
         }
     }.getOrNull()
 
-    private fun isAuthorized(header: String?): Boolean {
+    private fun authenticatedPeer(header: String?): String? {
         val expected = bearerTokenProvider().trim()
-        if (expected.isEmpty()) return false
+        if (expected.isEmpty()) return null
         val supplied = header?.takeIf { it.startsWith("Bearer ", ignoreCase = true) }
             ?.substringAfter(' ')?.trim().orEmpty()
-        return supplied.isNotEmpty() && java.security.MessageDigest.isEqual(
+        val matches = supplied.isNotEmpty() && java.security.MessageDigest.isEqual(
             supplied.toByteArray(Charsets.UTF_8),
             expected.toByteArray(Charsets.UTF_8),
         )
+        return if (matches) A2AAccessPolicyStore.tokenPeerId(expected) else null
     }
 
-    private fun peerIdForCurrentToken(): String =
-        A2AAccessPolicyStore.tokenPeerId(bearerTokenProvider().trim())
-
-    private fun isValidHttpEndpoint(value: String): Boolean = runCatching {
-        val uri = java.net.URI(value)
-        uri.scheme in setOf("http", "https") &&
-            !uri.host.isNullOrBlank() &&
-            uri.userInfo == null &&
-            uri.fragment == null
-    }.getOrDefault(false)
-
-    private fun endpointFromHost(hostHeader: String?): String? = runCatching {
-        val host = hostHeader?.trim()?.takeIf(String::isNotBlank) ?: return@runCatching null
-        val parsed = java.net.URI("http://$host")
-        if (!parsed.host.isNullOrBlank() && parsed.userInfo == null && parsed.query == null && parsed.fragment == null) {
-            java.net.URI("http", null, parsed.host, parsed.port, "/a2a", null, null).toString()
-        } else null
-    }.getOrNull()
+    private fun checkPeerActive(peerId: String) {
+        val token = bearerTokenProvider().trim()
+        check(token.isNotEmpty() && A2AAccessPolicyStore.tokenPeerId(token) == peerId) { "A2A credential revoked" }
+    }
 
     private fun readHeaders(input: InputStream): Map<String, String>? {
         val headers = linkedMapOf<String, String>()
@@ -570,7 +565,7 @@ internal class A2AInboundEngine(
     }
 
     companion object {
-        private const val DEFAULT_BIND_ADDRESS = "0.0.0.0"
+        private const val DEFAULT_BIND_ADDRESS = A2ABindAddress
         private const val MAX_CLIENTS = 4
         private const val MAX_QUEUED_CLIENTS = 16
         private const val MAX_BACKLOG = 32

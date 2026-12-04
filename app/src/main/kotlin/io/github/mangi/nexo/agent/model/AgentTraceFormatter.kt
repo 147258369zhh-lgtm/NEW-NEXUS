@@ -408,10 +408,16 @@ internal class AgentTraceFormatter {
 
     /** 失败摘要保留 code= 标记，供运行日志提取稳定错误码；message 是工具侧给出的中文原因。 */
     private fun summarizeFailure(json: JSONObject?): String {
+        val nested = json?.optJSONObject("value")
         val code = json?.optString("code")?.takeIf { it.isNotBlank() }
-        val reason = json?.optString("message")
-            ?.let(::sanitizeSummaryValue)
-            ?.takeIf { it.isNotBlank() }
+            ?: nested?.optString("code")?.takeIf { it.isNotBlank() }
+        val rawReason = listOfNotNull(
+            json?.optString("message")?.takeIf { it.isNotBlank() },
+            json?.optString("error")?.takeIf { it.isNotBlank() },
+            nested?.optString("message")?.takeIf { it.isNotBlank() },
+            nested?.optString("error")?.takeIf { it.isNotBlank() },
+        ).firstOrNull()
+        val reason = rawReason?.let(::sanitizeSummaryValue)?.takeIf { it.isNotBlank() }
         return buildList {
             add("失败")
             reason?.let(::add)
@@ -653,6 +659,7 @@ internal class AgentTraceFormatter {
 
     private fun String.browserActionLabel(): String = when (this) {
         "navigate" -> "打开网页"
+        "preview_file" -> "预览本地网页"
         "get_readable" -> "提取正文"
         "get_text" -> "读取文本"
         "find_elements" -> "查找元素"
@@ -661,6 +668,7 @@ internal class AgentTraceFormatter {
         "scroll" -> "滚动网页"
         "screenshot" -> "网页截图"
         "get_page_info" -> "查看网页信息"
+        "get_console" -> "查看控制台日志"
         "go_back" -> "网页后退"
         "go_forward" -> "网页前进"
         "reload" -> "刷新网页"
@@ -670,6 +678,7 @@ internal class AgentTraceFormatter {
 
     private fun String.browserSuccessLabel(): String = when (this) {
         "navigate" -> "已打开"
+        "preview_file" -> "已加载预览"
         "get_readable" -> "已提取正文"
         "get_text" -> "已读取文本"
         "find_elements" -> "已找到元素"
@@ -678,6 +687,7 @@ internal class AgentTraceFormatter {
         "scroll" -> "已滚动网页"
         "screenshot" -> "已截图"
         "get_page_info" -> "已读取页面信息"
+        "get_console" -> "已读取控制台"
         "go_back" -> "已后退"
         "go_forward" -> "已前进"
         "reload" -> "已刷新"
@@ -774,6 +784,7 @@ internal class AgentTraceFormatter {
         )
         val BROWSER_ACTIONS = setOf(
             "navigate",
+            "preview_file",
             "get_readable",
             "get_text",
             "find_elements",
@@ -782,6 +793,7 @@ internal class AgentTraceFormatter {
             "scroll",
             "screenshot",
             "get_page_info",
+            "get_console",
             "go_back",
             "go_forward",
             "reload",

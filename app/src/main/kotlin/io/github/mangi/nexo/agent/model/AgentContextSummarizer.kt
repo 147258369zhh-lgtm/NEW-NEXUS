@@ -3,6 +3,7 @@ package io.github.mangi.nexo.agent.model
 import io.github.mangi.nexo.agent.runtime.AgentRunController
 import io.github.mangi.nexo.agent.runtime.AgentEvent
 import io.github.mangi.nexo.agent.runtime.AgentMetricScope
+import io.github.mangi.nexo.agent.runtime.RunDataBoundary
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -70,7 +71,13 @@ internal class AgentContextSummarizer(
                 "保留有效旧摘要，删除重复和失效尝试，不能把尝试当成功或编造事实。只输出摘要正文，不超过 $maxSummaryChars 字符。"))
             .put(AgentConversationCodec.userTextMessage(buildString {
                 append("待整理的历史：\n")
-                history.forEach { append(AgentConversationCodec.toJsonObject(it)).append('\n') }
+                history.forEach { entry ->
+                    val message = AgentConversationCodec.toJsonObject(entry)
+                    message.remove(RunDataBoundary.HISTORY_ORIGINS)
+                    message.remove(AgentConversationCodec.PLUGIN_SOURCES)
+                    message.remove(AgentConversationCodec.PLUGIN_SOURCE_REQUESTS)
+                    append(message).append('\n')
+                }
             }))
 
     private fun invalidSummary() = AgentModelFailure(

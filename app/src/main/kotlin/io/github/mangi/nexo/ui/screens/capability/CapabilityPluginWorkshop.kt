@@ -49,6 +49,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal fun CapabilityPluginWorkshop(
     onBack: () -> Unit,
     title: String = "插件工坊",
+    initialPackageId: String? = null,
     aboveContent: @Composable () -> Unit = {},
 ) {
     val context = LocalContext.current.applicationContext
@@ -63,7 +64,7 @@ internal fun CapabilityPluginWorkshop(
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var bundled by rememberSaveable { mutableStateOf(false) }
-    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedId by rememberSaveable(initialPackageId) { mutableStateOf(initialPackageId) }
     var catalog by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
     var catalogError by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<PackageImportPreview?>(null) }
@@ -161,7 +162,7 @@ internal fun CapabilityPluginWorkshop(
                 busy = busy,
                 service = service,
                 externalError = error,
-                onDismiss = { selectedId = null; error = null },
+                onDismiss = { selectedId = null; error = null; if (initialPackageId != null) onBack() },
                 onInspect = { perform { withContext(Dispatchers.IO) { service.inspectReviewed(record) } } },
                 onSave = { enabled, tools, memory, timeout, extensions ->
                     perform {

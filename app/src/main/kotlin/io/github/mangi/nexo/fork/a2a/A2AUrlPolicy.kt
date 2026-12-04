@@ -10,6 +10,7 @@ internal data class A2APeerPolicy(
     val allowedHosts: Set<String>,
     val allowHttpForDebug: Boolean = false,
     val allowPrivateNetwork: Boolean = false,
+    val approvedA2AOrigin: HttpUrl? = null,
 ) {
     init {
         require(allowedHosts.all(::isValidAllowlistEntry)) {
@@ -28,6 +29,31 @@ internal data class A2APeerPolicy(
         }
         requireAllowedHost(url.host)
         return url
+    }
+
+    fun validateA2AUrl(rawUrl: String): HttpUrl {
+        val origin = approvedA2AOrigin ?: throw A2AProtocolException("A2A connection has no approved origin")
+        val url = rawUrl.toHttpUrlOrNull() ?: throw A2AProtocolException("Invalid A2A URL")
+        if (url.username.isNotEmpty() || url.password.isNotEmpty() || url.fragment != null) {
+            throw A2AProtocolException("A2A URLs must not contain credentials or fragments")
+        }
+        if (!url.hasSameA2AOrigin(origin)) throw A2AProtocolException("A2A URL does not match the approved origin")
+        if (url.scheme != "https" && !url.host.isNumericA2ALoopback()) {
+            throw A2AProtocolException("Remote A2A endpoints must use HTTPS")
+        }
+        // OkHttp may handle numeric hosts without invoking the configured DNS resolver.
+        url.host.numericAddress()?.let { requireA2AAddressScope(url.host, listOf(it)) }
+        return url
+    }
+
+    fun a2aDns(delegate: Dns = Dns.SYSTEM): Dns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val origin = approvedA2AOrigin ?: throw A2AProtocolException("A2A connection has no approved origin")
+            if (hostname != origin.host) throw A2AProtocolException("A2A DNS host does not match the approved origin")
+            val addresses = hostname.numericAddress()?.let(::listOf) ?: delegate.lookup(hostname)
+            requireA2AAddressScope(hostname, addresses)
+            return addresses
+        }
     }
 
     fun requireAllowedHost(host: String) {
@@ -55,7 +81,8 @@ internal data class A2APeerPolicy(
 
     private fun isValidAllowlistEntry(value: String): Boolean {
         val normalized = value.trim().lowercase()
-        if (normalized.isBlank() || normalized.contains('/') || normalized.contains(':')) return false
+        if (normalized.isBlank() || normalized.contains('/')) return false
+        if (normalized.contains(':')) return normalized.numericAddress() != null
         if (normalized.startsWith("*.")) {
             val suffix = normalized.removePrefix("*.")
             return suffix.isNotEmpty() && suffix.split('.').all(::isValidLabel)
@@ -67,6 +94,44 @@ internal data class A2APeerPolicy(
         label.length in 1..63 && label.first().isLetterOrDigit() && label.last().isLetterOrDigit() &&
             label.all { it.isLetterOrDigit() || it == '-' }
 }
+
+internal fun HttpUrl.hasSameA2AOrigin(other: HttpUrl): Boolean =
+    scheme == other.scheme && host == other.host && port == other.port
+
+private fun String.numericAddress(): InetAddress? {
+    if (!contains(':') && !all { it.isDigit() || it == '.' }) return null
+    if (!contains(':') && count { it == '.' } != 3) return null
+    if (contains('%')) return null
+    return runCatching { InetAddress.getByName(this) }.getOrNull()
+}
+
+private fun String.isNumericA2ALoopback(): Boolean = this in setOf("127.0.0.1", "::1")
+
+private fun requireA2AAddressScope(host: String, addresses: List<InetAddress>) {
+    val expected = host.removeSuffix(".")
+    val literal = expected.numericAddress()
+    val matches: (InetAddress) -> Boolean = when {
+        expected.isNumericA2ALoopback() -> { address -> address == literal }
+        expected.endsWith(".ts.net") || literal?.isA2ATailnetAddress() == true -> InetAddress::isA2ATailnetAddress
+        expected.endsWith(".local") || literal?.isA2ALanAddress() == true -> InetAddress::isA2ALanAddress
+        else -> { address -> !isForbiddenAddress(address) }
+    }
+    if (addresses.isEmpty() || addresses.any { !matches(it) || (literal != null && it != literal) }) {
+        throw A2AProtocolException("A2A host resolved outside its approved address scope")
+    }
+}
+
+private fun InetAddress.isA2ATailnetAddress(): Boolean {
+    val bytes = address
+    return when (bytes.size) {
+        4 -> bytes[0].toInt() and 0xff == 100 && (bytes[1].toInt() and 0xff) in 64..127
+        16 -> bytes.copyOfRange(0, 6).contentEquals(byteArrayOf(0xfd.toByte(), 0x7a, 0x11, 0x5c, 0xa1.toByte(), 0xe0.toByte()))
+        else -> false
+    }
+}
+
+private fun InetAddress.isA2ALanAddress(): Boolean = !isA2ATailnetAddress() &&
+    (isSiteLocalAddress || (address.size == 16 && address[0].toInt() and 0xfe == 0xfc))
 
 internal fun isForbiddenAddress(address: InetAddress): Boolean {
     if (
@@ -96,7 +161,7 @@ internal fun isForbiddenAddress(address: InetAddress): Boolean {
     return true
 }
 
-/** A manual peer may use private HTTP only when the user supplies that exact local host. */
+/** Historical URL/DNS checks are also used by DSH. A2A calls use the bound-origin methods. */
 internal fun a2aPeerPolicyForManualEndpoint(rawUrl: String): A2APeerPolicy {
     val url = rawUrl.toHttpUrlOrNull() ?: throw A2AProtocolException("Invalid A2A URL")
     val localHttp = url.scheme == "http" && isLocalEndpointHost(url.host)
@@ -107,6 +172,7 @@ internal fun a2aPeerPolicyForManualEndpoint(rawUrl: String): A2APeerPolicy {
         allowedHosts = setOf(url.host),
         allowHttpForDebug = localHttp,
         allowPrivateNetwork = localHttp,
+        approvedA2AOrigin = url,
     )
 }
 

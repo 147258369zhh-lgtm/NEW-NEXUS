@@ -11,13 +11,10 @@ import android.net.Uri
 import android.util.Base64
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import kotlin.math.min
 import kotlin.math.sqrt
-
-internal const val MAX_AGENT_IMAGE_BYTES = 12 * 1024 * 1024
 
 /** 仅负责为工具截图和聊天预览生成独立的图片副本。 */
 internal object AgentModelImageEncoder {
@@ -102,8 +99,9 @@ internal object AgentModelImageEncoder {
         bitmap: Bitmap,
         source: String,
     ): AgentModelClient.ModelImage =
-        // Bitmap 尚无文件编码，仅序列化一次 PNG；不缩放、不铺底、不转换像素。
-        encodeBitmap(bitmap, source, screenProfile, flattenAlpha = false).copy(preserveOriginal = true)
+        encodeAgentScreenPng(bitmap)
+            .toModelImage(source, screenProfile, bitmap.width, bitmap.height)
+            .copy(preserveOriginal = true)
 
     /** 文件工具图片在发送模型前统一编码为 JPEG。 */
     fun toolVision(
@@ -188,7 +186,7 @@ internal object AgentModelImageEncoder {
             try {
                 lastWidth = encodedBitmap.width
                 lastHeight = encodedBitmap.height
-                lastEncoded = encodeBitmapBytes(encodedBitmap, profile)
+                lastEncoded = encodeAgentBitmapBytes(encodedBitmap, profile.format, profile.quality)
                 if (lastEncoded.size <= (profile.targetBytes ?: MAX_AGENT_IMAGE_BYTES)) {
                     return lastEncoded.toModelImage(source, profile, lastWidth, lastHeight)
                 }
@@ -213,24 +211,6 @@ internal object AgentModelImageEncoder {
             }
         }
         return encoded.toModelImage(source, profile, lastWidth, lastHeight)
-    }
-
-    private fun encodeBitmapBytes(
-        bitmap: Bitmap,
-        profile: EncodingProfile,
-    ): ByteArray {
-        val initialCapacity = minOf(
-            bitmap.width * bitmap.height / 4,
-            2 * 1024 * 1024,
-        ).coerceAtLeast(32 * 1024)
-        return ByteArrayOutputStream(initialCapacity).use { output ->
-            check(bitmap.compress(profile.format, profile.quality, output)) { "图片编码失败" }
-            output.toByteArray().also { encoded ->
-                require(encoded.isNotEmpty() && encoded.size <= MAX_AGENT_IMAGE_BYTES) {
-                    "图片数据过大：${encoded.size}"
-                }
-            }
-        }
     }
 
     private fun ByteArray.toModelImage(

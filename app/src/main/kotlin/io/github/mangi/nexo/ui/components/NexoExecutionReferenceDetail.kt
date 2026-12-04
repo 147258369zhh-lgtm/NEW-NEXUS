@@ -93,7 +93,7 @@ internal fun NexoExecutionReferenceDetail(itemId: String, modifier: Modifier = M
             }
             record.text?.takeIf(String::isNotBlank)?.let { SelectionContainer { Text(it, style = MiuixTheme.textStyles.body2) } }
             record.answer?.let { Text("回答：$it", style = MiuixTheme.textStyles.body2) }
-            if (record.contentUnavailable) Text("版本正文暂不可读取", style = MiuixTheme.textStyles.footnote2,
+            if (record.contentUnavailable) Text(record.contentUnavailableReason ?: "版本正文暂不可读取", style = MiuixTheme.textStyles.footnote2,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
             if (record.effectReview == null) {
                 record.errorCode?.let { Text(it, style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.error) }

@@ -1,5 +1,7 @@
 package io.github.mangi.nexo.agent.subagent
 
+import io.github.zhh_lgtm.nexo.run.SubagentConcurrencyGate
+
 import io.github.mangi.nexo.agent.model.AgentToolSchema
 import io.github.mangi.nexo.data.model.ReasoningEffort
 import org.json.JSONArray

@@ -19,7 +19,6 @@ import io.github.mangi.nexo.data.model.AppearanceSettings
 import io.github.mangi.nexo.data.model.AppearanceThemeMode
 import io.github.mangi.nexo.ui.app.AgentAppTheme
 import io.github.mangi.nexo.ui.components.AgentChatQueueStrip
-import io.github.mangi.nexo.ui.components.AgentChatQueueStrip
 import io.github.mangi.nexo.ui.model.QueuedMessageUi
 import java.io.File
 import java.time.Duration

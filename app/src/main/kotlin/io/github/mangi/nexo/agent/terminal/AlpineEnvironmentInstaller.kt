@@ -455,7 +455,7 @@ internal object InstallerShellRunner {
         val lines = if (onOutput != null) Channel<String>(128, BufferOverflow.DROP_OLDEST) else null
         val consumer = lines?.let { channel -> launch { for (line in channel) onOutput?.invoke(line) } }
         try { runInterruptible(Dispatchers.IO) {
-        val supervisor = ShellProcessSupervisor()
+        val supervisor = ShellProcessSupervisor(pkgStorePath = TerminalRuntime.packageStorePath)
         val process = supervisor.startShellProcess(
             identity = identity ?: TerminalRuntime.defaultIdentity(environment, linuxRootfsPath),
             command = command,

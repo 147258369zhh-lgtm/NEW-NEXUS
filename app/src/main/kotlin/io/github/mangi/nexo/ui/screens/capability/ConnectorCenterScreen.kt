@@ -40,7 +40,7 @@ import io.github.mangi.nexo.agent.connector.ConnectorConfigStore
 import io.github.mangi.nexo.agent.connector.ConnectorHealth
 import io.github.mangi.nexo.agent.connector.ConnectorRegistry
 import io.github.mangi.nexo.agent.connector.ConnectorSettingsService
-import io.github.mangi.nexo.agent.connector.EtaMailDirectory
+import io.github.mangi.nexo.agent.connector.MailDirectory
 import io.github.mangi.nexo.agent.connector.SavedConnectorConfig
 import io.github.mangi.nexo.agent.connector.createSavedConnector
 import io.github.mangi.nexo.ui.components.DetailListRow
@@ -83,22 +83,22 @@ internal fun ConnectorCenterScreen(
     workshopTabs: (@Composable () -> Unit)? = null,
     onOpenDsh: (() -> Unit)? = null,
     onChanged: () -> Unit = {},
-    selectedEtaService: String? = null,
-    onEtaServiceHandled: () -> Unit = {},
+    selectedServiceId: String? = null,
+    onSelectedServiceHandled: () -> Unit = {},
 ) {
     var service by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(selectedEtaService) {
-        if (selectedEtaService != null) {
-            service = selectedEtaService
-            onEtaServiceHandled()
+    LaunchedEffect(selectedServiceId) {
+        if (selectedServiceId != null) {
+            service = selectedServiceId
+            onSelectedServiceHandled()
         }
     }
-    EtaMailDirectory.find(service.orEmpty())?.let { preset ->
-        EtaMailSetupScreen(preset, onBack = { service = null })
+    MailDirectory.find(service.orEmpty())?.let { preset ->
+        MailSetupScreen(preset, onBack = { service = null })
         return
     }
     if (service == "pan115" || service == "pan123") {
-        EtaCloudDriveScreen(service == "pan115", onBack = { service = null })
+        CloudDriveScreen(service == "pan115", onBack = { service = null })
         return
     }
 
@@ -315,7 +315,7 @@ internal fun ConnectorCenterScreen(
                     }
                 }
                 item { SmallTitle("邮箱") }
-                items(EtaMailDirectory.providers, key = { it.id }) { preset ->
+                items(MailDirectory.providers, key = { it.id }) { preset ->
                     NexoSettingsGroup {
                         DetailListRow(preset.name, icon = Icons.Rounded.Mail, onClick = { service = preset.id })
                     }

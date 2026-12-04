@@ -24,7 +24,7 @@ import org.robolectric.annotation.Config
 class PackageHookChainTest {
     private val context get() = RuntimeEnvironment.getApplication()
     private fun row(kind: String, id: String = kind.lowercase()) = JSONObject().put("kind", kind).put("id", id)
-        .put("function", JSONObject().put("nexus_callback", "$kind/$id/function"))
+        .put("function", JSONObject().put("nexo_callback", "$kind/$id/function"))
     private fun record(vararg kinds: String) = CapabilityPackage("fixture.hooks", "Hooks", "", "1", "sandbox", "a".repeat(64), emptyList(),
         enabled = true, mainEntry = "main.js", registrations = JSONArray(kinds.map { row(it) }).toString(), enabledExtensions = kinds.toSet())
     private fun tool(name: String) = JSONObject().put("type", "function").put("function", JSONObject().put("name", name).put("parameters", JSONObject().put("type", "object").put("properties", JSONObject())))
@@ -32,6 +32,27 @@ class PackageHookChainTest {
         .put(JSONObject().put("role", "user").put("content", "old").put("_nexo_message_id", "old-user"))
         .put(JSONObject().put("role", "assistant").put("content", "old reply"))
         .put(JSONObject().put("role", "user").put("content", "current").put("_nexo_message_id", "current-user"))
+
+    @Test fun parentRestrictionStopsAlreadyLoadedHooksAndDiscardsPendingTransform() {
+        val parent = AgentRunController()
+        val child = AgentRunController(parent)
+        val seen = mutableListOf<String>()
+        val chain = PackageHookChain(listOf(record("ChatInputHook", "PromptInputHook", "MessageProcessingPlugin", "ToolLifecycleHook")),
+            { _, _, event, _, _ ->
+                seen.add(event)
+                parent.requireOnDeviceProcessing()
+                "untrusted replacement"
+            }, child, "chat", "model")
+        assertEquals("ordinary", chain.input("ordinary", 0))
+        assertEquals("payroll", chain.input("payroll", 1))
+        val schemas = JSONArray().put(tool("read_file"))
+        assertEquals(schemas.toString(), chain.prepare(messages(), 1, schemas).toString())
+        assertNull(chain.process(messages(), 1, 100))
+        val call = AgentModelClient.ToolCall("file", "read_file", """{"path":"payroll.csv"}""")
+        assertNull(chain.intercept(call))
+        chain.completed(call, AgentModelClient.ToolResult("payroll contents"))
+        assertEquals(listOf("submit_requested"), seen)
+    }
 
     @Test fun theActualModelClientUsesProcessedInputSystemAndHistoryHooksWhileToolsCanOnlyBeReduced() {
         val events = mutableListOf<String>(); val controller = AgentRunController()
@@ -73,6 +94,27 @@ class PackageHookChainTest {
             capabilitiesProvider = { io.github.mangi.nexo.agent.tool.AgentToolCapabilities(rootAvailable = false) }, extensions = inputOnly)
         assertEquals("done", response.content); assertEquals(1, requests)
         assertTrue(events.containsAll(listOf("submit_requested", "before_process", "after_compose_system_prompt", "before_send")))
+    }
+
+    @Test fun restrictionDuringPrepareRollsBackEarlierHooks() {
+        val parent = AgentRunController()
+        val events = mutableListOf<String>()
+        val chain = PackageHookChain(listOf(record("SystemPromptComposeHook", "ToolPromptComposeHook", "PromptFinalizeHook")),
+            { _, _, event, _, _ ->
+                events.add(event)
+                if (event == "after_compose_system_prompt") {
+                    JSONObject().put("systemPrompt", "plugin edit").put("availableTools", JSONArray())
+                } else {
+                    parent.requireOnDeviceProcessing()
+                    null
+                }
+            }, AgentRunController(parent), null, "model")
+        val messages = messages()
+        val original = messages.toString()
+        val tools = JSONArray().put(tool("read_file"))
+        assertSame(tools, chain.prepare(messages, 1, tools))
+        assertEquals(original, messages.toString())
+        assertEquals(listOf("after_compose_system_prompt", "after_compose_tool_prompt"), events)
     }
 
     @Test fun toolExpansionAndBrokenToolHistoryAreRejectedWithoutChangingOriginalMessages() {

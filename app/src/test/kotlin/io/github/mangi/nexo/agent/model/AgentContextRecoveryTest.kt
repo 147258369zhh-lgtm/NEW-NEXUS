@@ -206,7 +206,7 @@ class AgentContextRecoveryTest {
     @Test
     fun onlySummaryRequestsHaveAnOverallTimeout() {
         assertEquals(
-            AgentHttpClient.MODEL_READ_TIMEOUT_MS,
+            AgentModelFailure.MODEL_READ_TIMEOUT_MS,
             AgentHttpClient.modelClient(ProviderRequestPurpose.COMPACTION).callTimeoutMillis.toLong(),
         )
         assertEquals(0L, AgentHttpClient.modelClient(ProviderRequestPurpose.CHAT).callTimeoutMillis.toLong())

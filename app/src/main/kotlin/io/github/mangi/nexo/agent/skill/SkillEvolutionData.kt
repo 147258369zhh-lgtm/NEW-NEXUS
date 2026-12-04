@@ -15,6 +15,9 @@ internal data class SkillExperience(
     val detail: String = "",
 )
 
+internal val SkillExperience.awaitingReview: Boolean
+    get() = state == "queued" || state == "retry_timeout"
+
 @Entity(tableName = "skill_recipes")
 internal data class SkillRecipe(
     @PrimaryKey val id: String,
@@ -42,13 +45,17 @@ internal interface SkillEvolutionDao {
     @Query("SELECT * FROM skill_recipes ORDER BY updatedAt DESC") suspend fun recipes(): List<SkillRecipe>
     @Query("UPDATE skill_experiences SET recipeId = :target WHERE recipeId = :source")
     suspend fun moveEvidence(source: String, target: String)
-    @Query("SELECT * FROM skill_experiences WHERE state = 'queued' ORDER BY createdAt LIMIT 1")
+    @Query("SELECT * FROM skill_experiences WHERE state IN ('queued','retry_timeout') ORDER BY createdAt, runId LIMIT 1")
     suspend fun next(): SkillExperience?
+    @Query("""SELECT * FROM skill_experiences WHERE state IN ('queued','retry_timeout')
+        AND (:afterTime IS NULL OR createdAt > :afterTime OR (createdAt = :afterTime AND runId > :afterId))
+        ORDER BY createdAt, runId LIMIT 1""")
+    suspend fun nextAfter(afterTime: Long?, afterId: String): SkillExperience?
     @Query("SELECT * FROM skill_experiences WHERE runId = :runId")
     suspend fun experience(runId: String): SkillExperience?
     @Query("SELECT * FROM skill_experiences WHERE recipeId = :id ORDER BY createdAt DESC")
     suspend fun evidence(id: String): List<SkillExperience>
-    @Query("SELECT COUNT(*) FROM skill_experiences WHERE state = 'queued'")
+    @Query("SELECT COUNT(*) FROM skill_experiences WHERE state IN ('queued','retry_timeout')")
     suspend fun queued(): Int
     @Query("SELECT COUNT(*) FROM skill_experiences WHERE state IN ('accepted','ignored','failed') AND createdAt >= :after")
     suspend fun reviewedSince(after: Long): Int

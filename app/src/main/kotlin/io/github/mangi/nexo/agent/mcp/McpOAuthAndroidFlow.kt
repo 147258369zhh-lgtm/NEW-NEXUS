@@ -15,17 +15,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.UUID
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.job
 
 /**
  * Install at repository startup. Under its mutation guard, recheck id, creation time, connection fields
@@ -62,9 +65,10 @@ internal data class McpOAuthAndroidStatus(
 internal object McpOAuthAndroidFlow : McpOAuthAndroidCoordinator(
     client = McpOAuthClient(),
     collectPhaseMetrics = true,
+    pendingStore = ::EncryptedMcpOAuthPendingStore,
     savedConnection = { context, id ->
         McpServerRepository.init(context)
-        McpServerRepository.serverById(id) to McpServerRepository.credentialRevision(id)
+        McpServerRepository.oauthAuthorizationTarget(id)
     },
     verifyResource = { server, credential ->
         val authorization = credential.bearerAuthorization(server.url)
@@ -80,6 +84,7 @@ internal open class McpOAuthAndroidCoordinator(
     private val client: McpOAuthClient,
     private val verifyResource: suspend (McpServerSetting, McpOAuthCredential) -> Unit = { _, _ -> },
     private val collectPhaseMetrics: Boolean = false,
+    private val pendingStore: ((Context) -> McpOAuthPendingStore)? = null,
     private val savedConnection: suspend (Context, String) -> Pair<McpServerSetting?, String?>,
 ) {
     private val lock = Any()
@@ -88,6 +93,84 @@ internal open class McpOAuthAndroidCoordinator(
     val status: StateFlow<McpOAuthAndroidStatus> = mutableStatus.asStateFlow()
     private var bridge: McpOAuthRepositoryBridge? = null
     private var pending: Pending? = null
+    private val restoreMutex = Mutex()
+    private var restoreChecked = false
+
+    /** Cold start can arrive from the callback Activity or from the user returning to the app. */
+    suspend fun restore(context: Context) {
+        val storeFor = pendingStore ?: return
+        val app = context.applicationContext
+        withContext(Dispatchers.IO) {
+            restoreMutex.withLock {
+                if (restoreChecked) return@withLock
+                val store = storeFor(app)
+                val saved = try {
+                    store.read()
+                } catch (failure: McpOAuthException) {
+                    if (failure.reason != McpOAuthError.INVALID_CONFIGURATION) throw failure
+                    store.clear()
+                    mutableStatus.value = ignored(failure.reason)
+                    null
+                }
+                if (saved != null) {
+                    val request = synchronized(lock) {
+                        val persistence = bridge ?: throw McpOAuthException(McpOAuthError.STORE_UNAVAILABLE)
+                        Pending(saved.server.id, saved.attemptId, persistence, app.takeIf { collectPhaseMetrics }).also {
+                            it.store = store
+                            it.checkpointed = true
+                            it.server = saved.server
+                            it.credentialRevision = saved.credentialRevision
+                            it.attempt = saved.attempt
+                            pending = it
+                        }
+                    }
+                    try {
+                        client.remainingLifetime(saved.attempt)
+                        val current = try {
+                            checkedConnection(app, request)
+                        } catch (changed: McpOAuthException) {
+                            if (changed.reason == McpOAuthError.BINDING_MISMATCH) throw changed
+                            throw McpOAuthException(McpOAuthError.STORE_UNAVAILABLE)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            throw McpOAuthException(McpOAuthError.STORE_UNAVAILABLE)
+                        }
+                        synchronized(lock) {
+                            if (pending === request) {
+                                request.server = current
+                                val redirect = saved.attempt.provider.binding.redirectUri
+                                if (redirect != NEXO_MCP_OAUTH_REDIRECT_URI) {
+                                    request.listener = McpOAuthLoopback.resume(redirect)
+                                }
+                                awaitBrowser(app, request, client.remainingLifetime(saved.attempt))
+                            }
+                        }
+                    } catch (cancelled: CancellationException) {
+                        // A transient caller cancellation must leave the checkpoint available for retry.
+                        synchronized(lock) { if (pending === request) pending = null }
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        if ((failure as? McpOAuthException)?.reason == McpOAuthError.STORE_UNAVAILABLE) {
+                            synchronized(lock) { if (pending === request) pending = null }
+                            throw failure
+                        }
+                        finish(request, McpOAuthAndroidPhase.FAILED,
+                            (failure as? McpOAuthException)?.reason ?: McpOAuthError.NETWORK)
+                    }
+                }
+                restoreChecked = true
+            }
+        }
+    }
+
+    private suspend fun checkedConnection(context: Context, request: Pending): McpServerSetting {
+        val expected = checkNotNull(request.server)
+        val (current, revision) = savedConnection(context, request.serverId)
+        oauthCheck(current != null && current.enabled && current.createdAt == expected.createdAt &&
+            current.sameConnectionAs(expected) && revision == request.credentialRevision, McpOAuthError.BINDING_MISMATCH)
+        return checkNotNull(current)
+    }
 
     /** Install once in the app process before begin; never fall back to a plain bearer credential. */
     fun installRepositoryBridge(bridge: McpOAuthRepositoryBridge) = synchronized(lock) {
@@ -115,6 +198,7 @@ internal open class McpOAuthAndroidCoordinator(
         if (registration == null && McpConnectorAuthorization.isTencentMeetingEndpoint(server)) {
             throw McpOAuthException(McpOAuthError.UNSUPPORTED_PROVIDER)
         }
+        restore(context)
         val job = currentCoroutineContext().job
         val request = synchronized(lock) {
             val persistence = bridge ?: throw McpOAuthException(McpOAuthError.STORE_UNAVAILABLE)
@@ -128,7 +212,7 @@ internal open class McpOAuthAndroidCoordinator(
         try {
             registration?.let(::validateMcpOAuthRegistration)
             val (expected, revision) = withContext(Dispatchers.IO) { savedConnection(context.applicationContext, server.id) }
-            oauthCheck(expected != null && expected.createdAt == server.createdAt && expected.sameConnectionAs(server) &&
+            oauthCheck(expected != null && expected.enabled && expected.createdAt == server.createdAt && expected.sameConnectionAs(server) &&
                 server.transportType == McpTransportType.HTTP && McpConnectorAuthorization.acceptsOAuthRegistration(server),
                 McpOAuthError.BINDING_MISMATCH)
             // Match the repository's endpoint rules before discovery, not after OAuth consent.
@@ -155,28 +239,19 @@ internal open class McpOAuthAndroidCoordinator(
             val provider = if (registration == null) client.discoverAndRegister(server.url, checkNotNull(listener).redirectUri, challenge)
                 else client.discover(server.url, registration, challenge)
             val attempt = client.begin(provider)
-            synchronized(lock) {
-                job.ensureActive()
-                oauthCheck(pending === request, McpOAuthError.EXPIRED_ATTEMPT)
-                request.server = expected
-                request.credentialRevision = revision
-                request.attempt = attempt
-                request.job = null
-                request.expiry = scope.launch {
-                    delay(MCP_OAUTH_ATTEMPT_AGE_MILLIS)
-                    expire(request)
-                }
-                request.phaseTimer.finish(RuntimePhaseOutcome.SUCCESS)
-                request.phaseTimer = RuntimePhaseMetrics.Timer(request.context, RuntimePhase.AUTH_BROWSER)
-                publish(request, McpOAuthAndroidPhase.AWAITING_BROWSER)
-                if (listener != null) scope.launch(Dispatchers.IO) {
-                    try {
-                        listener.await { callback ->
-                            val result = completePending(context.applicationContext, callback)
-                            result.belongsTo(request.serverId, request.attemptId)
-                        }
-                    } catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { finish(request, McpOAuthAndroidPhase.FAILED, McpOAuthError.NETWORK) }
+            withContext(Dispatchers.IO) {
+                synchronized(lock) {
+                    job.ensureActive()
+                    oauthCheck(pending === request, McpOAuthError.EXPIRED_ATTEMPT)
+                    request.server = expected
+                    request.credentialRevision = revision
+                    request.attempt = attempt
+                    request.store = pendingStore?.invoke(context.applicationContext)
+                    request.store?.save(McpOAuthHandoff(checkNotNull(expected), revision, attemptId, attempt))
+                    request.checkpointed = request.store != null
+                    request.job = null
+                    request.phaseTimer.finish(RuntimePhaseOutcome.SUCCESS)
+                    awaitBrowser(context.applicationContext, request, client.remainingLifetime(attempt))
                 }
             }
             return attempt.authorizationUrl.toString()
@@ -190,8 +265,32 @@ internal open class McpOAuthAndroidCoordinator(
         }
     }
 
+    private fun awaitBrowser(app: Context, request: Pending, remaining: Long) {
+        request.expiry = scope.launch {
+            delay(remaining)
+            expire(request)
+        }
+        request.phaseTimer = RuntimePhaseMetrics.Timer(request.context, RuntimePhase.AUTH_BROWSER)
+        publish(request, McpOAuthAndroidPhase.AWAITING_BROWSER)
+        request.listener?.let { listener ->
+            scope.launch(Dispatchers.IO) {
+                try {
+                    listener.await { callback ->
+                        completePending(app, callback).belongsTo(request.serverId, request.attemptId)
+                    }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { finish(request, McpOAuthAndroidPhase.FAILED, McpOAuthError.NETWORK) }
+            }
+        }
+    }
+
     /** Ignore unrelated, malformed or repeated callbacks; retire the pending attempt if its TTL elapsed. */
     suspend fun complete(context: Context, callback: Uri?): McpOAuthAndroidStatus = completePending(context, callback?.toString())
+
+    /** Activity recreation can interrupt observation, but an accepted code is single-use. */
+    fun receiveCallback(context: Context, callback: Uri?) = scope.async {
+        complete(context, callback)
+    }
 
     private suspend fun completePending(context: Context, callbackUri: String?): McpOAuthAndroidStatus = coroutineScope {
         completeCallback(context, callbackUri)
@@ -199,6 +298,11 @@ internal open class McpOAuthAndroidCoordinator(
 
     private suspend fun completeCallback(context: Context, callbackUri: String?): McpOAuthAndroidStatus {
         if (callbackUri == null) return ignored(McpOAuthError.INVALID_CALLBACK)
+        try {
+            restore(context)
+        } catch (failure: McpOAuthException) {
+            return ignored(failure.reason)
+        }
         val job = currentCoroutineContext().job
         val request: Pending
         val attempt: McpOAuthAttempt
@@ -220,7 +324,16 @@ internal open class McpOAuthAndroidCoordinator(
             publish(request, McpOAuthAndroidPhase.EXCHANGING)
         }
         try {
+            withContext(Dispatchers.IO) {
+                checkedConnection(context.applicationContext, request)
+                synchronized(lock) {
+                    job.ensureActive()
+                    oauthCheck(pending === request, McpOAuthError.EXPIRED_ATTEMPT)
+                    request.consumeCheckpoint()
+                }
+            }
             val credential = client.complete(attempt, callbackUri)
+            withContext(Dispatchers.IO) { checkedConnection(context.applicationContext, request) }
             synchronized(lock) {
                 job.ensureActive()
                 oauthCheck(pending === request, McpOAuthError.EXPIRED_ATTEMPT)
@@ -262,15 +375,15 @@ internal open class McpOAuthAndroidCoordinator(
 
     /** Cancels discovery/browser wait/token exchange, but does not interrupt an already-started commit. */
     fun cancel(serverId: String? = null, attemptId: String? = null): Boolean {
-        val job = synchronized(lock) {
+        val (job, cancelled) = synchronized(lock) {
             val request = pending ?: return false
             if (request.committing || (serverId != null && request.serverId != serverId) ||
                 (attemptId != null && request.attemptId != attemptId)) return false
-            finish(request, McpOAuthAndroidPhase.CANCELLED)
-            request.job
+            val result = finish(request, McpOAuthAndroidPhase.CANCELLED)
+            request.job to (result.phase == McpOAuthAndroidPhase.CANCELLED)
         }
         job?.cancel()
-        return true
+        return cancelled
     }
 
     private fun expire(request: Pending) {
@@ -284,6 +397,12 @@ internal open class McpOAuthAndroidCoordinator(
 
     private fun finish(request: Pending, phase: McpOAuthAndroidPhase, error: McpOAuthError? = null): McpOAuthAndroidStatus = synchronized(lock) {
         if (pending === request) {
+            val cleanupFailed = try {
+                request.consumeCheckpoint()
+                false
+            } catch (_: McpOAuthException) {
+                true
+            }
             request.phaseTimer.finish(when {
                 phase == McpOAuthAndroidPhase.CONNECTED -> RuntimePhaseOutcome.SUCCESS
                 phase == McpOAuthAndroidPhase.CANCELLED -> RuntimePhaseOutcome.CANCELLED
@@ -295,7 +414,8 @@ internal open class McpOAuthAndroidCoordinator(
             request.expiry?.cancel()
             runCatching { request.listener?.close() }
             request.listener = null
-            publish(request, phase, error)
+            if (cleanupFailed) publish(request, McpOAuthAndroidPhase.FAILED, McpOAuthError.STORE_UNAVAILABLE)
+            else publish(request, phase, error)
         } else McpOAuthAndroidStatus(phase, request.serverId, error, request.attemptId)
     }
 
@@ -305,6 +425,14 @@ internal open class McpOAuthAndroidCoordinator(
     private fun ignored(error: McpOAuthError) = McpOAuthAndroidStatus(McpOAuthAndroidPhase.FAILED, error = error)
 
     private class Pending(val serverId: String, val attemptId: String, val bridge: McpOAuthRepositoryBridge, val context: Context?) {
+        var store: McpOAuthPendingStore? = null
+        var checkpointed = false
+        fun consumeCheckpoint() {
+            if (checkpointed) {
+                checkNotNull(store).clear()
+                checkpointed = false
+            }
+        }
         var phaseTimer = RuntimePhaseMetrics.Timer(context, RuntimePhase.AUTH_DISCOVERY)
         var server: McpServerSetting? = null
         var credentialRevision: String? = null

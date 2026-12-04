@@ -2,15 +2,32 @@ package io.github.mangi.nexo.agent.tool
 
 import io.github.mangi.nexo.agent.model.AgentConversationCodec
 import io.github.mangi.nexo.agent.model.AgentModelClient
+import io.github.mangi.nexo.agent.model.ChatHistoryPrivacy
+import io.github.mangi.nexo.agent.model.AgentConversationToolCatalog
+import io.github.mangi.nexo.agent.runtime.AgentRunController
+import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** loader 由 Runtime 绑定当前会话；分页只限制返回内容，不修改持久历史。 */
 internal class ConversationHistoryTool(
+    private val allowPrivateHistory: () -> Boolean = { false },
+    private val onPrivateRead: () -> Unit = {},
     private val loader: () -> List<AgentModelClient.ConversationMessage>,
 ) : AgentModelClient.ToolExecutor {
     private var readSnapshot: List<AgentModelClient.ConversationMessage>? = null
+    private var snapshotAllowsPrivate = false
 
+    companion object {
+        fun forRun(runId: String, controller: AgentRunController, loader: () -> List<AgentModelClient.ConversationMessage>) =
+            ConversationHistoryTool(allowPrivateHistory = {
+                val invocation = RuntimeInvocationScope.toolInvocation
+                invocation?.embeddedModel == true && invocation.toolName == AgentConversationToolCatalog.READ_HISTORY &&
+                    (invocation.operationId == runId || controller.isOnDeviceOnly)
+            }, onPrivateRead = controller::requireOnDeviceProcessing, loader = loader)
+    }
+
+    @Synchronized
     override fun execute(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
         val args = JSONObject(toolCall.argumentsJson)
         val query = args.optString("query")
@@ -20,7 +37,16 @@ internal class ConversationHistoryTool(
         var remaining = args.optInt("max_chars", 8000)
         require(index >= 0 && offset >= 0 && remaining in 256..8000)
         // 续读固定同一份历史，不能追着本工具新产生的日志无限读取。
-        if (readSnapshot == null || (index == 0 && offset == 0)) readSnapshot = loader()
+        val allowPrivate = allowPrivateHistory()
+        if (readSnapshot == null || snapshotAllowsPrivate != allowPrivate || (index == 0 && offset == 0)) {
+            val original = loader()
+            val publicHistory = ChatHistoryPrivacy.cloudHistory(original)
+            readSnapshot = if (allowPrivate && original.size != publicHistory.size) {
+                onPrivateRead()
+                original
+            } else publicHistory
+            snapshotAllowsPrivate = allowPrivate
+        }
         val history = checkNotNull(readSnapshot)
         require(index <= history.size)
         val entries = JSONArray()

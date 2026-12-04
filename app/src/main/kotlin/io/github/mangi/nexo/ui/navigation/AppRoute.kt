@@ -266,6 +266,10 @@ sealed interface AppRoute : NavKey {
     data object Plugin2Center : AppRoute
 
     @Serializable
+    @SerialName("io.github.mangi.nexo.ui.navigation.AppRoute.Plugin2Approval")
+    data class Plugin2Approval(val pluginId: String) : AppRoute
+
+    @Serializable
     @SerialName("io.github.mangi.nexo.ui.navigation.AppRoute.Plugin2Page")
     data class Plugin2Page(
         val pluginId: String,

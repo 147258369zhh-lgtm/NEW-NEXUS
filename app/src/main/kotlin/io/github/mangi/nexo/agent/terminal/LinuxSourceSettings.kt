@@ -77,7 +77,7 @@ internal object LinuxSourceSettings {
         return artifact.copy(preferredUrls = urls.distinct(), fallbackUrls = (artifact.preferredUrls + artifact.fallbackUrls).distinct())
     }
     internal fun artifactArchitecture(artifact: VerifiedArtifact): String {
-        if(artifact.id.startsWith("maven") || artifact.id.startsWith("gradle") || artifact.fileName.endsWith(".jar")) return "all"
+        if(artifact.id.startsWith("maven") || artifact.id.startsWith("gradle") || artifact.id == "jadx" || artifact.fileName.endsWith(".jar")) return "all"
         val text = artifact.fileName + " " + artifact.id
         return listOf("aarch64", "x86_64", "arm64", "amd64", "x64").firstOrNull { arch ->
             Regex("(?:^|[-_. ])${Regex.escape(arch)}(?:[-_. ]|${'$'})").containsMatchIn(text)

@@ -500,17 +500,15 @@ internal fun ConversationPanePanel(
                         groups.forEachIndexed { groupIndex, group ->
                             val folder = (group.section as? ConversationDrawerSection.Folder)?.folder
                             if (folder != null) {
-                                val folderRows = mutableListOf<Triple<ConversationDrawerGroup, Int, Boolean>>()
-                                fun appendVisibleFolders(node: ConversationDrawerGroup, depth: Int) {
-                                    folderRows += Triple(node, depth, true)
-                                    val nodeFolder = (node.section as ConversationDrawerSection.Folder).folder
-                                    if (query.isNotBlank() || nodeFolder.id !in collapsedFolderIds) {
-                                        node.children.forEach { appendVisibleFolders(it, depth + 1) }
-                                        folderRows += Triple(node, depth, false)
-                                    }
-                                }
-                                appendVisibleFolders(group, 0)
-                                folderRows.forEach { (folderGroup, depth, heading) ->
+                                val folderRows = ConversationFolderVisibilityPolicy.flattenVisibleFolders(
+                                    root = group,
+                                    collapsedFolderIds = collapsedFolderIds,
+                                    forceExpanded = query.isNotBlank(),
+                                )
+                                folderRows.forEach { folderRow ->
+                                    val folderGroup = folderRow.group
+                                    val depth = folderRow.depth
+                                    val heading = folderRow.heading
                                 val currentFolder = (folderGroup.section as ConversationDrawerSection.Folder).folder
                                 if (heading) {
                                 item(key = "folder-${currentFolder.id}") {
@@ -651,7 +649,7 @@ internal fun ConversationPanePanel(
                             val folder = group.folder
                             // A collapsed parent hides its complete subtree in either list.
                             val hiddenByParent = folder != null && meetingQuery.isBlank() &&
-                                folderHasCollapsedAncestor(folder, meetingFolders, collapsedFolderIds)
+                                ConversationFolderVisibilityPolicy.hasCollapsedAncestor(folder, meetingFolders, collapsedFolderIds)
                             if (!hiddenByParent) {
                             val sectionKey = group.scope
                             val expanded = meetingQuery.isNotBlank() || if (folder != null) {
@@ -1293,16 +1291,6 @@ private fun PaneActionButton(
             tint = fg,
         )
     }
-}
-
-private fun folderHasCollapsedAncestor(folder: ConversationFolderUi, folders: List<ConversationFolderUi>, collapsed: Set<String>): Boolean {
-    var parent = folder.parentId
-    val visited = hashSetOf(folder.id)
-    while (parent != null && visited.add(parent)) {
-        if (parent in collapsed) return true
-        parent = folders.firstOrNull { it.id == parent }?.parentId
-    }
-    return false
 }
 
 @Composable

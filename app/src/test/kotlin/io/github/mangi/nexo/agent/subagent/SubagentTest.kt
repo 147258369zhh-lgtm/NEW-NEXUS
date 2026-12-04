@@ -96,10 +96,12 @@ class SubagentTest {
         assertTrue(SubagentProfile.resolve("personal-assistant").isToolAllowed("search_messages"))
         val personalTools = SubagentProfile.resolve("personal-assistant").filterTools(fullCatalog).toolNames()
         assertTrue(personalTools.containsAll(setOf("search_messages", "search_contacts", "search_calendar_events", "summarize_bills")))
-        assertTrue(SubagentPermissionCatalog.category("personal-read")!!.tools.containsAll(personalTools -
-            setOf("read_file", "stat_file", "list_directory", "glob_files", "grep_files", "read_image",
-                "project_workspace_status", "memory_get", "memory_search", "character_memory_get",
-                "skills_list", "skills_read", "skills_read_resource")))
+        val uncategorizedPersonalTools = personalTools - setOf(
+            "read_file", "file_sha256", "stat_file", "list_directory", "glob_files", "grep_files", "read_image",
+            "project_workspace_status", "memory_get", "memory_search", "character_memory_get",
+            "skills_list", "skills_read", "skills_read_resource",
+        ) - SubagentPermissionCatalog.category("personal-read")!!.tools
+        assertTrue("Uncategorized personal-read tools: $uncategorizedPersonalTools", uncategorizedPersonalTools.isEmpty())
         assertFalse("set_alarm" in personalTools)
         assertFalse("set_setting" in personalTools)
         assertFalse(SubagentProfile.resolve("device-diagnostics").isToolAllowed("search_messages"))
@@ -390,6 +392,7 @@ class SubagentTest {
     @Test
     fun agentLoopQueuesExcessSubagentsAboveConfiguredConcurrency() {
         val releaseLatch = CountDownLatch(1)
+        val queueObserved = CountDownLatch(1)
         val events = mutableListOf<AgentEvent>()
         val running = AtomicInteger(0)
         val peak = AtomicInteger(0)
@@ -444,8 +447,11 @@ class SubagentTest {
                 val count = running.incrementAndGet()
                 peak.accumulateAndGet(count, ::maxOf)
                 try {
-                    if (count == 3) releaseLatch.countDown()
-                    releaseLatch.await(3, TimeUnit.SECONDS)
+                    if (count == 3) {
+                        check(queueObserved.await(10, TimeUnit.SECONDS)) { "expected the fourth subagent to queue" }
+                        releaseLatch.countDown()
+                    }
+                    releaseLatch.await(10, TimeUnit.SECONDS)
                     Thread.sleep(25)
                     AgentModelClient.ToolResult(JSONObject().put("ok", true).put("id", call.id).toString())
                 } finally {
@@ -454,7 +460,10 @@ class SubagentTest {
             },
             runController = AgentRunController(),
             traceFormatter = AgentTraceFormatter(),
-            onEvent = { synchronized(events) { events += it } },
+            onEvent = { event ->
+                synchronized(events) { events += event }
+                if (event is AgentEvent.SubagentQueued) queueObserved.countDown()
+            },
             maxParallelAgents = 3,
         )
         assertEquals("done", loop.run().content)

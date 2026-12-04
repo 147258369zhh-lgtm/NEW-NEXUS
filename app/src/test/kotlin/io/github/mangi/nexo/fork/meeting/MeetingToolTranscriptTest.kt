@@ -5,7 +5,7 @@ import android.content.Context
 import io.github.mangi.nexo.agent.accessibility.AccessibilityWaitPhase
 import io.github.mangi.nexo.agent.runtime.AgentEvent
 import io.github.mangi.nexo.ui.components.ConversationAuthorRole
-import io.github.mangi.nexo.ui.components.AgentTimelineEntry
+import io.github.zhh_lgtm.nexo.ui.chat.AgentTimelineEntry
 import io.github.mangi.nexo.ui.components.toTimelineEntries
 import io.github.mangi.nexo.ui.model.ToolActivityMessageUi
 import io.github.mangi.nexo.ui.model.ToolActivityStatusUi

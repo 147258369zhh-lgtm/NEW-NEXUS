@@ -26,8 +26,7 @@ internal data class AgentExternalArchivePayload(
             .put("userText", userText)
             .put("conversationKey", conversationKey)
             .put("title", title)
-            .put("supplements", org.json.JSONArray(supplements.map { org.json.JSONObject().put("index", it.index)
-                .put("text", it.text).put("createdAt", it.createdAt) }))
+            .put("supplements", org.json.JSONArray(supplements.map { it.toJson() }))
             .also { json ->
                 (thinkingEnabled ?: reasoningEffort?.enablesReasoning)
                     ?.let { json.put("thinkingEnabled", it) }

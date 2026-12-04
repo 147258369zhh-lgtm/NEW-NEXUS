@@ -29,12 +29,16 @@ internal data class GitHubSkillCandidate(
     val path: String,
 )
 
+internal data class GitHubPluginManifest(val directory: String, val blobSha: String)
+
 internal data class GitHubSkillInspection(
     val repository: String,
     val ref: String,
     val commitSha: String,
     val prefix: String?,
     val candidates: List<GitHubSkillCandidate>,
+    val pluginManifests: List<GitHubPluginManifest> = emptyList(),
+    val pluginManifestsTruncated: Boolean = false,
 )
 
 internal class GitHubSkillSourceException(
@@ -135,7 +139,7 @@ internal object GitHubSkillRepositoryParser {
         val ref = normalizeRef(segments[3])
         var path = segments.drop(4).joinToString("/").takeIf { it.isNotBlank() }
             ?.let(::normalizeRelativePath)
-        if (segments[2] == "blob" && path?.substringAfterLast('/') == SKILL_FILE_NAME) {
+        if (segments[2] == "blob" && path != null && path.substringAfterLast('/') in setOf(SKILL_FILE_NAME, "plugin.json")) {
             path = path.substringBeforeLast('/', missingDelimiterValue = ".")
         }
         return GitHubSkillRepository(owner, repository, ref, path)
@@ -201,7 +205,7 @@ internal class PublicGitHubSkillSource(
         ),
     )
 
-    fun inspect(repository: GitHubSkillRepository): GitHubSkillInspection {
+    fun inspect(repository: GitHubSkillRepository, includePluginManifests: Boolean = false): GitHubSkillInspection {
         ensureOpen()
         val ref = repository.ref ?: resolveDefaultBranch(repository)
         val commit = resolveCommit(repository, ref)
@@ -224,19 +228,28 @@ internal class PublicGitHubSkillSource(
             )
         }
         val prefix = repository.path?.takeUnless { it == "." }?.trimEnd('/')
+        val plugins = mutableListOf<GitHubPluginManifest>()
+        var pluginsTruncated = false
         val candidates = buildList {
             val entries = tree.optJSONArray("tree") ?: return@buildList
             for (index in 0 until entries.length()) {
                 val entry = entries.optJSONObject(index) ?: continue
                 if (entry.optString("type") != "blob") continue
-                val skillFilePath = entry.optString("path")
-                if (skillFilePath.substringAfterLast('/') != SKILL_FILE_NAME) continue
+                val entryPath = entry.optString("path")
+                val filename = entryPath.substringAfterLast('/')
+                if (filename != SKILL_FILE_NAME && !(includePluginManifests && filename == "plugin.json")) continue
                 val root = runCatching {
                     GitHubSkillRepositoryParser.normalizeRelativePath(
-                        skillFilePath.substringBeforeLast('/', missingDelimiterValue = "."),
+                        entryPath.substringBeforeLast('/', missingDelimiterValue = "."),
                     )
                 }.getOrNull() ?: continue
                 if (prefix != null && root != prefix && !root.startsWith("$prefix/")) continue
+                if (filename == "plugin.json") {
+                    val blob = entry.optString("sha")
+                    if (entry.optString("mode") !in setOf("100644", "100755") || !COMMIT_SHA_PATTERN.matches(blob)) continue
+                    if (plugins.size < MAX_CANDIDATES) plugins += GitHubPluginManifest(root, blob) else pluginsTruncated = true
+                    continue
+                }
                 add(
                     GitHubSkillCandidate(
                         name = root.substringAfterLast('/').takeUnless { root == "." }
@@ -258,23 +271,29 @@ internal class PublicGitHubSkillSource(
             commitSha = commit.sha,
             prefix = prefix,
             candidates = candidates,
+            pluginManifests = plugins.sortedBy { it.directory },
+            pluginManifestsTruncated = pluginsTruncated,
         )
+    }
+
+    fun readPluginManifest(repository: GitHubSkillRepository, manifest: GitHubPluginManifest): String {
+        val blob = getJson(apiUrl("repos", repository.owner, repository.repository, "git", "blobs", manifest.blobSha),
+            MAX_METADATA_RESPONSE_BYTES)
+        if (!blob.optString("sha").equals(manifest.blobSha, ignoreCase = true) || blob.optString("encoding") != "base64") {
+            throw GitHubSkillSourceException("INVALID_GITHUB_RESPONSE", "插件清单与已检查的仓库文件不一致")
+        }
+        val bytes = try {
+            java.util.Base64.getDecoder().decode(blob.getString("content").replace("\n", "").replace("\r", ""))
+        } catch (_: IllegalArgumentException) {
+            throw GitHubSkillSourceException("INVALID_GITHUB_RESPONSE", "插件清单编码无效")
+        }
+        return bytes.toString(Charsets.UTF_8)
     }
 
     fun downloadArchive(repository: GitHubSkillRepository): DownloadedGitHubArchive {
         ensureOpen()
         val ref = repository.ref ?: resolveDefaultBranch(repository)
-        val resolvedCommitSha = resolveCommit(repository, ref).sha
-        if (
-            COMMIT_SHA_PATTERN.matches(ref) &&
-            !resolvedCommitSha.equals(ref, ignoreCase = true)
-        ) {
-            throw GitHubSkillSourceException(
-                "GITHUB_COMMIT_MISMATCH",
-                "GitHub 返回的 commit 与已检查版本不一致",
-            )
-        }
-        val commitSha = ref.takeIf(COMMIT_SHA_PATTERN::matches) ?: resolvedCommitSha
+        val commitSha = resolveCommit(repository, ref).sha
         ensureSafeCacheDirectory()
         cleanupStaleArchives()
         val target = File.createTempFile(ARCHIVE_PREFIX, ".zip", cacheDirectory)
@@ -328,6 +347,9 @@ internal class PublicGitHubSkillSource(
                 "INVALID_GITHUB_RESPONSE",
                 "GitHub 未返回有效 commit/tree SHA",
             )
+        }
+        if (COMMIT_SHA_PATTERN.matches(ref) && !sha.equals(ref, ignoreCase = true)) {
+            throw GitHubSkillSourceException("GITHUB_COMMIT_MISMATCH", "GitHub 返回的 commit 与已检查版本不一致")
         }
         return CommitPointer(sha = sha, treeSha = treeSha)
     }

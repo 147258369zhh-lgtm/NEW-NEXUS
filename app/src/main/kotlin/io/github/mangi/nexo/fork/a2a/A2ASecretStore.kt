@@ -21,14 +21,20 @@ internal class A2ASecretStore(context: Context, private val keyProvider: ((Boole
         Context.MODE_PRIVATE or Context.MODE_MULTI_PROCESS,
     )
 
-    fun save(alias: String, secret: String): String {
+    fun save(alias: String, secret: String): String = saveReplacing(alias, secret, null)
+
+    /** Encrypt first, then publish the replacement and remove the superseded alias in one edit. */
+    fun saveReplacing(alias: String, secret: String, retiredAlias: String?): String {
         requireValidAlias(alias)
+        retiredAlias?.let(::requireValidAlias)
+        require(retiredAlias != alias)
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key(true))
         val encrypted = cipher.doFinal(secret.toByteArray(Charsets.UTF_8))
         val payload = cipher.iv + encrypted
         check(preferences.edit()
             .putString(alias, Base64.encodeToString(payload, Base64.NO_WRAP))
+            .apply { retiredAlias?.let { remove(it) } }
             .commit()) { "连接凭据未保存" }
         return alias
     }
@@ -52,9 +58,15 @@ internal class A2ASecretStore(context: Context, private val keyProvider: ((Boole
 
     fun delete(alias: String?) {
         if (alias == null) return
-        requireValidAlias(alias)
-        check(preferences.edit().remove(alias).commit()) { "连接凭据未删除" }
+        deleteAliases(alias)
     }
+
+    /** Remove both aliases together so a revoked credential cannot be restored by fallback. */
+    fun deleteAliases(vararg aliases: String) {
+        aliases.forEach(::requireValidAlias)
+        check(preferences.edit().apply { aliases.forEach { remove(it) } }.commit()) { "连接凭据未删除" }
+    }
+
     fun encryptedSnapshot(alias: String): String? { requireValidAlias(alias); return preferences.getString(alias, null) }
     fun restoreEncryptedSnapshot(alias: String, value: String?) {
         requireValidAlias(alias)

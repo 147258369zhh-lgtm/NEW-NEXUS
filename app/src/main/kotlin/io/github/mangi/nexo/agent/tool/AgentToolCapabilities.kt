@@ -6,14 +6,13 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
-import io.github.mangi.nexo.NexoApp
 import io.github.mangi.nexo.agent.accessibility.AgentAccessibilityBridge
-import io.github.mangi.nexo.agent.accessibility.AgentAccessibilityService
 import io.github.mangi.nexo.agent.accessibility.AccessibilityProtectionClient
 import io.github.mangi.nexo.agent.accessibility.RootAccessibilityRecovery
 import io.github.mangi.nexo.agent.device.AgentNotificationHistoryService
 import io.github.mangi.nexo.agent.device.RootAccessState
-import io.github.mangi.nexo.agent.device.RootAccess
+import io.github.mangi.nexo.agent.device.DeviceRuntimeSnapshot
+import io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbRuntime
 import io.github.mangi.nexo.agent.permission.NexoAndroidPermissionRegistry
 import io.github.mangi.nexo.agent.model.AgentVoiceToolCatalog
 import io.github.mangi.nexo.agent.voice.AgentVoiceRoute
@@ -27,6 +26,7 @@ internal data class AgentToolCapabilities(
     override val lsposedAvailable: Boolean = false,
     override val accessibilityAvailable: Boolean = true,
     override val accessibilityRecoveryAvailable: Boolean = false,
+    override val wirelessAdbAvailable: Boolean = false,
     override val notificationsAllowed: Boolean = true,
     override val usageAllowed: Boolean = true,
     override val locationAllowed: Boolean = true,
@@ -71,16 +71,20 @@ internal data class AgentToolCapabilities(
         fun isColorOsDevice(): Boolean = Build.MANUFACTURER.lowercase(Locale.ROOT) in
             setOf("oppo", "oneplus", "realme")
 
+        fun isWirelessAdbAvailable(context: Context): Boolean = WirelessAdbRuntime.canAttemptConnection(context)
+
         fun capture(context: Context): AgentToolCapabilities {
-            val root = RootAccess.state.value
+            val runtime = DeviceRuntimeSnapshot.capture(context)
+            val root = runtime.root
             return AgentToolCapabilities(
                 rootAvailable = root.isGranted,
                 voiceRouteAvailable = { AgentVoiceRoute.isAvailable(context) },
                 rootState = root,
-                lsposedAvailable = NexoApp.serviceInstance != null,
+                lsposedAvailable = runtime.frameworkConnected,
                 accessibilityAvailable = AgentAccessibilityBridge.isAvailable(context),
-                accessibilityRecoveryAvailable = (NexoApp.serviceInstance != null &&
+                accessibilityRecoveryAvailable = (runtime.frameworkConnected &&
                     AccessibilityProtectionClient.isEnabled(context)) || RootAccessibilityRecovery.canRecover(context),
+                wirelessAdbAvailable = runtime.wirelessAdb.canAttempt,
                 notificationsAllowed = AgentNotificationHistoryService.isEnabled(context),
                 usageAllowed = AgentPersonalContextTools.hasUsageAccess(context),
                 locationAllowed = context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED ||

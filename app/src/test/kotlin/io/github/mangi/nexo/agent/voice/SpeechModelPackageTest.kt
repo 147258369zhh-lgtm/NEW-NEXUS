@@ -3,6 +3,7 @@ package io.github.mangi.nexo.agent.voice
 import android.app.Application
 import io.github.mangi.nexo.data.repository.*
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorOutputStream
@@ -25,6 +26,77 @@ import com.sun.net.httpserver.HttpServer
 @Config(sdk = [36], application = Application::class)
 class SpeechModelPackageTest {
     @get:Rule val temporary = TemporaryFolder()
+    @Test fun installedOldSpeechManifestKeepsItsDirectoryHashAcrossRepeatedVerification() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val data = context.filesDir.resolve("local_models")
+        val root = data.resolve("models/speech-existing").apply { mkdirs() }
+        listOf("model.onnx", "tokens.txt").forEach { root.resolve(it).writeText("fixture") }
+        val old = root.resolve("nexus-speech.json").apply { writeText(speechManifest) }
+        val hash = SpeechModelPackage.directoryHash(root)
+        val record = LocalModelRecord(
+            id = "speech-existing", displayName = "Existing speech model", fileName = root.name,
+            format = LocalModelFormat.ONNX, sizeBytes = SpeechModelPackage.directorySize(root), sha256 = hash,
+        )
+        val disk = LocalModelCatalogDisk(data.resolve("index-v1.json"), Json { encodeDefaults = true })
+        disk.exclusiveWrite { disk.write(LocalModelCatalog(models = listOf(record))) }
+        LocalModelRepository.init(context)
+        LocalModelRepository.refresh()
+
+        repeat(2) {
+            val verified = LocalModelRepository.verify(record.id)
+            assertNotNull(verified.lastVerifiedAt)
+            assertEquals(hash, verified.sha256)
+            assertEquals("sensevoice", SpeechModelPackage.inspect(root)?.architecture)
+            assertEquals(hash, SpeechModelPackage.directoryHash(root))
+            assertFalse(root.resolve("nexo-speech.json").exists())
+            assertEquals(speechManifest, old.readText())
+        }
+    }
+
+    @Test fun newZipAndTarRejectTheRetiredManifestAndRemoveOnlyStaging() {
+        val installed = temporary.newFolder("installed").resolve("model.onnx").apply { writeText("installed model") }
+        for ((index, tar, oldName) in listOf(
+            Triple(0, false, "nexus-speech.json"), Triple(1, true, "NEXUS-SPEECH.JSON"),
+        )) {
+            val staging = temporary.root.resolve("legacy-stage-$index")
+            val bytes = archive(fixture(extra = mapOf(
+                "sherpa-sensevoice/nexo-speech.json" to speechManifest.encodeToByteArray(),
+                "sherpa-sensevoice/extra/deep/folder/other/nested/$oldName" to speechManifest.encodeToByteArray(),
+            )), tar)
+            val failure = assertThrows(IllegalArgumentException::class.java) {
+                SpeechModelPackage.extract(bytes.inputStream(), if (tar) "model.tar.bz2" else "model.zip", staging, 16 * 1024)
+            }
+            assertTrue(failure.message.orEmpty().contains("不支持旧版语音模型清单"))
+            assertFalse(staging.exists())
+            assertEquals("installed model", installed.readText())
+        }
+    }
+
+    @Test fun newFolderRejectsOnlyOldManifestWithoutRenamingIt() {
+        val folder = temporary.newFolder("selected-folder")
+        val old = folder.resolve("nexus-speech.json").apply { writeText(speechManifest) }
+        val hash = SpeechModelPackage.directoryHash(folder)
+        val failure = assertThrows(IllegalArgumentException::class.java) { SpeechModelPackage.findImportRoot(folder) }
+        assertTrue(failure.message.orEmpty().contains("不支持旧版语音模型清单"))
+        assertEquals(hash, SpeechModelPackage.directoryHash(folder))
+        assertEquals(speechManifest, old.readText())
+        assertFalse(folder.resolve("nexo-speech.json").exists())
+    }
+
+    private val speechManifest = """{"version":1,"architecture":"sensevoice","files":{"model":"model.onnx","tokens":"tokens.txt"}}"""
+
+    @Test fun conflictingSpeechManifestsArePreservedAndRejected() {
+        val root = temporary.newFolder("conflicting-speech-manifest")
+        val current = root.resolve("nexo-speech.json").apply { writeText("current") }
+        val legacy = root.resolve("nexus-speech.json").apply { writeText("legacy") }
+
+        val failure = assertThrows(IllegalArgumentException::class.java) { SpeechModelPackage.inspect(root) }
+
+        assertTrue(failure.message.orEmpty().contains("互相冲突"))
+        assertEquals("current", current.readText())
+        assertEquals("legacy", legacy.readText())
+    }
+
     @Test fun ttsPassesPackagedPhonemizerDirectoriesToNativeEngine() {
         val root = temporary.newFolder("sherpa-kokoro")
         listOf("model.onnx", "tokens.txt", "lexicon.txt", "voices.bin").forEach { root.resolve(it).writeText("fixture") }

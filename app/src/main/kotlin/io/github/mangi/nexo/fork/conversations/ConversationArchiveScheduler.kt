@@ -15,7 +15,9 @@ internal object ConversationArchiveScheduler {
 
     fun sync(context: Context, settings: ConversationArchiveSettings) {
         val workManager = WorkManager.getInstance(context.applicationContext)
-        if (!settings.enabled) {
+        val shortEnabled = ShortConversationArchiveSettingsStore.read(context).enabled
+        val semanticEnabled = SemanticArchiveSettingsStore.read(context).enabled
+        if (!settings.enabled && !shortEnabled && !semanticEnabled) {
             workManager.cancelUniqueWork(PERIODIC_WORK_NAME)
             return
         }

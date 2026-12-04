@@ -124,6 +124,118 @@ class A2AAgentRepositoryCompatibilityTest {
         }
     }
 
+    @Test fun userNameSurvivesRemoteRenamesAndCanReturnToFollowingTheCard() = runBlocking {
+        val remoteName = java.util.concurrent.atomic.AtomicReference("Remote")
+        val server = server()
+        val base = "http://127.0.0.1:${server.address.port}"
+        server.createContext("/card") { exchange ->
+            val card = JSONObject(fixtureCard("$base/rpc")).put("name", remoteName.get())
+                .put("_nexoLocalDisplayName", true)
+            val body = card.toString().toByteArray()
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            val url = "$base/card"
+            A2AHttpClient(a2aPeerPolicyForManualEndpoint(url)).use { client ->
+                val first = A2AAgentRepository(context, client)
+                val saved = first.discoverAndAddAgent("Remote", url)
+                A2ADatabase.closeForTests()
+                val repository = A2AAgentRepository(context, client)
+                remoteName.set("Server two")
+                assertEquals("Remote", repository.refreshAgentCard(saved.id).displayName)
+                repository.updateAgentConnection(saved.id, "Home PC", null)
+                remoteName.set("Home PC")
+                repository.refreshAgentCard(saved.id)
+                remoteName.set("Server three")
+                assertEquals("Home PC", repository.refreshAgentCard(saved.id).displayName)
+                val automatic = repository.updateAgentConnection(saved.id, "", null)
+                assertEquals("Server three", automatic.displayName)
+                repository.updateAgentConnection(saved.id, automatic.displayName, automatic.endpointUrl)
+                remoteName.set("Server four")
+                assertEquals("Server four", repository.refreshAgentCard(saved.id).displayName)
+                assertEquals(saved.id, repository.observeAgents().first().single().id)
+            }
+        } finally { server.shutdown() }
+    }
+
+    @Test fun wrongTaskInStatusOrCancellationCannotReplaceTheOriginalReceipt() = runBlocking {
+        val count = AtomicInteger()
+        val server = server().apply {
+            createContext("/a2a") { exchange ->
+                val rpc = JSONObject(exchange.requestBody.bufferedReader().readText())
+                val answer = task("TASK_STATE_COMPLETED", "result").put("id", if (count.incrementAndGet() <= 2) "other-task" else "remote-task")
+                val bytes = envelope(rpc.getString("id"), answer).toByteArray()
+                exchange.responseHeaders.set("Content-Type", "application/json")
+                exchange.sendResponseHeaders(200, bytes.size.toLong())
+                exchange.responseBody.use { it.write(bytes) }
+            }
+            start()
+        }
+        try {
+            val dao = A2ADatabase.get(context).dao()
+            val peer = peer(server.address.port)
+            dao.upsertAgent(peer)
+            val original = A2ATaskEntity("local", peer.id, "remote-task", "remote-context", "WORKING", null, false, null, null, null, 1, 1)
+            dao.upsertTask(original)
+            A2AHttpClient(a2aPeerPolicyForManualEndpoint(peer.cardUrl)).use { client ->
+                val repo = A2AAgentRepository(context, client, dao)
+                assertTrue(runCatching { repo.getTask(peer.id, original.localId) }.exceptionOrNull() is A2AProtocolException)
+                assertEquals(original, dao.task(original.localId))
+                assertTrue(runCatching { repo.cancelTask(peer.id, original.localId) }.exceptionOrNull() is A2AProtocolException)
+                val uncertain = requireNotNull(dao.task(original.localId))
+                assertTrue(uncertain.cancelUnconfirmed)
+                assertEquals(original.remoteTaskId, uncertain.remoteTaskId)
+                assertEquals(original.state, uncertain.state)
+                assertTrue(repo.observeEvents(original.localId).first().isEmpty())
+                assertEquals("remote-task", repo.getTask(peer.id, original.localId).id)
+                assertEquals("COMPLETED", dao.task(original.localId)?.state)
+                assertEquals(3, count.get())
+            }
+        } finally { server.shutdown() }
+    }
+
+    @Test fun streamIgnoresAnotherTasksStatusAndArtifactAfterAValidReceipt() = runBlocking {
+        for (isArtifact in listOf(false, true)) {
+            val requests = AtomicInteger()
+            val server = server().apply {
+                createContext("/a2a") { exchange ->
+                    requests.incrementAndGet()
+                    val rpcId = JSONObject(exchange.requestBody.bufferedReader().readText()).getString("id")
+                    val other = JSONObject().put("taskId", "other").put("contextId", "remote-context")
+                    val update = if (isArtifact) {
+                        other.put("artifact", JSONObject().put("artifactId", "wrong-file").put("parts",
+                            org.json.JSONArray().put(JSONObject().put("text", "other user's output"))))
+                        JSONObject().put("artifactUpdate", other)
+                    } else JSONObject().put("statusUpdate", other.put("status", JSONObject().put("state", "TASK_STATE_COMPLETED")))
+                    val events = listOf(JSONObject().put("task", task("TASK_STATE_WORKING")), update)
+                    val body = events.joinToString("") { "data: ${envelope(rpcId, it)}\n\n" }.toByteArray()
+                    exchange.responseHeaders.set("Content-Type", "text/event-stream")
+                    exchange.sendResponseHeaders(200, body.size.toLong())
+                    exchange.responseBody.use { it.write(body) }
+                }
+                start()
+            }
+            try {
+                val dao = A2ADatabase.get(context).dao()
+                val peer = peer(server.address.port).copy(id = "peer-$isArtifact")
+                dao.upsertAgent(peer)
+                val local = "local-$isArtifact"
+                A2AHttpClient(a2aPeerPolicyForManualEndpoint(peer.cardUrl)).use { client ->
+                    val repo = A2AAgentRepository(context, client, dao)
+                    val response = repo.sendMessage(peer.id, message(), clientTaskId = local, returnImmediately = true, preventReplay = true)
+                    assertEquals(A2ATaskState.WORKING, response.task?.status?.state)
+                    assertEquals("remote-task", dao.task(local)?.remoteTaskId)
+                    assertEquals("WORKING", dao.task(local)?.state)
+                    assertTrue(repo.observeArtifacts(local).first().isEmpty())
+                    assertEquals(listOf("task"), repo.observeEvents(local).first().map { it.kind })
+                    assertEquals(1, requests.get())
+                }
+            } finally { server.shutdown() }
+        }
+    }
+
     @Test fun explicitEndpointOverrideSurvivesCardRefresh() = runBlocking {
         var declaredEndpoint = "http://100.110.70.49:9900/"
         val server = server().apply {
@@ -180,6 +292,125 @@ class A2AAgentRepositoryCompatibilityTest {
             assertEquals("http://127.0.0.1:9900/", dao.agent(saved.id)!!.endpointUrl)
         }
     }
+
+    @Test fun credentialOnlyEditInvalidatesFrozenCallsAndFreshCallsUseReplacementToken() = runBlocking {
+        val headers = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val server = server().apply {
+            createContext("/a2a") { exchange ->
+                headers.add(exchange.requestHeaders.getFirst("Authorization").orEmpty())
+                val request = JSONObject(exchange.requestBody.bufferedReader().readText())
+                val body = envelope(request.getString("id"), JSONObject().put("task", task("TASK_STATE_COMPLETED"))).toByteArray()
+                exchange.sendResponseHeaders(200, body.size.toLong())
+                exchange.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        try {
+            val endpoint = "http://127.0.0.1:${server.address.port}/a2a"
+            val card = fixtureCard(endpoint)
+            val dao = A2ADatabase.get(context).dao()
+            val secrets = A2ASecretStore(context) { SecretKeySpec(ByteArray(32) { 7 }, "AES") }
+            val alias = secrets.save("fixture-rotate", "old-fixture")
+            val original = peer(server.address.port).copy(displayName = "Remote", cardJson = card, authSecretAlias = alias)
+            dao.upsertAgent(original)
+            A2AHttpClient(a2aPeerPolicyForManualEndpoint(endpoint)).use { client ->
+                val repository = A2AAgentRepository(context, client, dao, secrets)
+                val baseline = repository.updateAgentConnection(original.id, original.displayName, null)
+                val old = A2AAgentRepository(context, client, dao, secrets, boundPeer = baseline)
+                old.sendMessage(original.id, message())
+                val edited = repository.updateAgentConnection(original.id, original.displayName, null, "new-fixture")
+                assertEquals(baseline, edited.copy(authSecretAlias = alias, updatedAt = baseline.updatedAt))
+                assertNotEquals(alias, edited.authSecretAlias)
+                assertNull(secrets.load(alias))
+                assertTrue(runCatching { old.sendMessage(original.id, message(), "blocked", preventReplay = true) }
+                    .exceptionOrNull() is A2AProtocolException)
+                assertNull(dao.task("blocked"))
+                val fresh = A2AAgentRepository(context, client, dao, secrets, boundPeer = edited)
+                fresh.sendMessage(edited.id, message())
+                assertEquals(listOf("Bearer old-fixture", "Bearer new-fixture"), headers.toList())
+            }
+        } finally { server.shutdown() }
+    }
+
+    @Test fun endpointEditDuringStreamingFailureBlocksOldFallbackAndFreshSendUsesNewEndpoint() = runBlocking {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val paths = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val server = server()
+        val root = "http://127.0.0.1:${server.address.port}"
+        server.createContext("/") { exchange ->
+            paths.add(exchange.requestURI.path)
+            val req = JSONObject(exchange.requestBody.bufferedReader().readText())
+            val id = req.getString("id")
+            val response = if (req.getString("method") != "SendMessage") {
+                entered.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                JSONObject().put("jsonrpc", "2.0").put("id", id).put("error", JSONObject()
+                    .put("code", -32601).put("message", "Method not found")).toString()
+            } else envelope(id, JSONObject().put("task", task("TASK_STATE_COMPLETED")))
+            val body = response.toByteArray()
+            exchange.responseHeaders.set("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            val original = peer(server.address.port).copy(cardJson = JSONObject(fixtureCard("$root/a2a"))
+                .put("capabilities", JSONObject().put("streaming", true)).toString())
+            val dao = A2ADatabase.get(context).dao()
+            dao.upsertAgent(original)
+            A2AHttpClient(a2aPeerPolicyForManualEndpoint(original.endpointUrl)).use { client ->
+                val old = A2AAgentRepository(context, client, dao, boundPeer = original)
+                val started = async(Dispatchers.IO) {
+                    runCatching { old.sendMessage(original.id, message(), returnImmediately = true) }
+                }
+                val edited = try {
+                    assertTrue(entered.await(5, TimeUnit.SECONDS))
+                    A2AAgentRepository(context, client).updateAgentConnection(original.id, "edited", "$root/new")
+                } finally { release.countDown() }
+                assertTrue(started.await().exceptionOrNull() is A2AProtocolException)
+                assertEquals(listOf("/a2a"), paths.toList())
+                A2AAgentRepository(context, client, dao, boundPeer = edited).sendMessage(edited.id, message())
+                assertEquals(listOf("/a2a", "/new"), paths.toList())
+            }
+        } finally { release.countDown(); server.shutdown() }
+    }
+
+    @Test fun lateCardRefreshCannotReenableDisabledConnection() = runBlocking {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val server = server()
+        val endpoint = "http://127.0.0.1:${server.address.port}/a2a"
+        val card = fixtureCard(endpoint)
+        server.createContext("/card") { exchange ->
+            entered.countDown()
+            release.await(5, TimeUnit.SECONDS)
+            val body = card.toByteArray()
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            val source = peer(server.address.port).copy(cardJson = card)
+            val dao = A2ADatabase.get(context).dao()
+            dao.upsertAgent(source)
+            A2AHttpClient(a2aPeerPolicyForManualEndpoint(endpoint)).use { client ->
+                val repository = A2AAgentRepository(context, client)
+                val refresh = async(Dispatchers.IO) { runCatching { repository.refreshAgentCard(source.id) } }
+                try {
+                    assertTrue(entered.await(5, TimeUnit.SECONDS))
+                    repository.setAgentEnabled(source.id, false)
+                } finally { release.countDown() }
+                assertTrue(refresh.await().exceptionOrNull() is A2AProtocolException)
+                assertFalse(dao.agent(source.id)!!.enabled)
+                repository.setAgentEnabled(source.id, true)
+                assertTrue(repository.refreshAgentCard(source.id).enabled)
+            }
+        } finally { release.countDown(); server.shutdown() }
+    }
+
+    private fun fixtureCard(endpoint: String) =
+        """{"name":"Remote","description":"fixture","version":"1.0","supportedInterfaces":[{"url":"$endpoint","protocolBinding":"JSONRPC","protocolVersion":"1.0"}],"defaultInputModes":["text/plain"],"defaultOutputModes":["text/plain"],"skills":[]}"""
 
     private fun message() = A2AMessage("message", A2ARole.USER, listOf(A2APart(text = "fixture request")))
     private fun task(state: String, text: String? = null) = JSONObject().put("id", "remote-task")

@@ -35,23 +35,32 @@ internal object CloudDocumentTools {
         args: JSONObject,
         config: CloudToolsRuntimeConfig,
         transport: CloudApiTransport = CloudApiTransport(),
+        screenOcrInput: CloudInputFile? = null,
     ): JSONObject = context.cancellableCloudIo {
         try {
             val operation = args.optString("operation")
             require(operation in operations) { "不支持的文档云能力" }
+            val screenOcr = operation == "ocr" && args.optString("input_source") == "current_screen"
+            require(!args.has("input_source") || screenOcr)
+            require(!args.has("observation_id") || screenOcr)
+            if (screenOcr) {
+                require(!args.has("file") && args.optString("observation_id").isNotBlank())
+                require(screenOcrInput != null)
+                require(args.optString("request_id").matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]{7,127}")))
+            }
             val route = config.route(operation)
             val provider = chooseProvider(config, route)
             val call: suspend () -> JSONObject = {
                 context.controller.throwIfCancelled()
                 val result = when (operation) {
-                    "ocr" -> if (provider == "baidu") baiduOcr(context, args, config, route, transport)
-                        else try { deepSeekOcr(context, args, config, route, transport) }
+                    "ocr" -> if (provider == "baidu") baiduOcr(context, args, config, route, transport, screenOcrInput)
+                        else try { deepSeekOcr(context, args, config, route, transport, screenOcrInput) }
                         catch (failure: CloudApiException) {
                             // Only definite pre-execution rejection permits a different billed API.
                             // A disconnect, timeout, 5xx or malformed success never triggers failover.
                             if (route.backup != "baidu" || !config.credentials.configured("baidu") ||
                                 failure.outcomeUnknown || failure.httpStatus !in setOf(401, 402, 403, 404, 429)) throw failure
-                            baiduOcr(context, args, config, route, transport).put("provider", "baidu").put("used_backup", true)
+                            baiduOcr(context, args, config, route, transport, screenOcrInput).put("provider", "baidu").put("used_backup", true)
                         }
                     "file_upload" -> upload(context, args, config, route, transport)
                     "file_status", "file_list", "file_delete" -> files(context, args, config, route, transport)
@@ -69,7 +78,8 @@ internal object CloudDocumentTools {
                 if (!result.has("provider")) result.put("provider", provider)
                 result.put("operation", operation)
             }
-            if (operation in setOf("file_status", "file_list", "document_status")) call()
+            if (screenOcr) call().put("request_id", args.optString("request_id"))
+            else if (operation in setOf("file_status", "file_list", "document_status")) call()
             else {
                 val requestId = args.optString("request_id")
                 val fingerprintArgs = JSONObject(args.toString()).put("provider", provider)
@@ -105,8 +115,8 @@ internal object CloudDocumentTools {
     }
 
     private suspend fun deepSeekOcr(ctx: CloudToolContext, args: JSONObject, config: CloudToolsRuntimeConfig,
-        route: CloudCapabilityRoute, http: CloudApiTransport): JSONObject {
-        val file = input(ctx, args)
+        route: CloudCapabilityRoute, http: CloudApiTransport, screenOcrInput: CloudInputFile? = null): JSONObject {
+        val file = input(ctx, args, screenOcrInput = screenOcrInput)
         val purpose = purpose(args, allowUserData = false)
         val result = http.multipart(ctx.controller, ds(config, "/v1/tools/ocr"), mapOf("purpose" to purpose), file,
             bearer(config.credentials.deepSeekApiKey), minOf(route.timeoutSeconds, 180), fileLimit(route, 100))
@@ -120,13 +130,17 @@ internal object CloudDocumentTools {
                 append(page.optString("text")).append("\n\n")
             }
         }
-        val output = saveText(ctx, args, text, "ocr.md", "text/markdown")
-        val raw = saveJson(ctx, args, result, "ocr-pages.json")
+        val screenOcr = isCurrentScreenOcr(args)
         val summary = JSONObject().put("id", result.optString("id")).put("purpose", purpose)
             .put("page_count", pages.length()).put("usage", result.optJSONObject("usage"))
-        return success(summary).put("text", text.take(MAX_PREVIEW)).put("output", output).put("structured_output", raw)
+        val response = success(summary).put("text", text.take(MAX_PREVIEW))
             .put("complete", incomplete.length() == 0).put("incomplete_pages", incomplete)
             .put("billing_notice", "客户端取消不等于供应商取消；成功页仍可能计费")
+        if (!screenOcr) {
+            response.put("output", saveText(ctx, args, text, "ocr.md", "text/markdown"))
+                .put("structured_output", saveJson(ctx, args, result, "ocr-pages.json"))
+        }
+        return response
     }
 
     private fun upload(ctx: CloudToolContext, args: JSONObject, config: CloudToolsRuntimeConfig,
@@ -229,8 +243,8 @@ internal object CloudDocumentTools {
     }
 
     private suspend fun baiduOcr(ctx: CloudToolContext, args: JSONObject, config: CloudToolsRuntimeConfig,
-        route: CloudCapabilityRoute, http: CloudApiTransport): JSONObject {
-        val file = input(ctx, args)
+        route: CloudCapabilityRoute, http: CloudApiTransport, screenOcrInput: CloudInputFile? = null): JSONObject {
+        val file = input(ctx, args, screenOcrInput = screenOcrInput)
         val payload = baiduImage(ctx, file, route)
         if (args.has("language_type")) payload["language_type"] = args.getString("language_type").take(40)
         payload["detect_direction"] = args.optBoolean("detect_direction", true).toString()
@@ -238,8 +252,14 @@ internal object CloudDocumentTools {
             payload, timeoutSeconds = route.timeoutSeconds)
         val words = result.optJSONArray("words_result") ?: throw CloudApiException("invalid_ocr_response", outcomeUnknown = true)
         val text = (0 until words.length()).joinToString("\n") { words.optJSONObject(it)?.optString("words").orEmpty() }
-        return success(result).put("text", text.take(MAX_PREVIEW)).put("output", saveText(ctx, args, text, "ocr.txt", "text/plain"))
-            .put("structured_output", saveJson(ctx, args, result, "ocr-structure.json"))
+        val screenOcr = isCurrentScreenOcr(args)
+        val response = success(if (screenOcr) JSONObject().put("words_result_num", words.length()) else result)
+            .put("text", text.take(MAX_PREVIEW))
+        if (!screenOcr) {
+            response.put("output", saveText(ctx, args, text, "ocr.txt", "text/plain"))
+                .put("structured_output", saveJson(ctx, args, result, "ocr-structure.json"))
+        }
+        return response
     }
 
     private suspend fun parseDocument(ctx: CloudToolContext, args: JSONObject, config: CloudToolsRuntimeConfig,
@@ -477,11 +497,23 @@ internal object CloudDocumentTools {
         return token
     }
 
-    private fun input(ctx: CloudToolContext, args: JSONObject, key: String = "file"): CloudInputFile {
+    private fun input(
+        ctx: CloudToolContext,
+        args: JSONObject,
+        key: String = "file",
+        screenOcrInput: CloudInputFile? = null,
+    ): CloudInputFile {
+        if (isCurrentScreenOcr(args)) {
+            require(key == "file")
+            return screenOcrInput ?: throw CloudApiException("screen_observation_unavailable")
+        }
         val reference = args.optString(key).ifBlank { args.optString("file") }
         require(reference.isNotBlank() && reference.length <= 8192)
         return ctx.resolveInput(reference)
     }
+
+    private fun isCurrentScreenOcr(args: JSONObject): Boolean =
+        args.optString("operation") == "ocr" && args.optString("input_source") == "current_screen"
 
     private fun resources(ctx: CloudToolContext, config: CloudToolsRuntimeConfig, provider: String): CloudDocumentResourceStore {
         return CloudDocumentResourceStore(ctx.androidContext, ctx.scopeKey, accountFingerprint(config, provider))

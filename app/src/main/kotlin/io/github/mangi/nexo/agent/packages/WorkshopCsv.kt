@@ -10,71 +10,14 @@ internal object WorkshopCsv {
     const val MAX_COLUMNS = 64
     const val MAX_FIELD_LENGTH = 4096
     private const val MAX_RECORDS = 256
-    private enum class State { START, UNQUOTED, QUOTED, AFTER_QUOTE }
-
     fun parse(csv: String): List<List<String>> {
         require(csv.length <= MAX_BYTES && csv.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "WORKSHOP_CSV_INPUT_LIMIT" }
-        val records = mutableListOf<List<String>>()
-        val row = mutableListOf<String>()
-        val field = StringBuilder()
-        var state = State.START
-        var rowOpen = false
-        fun appendField(ch: Char) {
-            require(field.length < MAX_FIELD_LENGTH) { "WORKSHOP_CSV_FIELD_LIMIT" }
-            field.append(ch)
-        }
-        fun endField() {
-            require(row.size < MAX_COLUMNS) { "WORKSHOP_CSV_COLUMN_LIMIT" }
-            row += field.toString()
-            field.setLength(0)
-            state = State.START
-        }
-        fun endRow() {
-            require(records.size < MAX_RECORDS) { "WORKSHOP_CSV_ROW_LIMIT" }
-            endField()
-            require(records.firstOrNull()?.size?.let { it == row.size } != false) { "WORKSHOP_CSV_RAGGED_ROW" }
-            records += row.toList()
-            row.clear()
-            rowOpen = false
-        }
-
-        var index = if (csv.startsWith('\uFEFF')) 1 else 0
-        while (index < csv.length) {
-            val ch = csv[index++]
-            require((!ch.isISOControl() || ch in "\t\n\r") && ch != '\uFFFE' && ch != '\uFFFF' &&
-                (!ch.isHighSurrogate() || csv.getOrNull(index)?.isLowSurrogate() == true) &&
-                (!ch.isLowSurrogate() || csv.getOrNull(index - 2)?.isHighSurrogate() == true)) { "WORKSHOP_CSV_CONTROL_CHARACTER" }
-            when {
-                ch == '\r' || ch == '\n' -> {
-                    if (ch == '\r' && csv.getOrNull(index) == '\n') index++
-                    if (state == State.QUOTED) appendField('\n') else if (rowOpen) endRow()
-                }
-                state == State.QUOTED -> {
-                    if (ch != '"') appendField(ch)
-                    else if (csv.getOrNull(index) == '"') { index++; appendField('"') }
-                    else state = State.AFTER_QUOTE
-                }
-                else -> {
-                    rowOpen = true
-                    when (ch) {
-                        ',' -> endField()
-                        '"' -> {
-                            require(state == State.START) { "WORKSHOP_CSV_INVALID_QUOTE" }
-                            state = State.QUOTED
-                        }
-                        else -> {
-                            require(state != State.AFTER_QUOTE) { "WORKSHOP_CSV_INVALID_QUOTE" }
-                            state = State.UNQUOTED
-                            appendField(ch)
-                        }
-                    }
-                }
+        return buildList {
+            io.github.mangi.nexo.data.csv.CsvRecords.forEach(sequenceOf(csv), MAX_COLUMNS, MAX_FIELD_LENGTH) { row ->
+                require(size < MAX_RECORDS) { "WORKSHOP_CSV_ROW_LIMIT" }
+                add(row)
             }
         }
-        require(state != State.QUOTED) { "WORKSHOP_CSV_UNCLOSED_QUOTE" }
-        if (rowOpen) endRow()
-        require(records.isNotEmpty()) { "WORKSHOP_CSV_EMPTY" }
-        return records
     }
 
     fun markdown(csv: String): String {

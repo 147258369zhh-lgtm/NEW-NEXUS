@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import io.github.mangi.nexo.data.model.AppearanceSettings
 import io.github.mangi.nexo.R
+import io.github.mangi.nexo.ui.voice.assistant.NexoVoicePanel
 import io.github.mangi.nexo.ui.app.AgentAppTheme
 import io.github.mangi.nexo.ui.model.AgentMessageUi
 import java.time.Duration

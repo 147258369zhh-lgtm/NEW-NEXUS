@@ -1,14 +1,18 @@
 package io.github.mangi.nexo.agent.plugin2
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeNoException
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
 
 class Plugin2CoreTest {
     @get:Rule
@@ -119,5 +123,107 @@ class Plugin2CoreTest {
         val report = Plugin2Validator.validateDirectory(dir)
         assertTrue(report.ok) // warning, not fatal error
         assertFalse(report.warnings.isEmpty())
+    }
+
+    @Test
+    fun validatorRejectsLinkedPackageEntries() {
+        val dir = tempFolder.newFolder()
+        writeManifest(dir, """{"configPage":"index.html"}""")
+        File(dir, "index.html").writeText("<title>Fixture</title>")
+        assertTrue(Plugin2Validator.validateDirectory(dir).ok)
+        val link = File(dir, "linked.html").toPath()
+        try {
+            Files.createSymbolicLink(link, File(dir, "index.html").toPath())
+        } catch (failure: IOException) {
+            assumeNoException(failure)
+        } catch (failure: UnsupportedOperationException) {
+            assumeNoException(failure)
+        }
+        try {
+            val result = Plugin2Validator.validateDirectory(dir)
+            assertFalse(result.ok)
+            assertTrue(result.errors.any { it.contains("linked.html") })
+        } finally {
+            Files.deleteIfExists(link)
+        }
+    }
+
+    @Test
+    fun screenWithoutExplicitIdReportsItsMissingFileAtTheIndexedField() {
+        val dir = tempFolder.newFolder()
+        val root = writeManifest(dir, """{"screens":[{"target":"settings","file":"pages/xxx.json"}]}""")
+        val manifest = Plugin2ManifestParser.parse(root)
+        assertEquals("settings", manifest.contributes.screens.single().id)
+        val result = Plugin2Validator.validateDirectory(dir).toJson()
+        assertFalse(result.getBoolean("ok"))
+        assertEquals("PLUGIN2_VALIDATION_FAILED", result.getString("code"))
+        assertEquals("screens[0].file 指向的文件不存在：pages/xxx.json", result.getJSONArray("errors").getString(0))
+    }
+
+    @Test
+    fun semanticErrorsPreserveIdentityAndMalformedJsonHasItsOwnCode() {
+        val dir = tempFolder.newFolder()
+        writeManifest(dir, """{"styleTokens":{"chatInputRadius":999,"extraToken":"primary"}}""")
+        val result = Plugin2Validator.validateDirectory(dir).toJson()
+        assertFalse(result.getBoolean("ok"))
+        assertEquals("PLUGIN2_VALIDATION_FAILED", result.getString("code"))
+        assertEquals("demo.validation", result.getString("plugin_id"))
+        assertEquals("1.2.3", result.getString("version"))
+        assertTrue(result.getJSONArray("errors").getString(0).contains("styleTokens.chatInputRadius"))
+        assertTrue(result.getJSONArray("warnings").getString(0).contains("extraToken"))
+
+        File(dir, "plugin.json").writeText("""{"id": "demo.validation",""")
+        val broken = Plugin2Validator.validateDirectory(dir).toJson()
+        assertEquals("PLUGIN2_MANIFEST_PARSE_FAILED", broken.getString("code"))
+        assertTrue(broken.isNull("plugin_id"))
+    }
+
+    @Test
+    fun inlineToolInputSchemaGetsAFieldSpecificPathError() {
+        val dir = tempFolder.newFolder()
+        writeManifest(dir, """{"tools":[{"id":"run","handler":"run","inputSchema":{"type":"object"}}]}""")
+        val report = Plugin2Validator.validateDirectory(dir)
+        assertFalse(report.ok)
+        assertEquals("demo.validation", report.pluginId)
+        assertEquals(
+            "plugin.json 校验失败：tools[0].inputSchema 必须是包内相对路径字符串，例如 dist/schema.json",
+            report.errors.single(),
+        )
+    }
+
+    @Test
+    fun validPackageReportsSdkAndDevFolderWarningsWithoutRejectingInstallation() {
+        val devRoot = tempFolder.newFolder("dev")
+        val dir = File(devRoot, "renamed").apply { mkdir() }
+        writeManifest(dir, """{"configPage":"index.html","styleTokens":{"extraToken":"primary"}}""")
+        File(dir, "index.html").writeText("""
+            <link rel="stylesheet" href="./theme.css">
+            <link rel="stylesheet" href="./ui.css?v=1">
+            <script src="./nexo.js"></script>
+            <script src="./nexo-ui.js"></script>
+            <script src="/__nexo/nexo.js"></script>
+            <script src="https://example.invalid/nexo-ui.js"></script>
+        """.trimIndent())
+
+        val report = Plugin2Validator.validateDirectory(dir, devRoot)
+        assertTrue(report.errors.toString(), report.ok)
+        assertEquals(6, report.warnings.size)
+        for (asset in listOf("nexo.js", "nexo-ui.js", "theme.css", "ui.css")) {
+            assertTrue(report.warnings.any { it.endsWith("/__nexo/$asset") })
+        }
+        assertTrue(report.warnings.any { it.contains("extraToken") })
+        assertTrue(report.warnings.any { it.contains("renamed") && it.contains("demo.validation") })
+        assertEquals(5, Plugin2Validator.validateDirectory(dir).warnings.size)
+    }
+
+    private fun writeManifest(dir: File, contributes: String): JSONObject {
+        val root = JSONObject()
+            .put("manifestVersion", 1)
+            .put("id", "demo.validation")
+            .put("name", "Validation")
+            .put("version", "1.2.3")
+            .put("contributes", JSONObject(contributes))
+        File(dir, "plugin.json").writeText(root.toString())
+        return root
     }
 }

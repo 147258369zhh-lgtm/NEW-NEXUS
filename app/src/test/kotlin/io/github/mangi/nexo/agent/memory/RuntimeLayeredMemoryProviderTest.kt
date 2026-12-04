@@ -12,6 +12,7 @@ import io.github.mangi.nexo.agent.runtime.GuiControlCoordinator
 import io.github.mangi.nexo.data.datastore.SettingsDataStore
 import io.github.mangi.nexo.data.repository.AgentMemoryRepository
 import io.github.mangi.nexo.data.repository.ProviderRepository
+import io.github.mangi.nexo.data.repository.testProviderApiKeyCipher
 import io.github.mangi.nexo.fork.learning.LearningDatabase
 import io.github.zhh_lgtm.nexo.memory.AgentMemoryScope
 import java.net.InetSocketAddress
@@ -33,7 +34,7 @@ class RuntimeLayeredMemoryProviderTest {
     @Test(timeout = 35_000) fun ordinaryRuntimeWritesAndRecallsPersonalMemoryWithoutScopeLeaks() {
         val context = RuntimeEnvironment.getApplication()
         SettingsDataStore.init(context)
-        ProviderRepository.init(context)
+        ProviderRepository.init(context, testProviderApiKeyCipher())
         AgentMemoryRepository.resetForTests(context)
         val chatId = "fixture-persona-chat"
         val global = AgentMemoryScope.GLOBAL

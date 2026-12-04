@@ -28,6 +28,34 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class OperitToolAdapterTest {
+    @Test fun shellCompatibilityPreservesTimeoutExitAndDenial() {
+        val input = JSONObject().put("command", "fixture")
+        val timeout = OperitToolAdapter.invoke("execute_shell", input) { name, _ ->
+            assertEquals("terminal", name)
+            JSONObject().put("ok", true).put("timed_out", true).put("exit_code", 124)
+        }
+        assertFalse(timeout.getBoolean("ok"))
+        assertTrue(timeout.getBoolean("timed_out"))
+        assertEquals(124, timeout.getInt("exit_code"))
+        assertEquals("TERMINAL_TIMEOUT", timeout.getString("code"))
+
+        val nonzero = OperitToolAdapter.invoke("execute_shell", input) { _, _ ->
+            JSONObject().put("ok", false).put("exit_code", 7)
+        }
+        assertEquals("TERMINAL_NONZERO_EXIT", nonzero.getString("code"))
+        assertEquals(7, nonzero.getInt("exit_code"))
+
+        val denied = OperitToolAdapter.invoke("execute_shell", input) { _, _ ->
+            JSONObject().put("ok", false).put("code", "PERMISSION_DENIED")
+        }
+        assertEquals("PERMISSION_DENIED", denied.getString("code"))
+
+        val success = OperitToolAdapter.invoke("execute_shell", input) { _, _ ->
+            JSONObject().put("ok", true).put("exit_code", 0).put("stdout", "fixture")
+        }
+        assertEquals("fixture", success.getJSONObject("data").getString("output"))
+    }
+
     @org.junit.Test fun textModelCallsReuseABoundedToolFreeChildInsteadOfAnUntrackedProviderRequest() {
         val args = org.json.JSONObject().put("function_type", "TRANSLATION").put("record_token_usage", "false").put("turns",
             org.json.JSONArray().put(org.json.JSONObject().put("kind", "SYSTEM").put("content", "Translate into Chinese"))
@@ -141,6 +169,8 @@ class OperitToolAdapterTest {
             assertEquals("terminal", native); assertEquals("exec", args.getString("action")); assertEquals(1000, args.getInt("timeout_ms"))
             JSONObject().put("ok", false).put("timed_out", true).put("exit_code", -2).put("stdout", "partial").put("stderr", "timeout")
         }
+        assertFalse(result.getBoolean("ok"))
+        assertEquals("TERMINAL_TIMEOUT", result.getString("code"))
         assertEquals(-2, result.getJSONObject("data").getInt("exitCode"))
         assertTrue(result.getJSONObject("data").getBoolean("timedOut"))
         var called = false

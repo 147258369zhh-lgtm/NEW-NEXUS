@@ -1,5 +1,6 @@
 package io.github.mangi.nexo.ui.components
 
+import io.github.zhh_lgtm.nexo.ui.chat.AgentTimelineEntry
 import io.github.mangi.nexo.ui.model.AgentMessageUi
 import io.github.mangi.nexo.ui.model.AgentChatMessageUi
 import io.github.mangi.nexo.ui.model.TailOverlayList
@@ -30,7 +31,7 @@ class AgentChatTimelineEntriesTest {
             current = projectChatTimeline(TailOverlayList(prefix, next), emptyMap(), current)
             assertSame(first.structure, current.structure)
             assertSame(first.streamingMessageIds, current.streamingMessageIds)
-            val group = current.entries.last() as AgentTimelineEntry.WorkProcess
+            val group = current.entries.last() as AgentTimelineEntry.WorkProcess<AgentChatMessageUi>
             assertEquals(first.entries.last().key, group.key)
             assertSame(next, group.messages.last())
         }
@@ -38,7 +39,7 @@ class AgentChatTimelineEntriesTest {
         val finished = thinking.copy(isStreaming = false)
         current = projectChatTimeline(TailOverlayList(prefix, finished), emptyMap(), current)
         assertEquals(emptySet<String>(), current.streamingMessageIds)
-        assertSame(finished, (current.entries.last() as AgentTimelineEntry.WorkProcess).messages.last())
+        assertSame(finished, (current.entries.last() as AgentTimelineEntry.WorkProcess<AgentChatMessageUi>).messages.last())
     }
 
     @Test fun equalSizedChangeInHistoryCannotReuseOldEntriesAndEditHidesBlankReplies() {
@@ -48,7 +49,7 @@ class AgentChatTimelineEntriesTest {
         val reply = AgentMessageUi("reply", "result", true)
         val first = projectChatTimeline(listOf(past, reply), emptyMap(), null)
         val next = projectChatTimeline(listOf(edited, reply.copy(content = "more")), emptyMap(), first)
-        assertSame(edited, (next.entries.first() as AgentTimelineEntry.Message).message)
+        assertSame(edited, (next.entries.first() as AgentTimelineEntry.Message<AgentChatMessageUi>).message)
         assertEquals(listOf(past), visibleChatMessages(listOf(past, blank, reply), "blank"))
         assertEquals(listOf(past, reply), visibleChatMessages(listOf(past, blank, reply), null))
     }
@@ -61,7 +62,7 @@ class AgentChatTimelineEntriesTest {
         val groups = mapOf("a1" to "run-a", "a2" to "run-a", "b1" to "run-b", "a3" to "run-a-next")
         val entries = messages.toTimelineEntries(workGroups = groups)
         assertEquals(listOf(listOf("a1", "a2"), listOf("b1"), listOf("a3")),
-            entries.map { (it as AgentTimelineEntry.WorkProcess).messages.map { message -> message.id } })
+            entries.map { (it as AgentTimelineEntry.WorkProcess<AgentChatMessageUi>).messages.map { message -> message.id } })
         assertEquals(entries.size, entries.map { it.key }.distinct().size)
         val next = messages.toTimelineEntries(previous = entries, workGroups = groups)
         entries.indices.forEach { assertSame(entries[it], next[it]) }
@@ -119,7 +120,7 @@ class AgentChatTimelineEntriesTest {
 
         assertEquals(previous[0].key, next[1].key)
         assertEquals(previous[1].key, next[2].key)
-        assertEquals(2, (next[1] as AgentTimelineEntry.WorkProcess).messages.size)
+        assertEquals(2, (next[1] as AgentTimelineEntry.WorkProcess<AgentChatMessageUi>).messages.size)
     }
 
     @Test
@@ -143,11 +144,11 @@ class AgentChatTimelineEntriesTest {
             messages = listOf(user, work, tail)
             projection = projectChatTimeline(messages, emptyMap(), projection)
             assertSame(group, projection.entries[1])
-            assertSame(tail, (projection.entries.last() as AgentTimelineEntry.Message).message)
+            assertSame(tail, (projection.entries.last() as AgentTimelineEntry.Message<AgentChatMessageUi>).message)
         }
         val older = UserMessageUi("older", "history")
         val prepended = projectChatTimeline(listOf(older) + messages, emptyMap(), projection)
-        assertSame(older, (prepended.entries.first() as AgentTimelineEntry.Message).message)
+        assertSame(older, (prepended.entries.first() as AgentTimelineEntry.Message<AgentChatMessageUi>).message)
         assertSame(group, prepended.entries[2])
         val regrouped = projectChatTimeline(listOf(older) + messages, mapOf("work" to "new-owner"), prepended)
         assertNotSame(group, regrouped.entries[2])

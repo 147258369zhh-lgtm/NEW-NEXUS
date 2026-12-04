@@ -19,6 +19,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import io.github.mangi.nexo.agent.memory.*
 import io.github.mangi.nexo.data.repository.NexoBackupOperations
+import io.github.mangi.nexo.data.repository.ProviderRepository
+import io.github.mangi.nexo.data.repository.RuntimeConfigRepository
+import io.github.mangi.nexo.data.model.ModelRoleSettings
+import io.github.mangi.nexo.data.model.hasUsableConnection
+import io.github.mangi.nexo.data.model.isChatModel
 import io.github.mangi.nexo.fork.projects.ProjectRepository
 import io.github.mangi.nexo.ui.components.*
 import io.github.mangi.nexo.ui.model.AgentMemoryAction
@@ -39,7 +44,7 @@ import java.time.YearMonth
 import java.util.Date
 
 private const val DRAWING_DOMAIN = "drawing-domain"
-private enum class MemoryPage { Home, Layer, Scope, Entry, Edit, Persona, Skills, Activity, Settings, Import }
+private enum class MemoryPage { Home, Layer, Scope, Entry, Edit, Graph, Persona, Skills, Activity, Settings, Import }
 
 @Composable
 internal fun AgentMemoryScreen(
@@ -78,6 +83,23 @@ internal fun AgentMemoryScreen(
     var layerRefresh by remember { mutableIntStateOf(0) }
     val persona by produceState<Result<String>?>(null, context, personaRefresh) {
         value = readMemoryWorkspace { NexoMemoryWorkspace.persona(context) }
+    }
+    val personaProfile by produceState<Result<PersonaProfile>?>(null, context, personaRefresh) {
+        value = readMemoryWorkspace { NexoMemoryWorkspace.personaProfile(context) }
+    }
+    val modelRoles by remember(context) { RuntimeConfigRepository.modelRoleSettingsFlow() }
+        .collectAsState(initial = ModelRoleSettings())
+    val providers by remember(context) { ProviderRepository.providersFlow() }
+        .collectAsState(initial = emptyList())
+    val optimizationModels = remember(providers) {
+        providers.asSequence()
+            .filter { it.hasUsableConnection() }
+            .flatMap { provider ->
+                provider.models.asSequence()
+                    .filter { it.isEnabled && it.isChatModel() }
+                    .map { model -> PromptOptimizationModelOption(provider.id, model.id, "${provider.name} · ${model.displayName.ifBlank { model.modelId }}") }
+            }
+            .toList()
     }
     val projects by remember(context) {
         ProjectRepository.projects(context).map { list -> list.associate { "project:${it.id}" to it.name } }.catch { emit(emptyMap()) }
@@ -169,6 +191,10 @@ internal fun AgentMemoryScreen(
     }
     EntryBackHandler(enabled = page != MemoryPage.Home) { back() }
     if (page == MemoryPage.Skills) { MemorySkillEvolutionScreen(onBack = ::back); return }
+    if (page == MemoryPage.Graph) {
+        MemoryGraphScreen(names = names, onBack = ::back, onOpenEntry = ::openEntry)
+        return
+    }
     val scopeTitle = when {
         drawing -> "绘画经验"
         layer == MemoryWorkspaceLayer.Personal -> layer.title
@@ -247,6 +273,7 @@ internal fun AgentMemoryScreen(
         MemoryPage.Layer, MemoryPage.Scope -> scopeTitle
         MemoryPage.Entry -> "记忆详情"
         MemoryPage.Edit -> "编辑记忆"
+        MemoryPage.Graph -> "记忆关系图谱"
         MemoryPage.Persona -> "人格设定"
         MemoryPage.Activity -> "记忆活动"
         MemoryPage.Settings -> "自动记忆与学习设置"
@@ -261,9 +288,11 @@ internal fun AgentMemoryScreen(
             else -> detailState
         }, actions = {
         when (page) {
-            MemoryPage.Home -> MemoryWorkspaceSettingsMenu(
-                enabled = !busy, onSettings = { open(MemoryPage.Settings) }, onActivity = { open(MemoryPage.Activity) },
-            )
+            MemoryPage.Home -> {
+                MemoryWorkspaceSettingsMenu(
+                    enabled = !busy, onSettings = { open(MemoryPage.Settings) }, onActivity = { open(MemoryPage.Activity) },
+                )
+            }
             MemoryPage.Entry -> if (selected != null && canEditEntry) {
                 NexoIconButton(enabled = !busy, onClick = { editEntry(selected.id) }) { Icon(Icons.Rounded.Edit, "编辑记忆") }
             }
@@ -282,7 +311,7 @@ internal fun AgentMemoryScreen(
             MemoryPage.Home -> memoryHome(byLayer, persona, open = ::open, selectLayer = {
                 layer = it; subject = null; open(MemoryPage.Layer)
             })
-            MemoryPage.Layer, MemoryPage.Scope -> Unit
+            MemoryPage.Layer, MemoryPage.Scope, MemoryPage.Graph -> Unit
             MemoryPage.Entry -> item {
                 if (selected != null && selected.status != "forgotten") {
                     MemoryNoteDetail(selected, names, repository, onForget = { showForget = true }, editable = canEditEntry)
@@ -305,9 +334,29 @@ internal fun AgentMemoryScreen(
                     MemoryNotebookEmpty(layer, if ((if (browsingLayer) layerRows else rows) == null) "正在读取" else "这条记忆已不可用")
                 }
             }
-            MemoryPage.Persona -> item { MemoryPersonaPage(persona, retry = { personaRefresh++ }) { value ->
-                readMemoryWorkspace { NexoMemoryWorkspace.savePersona(context, value) }.also { if (it.getOrDefault(false)) personaRefresh++ }
-            } }
+            MemoryPage.Persona -> item {
+                MemoryPersonaPage(
+                    persona = persona,
+                    profile = personaProfile,
+                    modelRoles = modelRoles,
+                    optimizationModels = optimizationModels,
+                    retry = { personaRefresh++ },
+                    save = { value ->
+                        readMemoryWorkspace { NexoMemoryWorkspace.savePersona(context, value) }
+                            .also { if (it.getOrDefault(false)) personaRefresh++ }
+                    },
+                    saveProfile = { nextProfile ->
+                        readMemoryWorkspace { NexoMemoryWorkspace.savePersonaProfile(context, nextProfile) }
+                            .also { if (it.getOrDefault(false)) personaRefresh++ }
+                    },
+                    saveModelRoles = { settings ->
+                        readMemoryWorkspace {
+                            RuntimeConfigRepository.setModelRoleSettings(settings)
+                            true
+                        }
+                    },
+                )
+            }
             MemoryPage.Settings -> item { MemoryAutomationSettingsPanel(state.enabled) { onAction(AgentMemoryAction.ToggleEnabled(it)) } }
             MemoryPage.Activity -> if (activity != null) {
                 memoryActivityContent(activity, names, LocalDate.parse(activityDate),
@@ -349,6 +398,17 @@ private fun LazyListScope.memoryHome(
                 if (index > 0) NotebookDivider()
                 DetailListRow(layer.title, icon = layer.icon, value = "${layers[layer]?.size ?: 0} 条", tone = layer.noteTone()) { selectLayer(layer) }
             }
+        }
+    }
+    item("memory_graph") {
+        NexoSettingsSmallTitle("关系图谱")
+        MemoryWorkspaceChromeCard {
+            DetailListRow(
+                title = "记忆关系图谱",
+                subtitle = "可视化实体关联、跨项目知识桥接与局部聚焦",
+                icon = Icons.Rounded.Hub,
+                tone = NexoIconTone.MEMORY,
+            ) { open(MemoryPage.Graph) }
         }
     }
     item("memory_systems") {

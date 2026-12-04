@@ -346,6 +346,22 @@ internal object CloudMediaTools {
             }
             if (key.isBlank() || record.optString("account") != account(key)) throw CloudApiException("media_task_account_changed")
             if (currentEndpoint != record.getString("endpoint")) throw CloudApiException("media_task_endpoint_changed")
+            // A saved video can outlive the selected archive tree. Checking its status only reads the current receipt.
+            if (expectedKind == "video") record.optJSONArray("files")?.let { files ->
+                for (index in 0 until files.length()) {
+                    context.controller.throwIfStopped()
+                    val file = files.getJSONObject(index)
+                    val artifactId = file.optString("artifact_id")
+                    if (artifactId.isNotBlank()) {
+                        io.github.mangi.nexo.data.repository.GeneratedFilesPublicationStore.attachReceipt(context.androidContext, artifactId, file)
+                    } else if (file.has("publication") || file.has("visible_uri") || file.has("visible_path")) {
+                        file.remove("visible_uri")
+                        file.remove("visible_path")
+                        file.remove("message")
+                        file.put("publication", "unconfirmed")
+                    }
+                }
+            }
             var queried = false
             while (true) {
                 context.controller.throwIfStopped()

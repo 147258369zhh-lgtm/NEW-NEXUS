@@ -16,10 +16,9 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.mutableIntStateOf
 import io.github.mangi.nexo.ui.components.NexoSettingsTabs
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.key
 import io.github.mangi.nexo.application.capability.ConfiguredCapabilities
-import io.github.mangi.nexo.data.repository.ProviderRepository
+import io.github.mangi.nexo.ui.rememberProviderConfiguration
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -143,8 +142,9 @@ internal fun WebToolsServicePreference(store: WebToolsSettingsStore, capability:
     val settings = store.settings
     val search = capability == WebToolsCapability.SEARCH
     val current = if (search) settings.searchBackend else settings.fetchBackend
-    val providers by remember { ProviderRepository.providersFlow() }.collectAsState(initial = emptyList())
-    val accounts = remember(settings.deepSeek, providers) { ConfiguredCapabilities.webAccounts(settings, providers) }
+    val accounts by rememberProviderConfiguration(emptyList<Pair<String, String>>(), settings.deepSeek) { providers ->
+        ConfiguredCapabilities.webAccounts(settings, providers).map { it.id to it.name }
+    }
     val builtin = if (search) WebToolBackend.BUILTIN.searchLabel() else WebToolBackend.BUILTIN.fetchLabel()
     val deepSeek = if (search) WebToolBackend.DEEPSEEK.searchLabel() else WebToolBackend.DEEPSEEK.fetchLabel()
     val custom = if (search) WebToolBackend.CUSTOM.searchLabel() else WebToolBackend.CUSTOM.fetchLabel()
@@ -154,13 +154,13 @@ internal fun WebToolsServicePreference(store: WebToolsSettingsStore, capability:
     data class Option(val backend: WebToolBackend, val id: String?, val label: String, val selectable: Boolean = true)
     val options = buildList {
         add(Option(WebToolBackend.BUILTIN, null, builtin))
-        accounts.forEach { add(Option(WebToolBackend.DEEPSEEK, it.id, it.name)) }
+        accounts.forEach { (id, name) -> add(Option(WebToolBackend.DEEPSEEK, id, name)) }
         if (store.credentials.deepSeekApiKey.isNotBlank()) add(Option(WebToolBackend.DEEPSEEK, null, "$deepSeek · 独立连接"))
         if (customConfigured || current == WebToolBackend.CUSTOM) add(Option(WebToolBackend.CUSTOM, null, if (customConfigured) custom else "$custom · 待配置", customConfigured))
         if (current == WebToolBackend.DEEPSEEK && none { it.backend == current && it.id == settings.deepSeekAccountId }) {
             // An existing implicit connection may still resolve a unique account. Show it without rewriting it.
             add(Option(current, settings.deepSeekAccountId, if (settings.deepSeekAccountId == null && accounts.size == 1)
-                accounts.single().name else "$deepSeek · 待配置", selectable = false))
+                accounts.single().second else "$deepSeek · 待配置", selectable = false))
         }
     }
     val selected = options.indexOfFirst { it.backend == current && (current != WebToolBackend.DEEPSEEK || it.id == settings.deepSeekAccountId) }

@@ -70,7 +70,10 @@ data class MetricRequest(
     val usage: AgentRequestUsage,
     val price: AgentTokenPrice?,
     val priceCaptured: Boolean,
+    val localRuntime: LocalRuntimeMetrics? = null,
 )
+
+data class MetricPhase(val phase: String, val completedAt: Long, val elapsedMs: Long, val outcome: String)
 
 data class MetricDetail(
     val run: MetricRun,
@@ -78,6 +81,7 @@ data class MetricDetail(
     val models: List<MetricModel>,
     val children: List<MetricChild> = emptyList(),
     val requests: List<MetricRequest> = emptyList(),
+    val phases: List<MetricPhase> = emptyList(),
 )
 
 data class AgentRequestTimingSummary(

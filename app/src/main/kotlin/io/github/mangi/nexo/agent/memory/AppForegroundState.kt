@@ -6,8 +6,8 @@ import android.os.Bundle
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Tracks whether any Nexo activity is visible. Idle learning is a background nicety, so it yields
- * the moment the user opens the app and only resumes after the quiet window passes again.
+ * Tracks whether any Nexo activity is visible. Local embedded inference yields while the app is
+ * foregrounded, and moving back to background nudges pending automatic memory work.
  */
 internal object AppForegroundState {
     private val resumed = AtomicInteger(0)
@@ -25,7 +25,13 @@ internal object AppForegroundState {
             override fun onActivityPaused(activity: Activity) {
                 while (true) {
                     val current = resumed.get()
-                    if (current <= 0 || resumed.compareAndSet(current, current - 1)) return
+                    if (current <= 0) return
+                    if (resumed.compareAndSet(current, current - 1)) {
+                        if (current - 1 == 0) {
+                            runCatching { MemoryMaintenanceScheduler.enqueueIfPending(activity.applicationContext) }
+                        }
+                        return
+                    }
                 }
             }
 
@@ -42,4 +48,3 @@ internal object AppForegroundState {
         resumed.set(if (value) 1 else 0)
     }
 }
-

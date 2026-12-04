@@ -1,12 +1,10 @@
 package io.github.mangi.nexo.ui.screens.mcp
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -15,7 +13,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Description
@@ -37,7 +34,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.mangi.nexo.R
@@ -53,17 +49,17 @@ import io.github.mangi.nexo.ui.components.NexoChoiceChip
 import io.github.mangi.nexo.ui.components.NexoIconButton
 import io.github.mangi.nexo.ui.components.NexoIconTile
 import io.github.mangi.nexo.ui.components.NexoIconTone
-import io.github.mangi.nexo.ui.components.NexoInteractiveRow
 import io.github.mangi.nexo.ui.components.NexoSettingsCard
 import io.github.mangi.nexo.ui.components.NexoSettingsSmallTitle
-import io.github.mangi.nexo.ui.components.NexoStatusPill
-import io.github.mangi.nexo.ui.components.NexoStatusTone
 import io.github.mangi.nexo.ui.components.NexoTextButton
 import io.github.mangi.nexo.ui.components.NexoTextField
 import io.github.mangi.nexo.ui.components.NexoWindowListPopup
 import io.github.mangi.nexo.ui.components.nexoGlassDropdownColors
-import io.github.mangi.nexo.ui.components.nexoRippleIndication
-import io.github.mangi.nexo.ui.components.rememberNexoInteractionSource
+import io.github.zhh_lgtm.nexo.ui.capabilities.mcp.McpConnectionTone
+import io.github.zhh_lgtm.nexo.ui.capabilities.mcp.McpInstalledConnection
+import io.github.zhh_lgtm.nexo.ui.capabilities.mcp.McpWorkshopCredentialProblem
+import io.github.zhh_lgtm.nexo.ui.capabilities.mcp.McpWorkshopInstalledRow
+import io.github.zhh_lgtm.nexo.ui.capabilities.mcp.McpWorkshopRow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -76,7 +72,7 @@ import top.yukonga.miuix.kmp.basic.PopupPositionProvider
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-private data class CatalogDirectory(val entries: List<EtaConnectorCatalogEntry>, val fallback: Boolean = false) {
+private data class CatalogDirectory(val entries: List<ConnectorCatalogEntry>, val fallback: Boolean = false) {
     val remoteDrafts = entries.mapNotNull { entry -> entry.toRemotePreset()?.let { entry.id to it } }.toMap()
 }
 
@@ -87,8 +83,8 @@ internal fun McpWorkshopPresetCatalog(
     transferRunning: Boolean,
     onBack: () -> Unit,
     onPreset: (McpWorkshopPreset) -> Unit,
-    onManual: (EtaConnectorCatalogEntry?) -> Unit,
-    onLocalSetup: (EtaConnectorCatalogEntry) -> Unit,
+    onManual: (ConnectorCatalogEntry?) -> Unit,
+    onLocalSetup: (ConnectorCatalogEntry) -> Unit,
     onNonMcpPreset: (String) -> Unit,
     onImport: () -> Unit,
     onExport: () -> Unit,
@@ -98,25 +94,25 @@ internal fun McpWorkshopPresetCatalog(
     val directory by produceState<CatalogDirectory?>(null, context) {
         value = withContext(Dispatchers.IO) {
             try {
-                CatalogDirectory(EtaConnectorCatalog.read(context))
+                CatalogDirectory(ConnectorCatalog.read(context))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                CatalogDirectory(EtaConnectorCatalog.fallback(), fallback = true)
+                CatalogDirectory(ConnectorCatalog.fallback(), fallback = true)
             }
         }
     }
     var query by rememberSaveable { mutableStateOf("") }
-    var category by rememberSaveable { mutableStateOf<EtaConnectorCategory?>(null) }
+    var category by rememberSaveable { mutableStateOf<ConnectorCategory?>(null) }
     var remoteOnly by rememberSaveable { mutableStateOf(false) }
     var domesticOnly by rememberSaveable { mutableStateOf(false) }
     val result = remember(directory, query, category, remoteOnly, domesticOnly) {
-        directory?.let { EtaConnectorCatalog.browse(it.entries, query, category, it.remoteDrafts, remoteOnly, domesticOnly) }.orEmpty()
+        directory?.let { ConnectorCatalog.browse(it.entries, query, category, it.remoteDrafts, remoteOnly, domesticOnly) }.orEmpty()
     }
     val groups = remember(result) { result.groupBy { it.category } }
     val categoryOptions = remember(directory) {
         val present = directory?.entries?.mapTo(mutableSetOf()) { it.category }.orEmpty()
-        EtaConnectorCategory.entries.filter { it in present }
+        ConnectorCategory.entries.filter { it in present }
     }
     val servers = (serversLoad as? McpServersLoadState.Loaded)?.servers.orEmpty()
     val busy = addingPreset != null || transferRunning
@@ -214,30 +210,31 @@ internal fun McpWorkshopPresetCatalog(
             items(entries, key = { "preset:${it.id}" }) { entry ->
                 val preset = directory?.remoteDrafts?.get(entry.id)
                 val installed = remember(entry.id, entry.auth, preset, servers) {
-                    if (entry.auth == EtaConnectorAuth.COMMAND) {
-                        servers.firstOrNull { it.id == "eta-mcp-${entry.id}" && it.transportType == McpTransportType.STDIO }
+                    if (entry.auth == ConnectorAuth.COMMAND) {
+                        McpPresetServerIds.installedStdio(servers, entry.id)
                     } else preset?.installedIn(servers)
                 }
                 val status = when {
-                    entry.isNonMcp -> "连接中心" to NexoStatusTone.Neutral
-                    preset != null -> preset.auth.label to if (preset.auth == McpPresetAuth.PUBLIC) NexoStatusTone.Neutral else NexoStatusTone.Warning
-                    entry.auth == EtaConnectorAuth.COMMAND -> "本地配置" to NexoStatusTone.Neutral
-                    else -> "手动配置" to NexoStatusTone.Neutral
+                    entry.isNonMcp -> "连接中心" to McpConnectionTone.Neutral
+                    preset != null -> preset.auth.label to if (preset.auth == McpPresetAuth.PUBLIC) McpConnectionTone.Neutral else McpConnectionTone.Warning
+                    entry.auth == ConnectorAuth.COMMAND -> "本地配置" to McpConnectionTone.Neutral
+                    else -> "手动配置" to McpConnectionTone.Neutral
                 }
                 McpWorkshopRow(
                     title = entry.name,
                     summary = entry.summary,
                     status = status,
+                    chrome = AppMcpConnectionChrome,
                     installed = installed != null,
-                    leading = { EtaCatalogGlyph(entry) },
+                    leading = { ConnectorCatalogGlyph(entry) },
                     enabled = !busy && (preset == null || serversLoad is McpServersLoadState.Loaded),
                     working = addingPreset == entry.id,
                     onClick = {
                         when {
                             entry.isNonMcp -> onNonMcpPreset(entry.id)
-                            entry.auth == EtaConnectorAuth.COMMAND -> onLocalSetup(entry)
+                            entry.auth == ConnectorAuth.COMMAND -> onLocalSetup(entry)
                             preset != null -> onPreset(preset)
-                            else -> onManual(entry.takeUnless { it.auth == EtaConnectorAuth.CUSTOM })
+                            else -> onManual(entry.takeUnless { it.auth == ConnectorAuth.CUSTOM })
                         }
                     },
                 )
@@ -247,7 +244,7 @@ internal fun McpWorkshopPresetCatalog(
 }
 
 @Composable
-private fun EtaCatalogGlyph(entry: EtaConnectorCatalogEntry) {
+private fun ConnectorCatalogGlyph(entry: ConnectorCatalogEntry) {
     val tint = remember(entry.tint) { Color(0xFF000000L or entry.tint.drop(1).toLong(16)) }
     val foreground = if (tint.luminance() > 0.179f) Color.Black else Color.White
     Box(
@@ -306,8 +303,13 @@ private fun McpAddOptionsMenu(
 }
 
 @Composable
-internal fun McpWorkshopServerRow(server: McpServerSetting, entry: EtaConnectorCatalogEntry?, onClick: () -> Unit) {
-    val preset = remember(server) { EtaMcpWorkshopPresets.all.firstOrNull { it.matchesEndpoint(server) } }
+internal fun McpWorkshopServerRow(
+    server: McpServerSetting,
+    connection: McpInstalledConnection,
+    entry: ConnectorCatalogEntry?,
+    onClick: () -> Unit,
+) {
+    val preset = remember(server) { McpWorkshopPresets.all.firstOrNull { it.matchesEndpoint(server) } }
     val requiresCredential = server.transportType == McpTransportType.HTTP &&
         (server.authorizationType != McpAuthorizationType.NONE || McpConnectorAuthorization.officialCredentialPage(server) != null)
     val credential by produceState<McpCredentialStatus?>(null, server, requiresCredential) {
@@ -315,72 +317,22 @@ internal fun McpWorkshopServerRow(server: McpServerSetting, entry: EtaConnectorC
             runCatching { McpServerRepository.credentialStatus(server.id) }.getOrDefault(McpCredentialStatus.UNAVAILABLE)
         }
     }
-    val status = when {
-        !server.enabled -> "未启用" to NexoStatusTone.Neutral
-        requiresCredential && credential == McpCredentialStatus.MISSING -> "待授权" to NexoStatusTone.Warning
-        credential == McpCredentialStatus.UNAVAILABLE -> "凭据不可用" to NexoStatusTone.Danger
-        !server.lastError.isNullOrBlank() -> "需处理" to NexoStatusTone.Danger
-        server.lastHealthyAt != null && server.tools.isEmpty() -> "无工具" to NexoStatusTone.Neutral
-        server.lastHealthyAt != null && server.activeTools.isEmpty() -> "未启用工具" to NexoStatusTone.Neutral
-        server.lastHealthyAt != null -> "上次检测正常" to NexoStatusTone.Positive
-        else -> "待检测" to NexoStatusTone.Warning
+    val credentialProblem = when {
+        requiresCredential && credential == McpCredentialStatus.MISSING -> McpWorkshopCredentialProblem.Missing
+        credential == McpCredentialStatus.UNAVAILABLE -> McpWorkshopCredentialProblem.Unavailable
+        else -> null
     }
-    val transport = if (server.transportType == McpTransportType.STDIO) "STDIO" else "HTTP"
-    McpWorkshopRow(
-        title = server.name,
-        summary = "$transport · 已启用 ${server.activeTools.size} / ${server.tools.size} 个工具",
-        status = status,
-        trailingStatus = true,
+    McpWorkshopInstalledRow(
+        server = connection,
+        credentialProblem = credentialProblem,
+        chrome = AppMcpConnectionChrome,
         leading = {
-            if (entry != null) EtaCatalogGlyph(entry)
+            if (entry != null) ConnectorCatalogGlyph(entry)
             else NexoIconTile(preset?.group?.icon ?: Icons.Rounded.Hub, tone = preset?.group?.tone ?: NexoIconTone.TOOL,
                 size = 40.dp, glyphSize = 21.dp)
         },
         onClick = onClick,
     )
-}
-
-@Composable
-private fun McpWorkshopRow(
-    title: String,
-    summary: String,
-    status: Pair<String, NexoStatusTone>,
-    leading: @Composable () -> Unit,
-    installed: Boolean = false,
-    enabled: Boolean = true,
-    working: Boolean = false,
-    trailingStatus: Boolean = false,
-    onClick: () -> Unit,
-) {
-    NexoSettingsCard(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-        insideMargin = PaddingValues(0.dp),
-    ) {
-        val interaction = rememberNexoInteractionSource()
-        NexoInteractiveRow(
-            interactionSource = interaction,
-            enabled = enabled,
-            modifier = Modifier.fillMaxWidth()
-                .clickable(interactionSource = interaction, indication = nexoRippleIndication(), enabled = enabled, onClick = onClick)
-                .padding(horizontal = 14.dp, vertical = 11.dp),
-        ) {
-            leading()
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(title, style = MiuixTheme.textStyles.body1, fontWeight = FontWeight.SemiBold,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(summary, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (installed) NexoStatusPill(text = "已添加", tone = NexoStatusTone.Neutral)
-                    if (!trailingStatus) NexoStatusPill(text = status.first, tone = status.second)
-                }
-            }
-            if (trailingStatus) NexoStatusPill(text = status.first, tone = status.second)
-            if (working) InfiniteProgressIndicator(size = 18.dp)
-            else Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, modifier = Modifier.size(19.dp),
-                tint = MiuixTheme.colorScheme.onSurfaceVariantActions)
-        }
-    }
 }
 
 private val McpPresetGroup.icon: ImageVector get() = when (this) {

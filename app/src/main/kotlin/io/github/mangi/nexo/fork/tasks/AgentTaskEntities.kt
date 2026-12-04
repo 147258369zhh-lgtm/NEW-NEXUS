@@ -197,7 +197,9 @@ internal data class AgentTaskAttentionEntity(
 internal data class AgentTaskStaleExecutionRow(
     @ColumnInfo(name = "run_id") val runId: String,
     @ColumnInfo(name = "definition_id") val definitionId: String,
+    @ColumnInfo(name = "run_kind") val runKind: AgentTaskRunKind,
     @ColumnInfo(name = "lease_missing") val leaseMissing: Boolean,
+    @ColumnInfo(name = "receipt_recheck") val receiptRecheck: Boolean = false,
     val state: AgentTaskState,
     @ColumnInfo(name = "local_run_id") val localRunId: String? = null,
     @ColumnInfo(name = "a2a_task_id") val a2aTaskId: String? = null,

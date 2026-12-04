@@ -17,7 +17,6 @@ internal object LocalTextToolProtocol {
     private const val CANONICAL_CLOSE = "</nexo_tool_call>"
     private val markers = listOf(
         CANONICAL_OPEN to CANONICAL_CLOSE,
-        "<eta_tool_call>" to "</eta_tool_call>", // Responses generated with the previous prompt.
         "<tool_call>" to "</tool_call>",
         "<function_call>" to "</function_call>",
         "<tool>" to "</tool>",
@@ -66,13 +65,18 @@ internal object LocalTextToolProtocol {
         contextWindow: Int?,
     ): Pair<JSONArray, Set<String>> {
         val projected = JSONArray(source.toString())
-        val exposed = if (tools.length() == 0) {
-            emptySet()
-        } else {
-            val instruction = buildStaticInstruction(tools, contextWindow)
-            mergeSystemInstruction(projected, instruction.first)
-            instruction.second
+        val hints = (0 until projected.length()).mapNotNull { index ->
+            val message = projected.optJSONObject(index)
+            if (message?.optString("role") != "system") null else
+                message.optString(AgentPromptBuilder.LOCAL_HINT_TOOL).takeIf { it == "skills_read" || it == "terminal" }?.let { index to it }
         }
+        val instruction = if (tools.length() == 0) null else buildStaticInstruction(tools, contextWindow, hints.map { it.second }.toSet())
+        val exposed = instruction?.second.orEmpty()
+        for ((index, tool) in hints.asReversed()) {
+            if (tool in exposed) projected.getJSONObject(index).remove(AgentPromptBuilder.LOCAL_HINT_TOOL)
+            else projected.remove(index)
+        }
+        instruction?.let { mergeSystemInstruction(projected, it.first) }
 
         for (index in 0 until projected.length()) {
             val message = projected.optJSONObject(index) ?: continue
@@ -191,6 +195,12 @@ internal object LocalTextToolProtocol {
     private fun JSONArray?.isNullOrEmpty(): Boolean = this == null || length() == 0
 
     fun decode(raw: String, exposedToolNames: Set<String>): Decoded {
+        if (raw.contains("<eta_tool_call>", ignoreCase = true) || raw.contains("</eta_tool_call>", ignoreCase = true)) {
+            throw protocolFailure(
+                "LOCAL_TOOL_PROTOCOL_UNSUPPORTED_LEGACY_FORMAT",
+                "本地模型返回了已停用的旧工具调用标记；本次未执行工具，请使用当前 Nexo 模型提示协议重试。",
+            )
+        }
         if (exposedToolNames.isEmpty()) {
             return Decoded(LocalRuntimePromptBudget.visibleOutput(raw), emptyList(), emptySet())
         }
@@ -433,7 +443,7 @@ internal object LocalTextToolProtocol {
      * Builds a strictly deterministic system tool instruction whose ordering does NOT change
      * across turns of the same conversation, preserving KV prefix cache and Conversation reuse.
      */
-    private fun buildStaticInstruction(tools: JSONArray, contextWindow: Int?): Pair<String, Set<String>> {
+    private fun buildStaticInstruction(tools: JSONArray, contextWindow: Int?, hintedTools: Set<String>): Pair<String, Set<String>> {
         val window = contextWindow?.takeIf { it > 0 } ?: 4_096
         val budget = (window * 0.18f).toInt().coerceIn(480, 1_600)
         val ranked = (0 until tools.length()).mapNotNull { index ->
@@ -444,7 +454,7 @@ internal object LocalTextToolProtocol {
             val description = function.optString("description").replace(Regex("\\s+"), " ").take(42)
             val schema = compactSchema(function.optJSONObject("parameters") ?: JSONObject().put("type", "object"))
             val line = "- $name: $description; args=$schema"
-            Triple(name, line, staticPriority(name))
+            Triple(name, line, if (name in hintedTools) Int.MAX_VALUE else staticPriority(name))
         }.sortedWith(compareByDescending<Triple<String, String, Int>> { it.third }.thenBy { it.first })
 
         val prefix = "可用工具（按需调用，勿编造结果）："

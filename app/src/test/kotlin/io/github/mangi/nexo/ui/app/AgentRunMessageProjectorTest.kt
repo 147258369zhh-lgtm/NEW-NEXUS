@@ -1,7 +1,8 @@
 package io.github.mangi.nexo.ui.app
 
+import io.github.zhh_lgtm.nexo.kernel.api.RunArtifactReference
+
 import io.github.mangi.nexo.agent.runtime.AgentEvent
-import io.github.mangi.nexo.agent.runtime.AgentArtifactReference
 import io.github.mangi.nexo.agent.runtime.AgentTokenUsage
 import io.github.mangi.nexo.ui.model.AgentChatMessageUi
 import io.github.mangi.nexo.ui.model.AgentMessageUi
@@ -46,9 +47,9 @@ class AgentRunMessageProjectorTest {
     fun everyProducedMediaAttachmentUsesItsMimeAndStableMessageIdAcrossReplay() {
         val projector = AgentRunMessageProjector { 1_000L }
         val artifacts = listOf(
-            AgentArtifactReference("image", "无后缀图片", "image/png"),
-            AgentArtifactReference("audio", "无后缀音频", "audio/mpeg"),
-            AgentArtifactReference("video", "无后缀视频", "video/mp4"),
+            RunArtifactReference("image", "无后缀图片", "image/png"),
+            RunArtifactReference("audio", "无后缀音频", "audio/mpeg"),
+            RunArtifactReference("video", "无后缀视频", "video/mp4"),
         )
         val event = AgentEvent.ToolFinished(1, "call", "mcp_media", "已保存", 0, 0,
             success = true, artifacts = artifacts)
@@ -67,7 +68,11 @@ class AgentRunMessageProjectorTest {
         val otherRunMedia = AgentMessageUi("artifact-other-1-call", "其他运行的附件")
         val preserved = projector.replay("run", listOf(started, event), listOf(legacyMedia, otherRunMedia) + projected).messages
         assertEquals(listOf(legacyMedia, otherRunMedia) + projected, preserved)
-        assertEquals(files, projector.replay("run", listOf(event), projected).messages)
+        val partial = projector.replay("run", listOf(event), projected).messages
+        assertEquals(files, partial.filterIsInstance<AgentMessageUi>())
+        assertEquals(ToolActivityStatusUi.Success, (partial.first() as ToolActivityMessageUi).status)
+        val unconfirmed = projector.replay("run", listOf(event.copy(effectUnknown = true)), emptyList()).messages
+        assertEquals(ToolActivityStatusUi.Unknown, (unconfirmed.single() as ToolActivityMessageUi).status)
         val modelMedia = projector.applyEvent("run", AgentEvent.AssistantReceived(2, 0, "", emptyList(), artifacts), replayed)
             .filterIsInstance<AgentMessageUi>().filter { it.id.startsWith("artifact-run-2-model") }
         assertEquals(3, modelMedia.size)

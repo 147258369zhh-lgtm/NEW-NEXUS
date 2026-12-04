@@ -7,6 +7,20 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class AgentFileResultFormatterTest {
+    @Test fun verifiesDecimalSubtotalsWithoutRoundingOrAcceptingIncompleteReceipts() {
+        val json = JSONObject("""{"ok":true,"tool":"read_file","mode":"csv_summary","rows":4,"by_group":{"a":"0.10000000000000000001","b":"-0.1"},"total":"0.00000000000000000001"}""")
+        assertEquals(true, AgentFileResultFormatter.balancedCsvSummary(json))
+        for ((field, bad) in listOf("ok" to false, "tool" to "stat_file", "rows" to 1, "mode" to "text", "total" to "0", "total" to "1e999999999")) {
+            assertFalse(AgentFileResultFormatter.balancedCsvSummary(JSONObject(json.toString()).put(field, bad)))
+        }
+        assertFalse(AgentFileResultFormatter.balancedCsvSummary(json.put("by_group", JSONObject())))
+    }
+    @Test fun csvSummaryRecordsVerifiedOperationWithoutExposingGroupNamesOrAmounts() {
+        val summary = summarize("read_file",
+            """{"mode":"csv_summary","rows":8,"by_group":{"客户甲":"123.45","客户乙":"54.32"},"total":"177.77"}""")
+        assertEquals("已完成 CSV 整表求和 · 8 条明细，2 个分类", summary)
+    }
+
     @Test
     fun appendReportsOnlyTheWrittenAmount() {
         val summary = summarize("write_file", """{"mode":"append","bytes_written":1536,"size_bytes":8192}""")

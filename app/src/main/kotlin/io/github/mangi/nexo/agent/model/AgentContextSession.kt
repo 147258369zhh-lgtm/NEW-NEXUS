@@ -9,7 +9,7 @@ import org.json.JSONArray
 internal class AgentContextSession(
     private val config: AgentModelClient.ModelConfig,
     private val messages: JSONArray,
-    private val systemCount: Int,
+    systemCount: Int,
     private val operationId: String,
     private val provider: AgentProviderClient,
     private val runController: AgentRunController,
@@ -21,6 +21,7 @@ internal class AgentContextSession(
     private val metricsScope: io.github.mangi.nexo.agent.runtime.AgentMetricScope? = null,
     private val compactionConfig: AgentModelClient.ModelConfig = config,
     private val compactionProvider: AgentProviderClient = provider,
+    private val currentSystemCount: () -> Int = { systemCount },
 ) {
     private val budget = ContextBudgetPolicy.forCompaction(config.knownContextWindow)
     private var inputTokens: Int? = null
@@ -69,7 +70,13 @@ internal class AgentContextSession(
         )
     }
 
-    fun compact(force: Boolean = false, final: Boolean = false, selection: IntRange? = null, tools: JSONArray = JSONArray()) {
+    fun compact(
+        force: Boolean = false,
+        final: Boolean = false,
+        selection: IntRange? = null,
+        tools: JSONArray = JSONArray(),
+        selections: List<IntRange> = emptyList(),
+    ) {
         val before = inputTokens
         if (SignedToolContext.hasPendingResponse(messages)) {
             if (force) {
@@ -127,11 +134,18 @@ internal class AgentContextSession(
                 metricsScope = metricsScope,
                 summaryConfig = compactionConfig,
                 summaryProvider = compactionProvider,
+                operationId = operationId,
             )
             // UI selections are relative to persisted conversation history; provider system
             // messages are prepended here and must never be user-selectable.
-            val absoluteSelection = selection?.let { (it.first + systemCount)..(it.last + systemCount) }
-            val candidate = compactor.compact(messages, systemCount, sensitiveIds(), absoluteSelection)
+            val systemCount = currentSystemCount()
+            val candidate = if (selections.isNotEmpty()) {
+                val absoluteRanges = selections.map { (it.first + systemCount)..(it.last + systemCount) }
+                compactor.compactMultiple(messages, systemCount, sensitiveIds(), absoluteRanges)
+            } else {
+                val absoluteSelection = selection?.let { (it.first + systemCount)..(it.last + systemCount) }
+                compactor.compact(messages, systemCount, sensitiveIds(), absoluteSelection)
+            }
             if (ContextBudgetPolicy.estimateMessages(AssistantScreenContextProjection.project(candidate)) + toolTokens > budget.usableInputTokens) {
                 throw AgentModelFailure("CONTEXT_COMPACTION_INSUFFICIENT", false,
                     "系统提示、工具目录和保留请求仍超出安全输入窗口，原始上下文已保留。")
@@ -167,13 +181,13 @@ internal class AgentContextSession(
     }
 
     private fun hasCompactableHistory(): Boolean {
-        val history = (systemCount until messages.length()).map { messages.getJSONObject(it) }
+        val history = (currentSystemCount() until messages.length()).map { messages.getJSONObject(it) }
         return AgentContextCompactor.automaticEnd(history, config.knownContextWindow) != null
     }
 
     private fun durableHistory(source: JSONArray): List<AgentModelClient.ConversationMessage> {
         val durable = JSONArray()
-        for (index in systemCount until source.length()) {
+        for (index in currentSystemCount() until source.length()) {
             val message = source.getJSONObject(index)
             if (!message.optBoolean("_nexo_observation") && !message.optBoolean(PROMPT_INJECTION_MARKER)) {
                 durable.put(message)

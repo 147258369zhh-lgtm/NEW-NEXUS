@@ -50,6 +50,23 @@ class AccessibilityRunGateTest {
         gui.close()
     }
 
+    @Test fun enabledWirelessAdbSkipsAccessibilityRecoveryForSupportedGuiTools() {
+        var recoveryCalls = 0
+        val adbGate = AccessibilityRunGate(
+            controller = controller,
+            gui = gui,
+            serviceAvailable = { false },
+            requestRecovery = { recoveryCalls++; AccessibilityEnableResult.available(false) },
+            onEvent = { events += it },
+            wirelessAdbFallbackAvailable = { it == "tap" },
+        )
+
+        assertSame(ToolExecutionDecision.Allow, adbGate.prepare("tap"))
+        assertEquals(0, recoveryCalls)
+        assertTrue(events.isEmpty())
+        gui.close()
+    }
+
     @Test fun restoredWriteIsNotReplayedAndOldGuiGenerationIsInvalidated() {
         val before = gui.withAction { it }
         val result = gate({ available.set(true) }).prepare("type_text") as ToolExecutionDecision.Reject

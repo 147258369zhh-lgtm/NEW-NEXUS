@@ -35,7 +35,6 @@ internal class LanDirectA2ATransport(
         ),
         addressProvider = {
             externalEndpointProvider()
-                ?: A2AInboundConfigStore.currentLanAddress()?.let { "http://$it:${snapshot.port}/a2a" }
         },
     )
     override fun start() = delegate.start()
@@ -62,7 +61,6 @@ internal class TailscaleA2ATransport(
         ),
         addressProvider = {
             externalEndpointProvider()
-                ?: A2AInboundConfigStore.currentTailscaleAddress()?.let { "http://$it:${snapshot.port}/a2a" }
         },
     )
     override fun start() = delegate.start()
@@ -83,9 +81,6 @@ internal object A2ATransportFactory {
     }
 }
 
-private const val A2ABindAddress = "0.0.0.0"
+internal const val A2ABindAddress = "127.0.0.1"
 
-private fun isValidEndpoint(value: String): Boolean = runCatching {
-    val uri = java.net.URI(value)
-    uri.scheme in setOf("http", "https") && !uri.host.isNullOrBlank() && uri.path == "/a2a"
-}.getOrDefault(false)
+private fun isValidEndpoint(value: String): Boolean = A2AInboundConfigStore.isValidAdvertisedEndpoint(value)

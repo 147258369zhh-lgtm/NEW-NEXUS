@@ -32,6 +32,15 @@ internal object SkillMatcher {
     internal fun score(task: String, skill: SkillIndexEntry): Int =
         score(profile(task), skill)
 
+    /** Accepts an already ranked list and leaves close matches to the model. */
+    fun clearMatch(ranked: List<SkillIndexEntry>, task: String): SkillIndexEntry? {
+        val first = ranked.firstOrNull() ?: return null
+        val taskProfile = profile(task)
+        val score = score(taskProfile, first)
+        val second = ranked.getOrNull(1)?.let { score(taskProfile, it) } ?: 0
+        return first.takeIf { score >= 60 && score - second >= 24 }
+    }
+
     private fun score(task: TaskProfile, skill: SkillIndexEntry): Int {
         if (task.terms.isEmpty()) return 0
         val name = normalize(skill.name + " " + skill.id)

@@ -47,6 +47,10 @@ internal data class ModelRoleSettings(
     val learningProviderId: String? = null,
     val transcriptModelId: String? = null,
     val transcriptProviderId: String? = null,
+    val promptOptimizationModelId: String? = null,
+    val promptOptimizationProviderId: String? = null,
+    val longMessageOptimizationEnabled: Boolean = true,
+    val longMessageOptimizationThreshold: Int = DEFAULT_LONG_MESSAGE_THRESHOLD,
     /** Unset or unavailable entrance overrides use the normal global default. */
     val notebookModelId: String? = null,
     val notebookProviderId: String? = null,
@@ -73,6 +77,12 @@ internal data class ModelRoleSettings(
         learningProviderId = learningProviderId.normalizedId(),
         transcriptModelId = transcriptModelId.normalizedId(),
         transcriptProviderId = transcriptProviderId.normalizedId(),
+        promptOptimizationModelId = promptOptimizationModelId.normalizedId(),
+        promptOptimizationProviderId = promptOptimizationProviderId.normalizedId(),
+        longMessageOptimizationThreshold = longMessageOptimizationThreshold.coerceIn(
+            MIN_LONG_MESSAGE_THRESHOLD,
+            MAX_LONG_MESSAGE_THRESHOLD,
+        ),
         notebookModelId = notebookModelId.normalizedId(),
         notebookProviderId = notebookProviderId.normalizedId(),
         appManagerModelId = appManagerModelId.normalizedId(),
@@ -89,6 +99,7 @@ internal data class ModelRoleSettings(
             memoryProviderId = value.memoryProviderId.takeIf { value.memoryModelId != null },
             learningProviderId = value.learningProviderId.takeIf { value.learningModelId != null },
             transcriptProviderId = value.transcriptProviderId.takeIf { value.transcriptModelId != null },
+            promptOptimizationProviderId = value.promptOptimizationProviderId.takeIf { value.promptOptimizationModelId != null },
             notebookProviderId = value.notebookProviderId.takeIf { value.notebookModelId != null },
             appManagerProviderId = value.appManagerProviderId.takeIf { value.appManagerModelId != null },
             floatingAssistantProviderId = value.floatingAssistantProviderId.takeIf { value.floatingAssistantModelId != null },
@@ -96,4 +107,10 @@ internal data class ModelRoleSettings(
     }
 
     private fun String?.normalizedId(): String? = this?.trim()?.takeIf(String::isNotEmpty)
+
+    companion object {
+        const val DEFAULT_LONG_MESSAGE_THRESHOLD = 1_600
+        const val MIN_LONG_MESSAGE_THRESHOLD = 256
+        const val MAX_LONG_MESSAGE_THRESHOLD = 8_000
+    }
 }

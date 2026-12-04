@@ -11,6 +11,7 @@ internal data class TerminalExecutionContext(
     val sharedMounts: List<SharedFolderMount> = emptyList(),
     val workspaceBinding: io.github.zhh_lgtm.nexo.application.api.WorkspaceBinding? = null,
     val limits: LinuxExecutionLimits? = null,
+    val attachedAndroidPaths: Set<String> = emptySet(),
 ) {
     init {
         require(linuxEnvironment.isLinux)
@@ -28,14 +29,15 @@ internal data class TerminalExecutionContext(
     val linuxWorkspacePath: String
         get() = TerminalRuntime.LINUX_WORKSPACE_PATH
 
+    /** 两种模式共用同一已授权项目/用户工作区物理目录。 */
     val linuxHostWorkspacePath: String
-        get() = if (workspaceBinding != null) workspaceBinding.hostPath else if (linuxIdentity == "root") TerminalRuntime.ROOT_WORKSPACE_PATH else userWorkspacePath
+        get() = workspaceBinding?.hostPath ?: userWorkspacePath
 
     val linuxReady: Boolean
         get() = LinuxEnvironmentPaths.rootfsReady(linuxRootfsPath)
 
     val linuxCommonToolsReady: Boolean
-        get() = AlpineEnvironmentPaths.commonToolsReady(linuxRootfsPath)
+        get() = linuxEnvironment.linuxDistribution?.let { AlpineEnvironmentPaths.commonToolsReady(linuxRootfsPath, it) } == true
 
     val linuxInstalledProfiles: List<String>
         get() {
@@ -52,7 +54,16 @@ internal data class TerminalExecutionContext(
     fun identityFor(environment: TerminalEnvironment, rootAvailable: Boolean): String =
         if (environment.isLinux) linuxIdentity else if (rootAvailable) "root" else "user"
 
+    fun mediaToolDescription(): String {
+        val instance = "Linux ${linuxEnvironment.wireName}/${linuxBackend.wireName}"
+        if (!linuxReady) return "$instance 环境未就绪。"
+        val verified = linuxPackageProfileReady(File(requireNotNull(linuxRootfsPath)), LinuxCapabilityCatalog.MEDIA)
+        return if (verified) "$instance 已通过 FFmpeg 转码探测，ffmpeg 和 ffprobe 文件仍在。"
+        else "$instance 的 FFmpeg 转码能力尚未确认，使用前请在该实例检查。"
+    }
+
     fun description(rootAvailable: Boolean): String = buildString {
+        val profiles = linuxInstalledProfiles
         append("本次运行的命令和文件工具共用默认执行上下文：environment=android，identity=")
         append(identityFor(TerminalEnvironment.ANDROID, rootAvailable))
         append("，工作区=")
@@ -69,7 +80,7 @@ internal data class TerminalExecutionContext(
         append("，common_tools=")
         append(linuxCommonToolsReady)
         append("，profiles=")
-        append(linuxInstalledProfiles.ifEmpty { listOf("none") }.joinToString("/"))
+        append(profiles.ifEmpty { listOf("none") }.joinToString("/"))
         append("。Linux 工作区 ")
         append(JSONObject.quote(linuxWorkspacePath))
         append(" 映射宿主目录 ")
@@ -86,10 +97,8 @@ internal data class TerminalExecutionContext(
         append(JSONObject.quote(TerminalRuntime.userWorkspacePath))
         append(" 也以 bind mount 出现在 Linux ")
         append(JSONObject.quote(TerminalRuntime.LINUX_INPUTS_PATH))
-        append("：用户消息里位于该目录的 Android 绝对路径，在 Linux 命令中要写成 ")
-        append(JSONObject.quote(TerminalRuntime.LINUX_INPUTS_PATH + "/<相对路径>"))
-        append("；手机 content:// URI 不是 Linux 路径，工作区外的文件需先导入或分享到工作区。")
-        append("若设备策略使该入口不可读，就先把输入复制到 /workspace 再处理，不要用 Android 绝对路径或 URI 猜 Linux 路径。")
+        append("。Linux 读取本次会话的 Android 文本附件时，使用 read_file(environment=linux, android_input=true, path=原 Android 路径)。查询挂载可使用同样参数的 stat_file。")
+        append("手机 content:// URI 不是 Linux 路径；未取得映射时需使用已授权的 Android 输入。")
         if (sharedMounts.isEmpty()) {
             append("当前未配置额外共享目录（/workspace/mounts 仅在配置挂载项后挂载）；")
         } else {
@@ -102,12 +111,18 @@ internal data class TerminalExecutionContext(
             append("；")
         }
         if (linuxBackend == LinuxExecutionBackend.CHROOT) {
-            append("chroot 下宿主 \"/storage/emulated/0\"（及符号链接 \"/sdcard\"）与 \"/data/local/tmp\" 已默认挂载至 Linux 同路径。")
+            append("chroot 下宿主 \"/storage/emulated/0\"（及符号链接 \"/sdcard\"）与 \"/data/local/tmp\" 已默认挂载至 Linux 同路径；支持真实 mount 挂载，完整 systemd 与原生 dockerd 仍受 Android 内核配置限制。")
         } else {
-            append("PRoot 下若已授予所有文件访问权限，宿主 \"/storage/emulated/0\" 也会默认挂载至 Linux 同路径。")
+            append("PRoot 下若已授予所有文件访问权限，宿主 \"/storage/emulated/0\" 也会默认挂载至 Linux 同路径；不支持真实内核挂载、systemd 与 Docker 守护进程，且避免在 PRoot 下使用 strace。")
+        }
+        if (linuxCommonToolsReady) {
+            append(" Linux 基础 CLI 已就绪：rg/fd/jq/yq/tree/7z/aria2c/curl/git/sqlite3/rsync/patchelf/binutils。")
+        }
+        if (APK_ANALYSIS_PROFILE_ID in profiles) {
+            append(" 该实例有 APK 分析工具的安装记录，已探测 apktool、aapt2、jadx、smali 和 baksmali 的版本。")
         }
         append("Linux 路径按 Linux 环境解释。")
-        limits?.let { append(" Linux 单进程 CPU 时间上限 ${it.cpuSeconds}s、地址空间上限 ${it.memoryMb}MiB、当前执行器最多 ${it.maxShells} 个活动 Shell；这不是整机内存配额。") }
+        limits?.let { append(" Linux 单进程 CPU 时间上限 ${it.cpuSeconds}s、内存策略阈值 ${it.memoryMb}MiB、当前执行器最多 ${it.maxShells} 个活动 Shell。") }
         workspaceBinding?.let { binding ->
             append("\n项目 ").append(JSONObject.quote(binding.projectId)).append(" 使用本次运行的私有工作副本，首次文件/命令调用时从已授权目录读取。")
             append("原目录默认不写入；修改只在副本内生效。要写回请先调用 project_workspace_status，核对变更指纹，再调用 project_workspace_publish 并等待本机确认。")

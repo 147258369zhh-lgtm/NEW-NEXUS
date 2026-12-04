@@ -1,7 +1,7 @@
 package io.github.mangi.nexo.ui.screens.tools
 
 import io.github.mangi.nexo.application.capability.ConfiguredCapabilities
-import io.github.mangi.nexo.data.repository.ProviderRepository
+import io.github.mangi.nexo.ui.rememberProviderConfiguration
 import io.github.mangi.nexo.data.provider.SharedProviderCredentials
 import io.github.mangi.nexo.ui.pages.providers.SharedModelAccountPreference
 import io.github.mangi.nexo.ui.navigation.EntryBackHandler
@@ -18,7 +18,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -247,9 +246,10 @@ internal fun CloudCapabilitySection(store: CloudToolsSettingsStore, definition: 
     onProvider: (String) -> Unit) {
     val route = store.settings.routes[definition.operation]
         ?: CloudCapabilityRoute(primary = definition.providers.first())
-    val providers by remember { ProviderRepository.providersFlow() }.collectAsState(initial = emptyList())
-    val configured = remember(definition, store.settings, store.credentials, providers) {
-        ConfiguredCapabilities.cloudChoices(definition, store.settings, store.credentials, providers)
+    val settings = store.settings
+    val credentials = store.credentials
+    val configured by rememberProviderConfiguration(emptyList<ConfiguredCapabilities.CloudChoice>(), definition, settings, credentials) { providers ->
+        ConfiguredCapabilities.cloudChoices(definition, settings, credentials, providers)
     }
     fun current(backend: String): ConfiguredCapabilities.CloudChoice? {
         val id = ConfiguredCapabilities.cloudAccountId(store.settings, backend)
@@ -428,18 +428,18 @@ internal fun CloudProviderSection(store: CloudToolsSettingsStore, provider: Stri
 
 @Composable
 private fun credentialStatus(store: CloudToolsSettingsStore, provider: String): String {
-    val providers by remember { io.github.mangi.nexo.data.repository.ProviderRepository.providersFlow() }
-        .collectAsState(initial = emptyList())
     val settings = store.settings
-    val effective = remember(settings, store.credentials, providers) {
-        io.github.mangi.nexo.data.repository.resolveCloudProviderCredentials(settings.copy(enabled = true), store.credentials, providers)
-    }.credentials
+    val credentials = store.credentials
+    val effectiveReady by rememberProviderConfiguration(credentials.configured(provider), settings, credentials, provider) { providers ->
+        io.github.mangi.nexo.data.repository.resolveCloudProviderCredentials(settings.copy(enabled = true), credentials, providers)
+            .credentials.configured(provider)
+    }
     val account = when (provider) {
         "deepseek" -> settings.deepSeekAccountId
         "bailian" -> settings.bailianAccountId
         else -> null
     }
-    if (effective.configured(provider) && (account != null || !store.credentials.configured(provider))) return "复用模型提供商账户"
+    if (effectiveReady && (account != null || !credentials.configured(provider))) return "复用模型提供商账户"
     if (account != null) return "所选模型提供商账户不可用"
     return stringResource(when {
         !store.credentialsReadable -> R.string.cloud_tools_credential_unreadable

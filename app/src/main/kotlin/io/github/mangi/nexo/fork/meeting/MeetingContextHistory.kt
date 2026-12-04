@@ -3,6 +3,75 @@ package io.github.mangi.nexo.fork.meeting
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import java.io.File
 import android.net.Uri
+import io.github.mangi.nexo.agent.model.AgentFileReferencePromptCodec
+import io.github.mangi.nexo.agent.runtime.RunProcessingConstraint
+import org.json.JSONObject
+
+internal fun userRequiresLocalHistory(content: String): Boolean =
+    RunProcessingConstraint.fromUserText(AgentFileReferencePromptCodec.parse(content).request)
+
+/** Classify complete committed rounds, even when a consumer requests only a prefix or selected IDs. */
+internal class MeetingHistoryVisibility(
+    val messages: List<MeetingMessageEntity>,
+    events: List<MeetingEventEntity>,
+) {
+    private val privateIds = mutableSetOf<String>()
+    private val withheldIds = mutableSetOf<String>()
+    private val origins = events.associate { event ->
+        event.type.removePrefix("notebook_origin:") to runCatching { JSONObject(event.payloadJson) }.getOrNull()
+    }
+    val firstWithheldIndex: Int?
+
+    init {
+        var start = 0
+        var priorWithheld = false
+        while (start < messages.size) {
+            val first = messages[start]
+            var end = start + 1
+            if (first.authorType == MeetingAuthorType.USER) {
+                while (end < messages.size && messages[end].authorType != MeetingAuthorType.USER) end++
+            }
+            val round = messages.subList(start, end)
+            val restricted = (first.authorType == MeetingAuthorType.USER && userRequiresLocalHistory(first.content)) ||
+                round.any { origins[it.id]?.opt("on_device_only") == true }
+            val unknown = round.any { it.id in origins && origins[it.id]?.opt("on_device_only") !is Boolean }
+            // Old ordinary runs could read every previous round. Their derived outputs cannot
+            // establish public provenance once any earlier round was withheld.
+            val legacyHistory = priorWithheld && origins[first.id]?.opt("public_history") != true
+            for (message in round) {
+                if (restricted) privateIds.add(message.id)
+                if (restricted || unknown || (legacyHistory && message.authorType != MeetingAuthorType.USER)) {
+                    withheldIds.add(message.id)
+                }
+            }
+            priorWithheld = priorWithheld || restricted || unknown
+            start = end
+        }
+        firstWithheldIndex = messages.firstOrNull { it.id in withheldIds }?.sortIndex
+    }
+
+    fun shareable(requested: List<MeetingMessageEntity>): List<MeetingMessageEntity> {
+        val ids = requested.mapTo(HashSet()) { it.id }
+        return messages.filter { it.id in ids && it.id !in withheldIds }
+    }
+
+    fun canShareCheckpoint(through: Int, requestedIds: Set<String>): Boolean {
+        if (firstWithheldIndex?.let { it <= through } == true) return false
+        return messages.asSequence().takeWhile { it.sortIndex <= through }.all { message ->
+            message.id in requestedIds && when (message.authorType) {
+                MeetingAuthorType.USER -> origins[message.id]?.opt("public_history") == true
+                MeetingAuthorType.HOST, MeetingAuthorType.AGENT -> origins[message.id]?.opt("on_device_only") == false
+                else -> true
+            }
+        }
+    }
+
+    fun notebookRestriction(id: String): Boolean? = when (id) {
+        in privateIds -> true
+        in withheldIds -> null
+        else -> origins[id]?.opt("on_device_only") as? Boolean
+    }
+}
 
 /**
  * Builds the model history for one meeting participant.
@@ -17,6 +86,12 @@ internal object MeetingContextHistory {
     private const val MAX_MESSAGE_CHARS = 8_000
     private const val MAX_HISTORY_CHARS = 64_000
     private const val MAX_HISTORY_IMAGE_BYTES = 3 * 1024 * 1024
+
+    fun canReadUserMessage(message: MeetingMessageEntity, participantProfile: String, isHost: Boolean): Boolean =
+        message.authorType == MeetingAuthorType.USER && (isHost || runCatching {
+            val mentions = org.json.JSONArray(message.mentionsJson)
+            (0 until mentions.length()).any { mentions.optString(it) == participantProfile }
+        }.getOrDefault(false))
 
     private fun historyImage(reference: String, mime: String): String? = runCatching {
         if (reference.startsWith("data:image/") && reference.length <= 2 * 1024 * 1024) return@runCatching reference
@@ -49,13 +124,9 @@ internal object MeetingContextHistory {
         var remainingImages = 8
         var remainingImageBytes = MAX_HISTORY_IMAGE_BYTES
         for (message in messages.asReversed()) {
-            val mentions = runCatching {
-                val array = org.json.JSONArray(message.mentionsJson)
-                (0 until array.length()).map(array::optString)
-            }.getOrDefault(emptyList())
             val role = when (message.authorType) {
                 MeetingAuthorType.USER -> {
-                    if (!isHost && participantProfile !in mentions) continue
+                    if (!canReadUserMessage(message, participantProfile, isHost)) continue
                     "user"
                 }
                 MeetingAuthorType.HOST -> {

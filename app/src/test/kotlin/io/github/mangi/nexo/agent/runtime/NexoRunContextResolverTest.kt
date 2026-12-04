@@ -36,6 +36,7 @@ class NexoRunContextResolverTest {
         val child = AgentRunResourceSettings.childBudget(RunBudget(hardToolCalls = 8))
         assertEquals(8, child.hardToolCalls)
         assertEquals(32, child.hardRounds)
+        prefs.edit().putBoolean(io.github.mangi.nexo.config.Prefs.Keys.AGENT_BACKGROUND_RESOURCE_LIMIT, true).commit()
         val automation = legacy().let { it.copy(handoff = AgentRuntimeWire.EntryHandoff(it.runId, "scheduled_task", "fixture")) }
         assertEquals(80, budget(automation).hardRounds)
         prefs.edit().putBoolean(io.github.mangi.nexo.config.Prefs.Keys.AGENT_BACKGROUND_RESOURCE_LIMIT, false).commit()

@@ -5,6 +5,11 @@ import android.content.Context
 import io.github.mangi.nexo.agent.model.AgentContextSnapshot
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.data.db.NexoDatabase
+import io.github.mangi.nexo.data.repository.NexoExecutionStore
+import io.github.zhh_lgtm.nexo.kernel.api.HostId
+import io.github.zhh_lgtm.nexo.kernel.api.RunMode
+import io.github.zhh_lgtm.nexo.kernel.api.RunRequest
+import io.github.zhh_lgtm.nexo.kernel.api.RunSource
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -65,5 +70,36 @@ class AgentContextPersistenceTest {
         assertTrue(AgentRuntimeResultStore.list(context).isEmpty())
         assertTrue(AgentRunCheckpointStore.list(context).isEmpty())
         assertFalse(AgentRuntimeResultStore.add(context, completed))
+    }
+
+    @Test
+    fun committedTerminalReceiptRecoversWithoutPreviousRoomWrite() {
+        val runId = "terminal-" + java.util.UUID.randomUUID()
+        val ledger = NexoExecutionStore.get(context)
+        val handoff = AgentRuntimeWire.EntryHandoff(runId, AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE, "owner")
+        val result = AgentRuntimeWire.RunResult(runId, false, "fixture", error = "fixture failure",
+            failureCode = "FIXTURE_FAILURE", onDeviceOnly = true)
+        val recorder = NexoExecutionRecorder(ledger, RunRequest(NexoRunMapper.canonicalRunId(runId),
+            RunSource.CHAT, RunMode.CHAT, HostId("native-android")))
+        try {
+            recorder.start()
+            val receipt = AgentPendingTerminalReceipt.stage(context, handoff, result)
+            assertNull(AgentRuntimeResultStore.readOwned(context, runId, handoff.payload))
+            assertTrue(AgentRuntimeResultStore.pendingPage(context).isEmpty())
+
+            recorder.finish(result, cancelled = false, receiptReference = receipt.reference)
+            assertNull(AgentRuntimeResultStore.readOwned(context, runId, "other owner"))
+            val recovered = AgentRuntimeResultStore.readOwned(context, runId, handoff.payload)
+            assertEquals(receipt.completed(), recovered)
+
+            assertEquals(runId, AgentRuntimeResultStore.pendingPage(context).single().result.runId)
+            assertNull(AgentPendingTerminalReceipt.read(context, runId))
+            NexoDatabase.closeForTests()
+            assertEquals(recovered, AgentRuntimeResultStore.readOwned(context, runId, handoff.payload))
+            AgentRuntimeResultStore.remove(context, runId, handoff.source)
+            assertTrue(AgentRuntimeResultStore.pendingPage(context).isEmpty())
+        } finally {
+            AgentPendingTerminalReceipt.discard(context, runId)
+        }
     }
 }

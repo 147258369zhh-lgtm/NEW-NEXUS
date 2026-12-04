@@ -7,6 +7,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgentRuntimeHistoryReducerTest {
+    @Test fun restrictiveSupplementProtectsWholeRunEvenWithAnOlderPublicHandoff() {
+        val initial = AgentModelClient.ConversationMessage("user", "附件索引", historyRunId = "r", onDeviceOnly = false)
+        val state = AgentChatUiState(messages = emptyList(), history = listOf(initial), input = "",
+            isStreaming = true, thinkingEnabled = false)
+        val result = io.github.mangi.nexo.agent.runtime.AgentRuntimeWire.RunResult("r", false, "",
+            transcript = listOf(AgentModelClient.ConversationMessage("tool", "本轮原始数据")))
+        val outcome = AgentPendingResultRecovery.apply(state, "r", result, supplements = listOf(
+            io.github.mangi.nexo.agent.runtime.AgentUiHandoffPayload.Supplement(1, "仅本机处理", 1L)),
+            handoffOnDeviceOnly = false).state
+        assertEquals(listOf("附件索引", "本轮原始数据", "仅本机处理"), outcome.journal.map { it.content })
+        assertEquals(outcome.journal, outcome.history)
+        assertTrue(outcome.journal.all { it.onDeviceOnly == true && it.historyRunId == "r" })
+        assertTrue(io.github.mangi.nexo.agent.model.ChatHistoryPrivacy.cloudHistory(outcome.history).isEmpty())
+    }
+
     @Test
     fun journalRetainsOriginalsAndContextIncludesPostSnapshotSteps() {
         val original = AgentModelClient.ConversationMessage("user", "不能丢失的旧约束")

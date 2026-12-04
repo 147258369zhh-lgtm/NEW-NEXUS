@@ -57,6 +57,7 @@ class AgentFileReferenceGatewayTest {
         val imported = File(result.reference.absolutePath)
         assertTrue(imported.toPath().startsWith(File(context.filesDir, "terminal-user/workspace/imports").toPath()))
         assertEquals("授权内容", imported.readText())
+        assertEquals(uri.toString(), result.reference.sourceUri)
         imported.parentFile?.deleteRecursively()
     }
 
@@ -251,6 +252,7 @@ class AgentFileReferenceGatewayTest {
                     displayName = "example.jpg",
                     absolutePath = "/storage/emulated/0/Pictures/Screenshots/example.jpg",
                     kind = AgentFileReferenceKind.File,
+                    sourceUri = uri.toString(),
                 )
             ),
             gateway.resolveDocumentUri(uri, AgentFileReferenceKind.File),
@@ -272,6 +274,43 @@ class AgentFileReferenceGatewayTest {
                 AgentFileReferenceKind.File,
             ),
         )
+    }
+
+    @Test
+    fun customDocumentProviderCanOnlySupplySelectedStream() {
+        val uri = Uri.parse("content://fixture.example/document/report")
+        val imported = AgentFileReferenceGateway.Resolution.Success(
+            AgentFileReference("report", "/app/workspace/imports/report", AgentFileReferenceKind.File, uri.toString()),
+        )
+        var imports = 0
+        val gateway = AgentFileReferenceGateway(
+            resolveDocumentPath = { error("Custom provider must use its selected stream") },
+            importDocument = {
+                assertEquals(uri, it)
+                imports++
+                imported
+            },
+            rootAvailable = { true },
+            executeRootCommand = { error("Custom provider cannot request Root path resolution") },
+        )
+
+        assertEquals(imported, gateway.resolveDocumentUri(uri, AgentFileReferenceKind.File))
+        assertFailure(AgentFileReferenceGateway.Error.UnsupportedDocumentProvider,
+            gateway.resolveDocumentUri(uri, AgentFileReferenceKind.Directory))
+        assertEquals(1, imports)
+    }
+
+    @Test
+    fun platformDocumentMetadataUsesSharedStoragePathsOnly() {
+        val uri = Uri.parse("content://media/external/file/123")
+        val gateway = AgentFileReferenceGateway(
+            resolveDocumentPath = { "/data/user/0/io.example/files/report" },
+            rootAvailable = { true },
+            executeRootCommand = { error("Private metadata path must never be submitted to Root") },
+        )
+
+        assertFailure(AgentFileReferenceGateway.Error.UnsupportedDocumentProvider,
+            gateway.resolveDocumentUri(uri, AgentFileReferenceKind.File))
     }
 
     private fun assertFailure(

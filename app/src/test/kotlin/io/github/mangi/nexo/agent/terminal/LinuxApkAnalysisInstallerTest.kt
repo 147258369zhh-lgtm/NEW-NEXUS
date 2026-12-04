@@ -64,13 +64,28 @@ class LinuxApkAnalysisInstallerTest {
     }
 
     @Test
-    fun apktoolWrapperRejectsBuildWithoutArm64Aapt2() {
+    fun apktoolWrapperAutoInjectsArm64Aapt2OnBuild() {
         val wrapper = LinuxApkAnalysisInstaller.APKTOOL_WRAPPER
 
         assertTrue(wrapper.contains("b|build"))
-        assertTrue(wrapper.contains("APKTOOL_BUILD_UNAVAILABLE"))
-        assertTrue(wrapper.contains("exit 64"))
+        assertFalse(wrapper.contains("APKTOOL_BUILD_UNAVAILABLE"))
+        assertTrue(wrapper.contains("--aapt /opt/nexo/apk-analysis/current/bin/aapt2"))
         assertTrue(wrapper.contains("exec /opt/nexo/apk-analysis/current/bin/java -jar"))
+    }
+
+    @Test
+    fun aapt2ManifestAndSupportPackagesMatchArm64Requirements() {
+        val arm64 = LinuxApkAnalysisInstaller.aapt2ArtifactForAbis(listOf("arm64-v8a"))
+        requireNotNull(arm64)
+        assertTrue(arm64.sha256.matches(Regex("[0-9a-f]{64}")))
+        assertTrue(arm64.sizeBytes > 4_000_000L)
+        assertTrue(linuxApkAnalysisSupportPackages(LinuxDistribution.DEBIAN).containsAll(listOf("openjdk-21-jre-headless", "zipalign", "apksigner")))
+        val probe = linuxApkAnalysisProbe(
+            bin = "/usr/local/bin",
+            java = "/opt/nexo/apk-analysis/current/bin/java",
+            versions = LinuxApkAnalysisInstaller.ARTIFACTS.associate { it.id to it.version },
+        )
+        assertTrue(probe.contains("aapt2"))
     }
 
     @Test

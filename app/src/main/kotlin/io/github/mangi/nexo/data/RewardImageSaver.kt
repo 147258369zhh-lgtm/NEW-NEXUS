@@ -6,6 +6,8 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.annotation.RawRes
+import io.github.mangi.nexo.data.repository.GeneratedFilesArchive
+import io.github.mangi.nexo.data.repository.GeneratedFilesArchiveSettingsStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -30,6 +32,17 @@ internal object RewardImageSaver {
                 check(resolver.update(uri, ContentValues().apply {
                     put(MediaStore.Images.Media.IS_PENDING, 0)
                 }, null, null) == 1) { "Unable to publish image" }
+                runCatching {
+                    val settings = GeneratedFilesArchiveSettingsStore.read(context)
+                    if (settings.enabled && settings.configured && settings.syncRewards) {
+                        GeneratedFilesArchive.publishCustomFile(
+                            context = context,
+                            category = "reward",
+                            subFolder = null,
+                            fileName = fileName,
+                        ) { context.resources.openRawResource(resourceId) }
+                    }
+                }
                 uri
             } catch (error: Throwable) {
                 runCatching { resolver.delete(uri, null, null) }

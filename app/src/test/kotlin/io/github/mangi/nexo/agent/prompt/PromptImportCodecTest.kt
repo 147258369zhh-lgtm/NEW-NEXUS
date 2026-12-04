@@ -73,7 +73,7 @@ class PromptImportCodecTest {
     fun nativeDuplicateTemplateIdsKeepFirstAndAreVisibleInPreview() {
         val raw = """
             {
-              "schema": "eta.prompt-injection",
+              "schema": "nexo.prompt-injection",
               "version": 1,
               "templates": [
                 {"id":"same","name":"first","blocks":[{"title":"A","content":"first body"}]},
@@ -91,6 +91,34 @@ class PromptImportCodecTest {
         assertEquals("first", preview.templates.single().name)
         assertEquals(1, preview.bindings.size)
         assertTrue(preview.notices.any { it.message.contains("重复模板 ID") })
+    }
+
+    @Test
+    fun retiredPromptFormatsAreRejectedWithAnExplicitDiagnostic() {
+        val json = """{"schema":"eta.prompt-injection","version":1,"templates":[],"bindings":[]}""".toByteArray()
+        val jsonResult = PromptImportCodec.inspect(json, "old.json")
+        assertTrue(jsonResult is PromptImportResult.Failure)
+        assertEquals(PromptImportErrorCode.UNSUPPORTED_FORMAT, (jsonResult as PromptImportResult.Failure).code)
+        assertTrue(jsonResult.message.contains("不支持旧版提示词配置格式"))
+
+        val markdown = "<!-- eta-template enabled:true -->\n<!-- eta-block title:Old -->\nold text\n<!-- /eta-block -->".toByteArray()
+        val markdownResult = PromptImportCodec.inspect(markdown, "old.md")
+        assertTrue(markdownResult is PromptImportResult.Failure)
+        assertEquals(PromptImportErrorCode.UNSUPPORTED_FORMAT, (markdownResult as PromptImportResult.Failure).code)
+        assertTrue(markdownResult.message.contains("不支持旧版提示词标记"))
+    }
+
+    @Test
+    fun retiredSchemaVariantsDoNotFallThroughToGenericPromptImport() {
+        for (schema in listOf("ETA.PROMPT-INJECTION", " EtA.Prompt-Injection ")) {
+            val json = """{"schema":"$schema","instructions":"do not activate this prompt"}""".toByteArray()
+            val result = PromptImportCodec.inspect(json, "retired.json")
+            assertTrue(result is PromptImportResult.Failure)
+            assertEquals(PromptImportErrorCode.UNSUPPORTED_FORMAT, (result as PromptImportResult.Failure).code)
+            assertTrue(result.message.contains("不支持旧版提示词配置格式"))
+        }
+        val generic = success("""{"schema":"other-format","instructions":"keep external support"}""".toByteArray(), "generic.json")
+        assertEquals(PromptImportFormat.GENERIC_JSON, generic.format)
     }
 
     @Test
@@ -122,8 +150,7 @@ class PromptImportCodecTest {
 
         val exported = PromptImportCodec.exportMarkdownTemplate(template)
         assertTrue(exported.contains("<!-- nexo-block"))
-        val legacy = success(exported.replace("nexo-", "eta-").toByteArray(), "legacy.md").templates.single()
-        assertEquals(template.blocks.map { it.content }, legacy.blocks.map { it.content })
+        assertFailure(PromptImportErrorCode.UNSUPPORTED_FORMAT, exported.replace("nexo-", "eta-").toByteArray(), "legacy.md")
         val markdown = success(
             exported.toByteArray(),
             "roundtrip.md",

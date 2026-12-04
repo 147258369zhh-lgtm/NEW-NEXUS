@@ -261,6 +261,92 @@ class AgentTaskA2ADurabilityTest {
     }
 
     @Test
+    fun latePersistedDispatchReceiptAfterReopenOnlyQueriesTheOriginalRemoteTask() = runBlocking {
+        val submitted = AtomicInteger()
+        val queried = AtomicInteger()
+        val server = JsonRpcPeer { method, request ->
+            when (method) {
+                "SendMessage" -> {
+                    // The peer records the effect but its response never yields a usable receipt.
+                    submitted.incrementAndGet()
+                    throw IllegalStateException("Receipt lost after acceptance")
+                }
+                "GetTask" -> {
+                    assertEquals("remote-late", request.getJSONObject("params").getString("id"))
+                    queried.incrementAndGet()
+                    a2aTask("remote-late", "ctx-late", "TASK_STATE_COMPLETED", text = "Sent once")
+                }
+                else -> error("Unexpected method $method")
+            }
+        }
+        try {
+            val agent = seedPeer(server.port, "peer-late-receipt")
+            val runId = "run-late-receipt"
+            seedTask(context, "definition-late-receipt", agent.id, runId)
+            var now = 1_000L
+            val firstDao = AgentTaskDatabase.get(context).agentTaskDao()
+            AgentTaskCoordinator(firstDao, durableRunner(context, 1), ownerId = "before", clock = { now }).tick()
+            assertEquals(AgentTaskState.A2A_REVIEW, firstDao.run(runId)?.state)
+            assertEquals(1, submitted.get())
+
+            closeDatabases()
+            val reopened = AgentTaskDatabase.get(context).agentTaskDao()
+            val next = AgentTaskCoordinator(reopened, durableRunner(context, 1), ownerId = "after", clock = { now })
+            now++
+            assertEquals(0, next.tick().executedRuns)
+            assertEquals(0, queried.get())
+            assertEquals(AgentTaskState.A2A_REVIEW, reopened.run(runId)?.state)
+
+            val a2a = A2ADatabase.get(context).dao()
+            val receipt = requireNotNull(a2a.task(AgentTaskA2AIds.localTaskId(runId)))
+                .copy(remoteTaskId = "remote-late", remoteContextId = "ctx-late", errorCode = null)
+            val unrelatedPeer = seedPeer(server.port, "different-peer")
+            a2a.upsertTask(receipt.copy(agentId = unrelatedPeer.id))
+            assertEquals(0, next.tick().executedRuns)
+            assertEquals(0, queried.get())
+            assertEquals(AgentTaskState.A2A_REVIEW, reopened.run(runId)?.state)
+
+            a2a.upsertTask(receipt)
+            now++
+            val recovered = next.tick()
+            assertEquals(1, recovered.recovery.resumedRemoteRuns)
+            assertEquals(AgentTaskState.SUCCEEDED, reopened.run(runId)?.state)
+            assertEquals("remote-late", reopened.run(runId)?.a2aTaskId)
+            assertEquals("a2a:remote-late", reopened.run(runId)?.resultRef)
+            assertEquals(1, reopened.events(runId).count { it.eventType == "A2A_DISPATCH_RECEIPT_RECOVERED" })
+            assertEquals(0, next.tick().executedRuns)
+            assertEquals(1, submitted.get())
+            assertEquals(1, queried.get())
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun receiptCannotOverrideReviewDecisionMadeWhileItWasBeingRead() = runBlocking {
+        val agent = seedPeer(0, "peer-reviewed-receipt")
+        val runId = "run-reviewed-receipt"
+        seedTask(context, "definition-reviewed-receipt", agent.id, runId)
+        val dao = AgentTaskDatabase.get(context).agentTaskDao()
+        assertEquals(runId, requireNotNull(dao.claimNextQueued("lost-owner", 1_000, 2_000)).runId)
+        assertTrue(dao.markRunning(runId, "lost-owner", "old-runtime", 1_100, 2_000))
+        assertTrue(dao.recordA2ADispatchIntent(runId, agent.id, AgentTaskA2AIds.messageId(runId, 0), 0, 1_200))
+        val runner = object : AgentTaskRunner {
+            override suspend fun execute(request: AgentTaskExecutionRequest): AgentTaskExecutionResult =
+                error("A reviewed dispatch must not run again")
+
+            override suspend fun readA2ADispatchReceipt(run: AgentTaskRunEntity): AgentTaskA2ADispatchReceipt {
+                assertTrue(dao.recordA2AReviewDecision(run.id, "CHECKED", 2_001))
+                return AgentTaskA2ADispatchReceipt("late-task", "late-context")
+            }
+        }
+        assertEquals(0, AgentTaskCoordinator(dao, runner, clock = { 2_001 }).tick().executedRuns)
+        assertEquals(AgentTaskState.REVIEW_DECIDED, dao.run(runId)?.state)
+        assertEquals("CHECKED", dao.run(runId)?.a2aReviewDecision)
+        assertNull(dao.run(runId)?.a2aTaskId)
+    }
+
+    @Test
     fun deadlineCrossedDuringRunnerMovesToReviewInSameTick() = runBlocking {
         seedTask(context, "definition-crossing-deadline", "peer", "run-crossing-deadline")
         val dao = AgentTaskDatabase.get(context).agentTaskDao()

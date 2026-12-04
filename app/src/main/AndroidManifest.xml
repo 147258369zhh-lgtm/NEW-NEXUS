@@ -23,6 +23,7 @@
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.NFC" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
@@ -119,6 +120,26 @@
         <uses-native-library android:name="libOpenCL.so" android:required="false" />
 
         <service
+            android:name="io.github.mangi.nexo.agent.model.GgufHostService"
+            android:exported="false"
+            android:process=":gguf" />
+
+        <service
+            android:name="io.github.mangi.nexo.agent.model.MnnHostService"
+            android:exported="false"
+            android:process=":mnn" />
+
+        <service
+            android:name="io.github.mangi.nexo.agent.model.LiteRtHostService"
+            android:exported="false"
+            android:process=":litert" />
+
+        <service
+            android:name="io.github.mangi.nexo.agent.model.EmbeddingHostService"
+            android:exported="false"
+            android:process=":embedding" />
+
+        <service
             android:name="io.github.mangi.nexo.agent.packages.PackageSandboxService"
             android:exported="false"
             android:isolatedProcess="true"
@@ -133,6 +154,7 @@
         <activity
             android:name="io.github.mangi.nexo.ui.screens.plugin2.Plugin2LoginWebViewActivity"
             android:exported="false"
+            android:process=":plugin_login"
             android:theme="@android:style/Theme.DeviceDefault.DayNight" />
 
         <activity
@@ -392,6 +414,19 @@
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
+        </service>
+
+        <service
+            android:name="io.github.mangi.nexo.agent.ime.NexoVirtualInputMethodService"
+            android:exported="true"
+            android:label="Nexo 虚拟屏输入桥"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/nexo_virtual_ime" />
         </service>
 
         <provider

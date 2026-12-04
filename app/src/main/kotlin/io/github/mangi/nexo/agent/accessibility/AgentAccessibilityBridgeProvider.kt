@@ -15,7 +15,6 @@ import io.github.mangi.nexo.agent.device.ScrollDirection
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 import java.util.UUID
 
 /**
@@ -43,7 +42,10 @@ open class AgentAccessibilityBridgeProvider : ContentProvider() {
         }
     }
 
-    override fun onCreate(): Boolean = true
+    override fun onCreate(): Boolean {
+        context?.applicationContext?.cacheDir?.let { AccessibilityScreenshotTempStore(it).cleanup() }
+        return true
+    }
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         require(Binder.getCallingUid() == Process.myUid()) { "ACCESSIBILITY_BRIDGE_CALLER_DENIED" }
@@ -102,10 +104,32 @@ open class AgentAccessibilityBridgeProvider : ContentProvider() {
                     )
                     JSONObject().put("ok", true).put("value", gone)
                 }
+                "queryMainText" -> {
+                    val sample = service.queryMainText(
+                        TextWaitQuery(req.getString("text"), req.getBoolean("includeDesc"), req.getString("matchMode")),
+                        if (req.has("previous")) req.getLong("previous") else null, req.getLong("waitMs"),
+                    )
+                    JSONObject().put("ok", sample != null).apply {
+                        sample?.let {
+                            put("revision", it.revision)
+                            put("allowShellFallback", it.allowShellFallback)
+                            it.match?.let { node -> put("match", AgentAccessibilityBridgeCodec.encodeUiNode(node)) }
+                        }
+                    }
+                }
+                "displayChangeRevision" -> {
+                    val revision = service.displayChangeRevision(
+                        req.getInt("displayId"),
+                        if (req.has("previous")) req.getLong("previous") else null,
+                        req.optLong("waitMs"),
+                    )
+                    JSONObject().put("ok", revision != null).apply { revision?.let { put("revision", it) } }
+                }
                 "captureNodeSnapshot" -> {
                     val snap = service.captureNodeSnapshot(
                         maxNodes = req.optInt("maxNodes", 80),
                         displayId = req.optInt("displayId", Display.DEFAULT_DISPLAY),
+                        cacheSnapshot = req.optBoolean("cacheSnapshot", true),
                     )
                     JSONObject().put("ok", true).apply {
                         if (snap != null) put("snapshot", AgentAccessibilityBridgeCodec.encodeSnapshot(snap))
@@ -277,19 +301,9 @@ open class AgentAccessibilityBridgeProvider : ContentProvider() {
     private fun writeScreenshotTempPng(bitmap: Bitmap?): String? {
         if (bitmap == null) return null
         val ctx = context?.applicationContext ?: return null
-        val dir = File(ctx.cacheDir, "a11y_ipc").apply { mkdirs() }
-        val file = File(dir, "shot_${UUID.randomUUID()}.png")
         return try {
-            FileOutputStream(file).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-            }
-            file.absolutePath
-        } catch (_: Throwable) {
-            runCatching { file.delete() }
-            null
-        } finally {
-            runCatching { bitmap.recycle() }
-        }
+            AccessibilityScreenshotTempStore(ctx.cacheDir).write { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
+        } finally { runCatching { bitmap.recycle() } }
     }
 
     override fun query(

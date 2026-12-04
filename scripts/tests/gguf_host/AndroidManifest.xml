@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.zhh_lgtm.nexo.test.ggufhost">
+    <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="34" />
+    <application android:testOnly="true" android:label="GGUF host isolation test" />
+    <instrumentation
+        android:name=".HostIsolationTest"
+        android:targetPackage="io.github.zhh_lgtm.nexo"
+        android:targetProcesses="io.github.zhh_lgtm.nexo" />
+</manifest>

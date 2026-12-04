@@ -46,13 +46,20 @@ internal object MeetingRunCoordinator {
                 it.enabled && if (input.actorId.isNullOrBlank()) it.isHost else it.profileName == input.actorId
             } ?: return@withLock false
             require(participant.providerId?.startsWith("a2a:") != true) { "远端协议续答状态不可恢复，未启动远端重放" }
-            val history = MeetingRepository.participantHistory(context, roomId, participant.profileName, snapshot.messages, participant.isHost)
-            val prepared = io.github.mangi.nexo.agent.runtime.RecoveredRunInputStore(context).use { it.prepare(context, input, answer, history) }
-            val label = if (input.part.questions.isEmpty()) answer else io.github.mangi.nexo.agent.runtime.RunInputForms.summary(
-                input.part.questions, io.github.mangi.nexo.agent.runtime.RunInputForms.answer(input.part.questions, answer))
+            val answers = input.part.questions.takeIf { it.isNotEmpty() }?.let {
+                io.github.mangi.nexo.agent.runtime.RunInputForms.answer(it, answer)
+            }
+            val prepared = io.github.mangi.nexo.agent.runtime.RecoveredRunInputStore(context).use { store ->
+                val local = store.restricted(context, input.runId) ||
+                    io.github.mangi.nexo.agent.runtime.RunProcessingConstraint.fromAnswer(answer, input.part.allowFreeText, input.part.options, answers)
+                val history = MeetingRepository.participantHistory(context, roomId, participant.profileName,
+                    snapshot.messages, participant.isHost, includeOnDeviceHistory = local)
+                store.prepare(context, input, answer, history)
+            }
+            val label = answers?.let { io.github.mangi.nexo.agent.runtime.RunInputForms.summary(input.part.questions, it) } ?: answer
             MeetingRepository.appendMessage(context, roomId, MeetingAuthorType.USER, null, "You",
                 (if (prepared.exact) "补充回答（原工具结果）\n" else "补充回答（旧调用无法恢复；本轮仅核对和整理，不重放操作）\n") + label,
-                messageId = "user-${prepared.runId}")
+                messageId = "user-${prepared.runId}", onDeviceOnly = prepared.onDeviceOnly)
             val job = CoroutineScope(SupervisorJob() + Dispatchers.IO).launch(start = CoroutineStart.LAZY) {
                 val lease = "meeting-input:${prepared.runId}"
                 var acquired = false

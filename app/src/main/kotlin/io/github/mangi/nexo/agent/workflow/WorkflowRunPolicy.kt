@@ -15,13 +15,25 @@ import org.json.JSONObject
 
 /** Run-scoped permissions and continuation. Persisted workflow state is read from its owning scope. */
 internal class WorkflowRunPolicy(
-    val mode: RunMode,
+    mode: RunMode,
     val runId: String,
     val scope: String,
     val reviewOnly: Boolean,
     val resumeAllowed: Boolean = false,
+    val allowAutoEscalation: Boolean = false,
     private val snapshot: () -> WorkflowSnapshot,
 ) {
+    @Volatile
+    var mode: RunMode = mode
+        private set
+
+    fun escalateFromChat(target: RunMode): Boolean {
+        if (!allowAutoEscalation || mode != RunMode.CHAT || reviewOnly) return false
+        if (target != RunMode.PLAN && target != RunMode.GOAL) return false
+        mode = target
+        refreshVisibility()
+        return true
+    }
     private data class GoalVersion(val id: GoalId, val revision: Long)
     private data class Receipt(
         val id: String, val step: String?, val goal: GoalVersion?, val verification: Boolean, val fingerprint: Int, val itemId: String,
@@ -41,7 +53,7 @@ internal class WorkflowRunPolicy(
     fun requireEffectReview() { effectReviewRequired = true }
     private enum class Stage { PREPARATION, READ, WRITE }
 
-    @Volatile private var visibleStage = if (mode == RunMode.CHAT) Stage.WRITE else stage(snapshot())
+    @Volatile private var visibleStage = if (mode in setOf(RunMode.CHAT, RunMode.SIMPLE)) Stage.WRITE else stage(snapshot())
 
     fun activateGoal(id: GoalId, revision: Long) {
         val goal = snapshot().goal?.takeIf { it.goalId == id && it.revision == revision } ?: return
@@ -54,10 +66,12 @@ internal class WorkflowRunPolicy(
     /** A durable question must never carry an old objective's answer into a new revision. */
     fun inputGoalRevision(): String? = if (mode == RunMode.GOAL) goalRevisionKey(snapshot().goal) else null
 
-    fun refreshVisibility() { if (mode != RunMode.CHAT) visibleStage = stage(snapshot()) }
+    fun refreshVisibility() { if (mode !in setOf(RunMode.CHAT, RunMode.SIMPLE)) visibleStage = stage(snapshot()) }
 
-    fun visible(tool: String, effect: EffectClass): Boolean = tool in WORKFLOW_TOOLS ||
-        (!effectReviewRequired || effect == EffectClass.READ) && effectAllowed(visibleStage, tool, effect)
+    fun visible(tool: String, effect: EffectClass): Boolean = mode != RunMode.SIMPLE && (
+        tool in WORKFLOW_TOOLS ||
+            (!effectReviewRequired || effect == EffectClass.READ) && effectAllowed(visibleStage, tool, effect)
+        )
 
     private fun stage(state: WorkflowSnapshot): Stage {
         if (reviewOnly && (mode != RunMode.PLAN || owns(state.checklist))) return Stage.READ
@@ -90,6 +104,7 @@ internal class WorkflowRunPolicy(
     internal data class ModelRound(val presentReply: Boolean, val hostedRead: Boolean)
 
     fun beginModelRound(): ModelRound {
+        if (mode == RunMode.SIMPLE) return ModelRound(presentReply = true, hostedRead = false)
         if (mode == RunMode.CHAT) return ModelRound(presentReply = true, hostedRead = true)
         val state = snapshot()
         val stage = stage(state)
@@ -108,12 +123,19 @@ internal class WorkflowRunPolicy(
     fun owns(plan: PlanDocument?): Boolean = plan?.executionRunId == runId
 
     fun allows(tool: String, effect: EffectClass, arguments: JSONObject, child: Boolean = false): Boolean {
+        if (mode == RunMode.SIMPLE) return false
         val action = arguments.optString("action")
         if (effectReviewRequired) {
             if (tool in WORKFLOW_TOOLS && action !in setOf("", "read", "status", "revision")) return false
             if (tool !in WORKFLOW_TOOLS && effect != EffectClass.READ) return false
         }
-        if (mode == RunMode.CHAT) return tool != "goal_manage" || action in setOf("", "status", "revision")
+        if (mode == RunMode.CHAT) {
+            if (allowAutoEscalation && !child && !reviewOnly) {
+                if (tool == "goal_manage" && action == "create") return true
+                if (tool == "plan_manage" && action == "replace") return true
+            }
+            return tool != "goal_manage" || action in setOf("", "status", "revision")
+        }
         if (tool in WORKFLOW_TOOLS) {
             val read = action in setOf("", "read", "status", "revision")
             if (child || (mode == RunMode.GOAL && reviewOnly)) return read

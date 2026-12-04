@@ -38,8 +38,16 @@ class AgentConversationIdentityTest {
     }
 
     @Test
-    fun voiceArchiveKeepsItsPublishedPrefixAndDigest() {
-        assertEquals("assistant-fa2945f5951c8f096f360631",
-            AgentConversationIdentity.archiveConversationId(AgentRuntimeWire.NEXO_VOICE_HANDOFF_SOURCE, "voice-conversation"))
+    fun voiceArchiveWritesTheCurrentIdAndLooksUpBothPersistedDigests() {
+        val current = "assistant-7d15208d748ede63288bbe24"
+        val previous = "assistant-fa2945f5951c8f096f360631"
+        val source = AgentRuntimeWire.NEXO_VOICE_HANDOFF_SOURCE
+        val key = "voice-conversation"
+        assertEquals(current, AgentConversationIdentity.archiveConversationId(source, key))
+        val handoff = AgentRuntimeWire.EntryHandoff("voice-run", source, AgentExternalArchivePayload("test", key, "voice").toJson())
+        assertEquals(current, AgentConversationIdentity.fromHandoff(handoff, "voice-run"))
+        assertEquals(listOf(current, previous), AgentConversationIdentity.storedArchiveConversationIds(source, key))
+        assertEquals(listOf("archive-777ba66ea9576d0e68c49b39"),
+            AgentConversationIdentity.storedArchiveConversationIds("xiaoai", "dialog-42"))
     }
 }

@@ -34,6 +34,7 @@ import io.github.mangi.nexo.data.model.ModelSource
 import io.github.mangi.nexo.data.model.OpenAiEndpointMode
 import io.github.mangi.nexo.data.model.ProviderEndpoint
 import io.github.mangi.nexo.agent.model.mnn.MnnModelPackage
+import io.github.mangi.nexo.agent.model.ModelHttpTransport
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -46,6 +47,7 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
+import io.github.mangi.nexo.agent.runtime.AgentRunCancelledException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -501,6 +503,27 @@ internal data class LocalModelPreset(
             Qwen25ThreeB,
             Qwen3FourB,
         )
+
+        /** Curated catalog shown in the store UI: removes superseded/redundant entries while keeping `all` intact for URL/SHA resolution. */
+        val featured = listOf(
+            Qwen3DynamicInt4,
+            MiniCpm4HalfB,
+            Qwen3OnePointSevenB,
+            Qwen3FourB,
+            Qwen3NpuSm8650,
+            Gemma4E2B,
+            Gemma4E4B,
+            SenseVoiceOnnx,
+            Qwen3Asr06B,
+            ZipformerChineseOnnx,
+            ParakeetTdt06B,
+            WakeZipformer,
+            SpeakerCampPlus,
+            KokoroOnnx,
+            Kokoro82M,
+            VitsChineseOnnx,
+            EmbeddingGemma2,
+        )
     }
 }
 
@@ -705,7 +728,7 @@ internal object LocalModelRepository {
     private val mutableDownload = MutableStateFlow(LocalModelDownloadState())
     private val mutableDownloadStatus = MutableStateFlow(LocalModelDownloadState())
     private val mutableRuntime = MutableStateFlow(LocalModelRuntimeSnapshot())
-    private val http = OkHttpClient.Builder()
+    private val http = ModelHttpTransport.httpsOnly(OkHttpClient.Builder())
         .followRedirects(true)
         .followSslRedirects(true)
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -1043,7 +1066,7 @@ internal object LocalModelRepository {
                 target = staging,
                 maxBytes = availableArtifactBudget(appContext),
             )
-            io.github.mangi.nexo.agent.voice.SpeechModelPackage.findRoot(staging)?.let { speech ->
+            io.github.mangi.nexo.agent.voice.SpeechModelPackage.findImportRoot(staging)?.let { speech ->
                 return@withContext installSpeechDirectory(appContext, id,
                     documentDisplayName(appContext, treeUri, rootDocumentId) ?: speech.root.name, speech, treeUri.toString())
             }
@@ -1513,6 +1536,19 @@ internal object LocalModelRepository {
         }
     }
 
+    /** A cancelled or failed turn can leave a usable engine resident. Keep newer owner state and successful metrics. */
+    internal fun finishRuntimeGeneration(recordId: String, backend: String, loadedAt: Long) {
+        synchronized(runtimeSnapshotLock) {
+            val current = mutableRuntime.value
+            if (current.recordId == recordId && current.state == LocalModelRuntimeState.GENERATING &&
+                current.loadedAt == loadedAt) {
+                mutableRuntime.value = LocalModelRuntimeSnapshot(
+                    recordId, LocalModelRuntimeState.READY, backend, "已就绪", loadedAt,
+                )
+            }
+        }
+    }
+
     internal suspend fun <T> trackRuntimeStartup(
         snapshot: LocalModelRuntimeSnapshot,
         load: suspend (RuntimeStartup) -> T,
@@ -1526,6 +1562,9 @@ internal object LocalModelRepository {
         try {
             return load(startup)
         } catch (cancelled: CancellationException) {
+            startup.publish(LocalModelRuntimeSnapshot(startup.recordId, LocalModelRuntimeState.STOPPED))
+            throw cancelled
+        } catch (cancelled: AgentRunCancelledException) {
             startup.publish(LocalModelRuntimeSnapshot(startup.recordId, LocalModelRuntimeState.STOPPED))
             throw cancelled
         } catch (failure: Throwable) {
@@ -1681,7 +1720,7 @@ internal object LocalModelRepository {
                         ?.let { request.header("If-Range", it) }
             }
             val response = try {
-                http.newCall(request.build()).execute()
+                ModelHttpTransport.forEndpoint(http, validated).newCall(request.build()).execute()
             } catch (failure: IOException) {
                 throw LocalModelException(
                     "下载连接失败: ${failure.message.orEmpty().take(160)}",
@@ -1814,9 +1853,8 @@ internal object LocalModelRepository {
         val cleaned = raw.trim()
         val url = cleaned.toHttpUrlOrNull() ?: throw IllegalArgumentException("模型下载地址格式无效")
         require(url.scheme == "https" || url.scheme == "http") { "下载地址必须使用 HTTP 或 HTTPS" }
-        // 明文 HTTP 只允许回环/私有网络，公网模型必须走 HTTPS，避免中间人替换模型文件。
-        require(url.scheme == "https" || ProviderEndpoint.isLocalOrPrivate(cleaned)) {
-            "公网下载地址必须使用 HTTPS"
+        require(url.isHttps || ModelHttpTransport.isLoopbackHttp(url)) {
+            "非本机模型下载地址必须使用 HTTPS"
         }
         require(url.username.isEmpty() && url.password.isEmpty()) { "下载地址不能包含账号或密码" }
         require(url.fragment == null) { "下载地址不能包含 # 片段" }
@@ -1832,6 +1870,9 @@ internal object LocalModelRepository {
         }
         require(ProviderEndpoint.isLocalOrPrivate(cleaned)) {
             "为保护隐私，本地模型服务应使用回环或私有网络地址"
+        }
+        require(cleaned.toHttpUrlOrNull()?.let { it.isHttps || ModelHttpTransport.isLoopbackHttp(it) } == true) {
+            "非本机模型服务必须使用 HTTPS"
         }
         return cleaned
     }

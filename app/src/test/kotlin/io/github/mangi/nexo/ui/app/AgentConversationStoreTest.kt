@@ -6,6 +6,7 @@ import io.github.mangi.nexo.application.conversation.AgentConversationStore
 import android.content.Context
 import io.github.mangi.nexo.agent.model.AgentConversationCodec
 import io.github.mangi.nexo.agent.model.AgentModelClient
+import io.github.mangi.nexo.agent.runtime.AgentEvent
 import io.github.mangi.nexo.agent.roleplay.CharacterCardCodec
 import io.github.mangi.nexo.agent.roleplay.RoleplayBinding
 import io.github.mangi.nexo.agent.roleplay.RoleplayMessageLink
@@ -18,6 +19,7 @@ import io.github.mangi.nexo.data.db.NexoDatabase
 import io.github.mangi.nexo.data.model.ReasoningEffort
 import io.github.mangi.nexo.ui.model.AgentChatHomeUiState
 import io.github.mangi.nexo.ui.model.AgentMessageUi
+import io.github.mangi.nexo.ui.model.QueuedMessageUi
 import io.github.mangi.nexo.ui.model.SystemNoticeCode
 import io.github.mangi.nexo.ui.model.SystemNoticeMessageUi
 import io.github.mangi.nexo.ui.model.ThinkingMessageUi
@@ -25,6 +27,11 @@ import io.github.mangi.nexo.ui.model.TokenUsageUi
 import io.github.mangi.nexo.ui.model.ToolActivityMessageUi
 import io.github.mangi.nexo.ui.model.ToolActivityStatusUi
 import io.github.mangi.nexo.ui.model.UserMessageUi
+import io.github.zhh_lgtm.nexo.kernel.api.AgentFileReference
+import io.github.zhh_lgtm.nexo.kernel.api.FileReferenceKind
+import io.github.zhh_lgtm.nexo.kernel.api.PendingFileReferenceDraft
+import io.github.zhh_lgtm.nexo.kernel.api.PendingImageDraft
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -49,7 +56,59 @@ class AgentConversationStoreTest {
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
         NexoDatabase.closeForTests()
-        context.deleteDatabase("eta.db")
+        context.deleteDatabase("nexo.db")
+    }
+
+    @Test
+    fun queuedMessagesSurviveDatabaseReopenWithOwnedAttachmentsAndAreConsumedWithUserMessage() = runBlocking {
+        val id = "queued-conversation"
+        val image = "data:image/png;base64,AQID"
+        val file = PendingFileReferenceDraft("file-id", AgentFileReference(
+            "report.txt", File(context.filesDir, "report.txt").absolutePath, FileReferenceKind.File,
+        ))
+        val item = QueuedMessageUi(
+            "queue-item", "repeat".repeat(4_000),
+            listOf(PendingImageDraft("image-id", image, image, "image/png")),
+            listOf(file), true, listOf("skill-id"),
+        )
+        val initial = AgentChatHomeUiState(
+            input = "", messages = emptyList(), isStreaming = true, thinkingEnabled = false, queuedMessages = listOf(item),
+        )
+        fun snapshot(state: AgentChatHomeUiState) =
+            AgentConversationStore.Snapshot(id, mapOf(id to state), mapOf(id to "Queued"), mapOf(id to 1L))
+
+        val persistence = AgentConversationPersistence()
+        persistence.save(context, snapshot(initial))
+        NexoDatabase.closeForTests()
+        val restored = checkNotNull(AgentConversationStore.loadConversation(context, id))
+        val queued = restored.queuedMessages.single()
+        val owned = checkNotNull(android.net.Uri.parse(queued.pendingImages.single().uri).path)
+        assertTrue(File(owned).readBytes().contentEquals(byteArrayOf(1, 2, 3)))
+        assertEquals(item.copy(pendingImages = queued.pendingImages), queued)
+
+        val accepted = UserMessageUi("user-${queued.id}", queued.content)
+        persistence.save(context, snapshot(restored.copy(queuedMessages = emptyList(), messages = listOf(accepted))))
+        NexoDatabase.closeForTests()
+        val consumed = checkNotNull(AgentConversationStore.loadConversation(context, id))
+        assertTrue(consumed.queuedMessages.isEmpty())
+        assertEquals(accepted, consumed.messages.single())
+    }
+
+    @Test
+    fun restoredSnapshotInheritsRestrictionFromOriginalJournal() = runBlocking {
+        val initial = AgentModelClient.ConversationMessage("user", "private-attachment-index", messageId = "custom-queue-id")
+        val answer = AgentModelClient.ConversationMessage("assistant", "private conclusion")
+        val visible = AgentModelClient.ConversationMessage("user", "公开的另一项任务")
+        val journal = listOf(initial, answer, AgentModelClient.ConversationMessage("user", "仅本机处理",
+            messageId = "user-old-supplement-1"), visible)
+        val history = listOf(initial, answer, AgentModelClient.ConversationMessage("assistant", "旧压缩摘要", contextSummary = true), visible)
+        val state = AgentChatHomeUiState(messages = listOf(UserMessageUi(initial.messageId, initial.content)),
+            input = "", isStreaming = false, thinkingEnabled = false, journal = journal, history = history)
+        AgentConversationStore.save(context, "privacy", mapOf("privacy" to state), mapOf("privacy" to "test"), mapOf("privacy" to 1L))
+        val restored = checkNotNull(AgentConversationStore.loadConversation(context, "privacy"))
+        assertEquals(listOf(visible), io.github.mangi.nexo.agent.model.ChatHistoryPrivacy.cloudHistory(restored.history))
+        assertEquals(history.map { it.content }, restored.history.map { it.content })
+        assertEquals(journal, restored.journal)
     }
 
     @Test
@@ -183,6 +242,57 @@ class AgentConversationStoreTest {
         assertEquals(ReasoningEffort.HIGH, restored.reasoningEffort)
         assertEquals(conversation.messages, restored.messages)
         assertEquals(conversation.history, restored.history)
+    }
+
+    @Test
+    fun optimizedPromptIsHiddenUntilTheMatchingRunDispatchesAndSurvivesReopening() = runBlocking {
+        val original = "把这段原文发给当前模型"
+        val optimized = "保持这些条件，整理为清晰的请求。".repeat(5_000)
+        val message = UserMessageUi(
+            id = "user-queue-1", content = original,
+            promptOptimizedContent = optimized, promptOptimizationAttempted = true,
+            promptOptimizationPendingRunId = "chat-run-1",
+        )
+        val history = listOf(
+            AgentModelClient.ConversationMessage(role = "user", content = "earlier", messageId = "user-older"),
+            AgentModelClient.ConversationMessage(
+                role = "user", messageId = message.id,
+                contentJson = """[{"type":"text","text":"$original"},{"type":"text","text":"[原始附件]"}]""",
+            ),
+        )
+        var state = AgentChatHomeUiState(
+            messages = listOf(message), history = history, journal = history,
+            input = "", isStreaming = false, thinkingEnabled = false,
+        )
+        suspend fun saveAndLoad(): AgentChatHomeUiState {
+            AgentConversationStore.save(
+                context, "conv", mapOf("conv" to state), mapOf("conv" to "Chat"), mapOf("conv" to 1L),
+            )
+            return requireNotNull(AgentConversationStore.loadConversation(context, "conv"))
+        }
+
+        state = saveAndLoad()
+        val recovered = state.messages.single() as UserMessageUi
+        assertEquals(message, recovered)
+        assertEquals(null, recovered.sentOptimizedPrompt)
+        assertTrue(state === ChatPromptDispatch.confirm(state, "different-run"))
+        assertFalse(ChatPromptDispatch.acknowledgesPrompt(AgentEvent.RunStarted(0, 0, 0, false)))
+        assertFalse(ChatPromptDispatch.acknowledgesPrompt(AgentEvent.ProviderRequestStarted(1)))
+        assertFalse(ChatPromptDispatch.acknowledgesPrompt(AgentEvent.ProviderResponseStarted(1, 401)))
+        assertTrue(ChatPromptDispatch.acknowledgesPrompt(AgentEvent.ProviderResponseStarted(1, 200)))
+
+        state = ChatPromptDispatch.confirm(state, "chat-run-1")
+        assertTrue(state === ChatPromptDispatch.confirm(state, "chat-run-1"))
+        state = saveAndLoad()
+        val visible = state.messages.single() as UserMessageUi
+        assertEquals(original, visible.content)
+        assertEquals(optimized, visible.sentOptimizedPrompt)
+        assertTrue(visible.promptOptimizationAttempted)
+        assertEquals(history.first(), state.history.first())
+        val parts = AgentConversationCodec.toJsonObject(state.history.last()).getJSONArray("content")
+        assertEquals(optimized, parts.getJSONObject(0).getString("text"))
+        assertEquals("[原始附件]", parts.getJSONObject(1).getString("text"))
+        assertEquals(state.history, state.journal.ifEmpty { state.history })
     }
 
     @Test

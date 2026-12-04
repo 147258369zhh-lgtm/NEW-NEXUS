@@ -59,6 +59,12 @@ internal class AgentFileReferenceGateway(
         uri: Uri,
         expectedKind: AgentFileReferenceKind,
     ): Resolution {
+        if (uri.scheme != "content" || uri.authority.isNullOrBlank()) {
+            return Resolution.Failure(Error.UnsupportedDocumentProvider)
+        }
+        if (uri.authority !in PLATFORM_PATH_AUTHORITIES) {
+            return importSelectedFile(uri, expectedKind) ?: Resolution.Failure(Error.UnsupportedDocumentProvider)
+        }
         val documentId = runCatching {
             if (DocumentsContract.isTreeUri(uri)) {
                 DocumentsContract.getTreeDocumentId(uri)
@@ -68,13 +74,18 @@ internal class AgentFileReferenceGateway(
         }.getOrNull()
         val mappedPath = documentId?.let { mapPrimaryStorageDocument(uri.authority, it) }
             ?: resolveDocumentPath(uri)
-        val resolved = mappedPath?.let { resolveAbsolutePath(it, expectedKind) }
-        if (resolved is Resolution.Success) return resolved
-        if (expectedKind == AgentFileReferenceKind.File && uri.scheme == "content") {
-            importDocument?.let { return it(uri) }
+        val resolved = mappedPath?.takeIf(::isSharedStoragePath)?.let { resolveAbsolutePath(it, expectedKind) }
+        if (resolved is Resolution.Success) {
+            if (isSharedStoragePath(resolved.reference.absolutePath)) {
+                return Resolution.Success(resolved.reference.copy(sourceUri = uri.toString()))
+            }
+            return importSelectedFile(uri, expectedKind) ?: Resolution.Failure(Error.AccessDenied)
         }
-        return resolved ?: Resolution.Failure(Error.UnsupportedDocumentProvider)
+        return importSelectedFile(uri, expectedKind) ?: resolved ?: Resolution.Failure(Error.UnsupportedDocumentProvider)
     }
+
+    private fun importSelectedFile(uri: Uri, kind: AgentFileReferenceKind): Resolution? =
+        if (kind == AgentFileReferenceKind.File) importDocument?.invoke(uri) else null
 
     fun resolveAbsolutePath(
         rawPath: String,
@@ -188,7 +199,14 @@ internal class AgentFileReferenceGateway(
         const val SHARED_STORAGE_ROOT = "/storage/emulated/0"
 
         private const val MEDIA_DOCUMENTS_AUTHORITY = "com.android.providers.media.documents"
+        private val PLATFORM_PATH_AUTHORITIES = setOf(
+            EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY, MEDIA_DOCUMENTS_AUTHORITY, MediaStore.AUTHORITY,
+        )
         internal const val MAX_IMPORT_BYTES = 32L * 1024 * 1024
+
+        private fun isSharedStoragePath(path: String): Boolean =
+            path.startsWith("/storage/") && path.split('/').none { it == "." || it == ".." } &&
+                !path.hasUnsupportedControlCharacter()
 
         internal fun importDocumentUri(context: Context, uri: Uri): Resolution {
             val workspace = TerminalPrivateStorage.workspace(context.filesDir)
@@ -212,6 +230,7 @@ internal class AgentFileReferenceGateway(
                         displayName = displayName,
                         absolutePath = importedFile.absolutePath,
                         kind = AgentFileReferenceKind.File,
+                        sourceUri = uri.toString(),
                     ),
                 )
             } catch (_: BoundedFileCopy.TooLargeException) {

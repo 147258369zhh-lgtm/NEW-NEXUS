@@ -1,6 +1,7 @@
 package io.github.mangi.nexo.fork.meeting
 
 import android.content.Context
+import androidx.room.withTransaction
 import io.github.mangi.nexo.data.repository.ConversationAttachments
 import io.github.mangi.nexo.agent.model.AgentFileReferencePromptCodec
 import io.github.mangi.nexo.agent.model.AgentContextSnapshot
@@ -34,9 +35,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
@@ -58,9 +56,14 @@ internal object MeetingRuntime {
     private const val MAX_WORK_RESULT_CHARS = 12_000
     private const val MAX_SUMMARY_INPUT_CHARS = 48_000
 
-    private class ToolBoundary(val policy: AgentToolPolicy, val runtime: MeetingParticipantRuntime, val quietProgress: Boolean) : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+    private class ToolBoundary(val policy: AgentToolPolicy, val runtime: MeetingParticipantRuntime,
+        val quietProgress: Boolean, val onDeviceOnly: Boolean, val userMessageId: String) : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
         // Only configurations already used to produce a successful textual response in this turn.
         val titleReplyConfigs = ConcurrentHashMap<String, AgentModelClient.ModelConfig>()
+        // A later host summary can incorporate any completed member's result, including private tool reads.
+        val restrictedOutput = AtomicBoolean(onDeviceOnly)
+        val restrictionSaved = AtomicBoolean(onDeviceOnly)
+        val unknownOutput = AtomicBoolean(false)
         companion object Key : kotlin.coroutines.CoroutineContext.Key<ToolBoundary>
     }
 
@@ -83,9 +86,11 @@ internal object MeetingRuntime {
         runtime: MeetingParticipantRuntime = DefaultMeetingParticipantRuntime,
         userMessageId: String = UUID.randomUUID().toString(),
         quietProgress: Boolean = false,
-    ): MeetingTurnOutcome = withContext(ToolBoundary(toolPolicy, runtime, quietProgress)) {
+        onDeviceOnly: Boolean = io.github.mangi.nexo.agent.runtime.RunProcessingConstraint.fromUserText(rawText),
+    ): MeetingTurnOutcome = withContext(ToolBoundary(toolPolicy, runtime, quietProgress, onDeviceOnly, userMessageId)) {
         val outcome = runTurnInternal(context, roomId, rawText, attachments, userMessageId)
-        if (outcome == MeetingTurnOutcome.SUCCEEDED && rawText.isNotBlank() && runtime === DefaultMeetingParticipantRuntime) {
+        if (coroutineContext[ToolBoundary]?.restrictedOutput?.get() == false &&
+            outcome == MeetingTurnOutcome.SUCCEEDED && rawText.isNotBlank() && runtime === DefaultMeetingParticipantRuntime) {
             val configs = coroutineContext[ToolBoundary]?.titleReplyConfigs.orEmpty()
             if (configs.isNotEmpty()) {
                 val app = context.applicationContext
@@ -121,6 +126,9 @@ internal object MeetingRuntime {
         try {
             io.github.mangi.nexo.agent.memory.MemoryAutomationSettingsStore.touch(context)
             val snapshot = MeetingRepository.snapshot(context, roomId).first() ?: return MeetingTurnOutcome.REJECTED
+            val includePrivate = kotlin.coroutines.coroutineContext[ToolBoundary]?.restrictedOutput?.get() == true
+            val visibleMessages = if (includePrivate) snapshot.messages
+                else MeetingRepository.shareableMeetingMessages(context, roomId, snapshot.messages)
             val meetingSettings = MeetingSettingsStore.get(context).current
             // Capture history before appending the current user message. The current request is sent
             // as the new prompt, while this snapshot supplies only established room memory.
@@ -132,6 +140,7 @@ internal object MeetingRuntime {
                     profileName = participant.profileName,
                     messages = snapshot.messages,
                     isHost = participant.isHost,
+                    includeOnDeviceHistory = includePrivate,
                 )
             }
             val routing = MeetingMentionRouter.route(
@@ -150,6 +159,7 @@ internal object MeetingRuntime {
                 content = AgentFileReferencePromptCodec.format(text, attachments.files.map { it.reference }),
                 attachments = attachments,
                 messageId = userMessageId,
+                onDeviceOnly = includePrivate,
                 mentions = when (routing) {
                     is MeetingRoutingDecision.Direct -> routing.mentions
                     is MeetingRoutingDecision.Parallel -> routing.mentions
@@ -162,7 +172,9 @@ internal object MeetingRuntime {
                 val memory = io.github.zhh_lgtm.nexo.memory.SubjectMemory.access(meetingId = roomId)
                 io.github.mangi.nexo.agent.memory.MemoryAutomationCapture.capture(context, "meeting-$roomId-$userMessageId",
                     "${memory.owner.key}/message:$userMessageId", text, memory.readable,
-                    confirmedConclusion = snapshot.messages.lastOrNull()?.takeIf { it.authorType == MeetingAuthorType.HOST }?.content)
+                    confirmedConclusion = snapshot.messages.lastOrNull()?.takeIf {
+                        it.authorType == MeetingAuthorType.HOST && it in visibleMessages
+                    }?.content)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -212,7 +224,7 @@ internal object MeetingRuntime {
                             if (error is CancellationException) throw error
                             throw HostPlanningFailure("agent_creation_failed", "临时参与者创建失败，没有启动执行。", true, error)
                         }
-                        (MeetingRepository.snapshot(context, roomId).first() ?: snapshot).copy(messages = snapshot.messages)
+                        (MeetingRepository.snapshot(context, roomId).first() ?: snapshot).copy(messages = visibleMessages)
                     } catch (failure: HostPlanningFailure) {
                         MeetingRepository.appendMessage(context, roomId, MeetingAuthorType.SYSTEM,
                             host.profileName, host.displayName, failure.message.orEmpty())
@@ -220,7 +232,7 @@ internal object MeetingRuntime {
                             if (failure.requestFailed) MeetingRoomStatus.FAILED else MeetingRoomStatus.WAITING_FOR_USER)
                         return if (failure.requestFailed) MeetingTurnOutcome.REJECTED else MeetingTurnOutcome.HANDLED
                     }
-                } else snapshot
+                } else snapshot.copy(messages = visibleMessages)
                 return MeetingWorkflowRunner.run(context, workflowSnapshot, template, text, userMessageId, meetingSettings) { stage, actor, prompt ->
                     executeWorkflowStage(context, stage, actor, prompt, attachments)
                 }
@@ -283,33 +295,27 @@ internal object MeetingRuntime {
             }
             val actualMembers = (snapshot.participants + committed.participants).associateBy { it.profileName }
             val targets = dispatch.targets.map { it.copy(participant = requireNotNull(actualMembers[it.participant.profileName])) }
-            val tasks = committed.tasks.zip(targets)
-            val resultsByName = linkedMapOf<String, WorkResult>()
-            val pending = tasks.toMutableList()
-            while (pending.isNotEmpty()) {
-                val completed = resultsByName.mapValues { (_, result) -> PlanStepResult(result.content, result.error) }
-                val readyNames = MeetingPlanScheduler.ready(pending.associate { it.second.participant.profileName to it.second.dependsOn }, completed)
-                val ready = pending.filter { it.second.participant.profileName in readyNames }
-                check(ready.isNotEmpty()) { "会议计划依赖无法调度" }
-                val batch = coroutineScope {
-                    ready.map { (task, target) -> async(Dispatchers.IO) {
-                        val dependencies = MeetingPlanScheduler.inputs(target.dependsOn, completed)
-                        if (dependencies == null) {
-                            val reason = "前置任务未成功，未执行此任务。"
-                            MeetingRepository.updateTask(context, task, MeetingTaskStatus.CANCELLED, errorMessage = reason)
-                            WorkResult(target.participant, "", reason)
-                        } else {
-                            val handoff = dependencies.entries.joinToString("\n\n") { "${it.key}:\n${it.value.take(12_000)}" }
-                            executeTask(context, task, target.copy(instruction = target.instruction +
-                                if (handoff.isBlank()) "" else "\n\n<dependency_results>\n$handoff\n</dependency_results>"),
-                                participantHistory[target.participant.profileName].orEmpty(), attachments) { startedTaskIds.add(task.id) }
-                        }
-                    } }.awaitAll()
+            val tasks = committed.tasks.zip(targets).associateBy { it.second.participant.profileName }
+            val results = MeetingPlanScheduler.execute<WorkResult>(
+                plan = tasks.mapValues { (_, entry) -> entry.second.dependsOn },
+                maxParallel = meetingSettings.maxParallelParticipants,
+            ) { name, completed ->
+                val (task, target) = tasks.getValue(name)
+                val completedSteps = completed.mapValues { (_, result) -> PlanStepResult(result.content, result.error) }
+                val dependencies = MeetingPlanScheduler.inputs(target.dependsOn, completedSteps)
+                if (dependencies == null) {
+                    val reason = "前置任务未成功，未执行此任务。"
+                    MeetingRepository.updateTask(context, task, MeetingTaskStatus.CANCELLED, errorMessage = reason)
+                    WorkResult(target.participant, "", reason)
+                } else {
+                    val handoff = dependencies.entries.joinToString("\n\n") { "${it.key}:\n${it.value.take(12_000)}" }
+                    withContext(Dispatchers.IO) {
+                        executeTask(context, task, target.copy(instruction = target.instruction +
+                            if (handoff.isBlank()) "" else "\n\n<dependency_results>\n$handoff\n</dependency_results>"),
+                            participantHistory[target.participant.profileName].orEmpty(), attachments) { startedTaskIds.add(task.id) }
+                    }
                 }
-                ready.zip(batch).forEach { (entry, result) -> resultsByName[entry.second.participant.profileName] = result }
-                pending.removeAll(ready.toSet())
             }
-            val results = resultsByName.values.toList()
             val successful = results.filter { it.content.isNotBlank() }
             if (successful.isEmpty()) {
                 MeetingRepository.setRoomStatus(context, roomId, MeetingRoomStatus.FAILED)
@@ -338,6 +344,7 @@ internal object MeetingRuntime {
                         }
                     },
                     streamRunId = summary.streamRunId,
+                    onDeviceOnly = notebookRestriction(summary),
                 )
                 MeetingRepository.saveParticipantContext(
                     context = context,
@@ -345,6 +352,7 @@ internal object MeetingRuntime {
                     profileName = host.profileName,
                     snapshot = summary.snapshot,
                     lastMessageSortIndex = message.sortIndex,
+                    includeOnDeviceHistory = includePrivate,
                 )
                 rememberTitleReply(message, summary)
                 acknowledgeSavedCompletion(context, summary)
@@ -418,7 +426,7 @@ internal object MeetingRuntime {
             val message = MeetingRepository.appendMessage(context, participant.roomId,
                 if (participant.isHost) MeetingAuthorType.HOST else MeetingAuthorType.AGENT,
                 participant.profileName, participant.displayName, content, taskId = task.id,
-                streamRunId = completion.streamRunId)
+                streamRunId = completion.streamRunId, onDeviceOnly = notebookRestriction(completion))
             MeetingRepository.updateTask(context, task, MeetingTaskStatus.COMPLETED, resultMessageId = message.id)
             val answerEvidence = if (stage.userClarification) completion.runtimeRunId?.let { committedUserAnswers(context, it) } else null
             acknowledgeSavedCompletion(context, completion)
@@ -449,13 +457,15 @@ internal object MeetingRuntime {
         try {
             val completion = completeAsParticipant(context, participant, continuation.requestId,
                 history = continuation.messages, taskId = task.id, isolatedContext = true,
+                resumeOnDeviceOnly = continuation.onDeviceOnly,
                 operation = AgentRuntimeWire.OP_RESUME_INPUT, runIdOverride = continuation.runId,
                 phase = if (participant.isHost) MeetingExecutionPhase.INTERVIEW else MeetingExecutionPhase.WORK)
             require(completion.succeeded && completion.content.isNotBlank()) { "续答未成功完成" }
             val message = MeetingRepository.appendMessage(context, roomId,
                 if (participant.isHost) MeetingAuthorType.HOST else MeetingAuthorType.AGENT,
                 participant.profileName, participant.displayName, completion.content, taskId = task.id,
-                streamRunId = completion.streamRunId)
+                streamRunId = completion.streamRunId,
+                onDeviceOnly = if (continuation.onDeviceOnly) true else notebookRestriction(completion))
             MeetingRepository.updateTask(context, task, MeetingTaskStatus.COMPLETED, resultMessageId = message.id)
             acknowledgeSavedCompletion(context, completion)
             MeetingRepository.appendMessage(context, roomId, MeetingAuthorType.SYSTEM, null, "会议恢复",
@@ -766,29 +776,31 @@ internal object MeetingRuntime {
             )
             val normalized = completion.content.trim()
             require(completion.succeeded && normalized.isNotBlank()) { "成员执行未成功完成或没有返回文本结果" }
-            val message = MeetingRepository.appendMessage(
-                context = context,
-                roomId = task.roomId,
-                authorType = if (target.participant.isHost) MeetingAuthorType.HOST else MeetingAuthorType.AGENT,
-                authorProfile = target.participant.profileName,
-                authorName = target.participant.displayName,
-                content = normalized,
-                taskId = task.id,
-                streamRunId = completion.streamRunId,
-            )
-            MeetingRepository.updateTask(
-                context,
-                task,
-                MeetingTaskStatus.COMPLETED,
-                resultMessageId = message.id,
-            )
-            MeetingRepository.saveParticipantContext(
-                context = context,
-                roomId = task.roomId,
-                profileName = target.participant.profileName,
-                snapshot = completion.snapshot,
-                lastMessageSortIndex = message.sortIndex,
-            )
+            val onDeviceOnly = notebookRestriction(completion)
+            val includeOnDeviceHistory = kotlin.coroutines.coroutineContext[ToolBoundary]?.onDeviceOnly == true
+            val message = MeetingDatabase.get(context).withTransaction {
+                val saved = MeetingRepository.appendMessage(
+                    context = context,
+                    roomId = task.roomId,
+                    authorType = if (target.participant.isHost) MeetingAuthorType.HOST else MeetingAuthorType.AGENT,
+                    authorProfile = target.participant.profileName,
+                    authorName = target.participant.displayName,
+                    content = normalized,
+                    taskId = task.id,
+                    streamRunId = completion.streamRunId,
+                    onDeviceOnly = onDeviceOnly,
+                )
+                MeetingRepository.updateTask(context, task, MeetingTaskStatus.COMPLETED, resultMessageId = saved.id)
+                MeetingRepository.saveParticipantContext(
+                    context = context,
+                    roomId = task.roomId,
+                    profileName = target.participant.profileName,
+                    snapshot = completion.snapshot,
+                    lastMessageSortIndex = saved.sortIndex,
+                    includeOnDeviceHistory = includeOnDeviceHistory,
+                )
+                saved
+            }
             acknowledgeSavedCompletion(context, completion)
             rememberTitleReply(message, completion)
             WorkResult(target.participant, normalized)
@@ -898,11 +910,14 @@ internal object MeetingRuntime {
         isolatedContext: Boolean = false,
         operation: String = AgentRuntimeWire.OP_CHAT,
         runIdOverride: String? = null,
+        resumeOnDeviceOnly: Boolean = false,
     ): ParticipantCompletion = try {
         val meetingSettings = MeetingSettingsStore.get(context).current
         withTimeout(meetingSettings.requestTimeoutSeconds * 1_000L) {
             withContext(Dispatchers.IO) {
+                val boundary = kotlinx.coroutines.currentCoroutineContext()[ToolBoundary]
                 participant.providerId?.takeIf { it.startsWith("a2a:") }?.let { binding ->
+                    check(!resumeOnDeviceOnly && boundary?.restrictedOutput?.get() != true) { "本次会议要求仅在本机处理，无法发送给远端参与者。" }
                     require(attachments.isEmpty) { "远程会议成员暂不支持本机附件，请先使用本机成员处理附件。" }
                     return@withContext ParticipantCompletion(
                         content = completeAsRemoteA2AParticipant(
@@ -918,9 +933,9 @@ internal object MeetingRuntime {
                             },
                         ),
                         snapshot = null,
+                        onDeviceOnly = false,
                     )
                 }
-                val boundary = kotlinx.coroutines.currentCoroutineContext()[ToolBoundary]
                 val runtime = boundary?.runtime ?: DefaultMeetingParticipantRuntime
                 val baseProfile = SubagentProfileCatalog.get(participant.profileName)
                     ?: SubagentProfile.resolve(
@@ -997,10 +1012,14 @@ internal object MeetingRuntime {
                     prompt = prompt,
                     config = config,
                     quietProgress = boundary?.quietProgress == true,
+                    onDeviceOnly = resumeOnDeviceOnly || boundary?.restrictedOutput?.get() == true,
                     promptScope = PromptRunScope(
                         meetingRoomId = participant.roomId,
                         meetingParticipant = participant.profileName,
                         meetingHost = participant.isHost,
+                        explicitFilePaths = attachments.files.map { it.reference }
+                            .filter { it.kind == io.github.zhh_lgtm.nexo.kernel.api.FileReferenceKind.File }
+                            .map { it.absolutePath },
                         stage = when (phase) {
                             MeetingExecutionPhase.PLANNING -> PromptStage.MEETING_PLANNING
                             MeetingExecutionPhase.WORK -> PromptStage.MEETING_WORK
@@ -1038,8 +1057,22 @@ internal object MeetingRuntime {
                         onEvent(event)
                     }
                 }
+                when (result.onDeviceOnly) {
+                    true -> {
+                        boundary?.restrictedOutput?.set(true)
+                        if (boundary != null && !boundary.restrictionSaved.get()) {
+                            MeetingRepository.restrictMeetingTurn(context, participant.roomId, boundary.userMessageId)
+                            boundary.restrictionSaved.set(true)
+                        } else if (boundary == null && operation == AgentRuntimeWire.OP_RESUME_INPUT && runIdOverride != null) {
+                            MeetingRepository.restrictMeetingTurn(context, participant.roomId, "user-$runIdOverride")
+                        }
+                    }
+                    null -> boundary?.unknownOutput?.set(true)
+                    false -> Unit
+                }
                 if (!result.ok || result.runId != runId || result.contextSnapshotRef.isNotBlank()) error(result.error ?: "会议室 Agent 执行失败")
                 ParticipantCompletion(result.content, result.contextSnapshot, runId.takeIf { exposeStreams },
+                    onDeviceOnly = result.onDeviceOnly,
                     runtimeRunId = runId, runtime = runtime,
                     titleConfig = participantConfig.takeIf {
                         exposeStreams && !providerFallback.get() && result.pause == null && result.content.isNotBlank()
@@ -1284,6 +1317,15 @@ internal object MeetingRuntime {
         val error: String? = null,
     )
 
+    private suspend fun notebookRestriction(completion: ParticipantCompletion): Boolean? {
+        val turn = kotlinx.coroutines.currentCoroutineContext()[ToolBoundary]
+        return when {
+            completion.onDeviceOnly == true || turn?.restrictedOutput?.get() == true -> true
+            turn?.unknownOutput?.get() == true -> null
+            else -> completion.onDeviceOnly
+        }
+    }
+
     private data class ParticipantCompletion(
         val content: String,
         val snapshot: AgentContextSnapshot?,
@@ -1292,5 +1334,6 @@ internal object MeetingRuntime {
         val runtime: MeetingParticipantRuntime? = null,
         val succeeded: Boolean = true,
         val titleConfig: AgentModelClient.ModelConfig? = null,
+        val onDeviceOnly: Boolean? = null,
     )
 }

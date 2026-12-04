@@ -3,10 +3,8 @@ package io.github.mangi.nexo.agent.runtime
 import android.content.Context
 import android.os.SystemClock
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
-import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -18,28 +16,26 @@ internal enum class RuntimePhase {
 
 internal enum class RuntimePhaseOutcome { SUCCESS, REJECTED, TIMED_OUT, CANCELLED, FAILURE }
 
-@Entity(tableName = "metric_runtime_phases")
+@Entity(tableName = "metric_runtime_phases", indices = [Index("runId")])
 internal data class RuntimePhaseSample(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val phase: String,
     val completedAt: Long,
     val elapsedMs: Long,
     val outcome: String,
+    val runId: String? = null,
 )
 
 internal object RuntimePhaseMetrics {
     internal const val LIMIT = 4_096
     private const val MAX_DURATION = 7L * 24 * 60 * 60 * 1_000
-    private val writer = ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS, ArrayBlockingQueue(128),
-        { job -> Thread(job, "nexo-phase-metrics").apply { isDaemon = true } },
-        ThreadPoolExecutor.DiscardPolicy()).apply { allowCoreThreadTimeOut(true) }
 
-    fun record(context: Context?, phase: RuntimePhase, elapsedMs: Long, outcome: RuntimePhaseOutcome) {
+    fun record(context: Context?, phase: RuntimePhase, elapsedMs: Long, outcome: RuntimePhaseOutcome, runId: String? = null) {
         val app = context?.applicationContext ?: return
         if (elapsedMs !in 0..MAX_DURATION) return
         val sample = RuntimePhaseSample(phase = phase.name, completedAt = System.currentTimeMillis(),
-            elapsedMs = elapsedMs, outcome = outcome.name)
-        writer.execute {
+            elapsedMs = elapsedMs, outcome = outcome.name, runId = runId?.takeIf { it.isNotBlank() && it.length <= 288 })
+        AgentMetricsWriters.recordPhase(app) {
             runCatching {
                 val db = AgentMetricsDatabase.get(app)
                 db.runInTransaction {
@@ -50,12 +46,12 @@ internal object RuntimePhaseMetrics {
         }
     }
 
-    class Timer(private val context: Context?, private val phase: RuntimePhase) {
+    class Timer(private val context: Context?, private val phase: RuntimePhase, private val runId: String? = null) {
         private val started = context?.let { SystemClock.elapsedRealtime() }
         private val ended = AtomicBoolean()
         fun finish(outcome: RuntimePhaseOutcome) {
             val start = started ?: return
-            if (ended.compareAndSet(false, true)) record(context, phase, SystemClock.elapsedRealtime() - start, outcome)
+            if (ended.compareAndSet(false, true)) record(context, phase, SystemClock.elapsedRealtime() - start, outcome, runId)
         }
     }
 

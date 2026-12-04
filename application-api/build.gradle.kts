@@ -1,5 +1,6 @@
 plugins {
     alias(libs.plugins.android.library)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 java {
@@ -25,5 +26,7 @@ android {
 
 dependencies {
     api(project(":kernel-api"))
+    api("org.jetbrains.kotlinx:kotlinx-serialization-core:${libs.versions.kotlinx.serialization.get()}")
+    testImplementation(libs.kotlinx.serialization.json)
     testImplementation(libs.junit)
 }

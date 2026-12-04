@@ -54,6 +54,16 @@ class SkillMatcherTest {
         assertEquals(0, SkillMatcher.score("日历", skill("empty", "", "")))
     }
 
+    @Test fun pointsToADistinctWorkflowAndLeavesCloseOrWeakMatchesOpen() {
+        val budget = skill("learned-budget", "预算表分类汇总", "核对 CSV 的文件字节数、明细行数、各类小计和总计")
+        val other = skill("calendar", "日历", "检查行程")
+        val prompt = "请核对这份 CSV 预算表，按分类汇总金额，给我明细行数、各类小计和总计"
+        val ranked = SkillMatcher.rankForTask(listOf(other, budget), prompt)
+        assertEquals(budget, SkillMatcher.clearMatch(ranked, prompt))
+        assertNull(SkillMatcher.clearMatch(listOf(budget, budget.copy(id = "similar-workflow")), prompt))
+        assertNull(SkillMatcher.clearMatch(listOf(budget), "检查日历"))
+    }
+
     @Test
     fun oneTaskCanSelectMultipleSkillsWhileUnrelatedSkillsStayOut() {
         val pdf = skill("pdf-tools", "PDF 工具", "制作 PDF 报告")

@@ -23,6 +23,8 @@ internal class NexoExecutionStore(context: Context) : SQLiteOpenHelper(context.a
     private val modelBudgetLedger = NexoModelBudgetLedger(::findIn) { db, run, fact -> appendIn(db, run, fact, terminalReceipt = true) }
     override fun onConfigure(db: SQLiteDatabase) {
         db.setForeignKeyConstraintsEnabled(true)
+        runCatching { db.enableWriteAheadLogging() }
+        runCatching { db.rawQuery("PRAGMA busy_timeout=5000", null).use { it.moveToFirst() } }
         db.execSQL("PRAGMA synchronous=FULL")
     }
 
@@ -42,6 +44,7 @@ internal class NexoExecutionStore(context: Context) : SQLiteOpenHelper(context.a
         NexoExecutionProjection.createSchema(db)
         NexoModelBudgetLedger.createSchema(db)
         NexoExecutionRunLinks.createSchema(db)
+        createUserInputRecoveryIndex(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -63,6 +66,16 @@ internal class NexoExecutionStore(context: Context) : SQLiteOpenHelper(context.a
         }
         if (oldVersion < 5) NexoModelBudgetLedger.createSchema(db)
         if (oldVersion < 6) NexoExecutionRunLinks.backfill(db)
+        if (oldVersion < 7) createUserInputRecoveryIndex(db)
+        if (oldVersion < 8) {
+            db.execSQL("UPDATE execution_events SET payload_ref = REPLACE(payload_ref, 'nexus-workflow://', 'nexo-workflow://') WHERE payload_ref LIKE 'nexus-workflow://%'")
+            db.execSQL("UPDATE execution_items SET payload_ref = REPLACE(payload_ref, 'nexus-workflow://', 'nexo-workflow://') WHERE payload_ref LIKE 'nexus-workflow://%'")
+        }
+    }
+
+    private fun createUserInputRecoveryIndex(db: SQLiteDatabase) {
+        db.execSQL("""CREATE INDEX IF NOT EXISTS execution_pending_input_order
+            ON execution_events(created_at DESC) WHERE type='USER_INPUT_REQUIRED'""")
     }
 
     override fun create(request: RunRequest, now: Long): ExecutionRunSnapshot {
@@ -91,6 +104,11 @@ internal class NexoExecutionStore(context: Context) : SQLiteOpenHelper(context.a
             RunEventType.BUDGET_INCREASED, RunEventType.TOOL_EFFECT_REVIEW_RESOLVED)) { "EXECUTION_OWNER_REQUIRED" }
         appendIn(writableDatabase, runId, fact)
     }
+
+    internal fun hasTerminalResult(runId: RunId, reference: String): Boolean = readableDatabase.rawQuery(
+        "SELECT 1 FROM execution_events WHERE run_id=? AND fact_key='run:terminal' AND payload_ref=?",
+        arrayOf(runId.value, reference),
+    ).use { it.moveToFirst() }
 
     override fun increaseBudget(runId: RunId, expected: RunBudget, fact: ExecutionFact, approvalRunId: RunId,
         approvalCapability: String): ExecutionCommit = transaction(writableDatabase) {
@@ -301,12 +319,31 @@ internal class NexoExecutionStore(context: Context) : SQLiteOpenHelper(context.a
         }
     }
 
-    /**
-     * Closes tools left by a previous process. Read-only tools become explicit failures; any
-     * other effect becomes an unresolved review item. Nothing is replayed, and pending input,
-     * approval or event waits keep their own state.
-     */
-    internal fun reconcileAbandonedToolEffects(now: Long): Int {
+    /** Reconcile process-death evidence while the runtime holds the live-root admission fence. */
+    internal fun reconcileAbandonedRuns(now: Long, liveRoots: Set<RunId>) {
+        val db = writableDatabase
+        transaction(db) {
+            val protectedIds = liveRoots.mapTo(hashSetOf()) { it.value }
+            if (protectedIds.isNotEmpty()) {
+                val placeholders = liveRoots.joinToString(",") { "?" }
+                db.rawQuery("""
+                    WITH RECURSIVE live(run_id) AS (
+                        SELECT run_id FROM execution_run_links WHERE run_id IN ($placeholders)
+                        UNION SELECT child.run_id FROM live JOIN execution_run_links child
+                            ON child.parent_run_id=live.run_id
+                    ) SELECT run_id FROM live
+                """.trimIndent(), liveRoots.map { it.value }.toTypedArray()).use { rows ->
+                    while (rows.moveToNext()) protectedIds.add(rows.getString(0))
+                }
+            }
+            reconcileAbandonedToolEffects(now, protectedIds)
+            reconcileAbandonedEventWaits(now, protectedIds)
+            reconcileAbandonedApprovals(now, protectedIds)
+        }
+    }
+
+    /** Unsettled reads fail explicitly. Writes keep an effect review and are never replayed here. */
+    internal fun reconcileAbandonedToolEffects(now: Long, protectedIds: Set<String> = emptySet()): Int {
         require(now >= 0)
         return transaction(writableDatabase) {
             val db = writableDatabase
@@ -332,7 +369,7 @@ internal class NexoExecutionStore(context: Context) : SQLiteOpenHelper(context.a
                     }
                 }
             }
-            abandoned.groupBy { it.runId }.values.sumOf { tools ->
+            abandoned.filterNot { it.runId in protectedIds }.groupBy { it.runId }.values.sumOf { tools ->
                 val runId = RunId(tools.first().runId)
                 val run = findIn(db, runId) ?: error("RUN_NOT_FOUND")
                 val reviewPending = tools.any { toolNeedsEffectReview(it.toolName) } ||
@@ -455,7 +492,7 @@ internal class NexoExecutionStore(context: Context) : SQLiteOpenHelper(context.a
      * approved here: the run becomes INTERRUPTED and any external effect still requires a fresh
      * decision after the user explicitly reruns the task.
      */
-    internal fun reconcileAbandonedApprovals(now: Long): Int {
+    internal fun reconcileAbandonedApprovals(now: Long, protectedIds: Set<String> = emptySet()): Int {
         require(now >= 0)
         return transaction(writableDatabase) {
             val db = writableDatabase
@@ -482,7 +519,7 @@ internal class NexoExecutionStore(context: Context) : SQLiteOpenHelper(context.a
                     }
                 }
             }
-            abandoned.groupBy { it.first }.values.sumOf { approvals ->
+            abandoned.filterNot { it.first in protectedIds }.groupBy { it.first }.values.sumOf { approvals ->
                 approvals.forEachIndexed { index, (runIdValue, itemId, toolName) ->
                     val lastForRun = index == approvals.lastIndex
                     val state = if (!lastForRun) RunState.RUNNING else when {
@@ -515,7 +552,7 @@ internal class NexoExecutionStore(context: Context) : SQLiteOpenHelper(context.a
      * A process death destroys the coroutine that was observing an external event. Close those
      * waits without replaying the pending screen action. Other durable waits keep the run alive.
      */
-    internal fun reconcileAbandonedEventWaits(now: Long): Int {
+    internal fun reconcileAbandonedEventWaits(now: Long, protectedIds: Set<String> = emptySet()): Int {
         require(now >= 0)
         return transaction(writableDatabase) {
             val db = writableDatabase
@@ -542,7 +579,7 @@ internal class NexoExecutionStore(context: Context) : SQLiteOpenHelper(context.a
                     }
                 }
             }
-            abandoned.groupBy { it.first }.values.sumOf { waits ->
+            abandoned.filterNot { it.first in protectedIds }.groupBy { it.first }.values.sumOf { waits ->
                 waits.forEachIndexed { index, (runIdValue, itemId, payloadRef) ->
                     val runId = RunId(runIdValue)
                     val state = when {
@@ -898,7 +935,7 @@ internal class NexoExecutionStore(context: Context) : SQLiteOpenHelper(context.a
 
     companion object {
         const val DATABASE_NAME = "nexo_execution.db"
-        const val VERSION = 6
+        const val VERSION = 8
         private const val GOAL_EDIT_EFFECT_REVIEW_REQUIRED = "GOAL_EDIT_EFFECT_REVIEW_REQUIRED"
         private const val CHECKPOINT_CHUNK_CHARS = 32 * 1024
         private const val MAX_CHECKPOINT_CHARS = 64 * 1024 * 1024

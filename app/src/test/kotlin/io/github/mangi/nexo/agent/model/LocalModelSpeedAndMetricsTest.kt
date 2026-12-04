@@ -3,6 +3,7 @@ package io.github.mangi.nexo.agent.model
 import io.github.mangi.nexo.agent.memory.AgentMemoryContext
 import io.github.mangi.nexo.agent.prompt.ResolvedPromptInjection
 import io.github.mangi.nexo.agent.skill.SkillContext
+import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -55,9 +56,36 @@ class LocalModelSpeedAndMetricsTest {
 
     @Test
     fun metricsEstimatorComputesTokensAndDecodeRateCleanly() {
-        val estimated = LocalRuntimeMetricsEstimator.estimateTokens("量子计算利用量子比特的叠加态加速特定问题求解。")
+        val text = "量子计算利用量子比特的叠加态加速特定问题求解。"
+        val estimated = LocalRuntimeMetricsEstimator.estimateTokens(text)
         assertTrue("Estimated token count should be positive, was $estimated", estimated in 8..30)
+        assertEquals(estimated, LocalRuntimeMetricsEstimator.estimateTokens(StringBuilder(text)))
         val rate = LocalRuntimeMetricsEstimator.computeRate(tokens = 60, durationMs = 2_000L)
         assertEquals(30.0, rate ?: 0.0, 0.01)
+    }
+
+    @Test
+    fun liveTokenEstimateMatchesFullRescanWhileReadingEachCharacterOnce() {
+        val output = StringBuilder()
+        var reads = 0
+        val observed = object : CharSequence by output {
+            override fun get(index: Int): Char {
+                reads++
+                return output[index]
+            }
+        }
+        val estimate = LocalRuntimeMetricsEstimator.AppendOnlyTokenEstimate()
+        val chunks = listOf("", " \t", "中文单位", " English ", "\uD83D", "\uDE00", "\n")
+        var fullScanReads = 0
+        repeat(200) { i ->
+            output.append(chunks[i % chunks.size])
+            fullScanReads += output.length
+            val cjk = output.count { it.code >= 0x4E00 }
+            val other = output.count { it.code < 0x4E00 && !it.isWhitespace() }
+            val expected = if (output.isBlank()) 0 else (cjk * 0.72 + other * 0.28 + 0.5).roundToInt().coerceAtLeast(1)
+            assertEquals(expected, estimate.count(observed))
+        }
+        assertEquals(output.length, reads)
+        assertTrue(fullScanReads > 90 * reads)
     }
 }

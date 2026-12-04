@@ -33,6 +33,7 @@ internal data class PromptFragmentTrace(
     val status: String,
     val content: String = "",
     val sourceCharacters: Int = content.length,
+    val rawMode: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("template_id", templateId).put("template", templateName).put("block_id", blockId)

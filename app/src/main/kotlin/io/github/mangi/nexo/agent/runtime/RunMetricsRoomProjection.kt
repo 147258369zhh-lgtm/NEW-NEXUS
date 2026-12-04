@@ -104,6 +104,9 @@ internal fun AgentMetricDetail.toMetricsView(): MetricDetail = MetricDetail(
     models = models.map { it.toMetricsView() },
     children = children.map { it.toMetricsView() },
     requests = requests.map { it.toMetricsView() },
+    phases = phases.sortedBy { it.id }.map {
+        io.github.zhh_lgtm.nexo.metrics.MetricPhase(it.phase, it.completedAt, it.elapsedMs, it.outcome)
+    },
 )
 
 internal fun AgentMetricOverview.toMetricsView(): MetricOverview = MetricOverview(

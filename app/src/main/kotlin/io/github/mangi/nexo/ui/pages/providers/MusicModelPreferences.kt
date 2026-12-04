@@ -17,24 +17,22 @@ import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.R
 import io.github.mangi.nexo.agent.cloud.OnlineMusicGeneration
 import io.github.mangi.nexo.data.model.ImageModelBinding
-import io.github.mangi.nexo.data.model.ProviderSetting
 import io.github.mangi.nexo.data.repository.CloudToolsSettingsRepository
 import io.github.mangi.nexo.ui.components.NexoSettingsDropdownPreference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun MusicModelPreferences(providers: List<ProviderSetting>) {
+internal fun MusicModelPreferences(entries: List<ModelSettingsOption>) {
     val settings by remember { CloudToolsSettingsRepository.settingsFlow() }.collectAsState(initial = null)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var saving by remember { mutableStateOf(false) }
-    val entries = remember(providers) { OnlineMusicGeneration.candidates(providers) }
-    val bindings = entries.map { ImageModelBinding(it.provider.id, it.model.id) }
+    val bindings = entries.map { ImageModelBinding(it.providerId, it.modelId) }
     val selected = settings?.defaultMusicGeneration
     val missing = selected != null && selected !in bindings
     val labels = listOf(stringResource(R.string.provider_music_unset)) +
-        entries.map { "${it.model.displayName} · ${it.provider.name}" } +
+        entries.map { "${it.modelName} · ${it.providerName}" } +
         if (missing) listOf(stringResource(R.string.provider_music_missing)) else emptyList()
     ProviderSection(title = stringResource(R.string.provider_music_models)) {
         key(bindings, labels) {

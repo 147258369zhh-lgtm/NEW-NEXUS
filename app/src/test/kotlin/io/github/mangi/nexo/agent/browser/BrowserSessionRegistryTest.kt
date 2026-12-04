@@ -7,6 +7,7 @@ import android.webkit.CookieManager
 import android.webkit.WebView
 import android.widget.FrameLayout
 import io.github.mangi.nexo.agent.runtime.AgentRunCancelledException
+import io.github.mangi.nexo.appBrowserSessions
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
@@ -55,18 +56,18 @@ class BrowserSessionRegistryTest {
 
     @After
     fun tearDown() {
-        keys.forEach(BrowserSessionRegistry::requestRemove)
+        keys.forEach(appBrowserSessions::requestRemove)
         shadowOf(Looper.getMainLooper()).idle()
     }
 
     @Test
     fun conversationsOwnIndependentPagesAndCancellation() {
         val firstKey = newKey()
-        val first = BrowserSessionRegistry.get(firstKey)
-        val second = BrowserSessionRegistry.get(newKey())
+        val first = appBrowserSessions.get(firstKey)
+        val second = appBrowserSessions.get(newKey())
         seedPage(first, "https://first.example")
         seedPage(second, "https://second.example")
-        assertSame(first, BrowserSessionRegistry.get(firstKey))
+        assertSame(first, appBrowserSessions.get(firstKey))
         assertNotSame(first, second)
         assertEquals("https://first.example", first.snapshots.value.url)
         assertEquals("https://second.example", second.snapshots.value.url)
@@ -83,7 +84,7 @@ class BrowserSessionRegistryTest {
     @Test
     fun browserHandoffOpensTheSameConversationWithoutReloadingAndBlocksAgentActions() {
         val key = newKey()
-        val session = BrowserSessionRegistry.get(key)
+        val session = appBrowserSessions.get(key)
         val view = seedPage(session, "https://login.example/account")
         val handoff = FutureTask {
             session.execute(context, JSONObject().put("action", "open_for_user"), "run-login", "tool-handoff")
@@ -116,17 +117,17 @@ class BrowserSessionRegistryTest {
     @Test
     fun memoryPressureKeepsRunningAndAttachedPages() {
         val activeKey = newKey()
-        val active = BrowserSessionRegistry.get(activeKey)
-        val idle = BrowserSessionRegistry.get(newKey())
-        val visible = BrowserSessionRegistry.get(newKey())
+        val active = appBrowserSessions.get(activeKey)
+        val idle = appBrowserSessions.get(newKey())
+        val visible = appBrowserSessions.get(newKey())
         seedPage(active, "https://active.example")
         seedPage(idle, "https://idle.example")
         seedPage(visible, "https://visible.example")
         val container = FrameLayout(context)
         visible.attachTo(container, context)
-        val lease = BrowserSessionRegistry.acquireRun(activeKey, "run-a")
+        val lease = appBrowserSessions.acquireRun(activeKey, "run-a")
         try {
-            BrowserSessionRegistry.releaseIdlePages()
+            appBrowserSessions.releaseIdlePages()
             assertEquals("https://active.example", active.snapshots.value.url)
             assertEquals("https://visible.example", visible.snapshots.value.url)
             assertEquals("", idle.snapshots.value.url)
@@ -135,29 +136,29 @@ class BrowserSessionRegistryTest {
             visible.detachFrom(container)
         }
         assertEquals("https://active.example", active.snapshots.value.url)
-        BrowserSessionRegistry.releaseIdlePages()
+        appBrowserSessions.releaseIdlePages()
         assertEquals("", active.snapshots.value.url)
     }
 
     @Test
     fun deletionWaitsForTheRunAndAttachedPageToRelease() {
         val key = newKey()
-        val session = BrowserSessionRegistry.get(key)
+        val session = appBrowserSessions.get(key)
         val container = FrameLayout(context)
         session.attachTo(container, context)
-        val lease = BrowserSessionRegistry.acquireRun(key, "run-a")
-        BrowserSessionRegistry.requestRemove(key)
-        assertSame(session, BrowserSessionRegistry.get(key))
+        val lease = appBrowserSessions.acquireRun(key, "run-a")
+        appBrowserSessions.requestRemove(key)
+        assertSame(session, appBrowserSessions.get(key))
         lease.close()
         lease.close()
-        assertSame(session, BrowserSessionRegistry.get(key))
+        assertSame(session, appBrowserSessions.get(key))
         session.detachFrom(container)
-        assertNotSame(session, BrowserSessionRegistry.get(key))
+        assertNotSame(session, appBrowserSessions.get(key))
     }
 
     @Test
     fun attachingAnOffscreenPageRestoresWindowRenderingWithoutReplacingThePage() {
-        val session = BrowserSessionRegistry.get(newKey())
+        val session = appBrowserSessions.get(newKey())
         val webView = seedPage(session, "https://example.test")
         webView.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
         val container = FrameLayout(context)
@@ -178,7 +179,7 @@ class BrowserSessionRegistryTest {
 
     @Test
     fun releasingOldWindowDoesNotDetachTheReopenedBrowser() {
-        val session = BrowserSessionRegistry.get(newKey())
+        val session = appBrowserSessions.get(newKey())
         val webView = seedPage(session, "https://example.test")
         val oldWindow = FrameLayout(context)
         val newWindow = FrameLayout(context)
@@ -199,8 +200,8 @@ class BrowserSessionRegistryTest {
 
     @Test
     fun resettingOnePageKeepsOtherPagesCookiesAndSharedCache() {
-        val first = BrowserSessionRegistry.get(newKey())
-        val second = BrowserSessionRegistry.get(newKey())
+        val first = appBrowserSessions.get(newKey())
+        val second = appBrowserSessions.get(newKey())
         val firstView = seedPage(first, "https://first.example")
         seedPage(second, "https://second.example")
         CookieManager.getInstance().setCookie("https://shared.example", "session=kept")
@@ -215,7 +216,7 @@ class BrowserSessionRegistryTest {
 
     @Test
     fun lateCallbacksFromAnOldPageCannotReplaceTheNewPage() {
-        val session = BrowserSessionRegistry.get(newKey())
+        val session = appBrowserSessions.get(newKey())
         val oldView = seedPage(session, "https://old.example")
         val clientType = AgentBrowserSession::class.java.declaredClasses.single { it.simpleName == "BrowserClient" }
         val client = clientType.getDeclaredConstructor(AgentBrowserSession::class.java).apply {
@@ -231,16 +232,16 @@ class BrowserSessionRegistryTest {
 
     @Test
     fun progressCallbacksCannotFinishOrRestartMainPageLoading() {
-        val session = BrowserSessionRegistry.get(newKey())
+        val session = appBrowserSessions.get(newKey())
         val view = seedPage(session, "https://example.test")
         val clientType = AgentBrowserSession::class.java.declaredClasses.single { it.simpleName == "BrowserClient" }
         val client = clientType.getDeclaredConstructor(AgentBrowserSession::class.java).apply {
             isAccessible = true
         }.newInstance(session) as android.webkit.WebViewClient
         val chromeType = AgentBrowserSession::class.java.declaredClasses.single { it.simpleName == "BrowserChrome" }
-        val chrome = chromeType.getDeclaredConstructor(AgentBrowserSession::class.java).apply {
+        val chrome = chromeType.getDeclaredConstructor(AgentBrowserSession::class.java, android.webkit.WebView::class.java).apply {
             isAccessible = true
-        }.newInstance(session) as android.webkit.WebChromeClient
+        }.newInstance(session, view) as android.webkit.WebChromeClient
 
         client.onPageStarted(view, "https://example.test", null)
         for (progress in listOf(10, 100, 40)) {
@@ -259,7 +260,7 @@ class BrowserSessionRegistryTest {
 
     @Test
     fun cancellingAnAgentWaitingForThePageLockDoesNotExecuteItsAction() {
-        val session = BrowserSessionRegistry.get(newKey())
+        val session = appBrowserSessions.get(newKey())
         val view = seedPage(session, "https://original.example")
         val operationLock = AgentBrowserSession::class.java.getDeclaredField("operationLock").apply {
             isAccessible = true
@@ -296,8 +297,8 @@ class BrowserSessionRegistryTest {
 
     @Test
     fun globalClearingInterruptsNavigationAndResetsEveryPageAndCookie() {
-        val first = BrowserSessionRegistry.get(newKey())
-        val second = BrowserSessionRegistry.get(newKey())
+        val first = appBrowserSessions.get(newKey())
+        val second = appBrowserSessions.get(newKey())
         seedPage(first, "https://first.example")
         seedPage(second, "https://second.example")
         CookieManager.getInstance().setCookie("https://shared.example", "session=removed")
@@ -306,7 +307,7 @@ class BrowserSessionRegistryTest {
                 "run-a", "tool-a")
         }
         val navigationThread = Thread(navigation).apply { start() }
-        val clearing = FutureTask { BrowserSessionRegistry.clearSharedBrowsingData(context) }
+        val clearing = FutureTask { appBrowserSessions.clearSharedBrowsingData(context) }
         val clearingThread = Thread(clearing)
         try {
             pumpUntil { first.snapshots.value.isLoading }

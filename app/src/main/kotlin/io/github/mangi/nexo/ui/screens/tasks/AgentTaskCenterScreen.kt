@@ -27,26 +27,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import io.github.mangi.nexo.agent.runtime.AgentRuntimeClient
-import io.github.mangi.nexo.core.AndroidAgentLogger
+import io.github.mangi.nexo.application.tasks.AutomationTaskActions
+import io.github.mangi.nexo.application.tasks.AutomationTaskReads
 import io.github.mangi.nexo.fork.tasks.AgentScheduleKind
 import io.github.mangi.nexo.fork.tasks.AgentScheduleRule
 import io.github.mangi.nexo.fork.tasks.AgentTaskAttentionEntity
 import io.github.mangi.nexo.fork.tasks.AgentTaskAttentionKind
-import io.github.mangi.nexo.fork.tasks.AgentTaskBackgroundExecutor
-import io.github.mangi.nexo.fork.tasks.AgentTaskCoordinator
-import io.github.mangi.nexo.fork.tasks.AgentTaskDatabase
 import io.github.mangi.nexo.fork.tasks.AgentTaskDefinitionEntity
 import io.github.mangi.nexo.fork.tasks.AgentTaskDraft
-import io.github.mangi.nexo.fork.tasks.AgentTaskRepository
-import io.github.mangi.nexo.fork.tasks.AgentTaskResultStore
 import io.github.mangi.nexo.fork.tasks.AgentTaskRunEntity
 import io.github.mangi.nexo.fork.tasks.AgentTaskRunKind
-import io.github.mangi.nexo.fork.tasks.AgentTaskRuntimeCanceller
 import io.github.mangi.nexo.fork.tasks.AgentTaskScheduleEntity
 import io.github.mangi.nexo.fork.tasks.AgentTaskState
-import io.github.mangi.nexo.fork.tasks.AgentTaskWorkScheduler
-import io.github.mangi.nexo.fork.tasks.DefaultAgentTaskRunner
 import io.github.mangi.nexo.fork.tasks.MissedRunPolicy
 import io.github.mangi.nexo.R
 import io.github.mangi.nexo.ui.components.NexoChoiceChip
@@ -75,22 +67,11 @@ import io.github.mangi.nexo.ui.components.NexoWindowDialog as WindowDialog
 internal fun ScheduledTaskLegacyScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val database = remember(context.applicationContext) { AgentTaskDatabase.get(context.applicationContext) }
-    val dao = database.agentTaskDao()
-    val definitions by dao.observeDefinitions().collectAsState(initial = emptyList())
-    val schedules by dao.observeSchedules().collectAsState(initial = emptyList())
-    val runs by dao.observeRecentRuns().collectAsState(initial = emptyList())
-    val attention by dao.observeOpenAttention().collectAsState(initial = emptyList())
-    val repository = remember(dao) { AgentTaskRepository(dao) }
-    val coordinator = remember(dao, context.applicationContext) {
-        val client = AgentRuntimeClient(context.applicationContext, AndroidAgentLogger)
-        AgentTaskCoordinator(
-            dao = dao,
-            runner = DefaultAgentTaskRunner(context.applicationContext),
-            runtimeCanceller = AgentTaskRuntimeCanceller(client::cancelRun),
-            resultStore = AgentTaskResultStore(context.applicationContext),
-        )
-    }
+    val center = remember(context.applicationContext) { AutomationTaskReads.center(context.applicationContext) }
+    val definitions by center.definitions.collectAsState(initial = emptyList())
+    val schedules by center.schedules.collectAsState(initial = emptyList())
+    val runs by center.recentRuns.collectAsState(initial = emptyList())
+    val attention by center.openAttention.collectAsState(initial = emptyList())
     var showCreate by remember { mutableStateOf(false) }
     var title by remember { mutableStateOf("") }
     var prompt by remember { mutableStateOf("") }
@@ -164,7 +145,8 @@ internal fun ScheduledTaskLegacyScreen(onBack: () -> Unit) {
                         createError = null
                         scope.launch {
                             runCatching {
-                                repository.create(
+                                AutomationTaskActions.createDraft(
+                                    context.applicationContext,
                                     AgentTaskDraft(
                                         title = title.trim(),
                                         runKind = runKind,
@@ -178,8 +160,6 @@ internal fun ScheduledTaskLegacyScreen(onBack: () -> Unit) {
                                 showCreate = false
                                 title = ""
                                 prompt = ""
-                                AgentTaskWorkScheduler.refreshNextDeadline(context.applicationContext)
-                                AgentTaskWorkScheduler.checkNow(context.applicationContext)
                             }.onFailure {
                                 createError = it.message ?: "保存失败"
                             }
@@ -217,15 +197,13 @@ internal fun ScheduledTaskLegacyScreen(onBack: () -> Unit) {
                             cancelText = "跳过",
                             onCancel = {
                                 scope.launch {
-                                    coordinator.cancelRun(attention.runId)
+                                    AutomationTaskActions.cancelRun(context.applicationContext, attention.runId)
                                     resumeAttention = null
                                 }
                             },
                             onConfirm = {
                                 scope.launch {
-                                    if (coordinator.queueMissedRun(attention.runId)) {
-                                        AgentTaskWorkScheduler.dispatchReady(context.applicationContext, "missed-${attention.runId}")
-                                    }
+                                    AutomationTaskActions.queueMissedRun(context.applicationContext, attention.runId)
                                     resumeAttention = null
                                 }
                             },
@@ -244,7 +222,7 @@ internal fun ScheduledTaskLegacyScreen(onBack: () -> Unit) {
                             onCancel = { resumeAttention = null },
                             onConfirm = {
                                 if (resumeText.isBlank()) return@MiuixDialogActions
-                                if (AgentTaskBackgroundExecutor.resumeWaiting(
+                                if (AutomationTaskActions.resumeWaiting(
                                         context.applicationContext,
                                         attention.runId,
                                         resumeText,
@@ -308,22 +286,18 @@ internal fun ScheduledTaskLegacyScreen(onBack: () -> Unit) {
                         onToggle = {
                             if (schedule != null) {
                                 scope.launch {
-                                    repository.setPaused(schedule.id, !schedule.paused)
-                                    AgentTaskWorkScheduler.refreshNextDeadline(context.applicationContext)
+                                    AutomationTaskActions.setSchedulePaused(context.applicationContext, schedule.id, !schedule.paused)
                                 }
                             }
                         },
                         onRunNow = {
                             scope.launch {
-                                repository.runNow(definition.id)?.let { runId ->
-                                    AgentTaskWorkScheduler.dispatchReady(context.applicationContext, "manual-$runId")
-                                }
+                                AutomationTaskActions.runLegacyNow(context.applicationContext, definition.id)
                             }
                         },
                         onDelete = {
                             scope.launch {
-                                repository.delete(definition.id)
-                                AgentTaskWorkScheduler.refreshNextDeadline(context.applicationContext)
+                                AutomationTaskActions.deleteLegacyDefinition(context.applicationContext, definition.id)
                             }
                         },
                     )
@@ -346,8 +320,8 @@ internal fun ScheduledTaskLegacyScreen(onBack: () -> Unit) {
                     TaskRunCard(
                         run = run,
                         title = definitions.firstOrNull { it.id == run.definitionId }?.title ?: run.definitionId,
-                        onCancel = { scope.launch { coordinator.cancelRun(run.id) } },
-                        onReviewDecision = { decision -> scope.launch { coordinator.recordA2AReviewDecision(run.id, decision) } },
+                        onCancel = { scope.launch { AutomationTaskActions.cancelRun(context.applicationContext, run.id) } },
+                        onReviewDecision = { decision -> scope.launch { AutomationTaskActions.recordA2AReviewDecision(context.applicationContext, run.id, decision) } },
                     )
                 }
             }

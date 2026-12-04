@@ -18,6 +18,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.PushbackInputStream
+import java.io.StringWriter
 import java.math.BigDecimal
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -57,8 +58,16 @@ internal object NexoBackupJsonStreams {
         output: OutputStream,
         maxBytes: Long = MAX_BACKUP_BYTES,
         onPhase: (String) -> Unit = {},
+        stageOnDisk: Boolean = true,
         write: suspend (DocumentWriter) -> NexoBackupSummary,
     ): NexoBackupSummary {
+        if (!stageOnDisk) {
+            require(output is NexoBackupEncryptedOutputStream)
+            val writer = DocumentWriter(LimitedOutput(output, maxBytes))
+            val result = write(writer)
+            writer.finish()
+            return result
+        }
         onPhase("stage_export")
         val directory = createDirectory(context)
         try {
@@ -91,6 +100,7 @@ internal object NexoBackupJsonStreams {
         val directory = createDirectory(context)
         try {
             val header = File(directory, "header.json")
+            var providers = emptyList<NexoBackupProvider>()
             val cancellation = currentCoroutineContext()
             val checked = PushbackInputStream(LimitedInput(input, MAX_BACKUP_BYTES, cancellation::ensureActive))
             val first = checked.read()
@@ -108,6 +118,20 @@ internal object NexoBackupJsonStreams {
                         if (!seen.add(name)) throw NexoBackupException("备份中存在重复字段")
                         onPhase(if (name in knownFields) "read_$name" else "read_unknown")
                         when {
+                            name == "providers" -> {
+                                // Legacy and password-protected documents can contain clear API keys.
+                                // Decode one provider at a time without writing its key to the disk staging directory.
+                                if (reader.peek() != JsonToken.BEGIN_ARRAY) throw NexoBackupException("备份中的服务商列表格式无效")
+                                providers = buildList {
+                                    reader.beginArray()
+                                    while (reader.hasNext()) {
+                                        val buffer = StringWriter()
+                                        JsonWriter(buffer).use { copyValue(reader, it, 0, cancellation::ensureActive) }
+                                        add(json.decodeFromString<NexoBackupProvider>(buffer.toString()))
+                                    }
+                                    reader.endArray()
+                                }
+                            }
                             name in recordFields -> {
                                 if (reader.peek() != JsonToken.BEGIN_ARRAY) throw NexoBackupException("备份中的记录列表格式无效")
                                 JsonWriter(File(directory, "$name.json").writer(Charsets.UTF_8).buffered()).use { records ->
@@ -128,7 +152,7 @@ internal object NexoBackupJsonStreams {
                 }
             }
             onPhase("read_header")
-            val document = header.inputStream().use { json.decodeFromStream<NexoBackupDocument>(it) }
+            val document = header.inputStream().use { json.decodeFromStream<NexoBackupDocument>(it) }.copy(providers = providers)
             return StagedDocument(directory, document)
         } catch (failure: Throwable) {
             removeDirectory(directory)

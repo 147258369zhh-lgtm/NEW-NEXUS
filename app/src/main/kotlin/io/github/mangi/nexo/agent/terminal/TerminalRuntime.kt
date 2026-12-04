@@ -44,7 +44,11 @@ internal object TerminalRuntime {
     fun initialize(context: Context) {
         appContext = context.applicationContext
         File(userWorkspacePath).mkdirs()
+        LinuxOfflinePackageStore.prepareStoreLayout(context.applicationContext)
     }
+
+    val packageStorePath: String? get() = appContext?.let { LinuxOfflinePackageStore.storeDir(it).absolutePath }
+    val packageStoreOwner: String? get() = appContext?.let { LinuxOfflinePackageStore.appOwnerSpec(it) }
 
     val rootAvailable: Boolean get() = RootAccess.isGranted
     val publicStorageGranted: Boolean get() = appContext != null && android.os.Environment.isExternalStorageManager()

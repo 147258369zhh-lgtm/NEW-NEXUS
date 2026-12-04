@@ -23,6 +23,7 @@ import io.github.mangi.nexo.ui.voice.SpeechFieldColumn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
 internal fun ServiceConnectionsScreen(section: String, onBack: () -> Unit) {
@@ -52,8 +53,12 @@ internal fun ServiceConnectionsScreen(section: String, onBack: () -> Unit) {
     MiuixScaffoldPage(title = "服务账户与凭据", onBack = ::leave, modifier = Modifier.imePadding()) {
         item(key = "switch") {
             ProviderSection(title = "独立服务连接") {
-                Text("模型提供商已有的 Key 不用在这里再填。这里只填写没有共用模型账户的独立连接。",
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+                Text(
+                    text = "模型提供商已有的 Key 无需重复填写；这里仅维护独立第三方服务凭据。",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                )
                 val groups = categories.keys.toList()
                 NexoSettingsDropdownPreference(title = "服务分类", items = groups, selectedIndex = groups.indexOf(selected.category),
                     enabled = !saving && !dirty, onSelectedIndexChange = { index -> selected = categories.getValue(groups[index]).first() })

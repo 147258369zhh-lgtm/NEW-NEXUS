@@ -1,5 +1,7 @@
 package io.github.mangi.nexo.agent.runtime
 
+import io.github.zhh_lgtm.nexo.kernel.api.RunArtifactReference
+
 import io.github.mangi.nexo.core.toSafeLogToken
 import io.github.mangi.nexo.agent.accessibility.AccessibilityWaitPhase
 
@@ -165,7 +167,7 @@ internal sealed interface AgentEvent {
         val contentChars: Int,
         val reasoningContent: String,
         val toolNames: List<String>,
-        val artifacts: List<AgentArtifactReference> = emptyList(),
+        val artifacts: List<RunArtifactReference> = emptyList(),
     ) : AgentEvent {
         override fun toLogLine(): String =
             "assistant_received round=$round, content_chars=$contentChars, " +
@@ -217,11 +219,14 @@ internal sealed interface AgentEvent {
         val workflowReference: String? = null,
         /** The tool may have produced an external effect but its result could not be confirmed. */
         val effectUnknown: Boolean = false,
-        val artifacts: List<AgentArtifactReference> = emptyList(),
+        val artifacts: List<RunArtifactReference> = emptyList(),
         val failureCode: String? = null,
         /** Locally derived and sanitized; not needed by the IPC presentation path. */
         val mediaTraceLabel: String? = null,
         val verifiedGuiDisplay: Int? = null,
+        /** Runtime-local evidence for Skill usage. Older or replayed events carry no proof. */
+        val confirmedForSkill: Boolean = false,
+        val verifiedCsvTotals: Boolean = false,
     ) : AgentEvent {
         override fun toLogLine(): String =
             "tool_finished round=$round, name=${name.toSafeLogToken()}, " +

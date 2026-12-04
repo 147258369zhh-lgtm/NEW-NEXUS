@@ -25,6 +25,8 @@ import io.github.mangi.nexo.agent.tool.AgentToolCapabilities
 import io.github.mangi.nexo.agent.accessibility.AgentAccessibilityHealth
 import io.github.mangi.nexo.agent.accessibility.RootAccessibilityRecovery
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 internal data class DeviceCapabilitiesUi(
@@ -44,9 +46,9 @@ internal fun rememberDeviceCapabilities(): DeviceCapabilitiesUi {
     val root by RootAccess.state.collectAsState()
     val recovery by RootAccessibilityRecovery.state.collectAsState()
     var xposedConnected by remember { mutableStateOf(NexoApp.serviceInstance != null) }
-    val runtime by SettingsRuntimeSnapshotStore.state.collectAsState()
+    val tools by remember { SettingsRuntimeSnapshotStore.state.map { it.capabilities }.distinctUntilChanged() }
+        .collectAsState(SettingsRuntimeSnapshotStore.state.value.capabilities)
     val owner = LocalLifecycleOwner.current
-    val tools = runtime.capabilities
     LaunchedEffect(root, xposedConnected, recovery) {
         SettingsRuntimeSnapshotStore.refresh(context, maxAgeMillis = 2_000L)
     }

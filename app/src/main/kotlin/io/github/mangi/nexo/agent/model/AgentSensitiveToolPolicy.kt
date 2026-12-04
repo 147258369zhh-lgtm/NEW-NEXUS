@@ -3,7 +3,16 @@ package io.github.mangi.nexo.agent.model
 /** 标记原始参数或结果不得进入持久会话的工具。 */
 internal object AgentSensitiveToolPolicy {
     fun isSensitive(toolName: String): Boolean =
-        toolName.startsWith("mcp_") || toolName in sensitiveTools || toolName in io.github.mangi.nexo.agent.context.PersonalSearchTools.names || toolName in AgentPhoneToolCatalog.names
+        toolName.startsWith("mcp_") || toolName in sensitiveTools ||
+            toolName in io.github.mangi.nexo.agent.context.PersonalSearchTools.names || toolName in personalPhoneTools
+
+    fun isSensitive(toolName: String, argumentsJson: String): Boolean =
+        isSensitive(toolName) || toolName == "get_current_context" &&
+            runCatching { org.json.JSONObject(argumentsJson).optBoolean("include_location") }.getOrDefault(false)
+
+    private val personalPhoneTools = AgentPhoneToolCatalog.entries
+        .filter { it.personal }
+        .mapTo(linkedSetOf()) { it.name }
 
     private val sensitiveTools = setOf(
         "download_media",

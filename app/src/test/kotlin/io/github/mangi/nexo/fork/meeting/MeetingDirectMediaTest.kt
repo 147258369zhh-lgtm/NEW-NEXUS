@@ -3,7 +3,7 @@ package io.github.mangi.nexo.fork.meeting
 import android.app.Application
 import android.content.Context
 import io.github.mangi.nexo.agent.model.AgentModelClient
-import io.github.mangi.nexo.agent.runtime.AgentArtifactReference
+import io.github.zhh_lgtm.nexo.kernel.api.RunArtifactReference
 import io.github.mangi.nexo.agent.runtime.AgentRunCheckpointStore
 import io.github.mangi.nexo.agent.runtime.AgentRuntimeResultStore
 import io.github.mangi.nexo.agent.runtime.AgentRuntimeWire
@@ -49,7 +49,7 @@ class MeetingDirectMediaTest {
         val media = RuntimeDirectMediaActions
         val request = media.request(RuntimeDirectMediaActions.Action.Status(true, "original-video-task"), "", subject)
         val handoff = requireNotNull(request.handoff)
-        val ref = AgentArtifactReference("saved-video", "lighthouse.mp4", "video/mp4")
+        val ref = RunArtifactReference("saved-video", "lighthouse.mp4", "video/mp4")
         val result = media.execute(request, media.command(request),
             authorize = { CapabilityAuthorization.Allowed }, dispatch = {
                 AgentModelClient.ToolResult("""{"ok":true,"task_status":"SUCCEEDED","task_id":"original-video-task"}""",

@@ -73,22 +73,41 @@ if ([string]::IsNullOrWhiteSpace($sdkRoot)) {
     if ($sdkLine) { $sdkRoot = $sdkLine.Substring(8).Replace('\:', ':').Replace('\\', '\') }
 }
 if ([string]::IsNullOrWhiteSpace($sdkRoot)) { throw 'Android SDK was not found.' }
+$releaseReportDirectory = Join-Path $repoRoot "build\reports\nexo-delivery\release-$($output.versionName)"
 & (Join-Path $PSScriptRoot 'verify-release.ps1') -Apk $apk.FullName -SdkRoot $sdkRoot `
-    -ReportDirectory (Join-Path $repoRoot "build\reports\nexo-delivery\release-$($output.versionName)") `
+    -ReportDirectory $releaseReportDirectory `
     -ExpectedVersion $output.versionName -ExpectedVersionCode $output.versionCode -Aapt2Override $Aapt2Override
 
-if ($Destination) {
-    $destinationPath = [IO.Path]::GetFullPath($Destination)
-    if (Test-Path -LiteralPath $destinationPath -PathType Container) { $destinationPath = Join-Path $destinationPath $name }
-    if ([IO.Path]::GetFileName($destinationPath) -cne $name) { throw "Destination must retain the verified filename: $name" }
-    Copy-Item -LiteralPath $apk.FullName -Destination $destinationPath -Force
-    $apk = Get-Item -LiteralPath $destinationPath
-}
+$verification = Get-Content -LiteralPath (Join-Path $releaseReportDirectory 'verification.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$verifiedSha = $verification.Sha256
+$sourceLease = [IO.File]::Open($apk.FullName, 'Open', 'Read', 'Read')
+try {
+    if ($verification.BrandAudit -cne 'passed' -or $verifiedSha -cnotmatch '^[a-f0-9]{64}$' -or
+        (Get-FileHash -InputStream $sourceLease -Algorithm SHA256).Hash -ine $verifiedSha) {
+        throw 'The release APK does not match the verified SHA-256.'
+    }
 
-$hash = Get-FileHash -Algorithm SHA256 -LiteralPath $apk.FullName
-[IO.File]::WriteAllText("$($apk.FullName).sha256", "$($hash.Hash.ToLowerInvariant())  $($apk.Name)`n", [Text.Encoding]::ASCII)
-[pscustomobject]@{
-    Apk = $apk.FullName
-    Bytes = $apk.Length
-    Sha256 = $hash.Hash
-} | Format-List
+    if ($Destination) {
+        $destinationPath = [IO.Path]::GetFullPath($Destination)
+        if (Test-Path -LiteralPath $destinationPath -PathType Container) { $destinationPath = Join-Path $destinationPath $name }
+        if ([IO.Path]::GetFileName($destinationPath) -cne $name) { throw "Destination must retain the verified filename: $name" }
+        Copy-Item -LiteralPath $apk.FullName -Destination $destinationPath -Force
+        $apk = Get-Item -LiteralPath $destinationPath
+    }
+
+    $deliveryLease = [IO.File]::Open($apk.FullName, 'Open', 'Read', 'Read')
+    try {
+        $hash = Get-FileHash -Algorithm SHA256 -InputStream $deliveryLease
+        if ($hash.Hash -ine $verifiedSha) { throw 'The delivered APK does not match the verified SHA-256.' }
+        [IO.File]::WriteAllText("$($apk.FullName).sha256", "$verifiedSha  $($apk.Name)`n", [Text.Encoding]::ASCII)
+        [pscustomobject]@{
+            Apk = $apk.FullName
+            Bytes = $deliveryLease.Length
+            Sha256 = $hash.Hash
+        } | Format-List
+    } finally {
+        $deliveryLease.Dispose()
+    }
+} finally {
+    $sourceLease.Dispose()
+}

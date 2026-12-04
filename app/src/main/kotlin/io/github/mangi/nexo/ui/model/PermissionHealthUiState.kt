@@ -11,9 +11,19 @@ data class PermissionHealthUiState(
     val runtime: DeviceRuntimeUi? = null,
     val rootAccessibilityRecovery: RootAccessibilityRecoveryUi? = null,
     val agentPermissionMode: AgentPermissionMode = AgentPermissionMode.SMART_APPROVAL,
+    val wirelessAdb: WirelessAdbUi = WirelessAdbUi(),
 ) {
     val issueCount: Int get() = items.count { it.requiredForCore && it.status != PermissionStatusUi.Available }
 }
+
+@Immutable
+data class WirelessAdbUi(
+    val paired: Boolean = false,
+    val enabled: Boolean = false,
+    val connected: Boolean = false,
+    val busy: Boolean = false,
+    val message: String = "",
+)
 
 @Immutable
 data class DeviceRuntimeUi(

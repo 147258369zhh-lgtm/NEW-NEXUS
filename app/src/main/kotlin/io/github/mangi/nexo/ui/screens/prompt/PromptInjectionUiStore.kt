@@ -13,38 +13,25 @@ import io.github.mangi.nexo.agent.prompt.PromptScopeType
 import io.github.mangi.nexo.agent.prompt.PromptInheritance
 import io.github.mangi.nexo.agent.prompt.PromptTarget
 import io.github.mangi.nexo.agent.prompt.PromptTemplate
-import io.github.mangi.nexo.agent.subagent.SubagentProfileCatalog
-import io.github.mangi.nexo.data.db.NexoDatabase
+import io.github.mangi.nexo.application.prompt.PromptAutomationOption as AppPromptAutomationOption
+import io.github.mangi.nexo.application.prompt.PromptCharacterOption as AppPromptCharacterOption
+import io.github.mangi.nexo.application.prompt.PromptConversationOption as AppPromptConversationOption
+import io.github.mangi.nexo.application.prompt.PromptMeetingOption as AppPromptMeetingOption
+import io.github.mangi.nexo.application.prompt.PromptParticipantOption as AppPromptParticipantOption
+import io.github.mangi.nexo.application.prompt.PromptProjectOption as AppPromptProjectOption
+import io.github.mangi.nexo.application.prompt.PromptScopeReads
+import io.github.mangi.nexo.application.prompt.PromptSubagentOption as AppPromptSubagentOption
 import io.github.mangi.nexo.data.model.ProviderSetting
-import io.github.mangi.nexo.data.repository.ProviderRepository
-import io.github.mangi.nexo.fork.meeting.MeetingDatabase
-import io.github.mangi.nexo.fork.meeting.MeetingParticipantEntity
-import io.github.mangi.nexo.fork.meeting.MeetingRoomEntity
-import io.github.mangi.nexo.fork.tasks.AgentTaskDatabase
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
-internal data class PromptConversationOption(val id: String, val title: String, val updatedAt: Long)
-
-internal data class PromptSubagentOption(val name: String, val summary: String)
-
-internal data class PromptParticipantOption(
-    val profileName: String,
-    val displayName: String,
-    val enabled: Boolean,
-)
-
-internal data class PromptMeetingOption(
-    val id: String,
-    val title: String,
-    val participants: List<PromptParticipantOption>,
-)
-
-internal data class PromptCharacterOption(val id: String, val title: String)
-
-internal data class PromptAutomationOption(val id: String, val title: String)
-internal data class PromptProjectOption(val id: String, val title: String)
+internal typealias PromptConversationOption = AppPromptConversationOption
+internal typealias PromptSubagentOption = AppPromptSubagentOption
+internal typealias PromptParticipantOption = AppPromptParticipantOption
+internal typealias PromptMeetingOption = AppPromptMeetingOption
+internal typealias PromptCharacterOption = AppPromptCharacterOption
+internal typealias PromptAutomationOption = AppPromptAutomationOption
+internal typealias PromptProjectOption = AppPromptProjectOption
 
 /** One selectable binding target, already resolved to human-readable metadata. */
 internal data class PromptScopeTargetUi(
@@ -54,21 +41,10 @@ internal data class PromptScopeTargetUi(
     val enabled: Boolean = true,
 )
 
-private data class PromptScopeSnapshot(
-    val config: PromptInjectionConfig,
-    val providers: List<ProviderSetting>,
-    val conversations: List<PromptConversationOption>,
-    val subagents: List<PromptSubagentOption>,
-    val meetings: List<PromptMeetingOption>,
-    val characters: List<PromptCharacterOption>,
-    val automations: List<PromptAutomationOption>,
-    val projects: List<PromptProjectOption>,
-)
-
 /**
  * Read/write facade for the prompt library UI.
  *
- * Scope data is loaded read-only from the existing repositories and databases. Writes go through
+ * Scope data is loaded read-only through [PromptScopeReads]. Writes go through
  * [PromptInjectionStore], which remains the single source of truth for runtime resolution.
  */
 internal class PromptInjectionUiStore(context: Context) {
@@ -99,7 +75,7 @@ internal class PromptInjectionUiStore(context: Context) {
 
     suspend fun refresh() {
         loading = true
-        val snapshot = withContext(Dispatchers.IO) { loadSnapshot() }
+        val snapshot = PromptScopeReads.loadSnapshot(appContext)
         config = snapshot.config
         providers = snapshot.providers
         conversations = snapshot.conversations
@@ -308,63 +284,4 @@ internal class PromptInjectionUiStore(context: Context) {
         }
         return succeeded
     }
-
-    private suspend fun loadSnapshot(): PromptScopeSnapshot {
-        val loadedConfig = runCatching { PromptInjectionStore.load() }
-            .getOrDefault(PromptInjectionConfig())
-        val loadedProviders = runCatching { ProviderRepository.allProviders() }
-            .getOrDefault(emptyList())
-        val loadedConversations = runCatching {
-            NexoDatabase.get(appContext).conversationDao().conversationIdentities()
-                .sortedByDescending { it.updatedAt }
-                .take(500)
-                .map { PromptConversationOption(id = it.id, title = it.title, updatedAt = it.updatedAt) }
-        }.getOrDefault(emptyList())
-        val loadedSubagents = runCatching {
-            SubagentProfileCatalog.listAll().map { profile ->
-                PromptSubagentOption(name = profile.name, summary = profile.summary)
-            }
-        }.getOrDefault(emptyList())
-        val loadedMeetings = runCatching {
-            val dao = MeetingDatabase.get(appContext).meetingDao()
-            dao.roomsFlow().first()
-                .filter { it.archivedAt == null }
-                .map { room -> meetingOption(room, dao.participants(room.id)) }
-        }.getOrDefault(emptyList())
-        val loadedCharacters = runCatching {
-            NexoDatabase.get(appContext).characterDao().characterRows()
-                .filterNot { it.archived }
-                .sortedByDescending { it.updatedAt }
-                .map { character -> PromptCharacterOption(character.id, character.name) }
-        }.getOrDefault(emptyList())
-        val loadedAutomations = runCatching {
-            AgentTaskDatabase.get(appContext).agentTaskDao().definitionsNow()
-                .map { definition -> PromptAutomationOption(definition.id, definition.title) }
-        }.getOrDefault(emptyList())
-        return PromptScopeSnapshot(
-            config = loadedConfig,
-            providers = loadedProviders,
-            conversations = loadedConversations,
-            subagents = loadedSubagents,
-            meetings = loadedMeetings,
-            characters = loadedCharacters,
-            automations = loadedAutomations,
-            projects = emptyList(),
-        )
-    }
-
-    private fun meetingOption(
-        room: MeetingRoomEntity,
-        participants: List<MeetingParticipantEntity>,
-    ): PromptMeetingOption = PromptMeetingOption(
-        id = room.id,
-        title = room.title,
-        participants = participants.map { participant ->
-            PromptParticipantOption(
-                profileName = participant.profileName,
-                displayName = participant.displayName,
-                enabled = participant.enabled,
-            )
-        },
-    )
 }

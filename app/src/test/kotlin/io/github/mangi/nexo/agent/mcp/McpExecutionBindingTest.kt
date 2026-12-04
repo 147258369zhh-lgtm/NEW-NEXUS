@@ -8,6 +8,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class McpExecutionBindingTest {
+    @Test fun distributionAndProtocolRevisionsDetermineReadiness() {
+        val latest = server.copy(lastProtocolVersion = io.github.mangi.nexo.data.model.McpProtocolMode.LATEST)
+        assertTrue(latest.toolsExpired(100))
+        assertFalse(latest.copy(toolsExpireAt = 101).toolsExpired(100))
+        assertTrue(latest.copy(toolsExpireAt = 100).toolsExpired(100))
+        assertFalse(server.copy(lastProtocolVersion = "legacy", toolsExpireAt = null).toolsExpired(100))
+    }
+
     private val server = McpServerSetting("test", "test", "", transportType = McpTransportType.STDIO, stdioCommand = "node")
     @Test fun legacyPortableConnectionRemainsAndroid() {
         val result = McpPortableCodec.decode("""{"schema":"${McpPortableCodec.SCHEMA}","connections":[{"name":"old","transportType":"stdio","stdioCommand":"node"}]}""")

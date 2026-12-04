@@ -8,6 +8,8 @@ import android.net.Uri
 import java.io.ByteArrayInputStream
 import java.util.concurrent.CountDownLatch
 import io.github.mangi.nexo.agent.model.AgentModelClient
+import io.github.mangi.nexo.agent.runtime.AgentExternalArchivePayload
+import io.github.mangi.nexo.agent.runtime.AgentRunArchiveStore
 import io.github.mangi.nexo.agent.runtime.AgentRuntimeWire
 import io.github.mangi.nexo.data.db.NexoDatabase
 import io.github.mangi.nexo.data.db.ConversationMessageEntity
@@ -15,22 +17,25 @@ import io.github.mangi.nexo.data.model.ConversationSubject
 import io.github.mangi.nexo.data.repository.ConversationDraft
 import io.github.mangi.nexo.data.repository.ConversationDraftRepository
 import io.github.mangi.nexo.data.repository.ProviderRepository
+import io.github.mangi.nexo.data.repository.testProviderApiKeyCipher
 import io.github.mangi.nexo.data.repository.AgentMemoryRepository
 import io.github.mangi.nexo.data.datastore.SettingsDataStore
 import io.github.mangi.nexo.config.Prefs
 import io.github.mangi.nexo.ui.IncomingShareRequest
 import io.github.mangi.nexo.ui.model.AgentChatHomeUiState
-import io.github.mangi.nexo.ui.model.ConversationHistoryLoadState
+import io.github.zhh_lgtm.nexo.ui.chat.ConversationHistoryLoadState
 import io.github.mangi.nexo.ui.model.UserMessageUi
 import io.github.mangi.nexo.ui.model.AgentMessageUi
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -60,11 +65,11 @@ class AgentAppStateConversationLoadingTest {
             ComponentName(context, "androidx.room.MultiInstanceInvalidationService"),
         )
         NexoDatabase.closeForTests()
-        context.deleteDatabase("eta.db")
+        context.deleteDatabase("nexo.db")
         // Keep startup migration/scheduler/metrics workers out of this local state fixture.
         Prefs.initLocal(context)
         SettingsDataStore.init(context)
-        ProviderRepository.init(context)
+        ProviderRepository.init(context, testProviderApiKeyCipher())
         AgentMemoryRepository.init(context)
     }
 
@@ -77,9 +82,11 @@ class AgentAppStateConversationLoadingTest {
 
     @Test
     fun preparationFailureSettlesRunAndPreservesSubmittedMessage() {
-        seed("first" to conversation("first"))
+        installFixtureModel()
+        seed("first" to conversation("first").copy(modelId = "fixture-pinned"))
         val state = AgentAppState(context, scope, prepareRuntimeConfig = { error("fixture configuration unavailable") })
         awaitLoaded(state, "first")
+        awaitFixtureModel(state)
         assertTrue(state.sendCurrentMessage("保留这条任务"))
         awaitCondition { !state.homeState.isStreaming && state.runStoreForTest().observedRunIds.isEmpty() }
         assertTrue(state.homeState.messages.filterIsInstance<UserMessageUi>().any { it.content == "保留这条任务" })
@@ -88,8 +95,29 @@ class AgentAppStateConversationLoadingTest {
     }
 
     @Test
+    fun resubmittingConfirmedRewriteDoesNotShowItWhenTheNewRunFailsBeforeDispatch() {
+        installFixtureModel()
+        val old = conversation("first", count = 1)
+        val input = (old.messages.single() as UserMessageUi).copy(promptOptimizedContent = "previous rewrite",
+            promptOptimizationAttempted = true)
+        seed("first" to old.copy(modelId = "fixture-pinned", messages = listOf(input)))
+        val state = AgentAppState(context, scope, prepareRuntimeConfig = { error("fixture configuration unavailable") })
+        awaitLoaded(state, "first")
+        awaitFixtureModel(state)
+        fun user() = state.homeState.messages.filterIsInstance<UserMessageUi>().single()
+        assertEquals("previous rewrite", user().sentOptimizedPrompt)
+        state.beginMessageEdit(input.id)
+        assertTrue(state.sendCurrentMessage(input.content))
+        awaitCondition { !state.homeState.isStreaming && state.runStoreForTest().observedRunIds.isEmpty() }
+        assertEquals(input.content, user().content)
+        assertTrue(user().promptOptimizationAttempted)
+        assertNull(user().sentOptimizedPrompt)
+    }
+
+    @Test
     fun stopDuringPreparationCannotStartRuntimeAfterConfigurationReturns() {
-        seed("first" to conversation("first"))
+        installFixtureModel()
+        seed("first" to conversation("first").copy(modelId = "fixture-pinned"))
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         val state = AgentAppState(context, scope, prepareRuntimeConfig = {
@@ -98,6 +126,7 @@ class AgentAppStateConversationLoadingTest {
             null
         })
         awaitLoaded(state, "first")
+        awaitFixtureModel(state)
         try {
             assertTrue(state.sendCurrentMessage("在准备期间停止"))
             awaitCondition { entered.count == 0L }
@@ -417,6 +446,45 @@ class AgentAppStateConversationLoadingTest {
     }
 
     @Test
+    fun composerSubmissionPersistsPluginDraftSourceAfterTheEditorCloses() {
+        installFixtureModel()
+        val id = "plugin-draft-fixture"
+        seed(id to conversation(id, count = 0).copy(modelId = "fixture-pinned"))
+        val state = AgentAppState(context, scope, prepareRuntimeConfig = { error("fixture configuration unavailable") })
+        awaitLoaded(state, id)
+        awaitFixtureModel(state)
+
+        val repository = ConversationDraftRepository.get(context)
+        val subject = ConversationSubject.chat(id)
+        val plugin = "fixture.draft"
+        val request = "fixture-page-request"
+        var input = ConversationDraft("Local prefix ")
+        repository.registerActive(repository.open(subject), replace = { input = it }) { input }.use {
+            val insertion = scope.async { state.insertPluginDraft(id, "source text", plugin, request) }
+            awaitCondition { insertion.isCompleted }
+            assertTrue(runBlocking { insertion.await() })
+            assertEquals("Local prefix source text", input.text)
+        }
+        assertNull(repository.activeDraft(subject))
+        var receipt: Boolean? = null
+        state.submitComposerMessage(input.text, interrupt = false) { receipt = it }
+        assertEquals(true, receipt)
+        awaitCondition {
+            !state.homeState.isStreaming && state.runStoreForTest().observedRunIds.isEmpty() &&
+                runBlocking { AgentConversationStore.loadConversation(context, id) }?.journal?.any {
+                    it.role == "user" && it.content == input.text && it.sourcePluginIds == setOf(plugin) &&
+                        it.sourcePluginRequestIds == setOf(request)
+                } == true
+        }
+        val restored = requireNotNull(runBlocking { AgentConversationStore.loadConversation(context, id) })
+        val message = restored.messages.filterIsInstance<UserMessageUi>().single()
+        assertEquals(input.text, message.content)
+        val stored = restored.journal.single { it.role == "user" && it.messageId == message.id }
+        assertEquals(setOf(plugin), stored.sourcePluginIds)
+        assertEquals(setOf(request), stored.sourcePluginRequestIds)
+    }
+
+    @Test
     fun delayedInputAcknowledgementCannotClearANewerShareOrAnotherConversation() {
         seed("first" to conversation("first", count = 0))
         val state = AgentAppState(context, scope)
@@ -501,6 +569,51 @@ class AgentAppStateConversationLoadingTest {
     private fun AgentAppState.runStoreForTest(): AgentRunStore =
         AgentAppState::class.java.getDeclaredField("runStore").apply { isAccessible = true }.get(this) as AgentRunStore
 
+    @Test
+    fun voiceArchiveOpensAndAppendsToAnExistingEarlierConversationId() {
+        val previous = "assistant-fa2945f5951c8f096f360631"
+        val current = "assistant-7d15208d748ede63288bbe24"
+        seed("first" to conversation("first"), previous to conversation(previous, count = 1))
+        val state = AgentAppState(context, scope)
+        val key = "voice-conversation"
+        val runId = "persisted-voice-run"
+        val archived = AgentRunArchiveStore.ArchivedRun(
+            AgentRuntimeWire.EntryHandoff(runId, "eta_voice", AgentExternalArchivePayload("new turn", key, "Voice").toJson()),
+            emptyList(), AgentRuntimeWire.RunResult(runId, true, "answer"), createdAt = 2L,
+        )
+        fun importAndOpen() {
+            AgentRunArchiveStore.add(context, archived)
+            val opened = scope.async { state.openAssistantConversation(key) }
+            awaitCondition { opened.isCompleted }
+            assertTrue(runBlocking { opened.await() })
+            awaitLoaded(state, previous)
+        }
+        importAndOpen()
+        val firstImport = state.homeState.messages.map { it.id }
+        assertTrue("$previous-0" in firstImport)
+        assertTrue("user-$runId" in firstImport)
+        importAndOpen()
+        assertEquals(firstImport, state.homeState.messages.map { it.id })
+        assertTrue(AgentRunArchiveStore.list(context).isEmpty())
+        assertFalse(state.conversationPaneState.conversations.any { it.id == current })
+    }
+
+    @Test
+    fun openingVoiceArchiveWithBothStoredIdsKeepsBothHistories() {
+        val previous = "assistant-fa2945f5951c8f096f360631"
+        val current = "assistant-7d15208d748ede63288bbe24"
+        seed(previous to conversation(previous, 1), current to conversation(current, 2))
+        val state = AgentAppState(context, scope)
+        val opened = scope.async { state.openAssistantConversation("voice-conversation") }
+        awaitCondition { opened.isCompleted }
+        assertTrue(runBlocking { opened.await() })
+        awaitLoaded(state, current)
+        assertEquals(listOf("$current-0", "$current-1"), state.homeState.messages.map { it.id })
+        state.selectConversation(previous)
+        awaitLoaded(state, previous)
+        assertEquals(listOf("$previous-0"), state.homeState.messages.map { it.id })
+    }
+
     private fun AgentAppState.registerRunForTest(runId: String, conversationId: String) {
         check(runStoreForTest().register(runId, conversationId))
         AgentAppState::class.java.getDeclaredMethod("setConversationStreaming", String::class.java,
@@ -513,8 +626,19 @@ class AgentAppStateConversationLoadingTest {
             transcript = listOf(AgentModelClient.ConversationMessage(role = "assistant", content = content)),
         )
         AgentAppState::class.java.getDeclaredMethod("applyRunResult", String::class.java,
-            AgentRuntimeWire.RunResult::class.java, Boolean::class.javaPrimitiveType)
-            .apply { isAccessible = true }.invoke(this, runId, result, false)
+            AgentRuntimeWire.RunResult::class.java, Boolean::class.javaPrimitiveType,
+            AgentAppState::class.java.declaredClasses.single { it.simpleName == "ChatTitleInput" })
+            .apply { isAccessible = true }.invoke(this, runId, result, false, null)
+    }
+
+    private fun installFixtureModel() = runBlocking {
+        ProviderRepository.addProvider(io.github.mangi.nexo.data.model.OpenAiCompatibleProviderSetting(
+            id = "fixture-preparation", name = "Fixture", baseUrl = "http://127.0.0.1:1", apiKey = "fixture",
+            models = listOf(io.github.mangi.nexo.data.model.Model(id = "fixture-pinned", modelId = "fixture", displayName = "Fixture"))))
+    }
+
+    private fun awaitFixtureModel(state: AgentAppState) = awaitCondition {
+        state.modelPickerState.providerGroups.any { group -> group.models.any { it.id == "fixture-pinned" && it.canSelect } }
     }
 
     private fun conversation(id: String, count: Int = 3): AgentChatHomeUiState {

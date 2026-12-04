@@ -33,7 +33,8 @@ internal class PackageHookInvoker(context: Context, private val controller: Agen
     private val clients = CopyOnWriteArraySet<PackageSandboxClient>()
     private val closed = AtomicBoolean(false)
     fun invoke(record: CapabilityPackage, row: JSONObject, eventName: String, eventPayload: JSONObject, timeoutMs: Long): Any? {
-        controller.throwIfCancelled(); check(!closed.get()) { "PACKAGE_HOOK_CLOSED" }
+        controller.throwIfCancelled(); if (controller.isOnDeviceOnly) return null
+        check(!closed.get()) { "PACKAGE_HOOK_CLOSED" }
         val kind = row.getString("kind")
         val output = PackageMessageOutput.sink.takeIf { kind == "MessageProcessingPlugin" && !eventPayload.optBoolean("probeOnly") }
         var outputChars = 0L
@@ -59,6 +60,7 @@ internal class PackageHookInvoker(context: Context, private val controller: Agen
             val bytes = source.toString().toByteArray(); require(bytes.size <= 8 * 1024 * 1024) { "PACKAGE_SOURCE_LIMIT" }; temporary.writeBytes(bytes)
             val callHost: (String, JSONObject) -> JSONObject = { name, args ->
                 controller.throwIfCancelled()
+                check(!controller.isOnDeviceOnly) { "PACKAGE_HOOK_REVOKED" }
                 val live = store.list().singleOrNull { it.id == record.id && it.enabled && it.digest == record.digest && kind in it.enabledExtensions }
                 if (live == null) JSONObject().put("ok", false).put("code", "PACKAGE_HOOK_REVOKED")
                 else if (name == "package:message-output") {
@@ -89,7 +91,9 @@ internal class PackageHookInvoker(context: Context, private val controller: Agen
                             if (store.list().none { it.id == record.id && it.enabled && it.digest == record.digest && kind in it.enabledExtensions && tool in it.allowedTools })
                                 return JSONObject().put("ok", false).put("code", "PACKAGE_HOOK_REVOKED")
                         }
+                        check(!controller.isOnDeviceOnly) { "PACKAGE_HOOK_REVOKED" }
                         val result = inside { native.execute(AgentModelClient.ToolCall("package-hook-${java.util.UUID.randomUUID()}", tool, parameters.toString())) }
+                        check(!controller.isOnDeviceOnly) { "PACKAGE_HOOK_REVOKED" }
                         return runCatching { JSONObject(result.content) }.getOrElse { JSONObject().put("ok", true).put("text", result.content) }
                     }
                     if (name.startsWith("operit:")) OperitToolAdapter.invoke(name.removePrefix("operit:"), args, ::invokeNative) else invokeNative(name, args)
@@ -97,10 +101,12 @@ internal class PackageHookInvoker(context: Context, private val controller: Agen
             }
             val response = RuntimeInvocationScope.withController(controller) {
                 val maximum = if (kind == "MessageProcessingPlugin" && !eventPayload.optBoolean("probeOnly")) current.timeoutSeconds * 1000L else 10_000L
+                check(!controller.isOnDeviceOnly && !closed.get()) { "PACKAGE_HOOK_REVOKED" }
                 if (runner != null) runner.invoke(temporary, timeoutMs.coerceIn(1000, maximum), current.memoryMb * 1024L * 1024, callHost)
                 else requireNotNull(client).invoke(temporary, timeoutMs.coerceIn(1000, maximum), current.memoryMb * 1024L * 1024, callHost)
             }
             controller.throwIfCancelled()
+            check(!controller.isOnDeviceOnly) { "PACKAGE_HOOK_REVOKED" }
             check(store.list().any { it.id == record.id && it.enabled && it.digest == record.digest && kind in it.enabledExtensions }) { "PACKAGE_HOOK_REVOKED" }
             check(response.optBoolean("ok")) { response.optString("message", "PACKAGE_HOOK_FAILED").take(300) }
             audit.append("package_hook_finished", "packages.hook", metadata, true, durationMs = (System.nanoTime() - started) / 1_000_000, origin = origin)
@@ -108,6 +114,8 @@ internal class PackageHookInvoker(context: Context, private val controller: Agen
         } catch (failure: Exception) {
             audit.append("package_hook_finished", "packages.hook", metadata, false, errorCode = failure.javaClass.simpleName,
                 durationMs = (System.nanoTime() - started) / 1_000_000, origin = origin)
+            controller.throwIfCancelled()
+            if (controller.isOnDeviceOnly && failure !is kotlinx.coroutines.CancellationException) return null
             throw failure
         } finally { client?.close(); if (client != null) clients.remove(client); temporary.delete() }
     }

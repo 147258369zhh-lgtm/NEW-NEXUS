@@ -10,10 +10,13 @@ import io.github.mangi.nexo.agent.model.ProviderRequestPurpose
 import io.github.mangi.nexo.agent.runtime.AgentRunCancelledException
 import io.github.mangi.nexo.agent.runtime.AgentRunController
 import io.github.mangi.nexo.data.model.Model
+import io.github.mangi.nexo.data.model.ModelSource
 import io.github.mangi.nexo.data.model.ProviderAuthException
 import io.github.mangi.nexo.data.model.ProviderAuthModes
 import io.github.mangi.nexo.data.model.ProviderCredentialBinding
+import io.github.mangi.nexo.data.model.ProviderEndpoint
 import io.github.mangi.nexo.data.model.chatSelectionIssue
+import io.github.mangi.nexo.data.model.isChatModel
 import io.github.mangi.nexo.data.model.ProviderSetting
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +52,31 @@ internal data class ModelHealthRecord(
 )
 
 internal data class ProviderProbeResult(val modelId: String, val message: String)
+
+internal data class ModelProbeTarget(val provider: ProviderSetting, val model: Model)
+
+internal fun providerSingleProbeTargets(provider: ProviderSetting): List<Model> =
+    provider.models.asSequence()
+        .filter(Model::isEnabled)
+        .filterNot { it.source == ModelSource.LOCAL }
+        .filter(Model::isChatModel)
+        .sortedBy(Model::sortOrder)
+        .toList()
+
+internal fun providerModelProbeTargets(providers: List<ProviderSetting>): List<ModelProbeTarget> =
+    providers.asSequence()
+        .filter(ProviderSetting::isEnabled)
+        .filterNot { ProviderEndpoint.isLocalOrPrivate(it.baseUrl) }
+        .sortedBy(ProviderSetting::sortOrder)
+        .flatMap { provider ->
+            provider.models.asSequence()
+                .filter(Model::isEnabled)
+                .filterNot { it.source == ModelSource.LOCAL }
+                .filter(Model::isChatModel)
+                .sortedBy(Model::sortOrder)
+                .map { model -> ModelProbeTarget(provider, model) }
+        }
+        .toList()
 
 /** Catalog and model evidence are independent; fetching a catalog cannot verify a model. */
 internal object ProviderConnectionHealthStore {
@@ -247,17 +275,21 @@ internal object ProviderConnectionProbe {
                     val controller = AgentRunController()
                     pending.invokeOnCancellation { controller.cancel() }
                     val result = try {
-                        val config = RuntimeConfigRepository.buildRuntimeConfig(provider, model).copy(
+                        val baseConfig = RuntimeConfigRepository.buildRuntimeConfig(provider, model)
+                        val canDisableThinking = baseConfig.reasoningCapabilities?.canDisable == true
+                        val config = baseConfig.copy(
                             supportsTools = false, terminalTools = false, browserTools = false,
                             deviceDirectTools = false, deviceSensitiveReadTools = false,
                             deviceSensitiveActionTools = false, subagentTools = false, hostedWebSearchEnabled = false,
                             supportsSearchSuggestions = false, autoCompactionEnabled = false,
                             extraBodyJson = "", customBody = emptyList(),
+                            reasoningEffort = if (canDisableThinking) io.github.mangi.nexo.data.model.ReasoningEffort.OFF else baseConfig.reasoningEffort,
+                            thinkingEnabled = if (canDisableThinking) false else baseConfig.thinkingEnabled,
                         )
                         val messages = JSONArray().put(JSONObject().put("role", "user").put("content", "Reply only: OK"))
                         val response = ProviderClientFactory.getClient(config).complete(
                             ProviderRequest(config, messages, JSONArray(), purpose = ProviderRequestPurpose.CHAT,
-                                budgetOutputTokenCeiling = 64), controller,
+                                budgetOutputTokenCeiling = 512), controller,
                         )
                         check(response.stopReason != AssistantStopReason.CONTENT_FILTER &&
                             (response.assistantMessage.opt("content") as? String)?.isNotBlank() == true) { "未收到文本响应" }

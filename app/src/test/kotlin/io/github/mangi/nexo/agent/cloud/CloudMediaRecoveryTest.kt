@@ -1,12 +1,23 @@
 package io.github.mangi.nexo.agent.cloud
 
 import android.app.Application
+import android.Manifest
+import android.content.pm.ProviderInfo
+import android.net.Uri
+import android.provider.DocumentsContract
 import android.util.AtomicFile
 import io.github.mangi.nexo.agent.runtime.AgentRunController
 import io.github.mangi.nexo.data.model.CloudBailianConfig
 import io.github.mangi.nexo.data.model.CloudToolsCredentials
 import io.github.mangi.nexo.data.model.CloudToolsRuntimeConfig
 import io.github.mangi.nexo.data.model.CloudToolsSettings
+import io.github.mangi.nexo.agent.terminal.TerminalPrivateStorage
+import io.github.mangi.nexo.data.repository.GeneratedFilesArchiveSettingsStore
+import io.github.mangi.nexo.data.repository.GeneratedFilesPublicationStore
+import io.github.mangi.nexo.data.repository.NexoArtifactLedger
+import io.github.mangi.nexo.fork.projects.ProjectTestDocumentsProvider
+import io.github.zhh_lgtm.nexo.application.api.ArtifactRecord
+import io.github.zhh_lgtm.nexo.application.api.ArtifactStatus
 import io.github.zhh_lgtm.nexo.kernel.api.HostId
 import io.github.zhh_lgtm.nexo.kernel.api.RunId
 import io.github.zhh_lgtm.nexo.kernel.api.RunMode
@@ -32,6 +43,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.shadows.ShadowContentResolver
 import org.robolectric.annotation.Config
 
 /** In-memory HTTP fixtures: these tests never reach a real API or create billable work. */
@@ -133,19 +145,53 @@ class CloudMediaRecoveryTest {
             .joinToString("") { "%02x".format(it.toInt() and 255) }
         val ctx = context(scope)
         val store = CloudMediaTaskStore(ctx)
+        fun selectArchive(authority: String) = GeneratedFilesArchiveSettingsStore.selectTree(app,
+            DocumentsContract.buildTreeDocumentUri(authority, "root"), authority)
+        val archives = listOf("nexo.video.first", "nexo.video.second")
+        for (authority in archives) {
+            val provider = ProjectTestDocumentsProvider()
+            provider.attachInfo(app, ProviderInfo().apply {
+                this.authority = authority
+                exported = true
+                grantUriPermissions = true
+                readPermission = Manifest.permission.MANAGE_DOCUMENTS
+                writePermission = Manifest.permission.MANAGE_DOCUMENTS
+            })
+            ShadowContentResolver.registerProviderInternal(authority, provider)
+        }
+        selectArchive(archives.first())
+        val artifactId = "video-$task"
+        val file = TerminalPrivateStorage.workspace(app.filesDir).resolve("result.mp4")
+        file.parentFile!!.mkdirs()
+        val bytes = ByteArray(100) { it.toByte() }
+        file.writeBytes(bytes)
+        NexoArtifactLedger(app).record(ArtifactRecord(id = artifactId, runId = "run-fixture", path = file.name,
+            label = file.name, kind = "file", status = ArtifactStatus.VERIFIED, createdAt = 1L, location = "workspace"))
+        val original = GeneratedFilesPublicationStore.attachReceipt(app, artifactId, JSONObject().put("artifact_id", artifactId)
+            .put("ok", true).put("path", file.path).put("content_uri", "content://fixture/result").put("mime_type", "video/mp4").put("bytes", 100))
+        assertEquals("published", original.getString("publication"))
         val record = store.create(task, "video", config.bailianBaseUrl(), keyHash, "wan2.7-t2v", pending(task))
             .put("task_status", "SUCCEEDED")
             .put("result_urls", JSONArray().put("https://dashscope-result-sh.oss-accelerate.aliyuncs.com/result.mp4"))
-            .put("files", JSONArray().put(JSONObject().put("ok", true).put("path", "/verified/result.mp4")
-                .put("content_uri", "content://fixture/result").put("mime_type", "video/mp4").put("bytes", 100)))
+            .put("files", JSONArray().put(original))
         store.save(record)
         val persisted = CloudMediaTaskStore(context(scope)).load(task)
         assertEquals("SUCCEEDED", persisted.getString("task_status"))
         assertEquals(1, persisted.getJSONArray("files").length())
         val never = transport { error("saved results must not call HTTP") }
-        val result = CloudMediaTools.executeConfigured(context(scope), JSONObject().put("operation", "video_status").put("task_id", task), config, never)
+        suspend fun query() = CloudMediaTools.executeConfigured(context(scope), JSONObject().put("operation", "video_status").put("task_id", task), config, never)
+        selectArchive(archives.last())
+        val result = query()
         assertTrue(result.toString(), result.getBoolean("ok"))
         assertEquals("content://fixture/result", result.getString("content_uri"))
+        val changed = result.getJSONArray("files").getJSONObject(0)
+        assertEquals("failed", changed.getString("publication"))
+        assertFalse(changed.has("visible_uri"))
+        assertFalse(changed.has("visible_path"))
+        selectArchive(archives.first())
+        val restored = query().getJSONArray("files").getJSONObject(0)
+        assertEquals(original.getString("visible_uri"), restored.getString("visible_uri"))
+        assertArrayEquals(bytes, app.contentResolver.openInputStream(Uri.parse(restored.getString("visible_uri")))!!.use { it.readBytes() })
     }
 
     @Test fun atomicReplacementCommitsSecondWriteAndFailedWritePreservesCommittedValue() {

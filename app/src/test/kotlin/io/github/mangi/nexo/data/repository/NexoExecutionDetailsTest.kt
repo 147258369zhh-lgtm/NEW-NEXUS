@@ -63,8 +63,10 @@ class NexoExecutionDetailsTest {
         val tool = messages.filterIsInstance<ToolActivityMessageUi>().single()
         val finished = events.filterIsInstance<AgentEvent.ToolFinished>().single()
         assertNotNull(finished.workflowReference)
-        assertEquals(finished, AgentRuntimeWire.eventFromBundle(AgentRuntimeWire.eventToBundle(finished)))
-        assertEquals(finished, AgentEventJsonCodec.decode(AgentEventJsonCodec.encode(finished)))
+        assertTrue(finished.confirmedForSkill)
+        val replayed = finished.copy(confirmedForSkill = false)
+        assertEquals(replayed, AgentRuntimeWire.eventFromBundle(AgentRuntimeWire.eventToBundle(finished)))
+        assertEquals(replayed, AgentEventJsonCodec.decode(AgentEventJsonCodec.encode(finished)))
         val detail = NexoExecutionDetails(context).read(tool.executionItemId!!)!!
         assertEquals(RunState.SUCCEEDED, detail.state)
         assertEquals(1L, detail.revision)

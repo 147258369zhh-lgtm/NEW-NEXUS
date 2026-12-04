@@ -74,6 +74,7 @@ internal object LinuxPackageProfiles {
                 """.trimIndent(),
             ),
             LinuxDistribution.DEBIAN to LinuxPackageSpec(
+                packages = listOf("build-essential", "pkg-config", "libffi-dev", "libssl-dev", "zlib1g-dev", "python3-dev"),
                 managedTool = ManagedLinuxTool.UV,
                 setupScript = """
                     UV_PYTHON_INSTALL_DIR=/opt/nexo/python UV_PYTHON_BIN_DIR=/usr/local/bin UV_PYTHON_INSTALL_BIN=1 uv python install --default --force
@@ -90,8 +91,8 @@ internal object LinuxPackageProfiles {
                 packages = listOf("nodejs-current", "npm"),
             ),
             LinuxDistribution.DEBIAN to LinuxPackageSpec(
-                // Node 官方 arm64 二进制链接 libatomic.so.1，归档安装不含系统依赖，需补装。
-                packages = listOf("libatomic1"),
+                // Node 官方 arm64 二进制链接 libatomic.so.1，同时补齐 node-gyp 原生扩展编译链。
+                packages = listOf("libatomic1", "build-essential", "python3", "pkg-config", "make", "g++"),
                 managedTool = ManagedLinuxTool.NODE,
             ),
         ),
@@ -136,4 +137,5 @@ internal object LinuxPackageProfiles {
 }
 
 internal fun linuxPackageProfileReady(rootfs: File, profile: LinuxPackageProfile): Boolean =
-    LinuxPackageProfileStatus.read(File(rootfs, profile.markerName), profile.revision).ready
+    LinuxPackageProfileStatus.read(File(rootfs, profile.markerName), profile.revision).ready &&
+        (profile.id != "media" || (File(rootfs, "usr/bin/ffmpeg").isFile && File(rootfs, "usr/bin/ffprobe").isFile))

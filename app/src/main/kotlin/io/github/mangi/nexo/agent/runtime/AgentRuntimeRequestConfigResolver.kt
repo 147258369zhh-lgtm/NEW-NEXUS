@@ -18,9 +18,9 @@ internal object AgentRuntimeRequestConfigResolver {
         return request.copy(quietProgress = quiet, config = request.config.copy(supportsSearchSuggestions = suggestions))
     }
 
-    fun requiresRuntimeConfig(request: AgentRuntimeWire.RunRequest): Boolean =
+    fun requiresRuntimeConfig(request: AgentRuntimeWire.RunRequest, isNexoProcess: Boolean = true): Boolean =
         request.operation != AgentRuntimeWire.OP_DIRECT_MEDIA &&
-            (usesDefaultRuntimeConfig(request) || ProviderAuthModes.isOAuth(request.config.authMode))
+            (!isNexoProcess || usesDefaultRuntimeConfig(request) || ProviderAuthModes.isOAuth(request.config.authMode))
 
     fun usesDefaultRuntimeConfig(request: AgentRuntimeWire.RunRequest): Boolean =
         request.handoff?.source == AgentRuntimeWire.NEXO_VOICE_HANDOFF_SOURCE
@@ -33,10 +33,11 @@ internal object AgentRuntimeRequestConfigResolver {
     fun applyRuntimeConfig(
         request: AgentRuntimeWire.RunRequest,
         runtimeConfig: AgentModelClient.ModelConfig,
+        isNexoProcess: Boolean = true,
     ): AgentRuntimeWire.RunRequest {
-        if (!requiresRuntimeConfig(request)) return request
+        if (!requiresRuntimeConfig(request, isNexoProcess)) return request
         val entry = request.config
-        val preserveReasoningChoice = !usesDefaultRuntimeConfig(request)
+        val preserveReasoningChoice = !isNexoProcess || !usesDefaultRuntimeConfig(request)
         if (preserveReasoningChoice) {
             require(
                 runtimeConfig.providerId == entry.providerId &&
@@ -49,7 +50,7 @@ internal object AgentRuntimeRequestConfigResolver {
         } else runtimeConfig.effectiveReasoningEffort
         val resolved = runtimeConfig.copy(
             // Refresh the connection without replacing the saved meeting persona.
-            systemPrompt = if (request.handoff?.source == AgentRuntimeWire.MEETING_HANDOFF_SOURCE)
+            systemPrompt = if (isNexoProcess && request.handoff?.source == AgentRuntimeWire.MEETING_HANDOFF_SOURCE)
                 entry.systemPrompt else runtimeConfig.systemPrompt,
             terminalTools = entry.terminalTools,
             browserTools = entry.browserTools,

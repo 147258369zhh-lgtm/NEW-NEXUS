@@ -25,7 +25,7 @@ class ModelSettingsControlTest {
     private val original = Model("model-one", "fixture-text", "Fixture", contextWindowOverride = 4096, toolCall = true)
     @Before fun setup() = runBlocking {
         NexoDatabase.closeForTests(); context.deleteDatabase("nexo.db")
-        SettingsDataStore.init(context); ProviderRepository.init(context)
+        SettingsDataStore.init(context); ProviderRepository.init(context, testProviderApiKeyCipher())
         ProviderRepository.addProvider(CustomProviderSetting(id = "fixture-provider", name = "Fixture", baseUrl = "https://fixture.invalid",
             apiKey = "provider-private-fixture", models = listOf(original)))
         Unit

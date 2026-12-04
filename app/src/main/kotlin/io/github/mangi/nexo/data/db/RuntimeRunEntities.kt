@@ -25,6 +25,8 @@ internal data class RuntimeResultEntity(
     @ColumnInfo(name = "rewrite_target_message_id") val rewriteTargetMessageId: String? = null,
     /** 有界暂停摘要；断连后 drain 仍能恢复待答问题与待批调用身份。 */
     @ColumnInfo(name = "pause_json") val pauseJson: String? = null,
+    @ColumnInfo(name = "failure_code") val failureCode: String? = null,
+    @ColumnInfo(name = "on_device_only") val onDeviceOnly: Boolean? = null,
     @ColumnInfo(name = "created_at") val createdAt: Long,
 )
 

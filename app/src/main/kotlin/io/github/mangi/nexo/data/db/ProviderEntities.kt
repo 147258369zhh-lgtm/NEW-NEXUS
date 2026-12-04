@@ -4,6 +4,7 @@ import androidx.room.ColumnInfo
 import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.ForeignKey
+import androidx.room.Ignore
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.Relation
@@ -29,12 +30,13 @@ import kotlinx.serialization.json.Json
 
 @Serializable
 @Entity(tableName = "model_providers")
-internal data class ProviderEntity(
+internal data class ProviderEntity @Ignore constructor(
     @PrimaryKey val id: String,
     val type: String,
     val name: String,
     @ColumnInfo(name = "base_url") val baseUrl: String,
-    @ColumnInfo(name = "api_key") val apiKey: String,
+    @kotlinx.serialization.Transient
+    @ColumnInfo(name = "api_key_ciphertext") val apiKeyCiphertext: String = "",
     @ColumnInfo(name = "is_enabled") val isEnabled: Boolean,
     @ColumnInfo(name = "is_built_in") val isBuiltIn: Boolean,
     @ColumnInfo(name = "sort_order") val sortOrder: Int,
@@ -48,7 +50,19 @@ internal data class ProviderEntity(
     @ColumnInfo(name = "anthropic_version") val anthropicVersion: String,
     @ColumnInfo(name = "auth_mode", defaultValue = "'api_key'")
     val authMode: String = ProviderAuthModes.API_KEY,
-)
+    @Ignore val apiKey: String = "",
+) {
+    constructor(
+        id: String, type: String, name: String, baseUrl: String, apiKeyCiphertext: String,
+        isEnabled: Boolean, isBuiltIn: Boolean, sortOrder: Int, systemPrompt: String?,
+        customHeadersJson: String, customBodyJson: String, createdAt: Long, endpointMode: String,
+        hostedWebSearchEnabled: Boolean, anthropicVersion: String, authMode: String,
+    ) : this(
+        id, type, name, baseUrl, apiKeyCiphertext, isEnabled, isBuiltIn, sortOrder, systemPrompt,
+        customHeadersJson, customBodyJson, createdAt, endpointMode, hostedWebSearchEnabled,
+        anthropicVersion, authMode, apiKey = "",
+    )
+}
 
 @Serializable
 @Entity(
@@ -105,13 +119,13 @@ internal data class ProviderWithModels(
     val models: List<ProviderModelEntity>,
 )
 
-internal fun ProviderSetting.toEntity(): ProviderEntity =
+internal fun ProviderSetting.toEntity(apiKeyCiphertext: String = ""): ProviderEntity =
     ProviderEntity(
         id = id,
         type = storageType,
         name = name,
         baseUrl = baseUrl,
-        apiKey = apiKey.takeIf { authMode == ProviderAuthModes.API_KEY }.orEmpty(),
+        apiKeyCiphertext = apiKeyCiphertext,
         authMode = authMode,
         isEnabled = isEnabled,
         isBuiltIn = isBuiltIn,
@@ -136,7 +150,7 @@ internal fun ProviderSetting.toEntity(): ProviderEntity =
 internal fun ProviderSetting.toModelEntities(): List<ProviderModelEntity> =
     models.map { model -> model.toEntity(providerId = id) }
 
-internal fun ProviderWithModels.toDomain(): ProviderSetting {
+internal fun ProviderWithModels.toDomain(apiKey: String = ""): ProviderSetting {
     val domainModels = models
         .sortedBy { it.sortOrder }
         .map(ProviderModelEntity::toDomain)
@@ -151,7 +165,7 @@ internal fun ProviderWithModels.toDomain(): ProviderSetting {
             name = provider.name,
             baseUrl = provider.baseUrl,
             sourceType = sourceType,
-            apiKey = provider.apiKey.takeIf { provider.authMode == ProviderAuthModes.API_KEY }.orEmpty(),
+            apiKey = apiKey.takeIf { provider.authMode == ProviderAuthModes.API_KEY }.orEmpty(),
             authMode = provider.authMode,
             isEnabled = provider.isEnabled,
             isBuiltIn = provider.isBuiltIn,
@@ -172,7 +186,7 @@ internal fun ProviderWithModels.toDomain(): ProviderSetting {
             name = provider.name,
             baseUrl = provider.baseUrl,
             sourceType = sourceType,
-            apiKey = provider.apiKey,
+            apiKey = apiKey.takeIf { provider.authMode == ProviderAuthModes.API_KEY }.orEmpty(),
             isEnabled = provider.isEnabled,
             isBuiltIn = provider.isBuiltIn,
             sortOrder = provider.sortOrder,
@@ -189,7 +203,7 @@ internal fun ProviderWithModels.toDomain(): ProviderSetting {
             name = provider.name,
             baseUrl = provider.baseUrl,
             sourceType = sourceType,
-            apiKey = provider.apiKey.takeIf { provider.authMode == ProviderAuthModes.API_KEY }.orEmpty(),
+            apiKey = apiKey.takeIf { provider.authMode == ProviderAuthModes.API_KEY }.orEmpty(),
             authMode = provider.authMode,
             isEnabled = provider.isEnabled,
             isBuiltIn = provider.isBuiltIn,
@@ -208,7 +222,7 @@ internal fun ProviderWithModels.toDomain(): ProviderSetting {
             name = provider.name,
             baseUrl = provider.baseUrl,
             sourceType = sourceType,
-            apiKey = provider.apiKey.takeIf { provider.authMode == ProviderAuthModes.API_KEY }.orEmpty(),
+            apiKey = apiKey.takeIf { provider.authMode == ProviderAuthModes.API_KEY }.orEmpty(),
             authMode = provider.authMode,
             isEnabled = provider.isEnabled,
             isBuiltIn = provider.isBuiltIn,

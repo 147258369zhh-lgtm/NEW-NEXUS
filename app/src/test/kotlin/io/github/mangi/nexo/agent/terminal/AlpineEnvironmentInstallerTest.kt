@@ -56,6 +56,11 @@ class AlpineEnvironmentInstallerTest {
             "alpine=3.24.4\ntoolset=${AlpineEnvironmentPaths.TOOLSET_REVISION}\nprofiles=agent\n",
         )
         assertTrue(AlpineEnvironmentPaths.commonToolsReady(rootfs.absolutePath))
+        assertFalse(AlpineEnvironmentPaths.commonToolsReady(rootfs.absolutePath, LinuxDistribution.DEBIAN))
+        File(rootfs, AlpineEnvironmentPaths.COMMON_TOOLS_MARKER).appendText(
+            "debian_toolset=${AlpineEnvironmentPaths.DEBIAN_TOOLSET_REVISION}\n",
+        )
+        assertTrue(AlpineEnvironmentPaths.commonToolsReady(rootfs.absolutePath, LinuxDistribution.DEBIAN))
     }
 
     @Test

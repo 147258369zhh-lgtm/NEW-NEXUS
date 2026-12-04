@@ -221,6 +221,7 @@ internal class NotebookAutoWorker(context: Context, parameters: WorkerParameters
     }
 
     private suspend fun organize(repository: NotebookRepository, note: NotepadEntry, settings: NotebookAutoSettings) {
+        if (note.onDeviceOnly != false) return
         val ctx = applicationContext
         val ai = NotebookAi(ctx, repository)
         val audio = if (note.source.startsWith("recording:")) "${note.source.substringAfter(':')}.wav".takeIf { it in note.attachments } else null

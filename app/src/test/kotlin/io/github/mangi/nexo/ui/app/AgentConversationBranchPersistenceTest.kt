@@ -28,7 +28,7 @@ import org.robolectric.annotation.SQLiteMode
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class AgentConversationBranchPersistenceTest {
     private val context = RuntimeEnvironment.getApplication()
-    @Before fun reset() { NexoDatabase.closeForTests(); context.deleteDatabase("eta.db") }
+    @Before fun reset() { NexoDatabase.closeForTests(); context.deleteDatabase("nexo.db") }
     @After fun close() { NexoDatabase.closeForTests() }
     private fun source() = AgentChatHomeUiState(messages = listOf(UserMessageUi("u", "问题"), AgentMessageUi("a", "原回答")),
         journal = listOf(ConversationMessage("user", "问题", messageId = "u"), ConversationMessage("assistant", "原回答", messageId = "a")),
@@ -146,6 +146,9 @@ class AgentConversationBranchPersistenceTest {
         sql.execSQL("DROP TABLE conversation_branches")
         // Construct the pre-25 shape before exercising all subsequent migrations.
         sql.execSQL("ALTER TABLE conversation_messages DROP COLUMN content_parts_json")
+        sql.execSQL("ALTER TABLE conversation_messages DROP COLUMN prompt_optimized_content")
+        sql.execSQL("ALTER TABLE conversation_messages DROP COLUMN prompt_optimization_attempted")
+        sql.execSQL("ALTER TABLE conversation_messages DROP COLUMN prompt_optimization_pending_run_id")
         sql.execSQL("ALTER TABLE runtime_results DROP COLUMN pause_json")
         sql.execSQL("ALTER TABLE mcp_servers DROP COLUMN execution_target")
         sql.execSQL("ALTER TABLE mcp_servers DROP COLUMN linux_backend")

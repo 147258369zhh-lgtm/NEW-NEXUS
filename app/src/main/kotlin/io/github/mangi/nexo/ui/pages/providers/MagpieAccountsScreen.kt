@@ -98,7 +98,7 @@ import io.github.mangi.nexo.data.repository.RemoteModelFetcher
 import io.github.mangi.nexo.data.repository.RuntimeConfigRepository
 import io.github.mangi.nexo.data.repository.SoftwareAccountConnection
 import io.github.mangi.nexo.ui.ProviderSettingsLoadState
-import io.github.mangi.nexo.ui.cachedProviderSettingsLoadState
+import io.github.mangi.nexo.ui.asProviderSettingsLoadState
 import io.github.mangi.nexo.ui.components.MiuixDialogActions
 import io.github.mangi.nexo.ui.components.MiuixScaffoldPage
 import io.github.mangi.nexo.ui.components.NexoCompactAction
@@ -109,7 +109,7 @@ import io.github.mangi.nexo.ui.components.NexoSettingsSmallTitle
 import io.github.mangi.nexo.ui.components.NexoTextButton
 import io.github.mangi.nexo.ui.components.NexoTextField
 import io.github.mangi.nexo.ui.components.NexoWindowDialog
-import io.github.mangi.nexo.ui.providerSettingsLoadState
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -340,9 +340,10 @@ private fun brandSpecForPreset(preset: MagpiePresetEntry): BrandVisualSpec = whe
 @Composable
 internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -> Unit) {
     val context = LocalContext.current
+    val accountNameFormat = stringResource(R.string.magpie_account_name)
     val scope = rememberCoroutineScope()
-    val loadState by remember { providerSettingsLoadState(ProviderRepository.providersFlow()) }
-        .collectAsState(initial = cachedProviderSettingsLoadState())
+    val catalog by remember { ProviderRepository.settingsCatalog() }.collectAsState()
+    val loadState = catalog.asProviderSettingsLoadState()
     val providers = (loadState as? ProviderSettingsLoadState.Loaded)?.providers.orEmpty()
 
     var refreshTrigger by remember { mutableIntStateOf(0) }
@@ -365,7 +366,9 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
     var syncingModels by remember { mutableStateOf(false) }
 
     suspend fun syncMagpieGatewayProvider(): String {
-        val gatewayProvider = (providers.firstOrNull { it.id == EmbeddedMagpieConnection.GATEWAY_PROVIDER_ID }
+        val gatewayProvider = (withContext(Dispatchers.IO) {
+            ProviderRepository.providerById(EmbeddedMagpieConnection.GATEWAY_PROVIDER_ID)
+        }
             as? OpenAiCompatibleProviderSetting)?.copy(
             isEnabled = true,
             endpointMode = EmbeddedMagpieConnection.GATEWAY_MODE,
@@ -416,31 +419,41 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
     val webLoginLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
-        when (result.resultCode) {
-            Activity.RESULT_OK -> {
-                val user = result.data?.getStringExtra(MagpieWebLoginActivity.EXTRA_RESULT_USER).orEmpty()
-                val agent = result.data?.getStringExtra(MagpieWebLoginActivity.EXTRA_RESULT_AGENT).orEmpty()
-                activeSignIn = null
-                pastedCallbackUrl = ""
-                showCallbackInput = false
-                isErrorBanner = false
-                busyMessage = "登录成功：${user.ifBlank { agentDisplayName(agent) }}，正在同步模型…"
-                scope.launch {
-                    refreshDaemonState()
-                    runCatching { syncMagpieGatewayProvider() }
-                        .onSuccess { busyMessage = "登录成功 · $it" }
-                        .onFailure {
-                            isErrorBanner = true
-                            busyMessage = "账号已接入，点击「同步模型」载入列表（${it.message}）"
+        val resultSessionId = result.data
+            ?.getStringExtra(MagpieWebLoginActivity.EXTRA_RESULT_SESSION_ID)
+            .orEmpty()
+        if (MagpieLoginLifecyclePolicy.matchesWebResult(activeSignIn?.id, resultSessionId)) {
+            when (result.resultCode) {
+                Activity.RESULT_OK -> {
+                    val user = result.data?.getStringExtra(MagpieWebLoginActivity.EXTRA_RESULT_USER).orEmpty()
+                    val agent = result.data?.getStringExtra(MagpieWebLoginActivity.EXTRA_RESULT_AGENT).orEmpty()
+                    activeSignIn = null
+                    pastedCallbackUrl = ""
+                    showCallbackInput = false
+                    isErrorBanner = false
+                    busyMessage = "登录成功：${user.ifBlank { agentDisplayName(agent) }}，正在同步模型…"
+                    scope.launch {
+                        val syncResult = MagpieLoginLifecyclePolicy.completeLogin(
+                            refreshDaemon = ::refreshDaemonState,
+                            syncModels = ::syncMagpieGatewayProvider,
+                        )
+                        when (syncResult) {
+                            is MagpieLoginModelSyncResult.Success -> busyMessage = "登录成功 · ${syncResult.message}"
+                            is MagpieLoginModelSyncResult.Failure -> {
+                                isErrorBanner = true
+                                busyMessage = "账号已接入，点击「同步模型」载入列表（${syncResult.error.message}）"
+                            }
                         }
-                    refreshTrigger++
+                        refreshTrigger++
+                    }
                 }
-            }
-            MagpieWebLoginActivity.RESULT_ERROR -> {
-                val err = result.data?.getStringExtra(MagpieWebLoginActivity.EXTRA_RESULT_ERROR).orEmpty()
-                isErrorBanner = true
-                busyMessage = "WebView 登录未完成：${err.ifBlank { "请重试或切换外部浏览器" }}"
-                activeSignIn = null
+                MagpieWebLoginActivity.RESULT_ERROR -> {
+                    val err = result.data?.getStringExtra(MagpieWebLoginActivity.EXTRA_RESULT_ERROR).orEmpty()
+                    isErrorBanner = true
+                    busyMessage = "WebView 登录未完成：${err.ifBlank { "请重试或切换外部浏览器" }}"
+                    activeSignIn = null
+                }
+                Activity.RESULT_CANCELED -> Unit
             }
         }
     }
@@ -469,6 +482,9 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
             } catch (_: Throwable) {
                 continue
             }
+            if (!MagpieLoginLifecyclePolicy.matchesPollResult(activeSignIn?.id, sessionId, updated.id)) {
+                return@LaunchedEffect
+            }
             activeSignIn = updated
             when (updated.state) {
                 "done" -> {
@@ -477,13 +493,17 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                     activeSignIn = null
                     pastedCallbackUrl = ""
                     showCallbackInput = false
-                    refreshDaemonState()
-                    runCatching { syncMagpieGatewayProvider() }
-                        .onSuccess { busyMessage = it }
-                        .onFailure {
+                    val syncResult = MagpieLoginLifecyclePolicy.completeLogin(
+                        refreshDaemon = ::refreshDaemonState,
+                        syncModels = ::syncMagpieGatewayProvider,
+                    )
+                    when (syncResult) {
+                        is MagpieLoginModelSyncResult.Success -> busyMessage = syncResult.message
+                        is MagpieLoginModelSyncResult.Failure -> {
                             isErrorBanner = true
-                            busyMessage = "账号已接入，点击「同步模型」载入列表（${it.message}）"
+                            busyMessage = "账号已接入，点击「同步模型」载入列表（${syncResult.error.message}）"
                         }
+                    }
                     refreshTrigger++
                     break
                 }
@@ -754,9 +774,12 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                                 isErrorBanner = false
                                 busyMessage = "已接入 $id，正在同步模型列表…"
                                 refreshDaemonState()
-                                runCatching { syncMagpieGatewayProvider() }
-                                    .onSuccess { busyMessage = "已接入 $id · $it" }
-                                    .onFailure { busyMessage = "通道 $id 已保存，可稍后点击同步模型（${it.message}）" }
+                                when (val syncResult = MagpieLoginLifecyclePolicy.syncModelsSafely(::syncMagpieGatewayProvider)) {
+                                    is MagpieLoginModelSyncResult.Success -> busyMessage = "已接入 $id · ${syncResult.message}"
+                                    is MagpieLoginModelSyncResult.Failure -> {
+                                        busyMessage = "通道 $id 已保存，可稍后点击同步模型（${syncResult.error.message}）"
+                                    }
+                                }
                                 refreshTrigger++
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
@@ -1020,7 +1043,7 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                     NexoTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it.take(40) },
-                        label = if (selectedTab == 0) "搜索国内平台（DeepSeek / 智谱 / Kimi / 方舟 / 百炼…）" else "搜索海外账号或平台",
+                        label = if (selectedTab == 0) "搜索国内平台" else "搜索海外账号",
                         singleLine = true,
                         leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                         modifier = Modifier.fillMaxWidth(),
@@ -1034,7 +1057,7 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
             0 -> {
                 if (filteredCNAccounts.isNotEmpty()) {
                     item(key = "cn-accounts-title") {
-                        NexoSettingsSmallTitle("国内软件账号免 Key 反代（内置 WebView · ${filteredCNAccounts.size}）")
+                        NexoSettingsSmallTitle("国内软件账号 · ${filteredCNAccounts.size}")
                     }
                     item(key = "cn-accounts-list") {
                         NexoSettingsCard(
@@ -1080,7 +1103,7 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                     }
                 }
                 item(key = "cn-title") {
-                    NexoSettingsSmallTitle("中国国内大模型平台 & Coding / Token 套餐（${cnPresets.size}）")
+                    NexoSettingsSmallTitle("国内大模型平台 · ${cnPresets.size}")
                 }
                 if (cnPresets.isEmpty()) {
                     item(key = "cn-empty") {
@@ -1137,7 +1160,7 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
             // Tab 1: 海外账号
             1 -> {
                 item(key = "global-oauth-title") {
-                    NexoSettingsSmallTitle("OAuth / 设备码账号免 Key 反代")
+                    NexoSettingsSmallTitle("OAuth / 设备码账号")
                 }
                 item(key = "global-oauth-list") {
                     NexoSettingsCard(
@@ -1191,7 +1214,7 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                                 val profile = ProviderConnectionProfile.XAI_GROK
                                 val used = providers.mapTo(hashSetOf()) { it.name }
                                 val name = generateSequence(1) { it + 1 }
-                                    .map { context.getString(R.string.magpie_account_name, profile.displayName, it) }
+                                    .map { String.format(Locale.getDefault(), accountNameFormat, profile.displayName, it) }
                                     .first { it !in used }
                                 pendingDirect = SoftwareAccountConnection.draft(profile, name)
                             },
@@ -1200,7 +1223,7 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                 }
                 if (globalPresets.isNotEmpty()) {
                     item(key = "global-api-title") {
-                        NexoSettingsSmallTitle("海外官方 API 与国际聚合平台（${globalPresets.size}）")
+                        NexoSettingsSmallTitle("海外 API 与聚合平台 · ${globalPresets.size}")
                     }
                     item(key = "global-api-list") {
                         NexoSettingsCard(
@@ -1661,32 +1684,30 @@ private fun MagpieBrandRow(
                 )
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = title,
-                        style = MiuixTheme.textStyles.body2,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (connectedCount > 0) {
-                        StatusBadge("已接 $connectedCount", Color(0xFF10B981))
-                    }
-                }
+                Text(
+                    text = title,
+                    style = MiuixTheme.textStyles.body1,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Text(
                     text = subtitle,
-                    style = MiuixTheme.textStyles.footnote2,
+                    style = MiuixTheme.textStyles.footnote1,
                     color = colors.onSurfaceVariantSummary,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                StatusBadge(tagText, accent)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (connectedCount > 0) {
+                    StatusBadge("已接 $connectedCount", Color(0xFF10B981))
+                } else {
+                    StatusBadge(tagText, accent)
+                }
                 Icon(
                     Icons.Rounded.Add,
                     contentDescription = "接入",
@@ -1702,14 +1723,14 @@ private fun MagpieBrandRow(
 private fun StatusBadge(text: String, accent: Color) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(7.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(accent.copy(alpha = 0.13f))
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+            .padding(horizontal = 8.dp, vertical = 3.dp),
     ) {
         Text(
             text = text,
-            fontSize = 10.sp,
-            lineHeight = 13.sp,
+            fontSize = 11.sp,
+            lineHeight = 14.sp,
             fontWeight = FontWeight.SemiBold,
             color = accent,
             maxLines = 1,

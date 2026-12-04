@@ -40,6 +40,9 @@ internal object NexoCapabilityPolicyAdapter {
         snapshot(hostId, "device.root", capabilities.rootAvailable),
         snapshot(hostId, "device.lsposed", capabilities.lsposedAvailable),
         snapshot(hostId, "device.accessibility", capabilities.accessibilityAvailable || capabilities.accessibilityRecoveryAvailable),
+        snapshot(hostId, "device.gui_control", capabilities.accessibilityAvailable ||
+            capabilities.accessibilityRecoveryAvailable || capabilities.wirelessAdbAvailable),
+        snapshot(hostId, "device.wireless_adb", capabilities.wirelessAdbAvailable),
         snapshot(hostId, "device.coloros", capabilities.colorOs),
         snapshot(hostId, "device.notifications", capabilities.notificationsAllowed),
         snapshot(hostId, "device.usage", capabilities.usageAllowed),

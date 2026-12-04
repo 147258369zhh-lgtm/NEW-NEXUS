@@ -4,8 +4,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import io.github.mangi.nexo.R
+import io.github.mangi.nexo.application.metrics.RunMetricsActions
 import io.github.zhh_lgtm.nexo.metrics.MetricRun
-import io.github.mangi.nexo.data.db.NexoDatabase
 import io.github.mangi.nexo.fork.meeting.MeetingRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.catch
@@ -20,8 +20,7 @@ internal fun AgentMetricSourceLinks(record: MetricRun, onOpenConversation: (Stri
     val context = LocalContext.current
     val chatExists by remember(context, record.conversationId) {
         if (record.conversationId.isBlank()) flowOf(false)
-        else NexoDatabase.get(context).conversationDao().conversationExistsFlow(record.conversationId)
-            .catch { emit(false) }.flowOn(Dispatchers.IO)
+        else RunMetricsActions.conversationExistsFlow(context, record.conversationId)
     }.collectAsState(initial = false)
     val roomExists by remember(context, record.roomId) {
         if (record.roomId.isBlank()) flowOf(false)

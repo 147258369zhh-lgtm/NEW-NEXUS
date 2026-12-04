@@ -53,6 +53,27 @@ class AgentCloudToolCatalogTest {
     }
 
     @Test
+    fun screenOcrRequiresARecentObservationAndDisclosesCloudTransfer() {
+        val tools = JSONArray().also(AgentCloudToolCatalog::appendTo)
+        val documentFunction = tools.function(AgentCloudToolCatalog.DOCUMENT)
+        val document = documentFunction.getJSONObject("parameters").getJSONObject("properties")
+        assertEquals(listOf("current_screen"), document.getJSONObject("input_source").getJSONArray("enum").strings())
+        assertTrue(document.getJSONObject("observation_id").getString("description").contains("observation_id"))
+        assertTrue(documentFunction.getString("description").contains("发送到已配置的云 OCR 服务"))
+        assertTrue(AgentSensitiveToolPolicy.isSensitive(AgentCloudToolCatalog.DOCUMENT))
+
+        val ocrConstraint = documentFunction.getJSONObject("parameters").getJSONArray("anyOf").let { constraints ->
+            (0 until constraints.length()).map(constraints::getJSONObject)
+                .single { it.getJSONObject("properties").getJSONObject("operation").getJSONArray("enum").getString(0) == "ocr" }
+        }
+        val ocrInputVariants = ocrConstraint.getJSONArray("oneOf")
+        assertEquals(2, ocrInputVariants.length())
+        assertEquals("[\"file\"]", ocrInputVariants.getJSONObject(0).getJSONArray("required").toString())
+        assertEquals("[\"input_source\",\"observation_id\"]",
+            ocrInputVariants.getJSONObject(1).getJSONArray("required").toString())
+    }
+
+    @Test
     fun disabledRunHidesCloudToolsWhileFullDirectoryAndRootlessRegistrationRetainThem() {
         val disabled = AgentToolCatalog.build(terminalTools = false, browserTools = false, cloudTools = false)
         assertTrue(disabled.functions().none { it.getString("name") in AgentCloudToolCatalog.names })

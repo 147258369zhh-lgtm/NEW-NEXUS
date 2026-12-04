@@ -1,5 +1,8 @@
 package io.github.mangi.nexo.agent.device
 
+import io.github.mangi.nexo.agent.runtime.DeviceExecutionChannel
+import io.github.mangi.nexo.agent.runtime.DeviceExecutionStage
+import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
 import io.github.mangi.nexo.core.AgentLogger
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -26,11 +29,14 @@ internal class BoundedRootCommandExecutor(
         timeoutMillis: Long = DEFAULT_TIMEOUT_MS,
         maxOutputBytes: Int = DEFAULT_MAX_OUTPUT_BYTES,
         input: ByteArray? = null,
+        lifetime: RootExecutionLifetime = RootAccess.executionLifetime,
     ): Result {
         if (input != null && input.size > 128 * 1024) return Result.failed("ROOT_INPUT_LIMIT")
         if (closed.get()) return Result.failed("ROOT_EXECUTOR_CLOSED")
+        if (lifetime.isRevoked) return Result.failed("ROOT_REVOKED")
         if (!rootAvailable()) return Result.failed("ROOT_REQUIRED")
         val envelope = RootCommandEnvelope(command)
+        if (lifetime.isRevoked) return Result.failed("ROOT_REVOKED")
         val process = runCatching {
             ProcessBuilder("su", "-c", envelope.script)
                 .redirectErrorStream(false)
@@ -38,9 +44,16 @@ internal class BoundedRootCommandExecutor(
         }.getOrElse {
             return Result.failed("ROOT_UNAVAILABLE")
         }
+        RuntimeInvocationScope.recordDeviceExecution(DeviceExecutionChannel.ROOT, DeviceExecutionStage.PROCESS_STARTED)
         if (!activeProcesses.add(process) || closed.get()) {
+            activeProcesses.remove(process)
             terminate(process)
             return Result.failed("ROOT_EXECUTOR_CLOSED")
+        }
+        if (!lifetime.register(process)) {
+            activeProcesses.remove(process)
+            terminate(process)
+            return Result.failed("ROOT_OUTCOME_UNKNOWN")
         }
 
         val ioPool = Executors.newFixedThreadPool(if (input == null) 2 else 3)
@@ -61,6 +74,7 @@ internal class BoundedRootCommandExecutor(
             val completed = runCatching {
                 process.waitFor(timeoutMillis.coerceIn(500L, MAX_TIMEOUT_MS), TimeUnit.MILLISECONDS)
             }.getOrDefault(false)
+            if (lifetime.isRevoked) return Result.failed("ROOT_OUTCOME_UNKNOWN")
             if (!completed) {
                 terminate(process)
             }
@@ -69,10 +83,14 @@ internal class BoundedRootCommandExecutor(
             val stderrRead = runCatching { stderrFuture.get(IO_JOIN_TIMEOUT_MS, TimeUnit.MILLISECONDS) }.getOrNull()
             val stderr = stderrRead ?: BoundedOutput.EMPTY
             val rootOutput = envelope.inspect(stderr.text)
+            if (rootOutput.granted) {
+                RuntimeInvocationScope.recordDeviceExecution(DeviceExecutionChannel.ROOT, DeviceExecutionStage.ROOT_VERIFIED)
+            }
             val inputWritten = inputFuture == null || runCatching { inputFuture.get(IO_JOIN_TIMEOUT_MS, TimeUnit.MILLISECONDS) }.isSuccess
+            if (lifetime.isRevoked) return Result.failed("ROOT_OUTCOME_UNKNOWN")
             if (stderrRead != null && rootOutput.denied(completed)) {
-                RootAccess.markDenied()
-                logger.warn("Agent root access outcome=denied code=ROOT_REQUIRED")
+                if (rootOutput.confirmsDenial(process.exitValue())) RootAccess.markDenied(lifetime)
+                logger.warn("Agent root access outcome=not_verified code=ROOT_REQUIRED")
                 return Result.failed("ROOT_REQUIRED")
             }
             Result(
@@ -88,6 +106,7 @@ internal class BoundedRootCommandExecutor(
                 },
             )
         } finally {
+            lifetime.unregister(process)
             activeProcesses.remove(process)
             terminate(process)
             ioPool.shutdownNow()

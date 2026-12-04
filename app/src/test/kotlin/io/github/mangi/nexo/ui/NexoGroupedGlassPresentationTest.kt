@@ -30,14 +30,14 @@ class NexoGroupedGlassPresentationTest {
             }.use { panel ->
                 panel.await { panel.texts().contains("界面皮肤") }
                 panel.capture("${skin.persistedValue}-appearance-theme")
-                panel.scrollTabsUntil("字体与显示")
-                panel.click("字体与显示")
-                panel.await { panel.texts().contains("界面缩放") }
+                panel.scrollUntil("模糊效果", requireVisible = true)
+                panel.scrollTabsUntil("字体与动效")
+                panel.click("字体与动效")
+                panel.scrollUntil("界面缩放", requireVisible = true)
                 panel.capture("${skin.persistedValue}-appearance-display")
-                panel.scrollTabsUntil("效果与手势")
-                panel.click("效果与手势")
-                panel.await { panel.texts().contains("模糊效果") }
-                panel.scrollUntil("预测性返回手势")
+                panel.scrollUntil("导航手势", requireVisible = true)
+                panel.click("导航手势")
+                panel.scrollUntil("预测性返回手势", requireVisible = true)
                 assertTrue(panel.texts().contains("预测性返回手势"))
                 panel.capture("${skin.persistedValue}-appearance-effects")
             }

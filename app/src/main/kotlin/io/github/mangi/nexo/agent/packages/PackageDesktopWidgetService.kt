@@ -18,6 +18,11 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
+/** Application composition supplies the reviewed Activity target. Widget routing stays in this service. */
+interface PackageWidgetActivityHost {
+    fun packageWidgetActivityIntent(): Intent
+}
+
 internal data class PackageDesktopWidget(val record: CapabilityPackage, val id: String, val title: String,
     val route: String, val renderRoute: String, val order: Int)
 
@@ -94,10 +99,14 @@ internal class PackageDesktopWidgetService(context: Context) {
     }
     fun isOwned(id: Int) = id != AppWidgetManager.INVALID_APPWIDGET_ID && manager.getAppWidgetInfo(id)?.provider == component(context)
     fun ids(): IntArray = manager.getAppWidgetIds(component(context))
-    fun launch(id: Int): Intent = Intent(context, io.github.mangi.nexo.ui.widget.PackageWidgetActivity::class.java)
-        .setAction(ACTION_OPEN).setData(Uri.parse("nexo-widget:open/$id"))
-        .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+    fun launch(id: Int): Intent {
+        val host = checkNotNull(context as? PackageWidgetActivityHost) { "PACKAGE_WIDGET_ACTIVITY_HOST_MISSING" }
+        return host.packageWidgetActivityIntent()
+            .setAction(ACTION_OPEN)
+            .setData(Uri.parse("nexo-widget:open/$id"))
+            .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+    }
     private fun read(): JSONObject {
         if (!file.baseFile.exists()) return JSONObject()
         return file.openRead().use { input -> val bytes = input.readNBytes(64 * 1024 + 1)

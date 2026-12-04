@@ -133,9 +133,52 @@ class AgentRuntimeRequestConfigResolverTest {
     }
 
     @Test
-    fun externalAssistantRequestKeepsEntryConfig() {
+    fun oemAssistantUsesInstalledConnectionAndKeepsSupportedReasoning() {
+        val local = modelConfig("runtime-key", ReasoningEffort.DEFAULT).copy(
+            providerId = "configured-provider",
+            systemPrompt = "installed-system",
+            fromGlobalModelOrder = true,
+            customHeaders = listOf(CustomHeader("Authorization", "installed-header")),
+            reasoningCapabilities = ModelReasoningCapabilities(
+                supportedEfforts = listOf(ReasoningEffort.LOW), canDisable = true,
+            ),
+        )
+        for (source in listOf("breeno", "xiaoai")) {
+            val untrusted = request(source, local.copy(
+                baseUrl = "https://untrusted.invalid",
+                apiKey = "entry-key",
+                systemPrompt = "entry-system",
+                customHeaders = emptyList(),
+                reasoningEffort = ReasoningEffort.OFF,
+                supportsSearchSuggestions = true,
+                fromGlobalModelOrder = false,
+            )).copy(quietProgress = true)
+            val request = AgentRuntimeRequestConfigResolver.constrainPresentation(untrusted, isNexoProcess = false)
+            assertTrue(AgentRuntimeRequestConfigResolver.requiresRuntimeConfig(request, isNexoProcess = false))
+            val result = AgentRuntimeRequestConfigResolver.applyRuntimeConfig(request, local, isNexoProcess = false)
+
+            assertEquals(local.baseUrl, result.config.baseUrl)
+            assertEquals(local.apiKey, result.config.apiKey)
+            assertEquals(local.systemPrompt, result.config.systemPrompt)
+            assertEquals(local.customHeaders, result.config.customHeaders)
+            assertEquals(ReasoningEffort.OFF, result.config.reasoningEffort)
+            assertFalse(result.quietProgress)
+            assertFalse(result.config.supportsSearchSuggestions)
+            assertTrue(result.config.fromGlobalModelOrder)
+
+            for (mismatch in listOf(local.copy(providerId = "other"), local.copy(model = "other"),
+                local.copy(authMode = ProviderAuthModes.XAI_GROK))) {
+                assertThrows(IllegalArgumentException::class.java) {
+                    AgentRuntimeRequestConfigResolver.applyRuntimeConfig(request, mismatch, isNexoProcess = false)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun localApiKeyRequestKeepsItsEntryConfig() {
         val entryConfig = modelConfig("entry-key", ReasoningEffort.OFF)
-        val request = request(source = "breeno", config = entryConfig)
+        val request = request(source = AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE, config = entryConfig)
 
         val resolved = AgentRuntimeRequestConfigResolver.applyRuntimeConfig(
             request,

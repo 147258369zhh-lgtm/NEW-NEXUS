@@ -5,10 +5,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -63,9 +66,8 @@ internal class AgentTaskCoordinator(
         return executionMutex.withLock {
             dao.expireA2AWaits(clock())
             val recoveryNow = clock()
-            val recoveredReceipts = recoverStaleReceipts(recoveryNow)
-            val recovery = dao.recoverExpiredLeases(recoveryNow)
-                .copy(recoveredReceiptRuns = recoveredReceipts)
+            val recovery = recoverStaleExecutions(recoveryNow)
+            val reconciledRemoteRuns = recoverA2ADispatchReceipts()
             val materialization = dao.materializeDueSchedules(
                 now = clock(),
                 runIdFactory = idFactory,
@@ -103,47 +105,101 @@ internal class AgentTaskCoordinator(
                 executedRuns = executed,
                 queuedRuns = materialization.queuedRuns,
             )
-            AgentTaskSchedulerTickSummary(recovery, materialization, executed)
+            AgentTaskSchedulerTickSummary(
+                recovery.copy(resumedRemoteRuns = recovery.resumedRemoteRuns + reconciledRemoteRuns),
+                materialization, executed,
+            )
         }
     }
 
-    private suspend fun recoverStaleReceipts(now: Long): Int {
-        if (resultStore == null) return 0
+    private suspend fun recoverA2ADispatchReceipts(): Int {
+        var reconciled = 0
+        for (run in dao.recoverableA2ADispatches(clock())) {
+            val receipt = try {
+                withTimeoutOrNull(RESULT_RECONCILE_TIMEOUT_MILLIS) { runner.readA2ADispatchReceipt(run) }
+            } catch (cancelled: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                null
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            // A concurrent cancellation/review decision always wins the compare-and-set.
+            if (dao.recoverA2ADispatchReceipt(run, receipt, clock())) reconciled++
+        }
+        return reconciled
+    }
+
+    private suspend fun recoverStaleExecutions(now: Long): AgentTaskLeaseRecoverySummary {
+        if (resultStore == null) return dao.recoverExpiredLeases(now)
         var recovered = 0
-        dao.staleExecutions(now).forEach { stale ->
-            if (stale.state != AgentTaskState.RUNNING || stale.workflowCheckpointJson.trim() != "{}" ||
-                !stale.a2aTaskId.isNullOrBlank() || !stale.a2aMessageId.isNullOrBlank()) return@forEach
-            val runtimeRunId = stale.localRunId?.takeIf(String::isNotBlank) ?: return@forEach
-            val receipt = readTerminalReceipt(stale.runId, stale.definitionId, runtimeRunId) ?: return@forEach
-            val outcome = commitTerminalReceipt(stale.runId, stale.definitionId, receipt, now) ?: return@forEach
-            recovered++
-            withTimeoutOrNull(RESULT_RECONCILE_TIMEOUT_MILLIS) { acknowledgeCommitted(outcome) }
+        val checked = mutableSetOf<AgentTaskStaleExecutionRow>()
+        val staleRows = dao.staleExecutions(now)
+        val activeIds = queryActiveRuntimeIds(staleRows)
+        staleRows.forEach { stale ->
+            val runtimeRunId = stale.localRunId
+            if (stale.state != AgentTaskState.RUNNING || runtimeRunId.isNullOrBlank() ||
+                stale.runKind !in TASK_RECEIPT_KINDS ||
+                stale.workflowCheckpointJson.trim() != "{}" || !stale.a2aTaskId.isNullOrBlank() || !stale.a2aMessageId.isNullOrBlank()) {
+                checked += stale
+                return@forEach
+            }
+            when (val receipt = readTerminalReceipt(stale.runId, stale.definitionId, runtimeRunId)) {
+                ReceiptRead.Invalid -> checked += stale
+                ReceiptRead.Absent -> {
+                    if (stale.receiptRecheck && activeIds != null && runtimeRunId !in activeIds) checked += stale
+                    else deferReceiptRead(stale.runId, stale.definitionId, runtimeRunId, now, runtimeActive = activeIds?.contains(runtimeRunId) == true)
+                }
+                ReceiptRead.Unavailable -> deferReceiptRead(stale.runId, stale.definitionId, runtimeRunId, now, runtimeActive = activeIds?.contains(runtimeRunId) == true)
+                is ReceiptRead.Found -> {
+                    val outcome = commitTerminalReceipt(stale.runId, stale.definitionId, receipt.result, now) ?: return@forEach
+                    recovered++
+                    acknowledgeCommitted(outcome)
+                }
+            }
         }
-        return recovered
+        return dao.recoverExpiredLeases(now, checked).copy(recoveredReceiptRuns = recovered)
     }
 
-    private suspend fun readTerminalReceipt(runId: String, definitionId: String, runtimeRunId: String): AgentRuntimeWire.RunResult? {
-        val store = resultStore ?: return null
+    private sealed interface ReceiptRead {
+        data class Found(val result: AgentRuntimeWire.RunResult) : ReceiptRead
+        data object Absent : ReceiptRead
+        data object Invalid : ReceiptRead
+        data object Unavailable : ReceiptRead
+    }
+
+    private suspend fun queryActiveRuntimeIds(rows: List<AgentTaskStaleExecutionRow>): Set<String>? {
+        if (rows.none { it.state == AgentTaskState.RUNNING && it.runKind in TASK_RECEIPT_KINDS && !it.localRunId.isNullOrBlank() }) return emptySet()
+        return try {
+            withTimeoutOrNull(RESULT_RECONCILE_TIMEOUT_MILLIS) { runner.activeRuntimeIds() }
+        } catch (cancelled: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            null
+        } catch (_: Exception) { null }
+    }
+
+    private suspend fun deferReceiptRead(runId: String, definitionId: String, runtimeRunId: String, now: Long, owner: String? = null,
+        runtimeActive: Boolean = false) = dao.deferReceiptRead(runId, definitionId, runtimeRunId, now,
+        saturatingAdd(now, RECEIPT_RECHECK_DELAY_MILLIS), owner, runtimeActive)
+
+    private suspend fun readTerminalReceipt(runId: String, definitionId: String, runtimeRunId: String): ReceiptRead {
+        val store = resultStore ?: return ReceiptRead.Absent
         return withTimeoutOrNull(RESULT_RECONCILE_TIMEOUT_MILLIS) {
             try {
-                val local = try {
-                    withContext(Dispatchers.IO) { store.read(runtimeRunId, taskRunId = runId) }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    // In particular, do not overwrite a receipt whose owning task does not match.
-                    return@withTimeoutOrNull null
-                }
-                if (local != null) return@withTimeoutOrNull local.takeIf { it.isTerminalTaskReceipt(runtimeRunId) }
-                runner.readTerminalResult(runtimeRunId, definitionId)
-                    ?.takeIf { it.isTerminalTaskReceipt(runtimeRunId) }
-                    ?.also { withContext(Dispatchers.IO) { store.save(runId, it) } }
+                val local = withContext(Dispatchers.IO) { store.read(runtimeRunId, taskRunId = runId) }
+                val result = local ?: runner.readTerminalResult(runtimeRunId, definitionId)
+                if (result == null) return@withTimeoutOrNull ReceiptRead.Absent
+                if (!result.isTerminalTaskReceipt(runtimeRunId)) return@withTimeoutOrNull ReceiptRead.Invalid
+                if (local == null) withContext(Dispatchers.IO) { store.save(runId, result) }
+                ReceiptRead.Found(result)
+            } catch (timeout: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                ReceiptRead.Unavailable
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                null
+                ReceiptRead.Unavailable
             }
-        }
+        } ?: ReceiptRead.Unavailable
     }
 
     private fun AgentRuntimeWire.RunResult.isTerminalTaskReceipt(runtimeRunId: String): Boolean =
@@ -164,7 +220,10 @@ internal class AgentTaskCoordinator(
 
     private suspend fun acknowledgeCommitted(outcome: AgentTaskExecutionResult) {
         try {
-            runner.acknowledge(outcome)
+            withTimeoutOrNull(RESULT_RECONCILE_TIMEOUT_MILLIS) { runner.acknowledge(outcome) }
+        } catch (timeout: TimeoutCancellationException) {
+            // An internal Runtime deadline does not cancel the scheduler's remaining work.
+            currentCoroutineContext().ensureActive()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -260,7 +319,7 @@ internal class AgentTaskCoordinator(
         // Persisted queue entry -> first RUNNING transition, not scheduled time -> model start.
         claim.firstQueuedAt?.takeIf { it in 0..now }?.let { queuedAt ->
             runCatching {
-                RuntimePhaseMetrics.record(AgentAppContext.resolve(), RuntimePhase.TASK_QUEUE, now - queuedAt, RuntimePhaseOutcome.SUCCESS)
+                RuntimePhaseMetrics.record(AgentAppContext.resolve(), RuntimePhase.TASK_QUEUE, now - queuedAt, RuntimePhaseOutcome.SUCCESS, runtimeRunId)
             }
         }
         io.github.mangi.nexo.core.AndroidAgentLogger.info("Scheduled task claimed; execution starting")
@@ -471,7 +530,7 @@ internal class AgentTaskCoordinator(
         execution.cancel()
         when (settleInterruptedRun(runId, runtimeRunId, "RUN_TIMEOUT",
             "本次运行超过 ${runTimeoutMillis / 1000L} 秒，结果未确认；未自动重放")) {
-            Interruption.SETTLED -> { cancelTimedOutRuntime(runtimeRunId); true }
+            Interruption.SETTLED, Interruption.DEFERRED -> { cancelTimedOutRuntime(runtimeRunId); true }
             Interruption.RECONCILED -> true
             Interruption.LOST_OWNERSHIP -> false
         }
@@ -502,7 +561,7 @@ internal class AgentTaskCoordinator(
             failure.addSuppressed(recoveryFailure)
             throw failure
         } ?: throw failure
-        withTimeoutOrNull(RESULT_RECONCILE_TIMEOUT_MILLIS) { acknowledgeCommitted(recovered) }
+        acknowledgeCommitted(recovered)
         return true
     }
 
@@ -512,7 +571,8 @@ internal class AgentTaskCoordinator(
         } catch (cancelled: CancellationException) {
             withContext(NonCancellable) {
                 try {
-                    if (settleInterruptedRun(runId, runtimeRunId, "RUN_INTERRUPTED", "本次运行已中断，结果未确认；未自动重放") == Interruption.SETTLED) {
+                    val outcome = settleInterruptedRun(runId, runtimeRunId, "RUN_INTERRUPTED", "本次运行已中断，结果未确认；未自动重放")
+                    if (outcome == Interruption.SETTLED || outcome == Interruption.DEFERRED) {
                         cancelTimedOutRuntime(runtimeRunId)
                     }
                 } catch (_: Exception) {
@@ -522,18 +582,26 @@ internal class AgentTaskCoordinator(
             throw cancelled
         }
 
-    private enum class Interruption { RECONCILED, SETTLED, LOST_OWNERSHIP }
+    private enum class Interruption { RECONCILED, SETTLED, DEFERRED, LOST_OWNERSHIP }
 
     private suspend fun settleInterruptedRun(runId: String, runtimeRunId: String, code: String, message: String): Interruption {
         val run = dao.run(runId) ?: return Interruption.LOST_OWNERSHIP
         if (run.state != AgentTaskState.RUNNING || run.localRunId != runtimeRunId ||
             dao.lease(runId)?.let { it.owner == ownerId && it.expiresAt > clock() } != true) return Interruption.LOST_OWNERSHIP
-        if (run.workflowCheckpointJson.trim() == "{}" && run.a2aTaskId.isNullOrBlank() && run.a2aMessageId.isNullOrBlank()) {
-            val receipt = readTerminalReceipt(runId, run.definitionId, runtimeRunId)
-            if (receipt != null) {
-                val outcome = commitTerminalReceipt(runId, run.definitionId, receipt, clock(), ownerId)
-                if (outcome != null) {
-                    withTimeoutOrNull(RESULT_RECONCILE_TIMEOUT_MILLIS) { acknowledgeCommitted(outcome) }
+        if (run.workflowCheckpointJson.trim() == "{}" && run.a2aTaskId.isNullOrBlank() && run.a2aMessageId.isNullOrBlank() &&
+            dao.definition(run.definitionId)?.runKind in TASK_RECEIPT_KINDS) {
+            when (val receipt = readTerminalReceipt(runId, run.definitionId, runtimeRunId)) {
+                ReceiptRead.Invalid -> Unit
+                ReceiptRead.Absent -> if (code == RUNTIME_RESULT_UNCONFIRMED && resultStore != null) {
+                    return if (deferReceiptRead(runId, run.definitionId, runtimeRunId, clock(), ownerId))
+                        Interruption.DEFERRED else Interruption.LOST_OWNERSHIP
+                }
+                ReceiptRead.Unavailable -> return if (deferReceiptRead(runId, run.definitionId, runtimeRunId, clock(), ownerId))
+                    Interruption.DEFERRED else Interruption.LOST_OWNERSHIP
+                is ReceiptRead.Found -> {
+                    val outcome = commitTerminalReceipt(runId, run.definitionId, receipt.result, clock(), ownerId)
+                        ?: return Interruption.LOST_OWNERSHIP
+                    acknowledgeCommitted(outcome)
                     return Interruption.RECONCILED
                 }
             }
@@ -645,6 +713,7 @@ internal class AgentTaskCoordinator(
 
     companion object {
         private val activeExecutions = java.util.concurrent.ConcurrentHashMap<String, Job>()
+        private val TASK_RECEIPT_KINDS = setOf(AgentTaskRunKind.CHAT, AgentTaskRunKind.MAINTENANCE)
         const val DEFAULT_LEASE_DURATION_MILLIS: Long = 10L * 60L * 1_000L
         const val DEFAULT_MAX_RUNS_PER_TICK: Int = 1
         const val DEFAULT_MAX_ATTEMPTS: Int = 3
@@ -653,6 +722,7 @@ internal class AgentTaskCoordinator(
         /** Leave persistence headroom before WorkManager's ten-minute worker limit. */
         const val DEFAULT_RUN_TIMEOUT_MILLIS: Long = 9L * 60L * 1_000L + 30_000L
         private const val RESULT_RECONCILE_TIMEOUT_MILLIS: Long = 2_000L
+        private const val RECEIPT_RECHECK_DELAY_MILLIS = 60_000L
         private const val RUNTIME_CANCEL_TIMEOUT_MILLIS: Long = 5_000L
         const val MIN_REMOTE_POLL_DELAY_MILLIS: Long = 15L * 1_000L
         const val MAX_REMOTE_POLL_DELAY_MILLIS: Long = 60L * 60L * 1_000L

@@ -1,7 +1,7 @@
 package io.github.mangi.nexo.agent.capability
 
 import io.github.mangi.nexo.agent.model.AgentToolCatalog
-import io.github.mangi.nexo.agent.model.ToolBatchSlot
+import io.github.zhh_lgtm.nexo.run.ToolBatchSlot
 import io.github.mangi.nexo.agent.tool.AgentToolCapabilities
 import io.github.mangi.nexo.agent.tool.AgentToolRequirements
 import io.github.zhh_lgtm.nexo.toolpermissions.LsposedRequirement
@@ -82,6 +82,7 @@ internal object NexoToolDescriptors {
             lsposedAvailable = true,
             accessibilityAvailable = true,
             accessibilityRecoveryAvailable = true,
+            wirelessAdbAvailable = true,
             notificationsAllowed = true,
             usageAllowed = true,
             locationAllowed = true,
@@ -137,7 +138,8 @@ internal object NexoToolDescriptors {
         val requirement = AgentToolRequirements.find(toolId) ?: return@buildSet
         if (requirement.rootRequirement == RootRequirement.REQUIRED) add("device.root")
         if (requirement.lsposedRequirement == LsposedRequirement.REQUIRED) add("device.lsposed")
-        if (requirement.accessibility) add("device.accessibility")
+        if (requirement.wirelessAdbFallback) add("device.gui_control")
+        else if (requirement.accessibility) add("device.accessibility")
         if (requirement.colorOs) add("device.coloros")
         when (requirement.systemAccess) {
             ToolSystemAccess.NOTIFICATIONS -> add("device.notifications")

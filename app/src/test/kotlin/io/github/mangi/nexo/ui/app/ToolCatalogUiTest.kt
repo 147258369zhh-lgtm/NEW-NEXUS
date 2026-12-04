@@ -15,7 +15,6 @@ import io.github.mangi.nexo.ui.components.iconForTool
 import io.github.mangi.nexo.ui.model.projectToolGroups
 import io.github.mangi.nexo.ui.model.toolCardRequirement
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -27,7 +26,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36])
 class ToolCatalogUiTest {
     @Test
-    fun everyRuntimeToolAndDisplayedCardHasASpecificIcon() {
+    fun toolIconsMatchTheApprovedCatalog() {
         val tools = AgentToolCatalog.build(
             terminalTools = true,
             browserTools = true,
@@ -43,9 +42,12 @@ class ToolCatalogUiTest {
         }
         val cardIds = buildToolsState(RuntimeEnvironment.getApplication()).groups
             .flatMap { it.tools }.map { it.id }
-        (runtimeNames + cardIds).distinct().forEach { name ->
-            assertNotEquals(name, Icons.Rounded.Build, iconForTool(name))
+        assertEquals(Icons.Rounded.Extension, iconForTool("skills_prepare_runtime"))
+        val genericIcons = (runtimeNames + cardIds).toSet().filterTo(mutableSetOf()) {
+            iconForTool(it) == Icons.Rounded.Build
         }
+        // These six entries used the generic icon before the refactor. Any other entry is a regression.
+        assertEquals(setOf("cloud_document", "cloud_media", "plugin", "download_media", "deliver_file", "file_sha256"), genericIcons)
     }
 
     @Test

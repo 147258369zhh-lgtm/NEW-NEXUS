@@ -73,14 +73,7 @@ internal class AgentRuntimeClient(
         var lease: AgentRuntimeConnection.Lease? = null
         var startRequested = false
         var cancellation: AgentRunController.ResourceBinding? = null
-        val deathRecipient = IBinder.DeathRecipient {
-            if (resultRef.get() == null) {
-                resultRef.set(
-                    AgentRuntimeWire.toBundle(AgentRuntimeWire.RunResult(request.runId, false, "", "Agent Runtime 服务连接已断开", contextSnapshotRef = request.runId))
-                )
-                resultLatch.countDown()
-            }
-        }
+        val deathRecipient = IBinder.DeathRecipient { resultLatch.countDown() }
 
         try {
             controller?.throwIfStopped()
@@ -107,9 +100,16 @@ internal class AgentRuntimeClient(
                     data = AgentRuntimeWire.ackBundle(request.runId)
                 }) }
             }
-            // 最终结果或 Binder 断连负责唤醒；正常长任务不因客户端等待时长被取消。
-            resultLatch.await()
-            return resultRef.get()?.let(AgentRuntimeWire::runResultFromBundle) ?: AgentRuntimeWire.RunResult("", false, "", "Agent Runtime 未返回结果")
+            // A lost Binder notice must not leave a committed result waiting on this latch.
+            while (!resultLatch.await(RESULT_RECONCILE_SECONDS, TimeUnit.SECONDS)) {
+                recoverCompletedResult(request)?.let { return it }
+            }
+            val delivered = resultRef.get()?.let(AgentRuntimeWire::runResultFromBundle)
+            if (delivered != null && delivered.contextSnapshotRef.isBlank() && delivered.failureCode != "RUN_ALREADY_TERMINAL") return delivered
+            return recoverCompletedResult(request) ?: delivered ?: AgentRuntimeWire.RunResult(
+                request.runId, false, "", "Agent Runtime 服务连接已断开", contextSnapshotRef = request.runId,
+                operation = request.operation, rewriteTargetMessageId = request.rewriteTargetMessageId,
+            )
         } catch (interrupted: InterruptedException) {
             Thread.currentThread().interrupt()
             runCatching {
@@ -122,6 +122,7 @@ internal class AgentRuntimeClient(
                 operation = request.operation, rewriteTargetMessageId = request.rewriteTargetMessageId)
         } catch (throwable: Throwable) {
             logger.warn("Agent runtime start request failed: type=${throwable.safeLogType()}")
+            if (startRequested) recoverCompletedResult(request)?.let { return it }
             return AgentRuntimeWire.RunResult(
                 runId = request.runId,
                 contextSnapshotRef = if (startRequested) request.runId else "",
@@ -142,6 +143,13 @@ internal class AgentRuntimeClient(
             runCatching { lease?.binder?.unlinkToDeath(deathRecipient, 0) }
             lease?.close()
         }
+    }
+
+    private fun recoverCompletedResult(request: AgentRuntimeWire.RunRequest): AgentRuntimeWire.RunResult? {
+        val handoff = request.handoff ?: return null
+        return runCatching { AgentRuntimeResultStore.readOwned(context, request.runId, handoff.payload) }.getOrNull()
+            ?.takeIf { it.handoff == handoff }
+            ?.result?.takeIf { it.runId == request.runId && it.operation == request.operation && it.contextSnapshotRef.isBlank() }
     }
 
     fun cancelRun(runId: String) {
@@ -178,7 +186,10 @@ internal class AgentRuntimeClient(
 
     enum class SupplementOutcome { ACCEPTED, NOT_ACCEPTING, UNAVAILABLE }
 
-    fun supplement(runId: String, text: String, queueId: String? = null): SupplementOutcome {
+    fun supplement(
+        runId: String, text: String, queueId: String? = null, sourcePluginIds: Set<String> = emptySet(),
+        sourcePluginRequestIds: Set<String> = emptySet(),
+    ): SupplementOutcome {
         if (runId.isBlank() || text.trim().length !in 1..12_000) return SupplementOutcome.NOT_ACCEPTING
         val received = CountDownLatch(1)
         val accepted = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -195,6 +206,10 @@ internal class AgentRuntimeClient(
                 data = AgentRuntimeWire.ackBundle(runId).apply {
                     putString("supplement_text", text.trim())
                     putString("queue_id", queueId)
+                    if (sourcePluginIds.isNotEmpty()) putStringArrayList("source_plugin_ids", ArrayList(sourcePluginIds))
+                    if (sourcePluginRequestIds.isNotEmpty()) {
+                        putStringArrayList("source_plugin_request_ids", ArrayList(sourcePluginRequestIds))
+                    }
                 }
             })
             if (!received.await(RESPONSE_TIMEOUT_SECONDS, TimeUnit.SECONDS)) SupplementOutcome.UNAVAILABLE
@@ -372,7 +387,12 @@ internal class AgentRuntimeClient(
             if (!attachLatch.await(RESPONSE_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 return AttachOutcome.Unavailable
             }
-            terminalLatch.await()
+            while (!terminalLatch.await(RESULT_RECONCILE_SECONDS, TimeUnit.SECONDS)) {
+                val active = queryActiveRuns()
+                if (active is ActiveRunsQuery.Known && runId !in active.runIds) {
+                    return AttachOutcome.NotActive
+                }
+            }
             resultRef.get()?.let { return AttachOutcome.Completed(AgentRuntimeWire.runResultFromBundle(it)) }
             return if (attachedRef.get() == false) {
                 AttachOutcome.NotActive
@@ -482,5 +502,6 @@ internal class AgentRuntimeClient(
 
     private companion object {
         const val RESPONSE_TIMEOUT_SECONDS = 8L
+        const val RESULT_RECONCILE_SECONDS = 5L
     }
 }

@@ -15,6 +15,26 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class RuntimePhaseMetricsTest {
+    @Test fun applicationTeardownDrainsAcceptedWritesAndRejectsLateCallbacks() = runBlocking(Dispatchers.IO) {
+        val app = RuntimeEnvironment.getApplication()
+        AgentMetricsDatabase.closeForTests()
+        app.deleteDatabase(AgentMetricsDatabase.NAME)
+        try {
+            AgentRunMetricsStore.init(app)
+            RuntimePhaseMetrics.record(app, RuntimePhase.TASK_QUEUE, 17, RuntimePhaseOutcome.SUCCESS, "before")
+            app.onTerminate()
+            RuntimePhaseMetrics.record(app, RuntimePhase.TASK_QUEUE, 18, RuntimePhaseOutcome.SUCCESS, "after")
+            AgentMetricsDatabase.closeForTests()
+            val stored = AgentMetricsDatabase.get(app).dao().phasesFlow(0, Long.MAX_VALUE).first()
+            assertEquals(listOf("before"), stored.map { it.runId })
+            assertEquals(17L, stored.single().elapsedMs)
+        } finally {
+            AgentMetricsDatabase.closeForTests()
+            app.deleteDatabase(AgentMetricsDatabase.NAME)
+        }
+        Unit
+    }
+
     private fun row(elapsed: Long, outcome: RuntimePhaseOutcome = RuntimePhaseOutcome.SUCCESS, at: Long = 100) =
         RuntimePhaseSample(phase = RuntimePhase.AUTH_RESOURCE.name, completedAt = at, elapsedMs = elapsed, outcome = outcome.name)
 
@@ -37,7 +57,7 @@ class RuntimePhaseMetricsTest {
             sqlite.version = 4
             AgentMetricsDatabase.closeForTests()
             val migrated = AgentMetricsDatabase.get(context)
-            assertEquals(5, migrated.openHelper.readableDatabase.version)
+            assertEquals(6, migrated.openHelper.readableDatabase.version)
             with(migrated.dao()) {
                 insertPhase(row(8, at = 3))
                 insertPhase(row(10, at = 10))
@@ -50,5 +70,36 @@ class RuntimePhaseMetricsTest {
             }
         } finally { AgentMetricsDatabase.closeForTests(); context.deleteDatabase(AgentMetricsDatabase.NAME) }
         Unit
+    }
+
+    @Test fun versionFiveRowsRemainUnassignedAndNewSamplesBelongOnlyToTheirRuntimeRecord() = runBlocking(Dispatchers.IO) {
+        val context: Context = RuntimeEnvironment.getApplication()
+        AgentMetricsDatabase.closeForTests()
+        context.deleteDatabase(AgentMetricsDatabase.NAME)
+        try {
+            val sqlite = AgentMetricsDatabase.get(context).openHelper.writableDatabase
+            sqlite.execSQL("DROP TABLE metric_runtime_phases")
+            AgentMetricsDatabase.MIGRATION_4_5.migrate(sqlite)
+            sqlite.execSQL("INSERT INTO metric_runtime_phases(phase,completedAt,elapsedMs,outcome) VALUES ('TASK_QUEUE',10,4,'SUCCESS')")
+            sqlite.version = 5
+            AgentMetricsDatabase.closeForTests()
+            val dao = AgentMetricsDatabase.get(context).dao()
+            assertNull(dao.phasesFlow(0, 20).first().single().runId)
+            val run = AgentRunMetricsRecord("r1", "r1", "", "scheduled_task", "chat", "", "", "", "",
+                1, 20, 20, 19, "succeeded", 1, 0, io.github.zhh_lgtm.nexo.metrics.AgentRunMetrics())
+            dao.putRun(run)
+            dao.putRun(run.copy(recordId = "r1:local-reply"))
+            dao.insertPhase(row(7).copy(runId = "r1"))
+            dao.insertPhase(row(11).copy(runId = "r2"))
+            val main = requireNotNull(dao.detail("r1")).toMetricsView()
+            assertEquals(listOf(7L), main.phases.map { it.elapsedMs })
+            assertTrue(requireNotNull(dao.detail("r1:local-reply")).phases.isEmpty())
+            val output = java.io.ByteArrayOutputStream()
+            io.github.zhh_lgtm.nexo.metrics.RunMetricsDocument.writeDocument(output, listOf(main))
+            val exported = org.json.JSONObject(output.toString("UTF-8")).getJSONArray("runs")
+                .getJSONObject(0).getJSONArray("phases")
+            assertEquals(1, exported.length())
+            assertEquals(7L, exported.getJSONObject(0).getLong("elapsed_ms"))
+        } finally { AgentMetricsDatabase.closeForTests(); context.deleteDatabase(AgentMetricsDatabase.NAME) }
     }
 }

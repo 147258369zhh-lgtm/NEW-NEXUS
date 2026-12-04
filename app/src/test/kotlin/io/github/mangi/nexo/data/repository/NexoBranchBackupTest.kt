@@ -33,7 +33,7 @@ class NexoBranchBackupTest {
         NexoDatabase.closeForTests(); context.deleteDatabase("nexo.db")
         ConversationExtensionDatabase.closeForTests(); context.deleteDatabase("nexo_fork.db")
         ProjectDatabase.closeForTests(); context.deleteDatabase("nexo_projects.db")
-        SettingsDataStore.init(context); ProviderRepository.init(context); AgentMemoryRepository.init(context)
+        SettingsDataStore.init(context); ProviderRepository.init(context, testProviderApiKeyCipher()); AgentMemoryRepository.init(context)
         runBlocking { SettingsDataStore.setSelection(null, null); SettingsDataStore.setOfficialModelCatalogRevision(0) }
         AgentMemoryRepository.replaceAll("")
     }

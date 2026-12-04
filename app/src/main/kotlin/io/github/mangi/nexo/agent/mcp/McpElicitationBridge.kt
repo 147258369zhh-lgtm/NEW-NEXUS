@@ -202,7 +202,8 @@ internal object McpInputRoundTrips {
     fun capabilities(enabled: Boolean): JSONObject = if (enabled) JSONObject().put("elicitation", JSONObject().put("form", JSONObject())) else JSONObject()
 
     fun complete(initial: JSONObject, baseParams: JSONObject, handler: ((JSONObject) -> JSONObject)?,
-        recovery: McpRecoveryContext? = null, method: String = "tools/call", send: (JSONObject) -> JSONObject): JSONObject {
+        recovery: McpRecoveryContext? = null, method: String = "tools/call", checkDispatch: () -> Unit = {},
+        send: (JSONObject) -> JSONObject): JSONObject {
         var result = initial
         var session = recovery?.begin(method, baseParams, initial)
         repeat(8) {
@@ -232,6 +233,7 @@ internal object McpInputRoundTrips {
                 retry.put("requestState", opaque)
             }
             session?.ready(retry)
+            checkDispatch()
             session?.dispatched() // Durable dispatch precedes the wire send; unknown outcome is never replayed.
             result = send(retry)
             session?.received(result)

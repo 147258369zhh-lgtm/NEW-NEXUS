@@ -12,7 +12,7 @@ internal class PhoneAppTools(
     private val colorOs: () -> Boolean,
 ) {
     fun execute(tool: String, arguments: JSONObject): JSONObject? {
-        if (tool !in PhoneOperation.tools) return null
+        if (tool !in PhoneOperationCatalog.tools) return null
         val calendar = tool.contains("calendar")
         val system =
             tool in NativePersonalQueries.sources.keys ||
@@ -33,7 +33,7 @@ internal class PhoneAppTools(
             else PhoneOperation.failure("DEVICE_UNSUPPORTED", "当前设备没有兼容的一方应用接口")
         // 标准 Intent 仍承担显式震动设置；厂商创建接口没有对应参数，不能静默忽略。
         if (tool == "set_alarm" && (arguments.has("vibrate") || !rootAvailable())) return null
-        if (calendar && hasCalendarAccess(tool in PhoneOperation.writes))
+        if (calendar && hasCalendarAccess(tool in PhoneOperationCatalog.writes))
             return PhoneOperations.execute(context, tool, arguments)
         if (!rootAvailable())
             return PhoneOperation.failure(
@@ -60,7 +60,7 @@ internal class PhoneAppTools(
                     result.errorCode.ifBlank { "PHONE_OPERATION_UNCONFIRMED" },
                     "原生操作通道未返回完整结果，请先核对状态",
                 )
-                .put("status", if (tool in PhoneOperation.writes) "unconfirmed" else "failed")
+                .put("status", if (tool in PhoneOperationCatalog.writes) "unconfirmed" else "failed")
                 .put("verified", false)
         val payload =
             result.stdout

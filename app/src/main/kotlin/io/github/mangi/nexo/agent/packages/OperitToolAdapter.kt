@@ -110,11 +110,31 @@ internal object OperitToolAdapter {
                 if (args.has("session_id")) parameters.put("session_id", args.getString("session_id"))
                 if (args.has("timeout_ms")) parameters.put("timeout_ms", args.getInt("timeout_ms").coerceIn(1, 120000))
                 val result = call("terminal", parameters)
-                if (result.optBoolean("ok", true) || result.optBoolean("timed_out")) {
+                val timedOut = result.optBoolean("timed_out")
+                val failed = !result.optBoolean("ok", true) || timedOut || result.optInt("exit_code") != 0
+                if (!failed) {
                     result.put("output", result.optString("stdout")).put("error", result.optString("stderr"))
-                        .put("exitCode", result.optInt("exit_code")).put("timedOut", result.optBoolean("timed_out"))
+                        .put("exitCode", result.optInt("exit_code")).put("timedOut", false)
                     JSONObject().put("ok", true).put("data", result)
-                } else result
+                } else {
+                    result.put("ok", false)
+                    if (result.optString("code").isBlank()) {
+                        val code = when {
+                            timedOut -> "TERMINAL_TIMEOUT"
+                            result.optInt("exit_code") != 0 -> "TERMINAL_NONZERO_EXIT"
+                            else -> "TERMINAL_EXECUTION_FAILED"
+                        }
+                        result.put("code", code)
+                    }
+                    if (timedOut) {
+                        val exitCode = result.optInt("exit_code", 124)
+                        val details = result.put("output", result.optString("stdout"))
+                            .put("error", result.optString("stderr")).put("exitCode", exitCode).put("timedOut", true)
+                        JSONObject().put("ok", false).put("code", result.getString("code"))
+                            .put("exit_code", exitCode).put("timed_out", true)
+                            .put("outcome_unknown", result.optBoolean("outcome_unknown")).put("data", details)
+                    } else result
+                }
             }
             "device_info", "get_device_info" -> data(call("device_status"))
             "get_device_location" -> data(call("get_current_location"))

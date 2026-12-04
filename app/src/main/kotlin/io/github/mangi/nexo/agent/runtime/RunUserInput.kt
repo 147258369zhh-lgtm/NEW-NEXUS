@@ -197,6 +197,10 @@ internal object RunUserInput {
             controller,
             revisions,
             body,
+            onLocalAnswer = {
+                controller.requireOnDeviceProcessing()
+                RecoveredRunInputStore(context).use { it.requireLocalProcessing(owner.runId.value) }
+            },
         )
         synchronized(lock) { requests[id] = entry; publish() }
         var binding: AgentRunController.ResourceBinding? = null
@@ -244,7 +248,7 @@ internal object RunUserInput {
     }
 
     private class Pending(val request: RunInputRequest, val controller: AgentRunController,
-        val revisions: WorkflowRevisionStore, val body: JSONObject) {
+        val revisions: WorkflowRevisionStore, val body: JSONObject, val onLocalAnswer: () -> Unit) {
         val completing = AtomicBoolean(false)
         val latch = CountDownLatch(1)
         @Volatile var failure: RuntimeException? = null
@@ -261,6 +265,8 @@ internal object RunUserInput {
                     outcome.put("answers", answers).put("answer", RunInputForms.summary(request.part.questions, answers))
                 } else if (answer != null) outcome.put("answer", answer)
                 else outcome.put("code", "INPUT_${phase.name}").put("message", if (phase == RunInputPhase.TIMED_OUT) "等待回答超时" else "用户取消了补充输入")
+                if (answer != null && RunProcessingConstraint.fromAnswer(answer, request.part.allowFreeText,
+                        request.part.options, outcome.optJSONArray("answers"))) onLocalAnswer()
                 val reference = revisions.save(request.runId, "input", JSONObject(body.toString()).put("result", outcome))
                 controller.recordUserInput(RunInputChange(request.part.requestId, phase, reference))
                 result = outcome

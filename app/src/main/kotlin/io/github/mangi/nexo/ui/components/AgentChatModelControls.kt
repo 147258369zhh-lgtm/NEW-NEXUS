@@ -51,7 +51,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.mangi.nexo.R
 import io.github.mangi.nexo.ui.model.AgentContextUsageUi
@@ -63,6 +62,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import androidx.compose.ui.unit.dp
 
 private val ContextGreenStart = Color(0xFF10B981)
 private val ContextGreenVibrant = Color(0xFF22C55E)
@@ -129,12 +129,12 @@ internal fun AgentContextUsageButton(
     val startColor = contextUsageRingColor((rawProgress * 0.45f).coerceIn(0f, 1f))
     val description = stringResource(R.string.context_usage_description, summary.replace('\n', ' '))
 
-    Box(modifier.padding(horizontal = 2.dp)) {
+    Box(modifier) {
         Box(
             modifier = Modifier
-                .size(36.dp)
+                .size(ComposerActionButtonSize)
                 .nexoPressScale(interaction, enabled = true, pressedScale = 0.86f, label = "context-usage")
-                .nexoEmbeddedIconSurface(18.dp, accent = ringColor, selected = showPopup, pressed = pressed)
+                .nexoEmbeddedIconSurface(ComposerActionButtonSize / 2, accent = ringColor, selected = showPopup, pressed = pressed)
                 .semantics { contentDescription = description }
                 .combinedClickable(
                     interactionSource = interaction,
@@ -150,10 +150,11 @@ internal fun AgentContextUsageButton(
                 hasMeasuredTokens = usage.progress != null && (usage.contextTokens ?: 0) > 0,
                 startColor = startColor,
                 endColor = ringColor,
-                trackColor = colors.onSurface.copy(alpha = 0.16f),
+                trackColor = colors.onSurface.copy(alpha = 0.14f),
                 isCompacting = isCompacting,
-                ringSize = 24.dp,
-                strokeWidth = 2.45.dp,
+                ringSize = ComposerContextRingSize,
+                strokeWidth = ComposerContextRingStroke,
+                showCenterDot = false,
             )
         }
 
@@ -404,11 +405,11 @@ private fun ContextGradientRingCanvas(
                 style = Stroke(width = sw, cap = StrokeCap.Round),
             )
         } else {
-            // 新会话 0% 时保留 24° 翠绿起始弧，直观呈现「绿区起点」；随用量增长顺时针扫满至红区
+            // 新会话无上下文时保持轻细起弧；随真实用量增长顺时针顺滑铺满，保留纯净中空环心（无中心圆点）
             val sweep = if (!hasMeasuredTokens) {
-                24f
+                20f
             } else {
-                (progress * 360f).coerceIn(18f, 360f)
+                (progress * 360f).coerceIn(14f, 360f)
             }
             val arcBrush = Brush.linearGradient(
                 colors = listOf(startColor, endColor),
@@ -423,30 +424,6 @@ private fun ContextGradientRingCanvas(
                 topLeft = topLeft,
                 size = arcSize,
                 style = Stroke(width = sw, cap = StrokeCap.Round),
-            )
-            // 弧线前端高光珠点
-            val endRad = ((-90f + sweep) * PI / 180.0)
-            val tip = Offset(
-                x = center.x + (cos(endRad) * radius).toFloat(),
-                y = center.y + (sin(endRad) * radius).toFloat(),
-            )
-            drawCircle(
-                color = Color.White.copy(alpha = 0.85f),
-                radius = (sw * 0.28f).coerceAtLeast(0.8f),
-                center = tip,
-            )
-        }
-
-        if (showCenterDot) {
-            drawCircle(
-                color = endColor.copy(alpha = 0.22f),
-                radius = (radius * 0.36f).coerceAtLeast(2f),
-                center = center,
-            )
-            drawCircle(
-                color = endColor,
-                radius = (radius * 0.20f).coerceAtLeast(1.4f),
-                center = center,
             )
         }
     }

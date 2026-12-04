@@ -9,6 +9,7 @@ import io.github.mangi.nexo.data.model.migrateGlobalModelOrder
 import io.github.mangi.nexo.data.model.ModelRoleSettings
 import io.github.mangi.nexo.data.model.OpenAiCompatibleProviderSetting
 import io.github.mangi.nexo.data.repository.ProviderRepository
+import io.github.mangi.nexo.data.repository.testProviderApiKeyCipher
 import io.github.mangi.nexo.data.repository.RuntimeConfigRepository
 import io.github.mangi.nexo.data.repository.SubagentConfigSource
 import kotlinx.coroutines.runBlocking
@@ -30,7 +31,7 @@ class ModelCandidateRoutingTest {
     @Before
     fun setUp() {
         SettingsDataStore.init(context)
-        ProviderRepository.init(context)
+        ProviderRepository.init(context, testProviderApiKeyCipher())
         runBlocking {
             ProviderRepository.addProvider(OpenAiCompatibleProviderSetting(
                 id = PRIMARY_PROVIDER,

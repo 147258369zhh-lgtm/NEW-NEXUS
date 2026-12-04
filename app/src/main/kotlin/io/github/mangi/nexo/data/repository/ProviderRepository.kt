@@ -4,6 +4,7 @@ import android.content.Context
 import io.github.mangi.nexo.data.datastore.SettingsDataStore
 import io.github.mangi.nexo.data.db.NexoDatabase
 import io.github.mangi.nexo.data.db.ProviderWithModelsSeed
+import io.github.mangi.nexo.data.db.ProviderWithModels
 import io.github.mangi.nexo.data.db.toDomain
 import io.github.mangi.nexo.data.db.toEntity
 import io.github.mangi.nexo.data.db.toModelEntities
@@ -28,11 +29,18 @@ import io.github.mangi.nexo.data.provider.OfficialModelCatalog
 import io.github.mangi.nexo.data.provider.ProviderSourceRegistry
 import io.github.mangi.nexo.data.model.ProviderSourceTypes
 import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -45,13 +53,25 @@ internal object ProviderRepository {
 
     @Volatile
     private lateinit var applicationContext: Context
+    @Volatile
+    private lateinit var providerApiKeyCipher: ProviderApiKeyCipher
 
     /** Last observed provider snapshot, used to render the first settings frame without a
      *  loading-to-content Scaffold replacement. The live flow still overwrites this value. */
     @Volatile
     private var latestProviderSnapshot: List<ProviderSetting>? = null
+    private data class SettingsObserver(
+        val scope: CoroutineScope,
+        val snapshots: StateFlow<Result<SettingsCatalog>?>,
+    )
+    private var settingsObserver: SettingsObserver? = null
 
-    fun init(context: Context) {
+    @Synchronized
+    fun init(context: Context, cipher: ProviderApiKeyCipher = ProviderApiKeyCipher(context)) {
+        settingsObserver?.scope?.cancel()
+        settingsObserver = null
+        latestProviderSnapshot = null
+        providerApiKeyCipher = cipher
         applicationContext = context.applicationContext
         ProviderCredentialRepository.init(context)
     }
@@ -64,10 +84,40 @@ internal object ProviderRepository {
 
     fun providersFlow(): Flow<List<ProviderSetting>> =
         dao().providersFlow().distinctUntilChanged().map { providers ->
-            providers.map { it.toDomain() }.also { latestProviderSnapshot = it }
+            providers.map { it.toStoredDomain() }.also { latestProviderSnapshot = it }
         }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     internal fun cachedProviders(): List<ProviderSetting>? = latestProviderSnapshot
+
+    /** Display state excludes keys and all custom request values, including model overrides. */
+    internal class SettingsCatalog(
+        val providers: List<ProviderSetting>,
+        private val resolveConfiguration: () -> List<ProviderSetting>,
+    ) {
+        suspend fun <T> checkConfiguration(project: suspend (List<ProviderSetting>) -> T): T =
+            withContext(Dispatchers.IO) { project(resolveConfiguration()) }
+    }
+
+    @Synchronized
+    fun settingsCatalog(): StateFlow<Result<SettingsCatalog>?> {
+        settingsObserver?.let { return it.snapshots }
+        val observerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val snapshots = dao().providersFlow().distinctUntilChanged()
+            .map { rows ->
+                val display = rows.map { row ->
+                    row.copy(
+                        provider = row.provider.copy(apiKeyCiphertext = "", apiKey = "", systemPrompt = null,
+                            customHeadersJson = "[]", customBodyJson = "[]"),
+                        models = row.models.map { it.copy(customHeadersJson = "[]", customBodyJson = "[]") },
+                    ).toDomain()
+                }
+                Result.success(SettingsCatalog(display) { rows.map { it.toStoredDomain() } })
+            }
+            .catch { emit(Result.failure(it)) }
+            .stateIn(observerScope, SharingStarted.WhileSubscribed(5_000), initialValue = null)
+        settingsObserver = SettingsObserver(observerScope, snapshots)
+        return snapshots
+    }
 
     fun settingsFlow(): Flow<Settings> =
         SettingsDataStore.settingsFlow()
@@ -77,14 +127,17 @@ internal object ProviderRepository {
 
     suspend fun allProviders(): List<ProviderSetting> =
         dao().providers()
-            .map { it.toDomain() }
+            .map { it.toStoredDomain() }
             .sortedBy(ProviderSetting::sortOrder)
 
     suspend fun providerById(id: String): ProviderSetting? =
-        dao().providerById(id)?.toDomain()
+        dao().providerById(id)?.toStoredDomain()
+
+    fun providerByIdFlow(id: String): Flow<ProviderSetting?> =
+        dao().providerByIdFlow(id).distinctUntilChanged().map { it?.toStoredDomain() }.flowOn(Dispatchers.IO)
 
     suspend fun providerByModelId(modelId: String): ProviderSetting? =
-        dao().providerByModelId(modelId)?.toDomain()
+        dao().providerByModelId(modelId)?.toStoredDomain()
 
     suspend fun addProvider(provider: ProviderSetting): ProviderSetting {
         val added = mutationMutex.withLock {
@@ -98,10 +151,11 @@ internal object ProviderRepository {
     suspend fun updateProvider(provider: ProviderSetting) {
         mutationMutex.withLock {
             val previous = requireNotNull(providerById(provider.id)) { "Provider 不存在" }
+            val updated = provider.toStoredEntity()
             if (previous.authMode != provider.authMode) {
                 forgetCredentials(provider.id)
             }
-            require(dao().updateProvider(provider.toEntity()) == 1) { "Provider 不存在" }
+            require(dao().updateProvider(updated) == 1) { "Provider 不存在" }
         }
         repairSelection()
     }
@@ -317,7 +371,7 @@ internal object ProviderRepository {
 
     private suspend fun replaceProvider(provider: ProviderSetting) {
         dao().replaceProvider(
-            provider = provider.toEntity(),
+            provider = provider.toStoredEntity(),
             models = provider.toModelEntities(),
         )
     }
@@ -326,12 +380,30 @@ internal object ProviderRepository {
         dao().insertProvidersWithModels(
             providers.map { provider ->
                 ProviderWithModelsSeed(
-                    provider = provider.toEntity(),
+                    provider = provider.toStoredEntity(),
                     models = provider.toModelEntities(),
                 )
             }
         )
     }
+
+    private fun ProviderWithModels.toStoredDomain(): ProviderSetting {
+        val key = if (provider.authMode == ProviderAuthModes.API_KEY) {
+            try {
+                providerApiKeyCipher.decrypt(provider.id, provider.apiKeyCiphertext)
+            } catch (_: ProviderApiKeyUnavailable) {
+                io.github.mangi.nexo.core.AndroidAgentLogger.warnThrottled("provider_api_key_unavailable") {
+                    "Provider API key is unavailable"
+                }
+                ""
+            }
+        } else ""
+        return toDomain(key)
+    }
+
+    private fun ProviderSetting.toStoredEntity() = toEntity(
+        if (authMode == ProviderAuthModes.API_KEY) providerApiKeyCipher.encrypt(id, apiKey) else "",
+    )
 
     private fun seedOfficialModelsIfEmpty(provider: ProviderSetting): ProviderSetting {
         if (provider.models.isNotEmpty() || ProviderAuthModes.isOAuth(provider.authMode)) return provider

@@ -10,10 +10,6 @@ import io.github.mangi.nexo.data.model.TtsProvider
 import io.github.mangi.nexo.data.model.supportsLiveRecognition
 import io.github.mangi.nexo.data.model.SpeechSettings
 import io.github.mangi.nexo.data.repository.SpeechSettingsRepository
-import io.github.mangi.nexo.ui.voice.openSpeechSettings
-import io.github.mangi.nexo.ui.voice.SpeechPlaybackErrors
-import io.github.mangi.nexo.ui.voice.LocalSpeechPlayback
-import io.github.mangi.nexo.ui.voice.LocalSpeechPlaybackEnabled
 import android.os.PowerManager
 import android.Manifest
 import android.app.ActivityOptions
@@ -35,24 +31,17 @@ import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
-import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
-import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import io.github.mangi.nexo.R
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.agent.overlay.AgentOverlayVisibilityPolicy
@@ -60,19 +49,10 @@ import io.github.mangi.nexo.agent.runtime.AgentEvent
 import io.github.mangi.nexo.agent.runtime.AgentExternalArchivePayload
 import io.github.mangi.nexo.agent.runtime.AgentRuntimeClient
 import io.github.mangi.nexo.agent.runtime.AgentRuntimeWire
+import io.github.mangi.nexo.application.conversation.AgentMessageUi
+import io.github.mangi.nexo.application.conversation.UserMessageUi
 import io.github.mangi.nexo.core.AndroidAgentLogger
-import io.github.mangi.nexo.data.model.AppearanceSettings
-import io.github.mangi.nexo.data.repository.AppearanceSettingsRepository
 import io.github.mangi.nexo.core.NexoUiContract
-import io.github.mangi.nexo.ui.app.AgentAppTheme
-import io.github.mangi.nexo.ui.app.AgentRunEventCoalescer
-import io.github.mangi.nexo.ui.app.AgentRunMessageProjector
-import io.github.mangi.nexo.ui.model.AgentChatMessageUi
-import io.github.mangi.nexo.ui.model.AgentMessageUi
-import io.github.mangi.nexo.ui.model.SystemNoticeCode
-import io.github.mangi.nexo.ui.model.ThinkingMessageUi
-import io.github.mangi.nexo.ui.model.ToolActivityMessageUi
-import io.github.mangi.nexo.ui.model.UserMessageUi
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -86,7 +66,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import top.yukonga.miuix.kmp.squircle.LocalSquircleEnabled
 
 /**
  * Nexo 数字助理的用户界面窗口。
@@ -102,8 +81,9 @@ internal open class NexoAssistantOverlayService : Service(), LifecycleOwner, Sav
         Thread(runnable, "NexoAssistantRuntimeCancel")
     }
     private val runtimeClient = AgentRuntimeClient(this, AndroidAgentLogger)
-    private val runMessageProjector = AgentRunMessageProjector()
-    private val eventCoalescer = AgentRunEventCoalescer()
+    private val overlayProjection by lazy(LazyThreadSafetyMode.NONE) {
+        checkNotNull(AssistantOverlayViewFactory.installed) { "Assistant overlay renderer not installed" }.createProjection()
+    }
     private var deltaFlushJob: Job? = null
     private var speechLevel by mutableFloatStateOf(0f)
     private var speechWaveform by mutableStateOf(FloatArray(SpeechInputState.WAVEFORM_SAMPLES))
@@ -217,7 +197,8 @@ internal open class NexoAssistantOverlayService : Service(), LifecycleOwner, Sav
     private var conversationHistory = emptyList<AgentModelClient.ConversationMessage>()
 
     private var windowManager: WindowManager? = null
-    private var windowView: ComposeView? = null
+    private var windowSurface: AssistantOverlayViewFactory.Surface? = null
+    private val windowView: View? get() = windowSurface?.view
     private var windowParams: WindowManager.LayoutParams? = null
     private var detachingWindowView: View? = null
     private val windowDetachCallbacks = mutableListOf<(Boolean) -> Unit>()
@@ -615,76 +596,64 @@ internal open class NexoAssistantOverlayService : Service(), LifecycleOwner, Sav
         if (windowView != null) return
         val generation = entryGeneration
         val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
-        val view = createComposeView {
-            val appearance by AppearanceSettingsRepository.settingsFlow()
-                .collectAsState(initial = AppearanceSettings())
-            AgentAppTheme(
-                appearance = appearance,
-                applyInterfaceScale = false,
-            ) {
-                // ColorOS 在 Overlay 窗口切换期间可能短暂使用软件画布；RuntimeShader
-                // 无法在该画布绘制，因此浮窗统一使用 Miuix 的圆角回退路径。
-                CompositionLocalProvider(LocalSquircleEnabled provides false,
-                    LocalSpeechPlayback provides playback,
-                    LocalSpeechPlaybackEnabled provides (speechSettings?.let { it.tts != TtsProvider.NONE } == true)) {
-                    SpeechPlaybackErrors(playback)
-                    NexoVoicePanel(
-                        state = uiState,
-                        speech = speechState,
-                        recognitionEnabled = speechSettings?.recognitionEnabled,
-                        entranceComplete = entryEntranceComplete,
-                        onEntranceFinished = {
-                            if (generation == entryGeneration) {
-                                entryEntranceComplete = true
-                                presentEntryInput()
-                            }
-                        },
-                        onContentReady = {
-                            if (generation == entryGeneration) {
-                                entryContentReady = true
-                                presentEntryInput()
-                            }
-                        },
-                        onInputFocus = {
-                            entryInputPending = false
-                            if (!speechState.active && speechState.hasFeedback) {
-                                updateSpeechState(NexoSpeechState())
-                            }
-                        },
-                        speechLevel = { speechLevel },
-                        speechWaveform = { speechWaveform },
-                        onMicrophone = ::startSpeech,
-                        onCancelSpeech = ::cancelSpeech,
-                        onFinishSpeech = { speechInput.finish() },
-                        onStopSpeaking = { voiceSession.stopSpeakingNow() },
-                        onOpenSpeechSettings = {
-                            openSpeechSettings(this)
-                            dismissAndStop()
-                        },
-                        onKeyboard = ::switchToKeyboard,
-                        input = inputText,
-                        inputFocusRequestKey = inputFocusRequestKey,
-                        onInputChange = {
-                            inputText = it
-                            if (!speechState.active && speechState.hasFeedback) {
-                                updateSpeechState(NexoSpeechState())
-                            }
-                        },
-                        onSuggestionClick = ::submitPrompt,
-                        onSubmit = ::submitInput,
-                        onStop = ::stopCurrentRun,
-                        onClose = ::dismissAndStop,
-                        canOpenConversation = activeRunId == null &&
-                            uiState.messages.any { message ->
-                                message is AgentMessageUi && message.content.isNotBlank()
-                            },
-                        handoffRunning = handoffInProgress,
-                        exitRequested = handoffExitRequested,
-                        onOpenConversation = ::openConversation,
-                    )
-                }
-            }
-        }
+        val factory = AssistantOverlayViewFactory.installed ?: return
+        val surface = factory.create(
+            this, this, playback,
+            state = {
+                AssistantOverlayViewFactory.State(
+                    panel = uiState,
+                    speech = speechState,
+                    recognitionEnabled = speechSettings?.recognitionEnabled,
+                    playbackEnabled = speechSettings?.let { it.tts != TtsProvider.NONE } == true,
+                    entranceComplete = entryEntranceComplete,
+                    input = inputText,
+                    inputFocusRequestKey = inputFocusRequestKey,
+                    canRequestHandoff = activeRunId == null,
+                    handoffRunning = handoffInProgress,
+                    exitRequested = handoffExitRequested,
+                )
+            },
+            callbacks = AssistantOverlayViewFactory.Callbacks(
+                onEntranceFinished = {
+                    if (generation == entryGeneration) {
+                        entryEntranceComplete = true
+                        presentEntryInput()
+                    }
+                },
+                onContentReady = {
+                    if (generation == entryGeneration) {
+                        entryContentReady = true
+                        presentEntryInput()
+                    }
+                },
+                onInputFocus = {
+                    entryInputPending = false
+                    if (!speechState.active && speechState.hasFeedback) {
+                        updateSpeechState(NexoSpeechState())
+                    }
+                },
+                speechLevel = { speechLevel },
+                speechWaveform = { speechWaveform },
+                onMicrophone = ::startSpeech,
+                onCancelSpeech = ::cancelSpeech,
+                onFinishSpeech = { speechInput.finish() },
+                onStopSpeaking = { voiceSession.stopSpeakingNow() },
+                onSpeechSettingsOpened = ::dismissAndStop,
+                onKeyboard = ::switchToKeyboard,
+                onInputChange = {
+                    inputText = it
+                    if (!speechState.active && speechState.hasFeedback) {
+                        updateSpeechState(NexoSpeechState())
+                    }
+                },
+                onSuggestionClick = ::submitPrompt,
+                onSubmit = ::submitInput,
+                onStop = ::stopCurrentRun,
+                onClose = ::dismissAndStop,
+                onOpenConversation = ::openConversation,
+            ),
+        )
+        val view = surface.view
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -713,21 +682,11 @@ internal open class NexoAssistantOverlayService : Service(), LifecycleOwner, Sav
             return
         }
         windowManager = wm
-        windowView = view
+        windowSurface = surface
         windowParams = params
         registerSystemBackCallback(view)
         view.requestFocus()
     }
-
-    private fun createComposeView(content: @Composable () -> Unit): ComposeView =
-        ComposeView(this).apply {
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
-            isFocusableInTouchMode = true
-            setViewTreeLifecycleOwner(this@NexoAssistantOverlayService)
-            setViewTreeSavedStateRegistryOwner(this@NexoAssistantOverlayService)
-            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent(content)
-        }
 
     private fun registerSystemBackCallback(view: View) {
         unregisterSystemBackCallback()
@@ -834,6 +793,7 @@ internal open class NexoAssistantOverlayService : Service(), LifecycleOwner, Sav
                 request = AgentRuntimeWire.RunRequest(
                     runId = runId,
                     prompt = normalized,
+                    onDeviceOnly = io.github.mangi.nexo.agent.runtime.RunProcessingConstraint.fromUserText(normalized),
                     assistantScreenContext = screen.text,
                     config = config.copy(supportsSearchSuggestions = true),
                     images = runImages,
@@ -848,7 +808,7 @@ internal open class NexoAssistantOverlayService : Service(), LifecycleOwner, Sav
                 onEvent = { event -> handleRuntimeEvent(runId, event) },
             )
             val result = if (!fromSpeech) runVoiceRequest() else {
-                val timing = RuntimePhaseMetrics.Timer(applicationContext, RuntimePhase.VOICE_AGENT)
+                val timing = RuntimePhaseMetrics.Timer(applicationContext, RuntimePhase.VOICE_AGENT, runId)
                 try {
                     runVoiceRequest().also { timing.finish(if (it.ok) RuntimePhaseOutcome.SUCCESS else RuntimePhaseOutcome.FAILURE) }
                 } catch (error: Exception) {
@@ -871,20 +831,20 @@ internal open class NexoAssistantOverlayService : Service(), LifecycleOwner, Sav
                     uiState = uiState.copy(
                         phase = NexoVoicePhase.READY,
                         status = NexoVoiceStatus.Completed,
-                        messages = finishRunMessages(runId, result),
+                        messages = overlayProjection.finishRun(runId, result, uiState.messages),
                     )
                 } else {
                     uiState = uiState.copy(
                         phase = NexoVoicePhase.ERROR,
                         status = NexoVoiceStatus.Failed(result.error),
-                        messages = finishRunMessages(runId, result),
+                        messages = overlayProjection.finishRun(runId, result, uiState.messages),
                     )
                 }
                 if (!hiddenForForegroundOperation && windowView?.isShown == true && result.ok &&
                     getSystemService(PowerManager::class.java).isInteractive &&
                     speechConfig?.autoSpeak == true && speechConfig.tts != TtsProvider.NONE) {
                     val messageId = uiState.messages.filterIsInstance<AgentMessageUi>().lastOrNull()?.id ?: runId
-                    if (!duplex.userSpeaking) playback.speak(messageId, result.content, settings = speechConfig)
+                    if (!duplex.userSpeaking) playback.speak(messageId, result.content, settings = speechConfig, runId = runId)
                     awaitingVoiceFollowUp = continuousVoiceConversation
                 } else if (continuousVoiceConversation && result.ok && !hiddenForForegroundOperation &&
                     getSystemService(PowerManager::class.java).isInteractive
@@ -943,8 +903,8 @@ internal open class NexoAssistantOverlayService : Service(), LifecycleOwner, Sav
             }
             if (event is AgentEvent.AssistantBlockDelta) {
                 if (event.kind == AgentEvent.AssistantBlockKind.TOOL_CALL || event.delta.isEmpty()) return@launch
-                eventCoalescer.append(runId, event)?.let { ready ->
-                    uiState = projectRuntimeEvent(runId, ready, uiState)
+                overlayProjection.appendDelta(runId, event)?.let { ready ->
+                    uiState = overlayProjection.applyEvent(runId, ready, uiState)
                 }
                 if (deltaFlushJob?.isActive != true) {
                     deltaFlushJob = scope.launch(Dispatchers.Main.immediate) {
@@ -955,7 +915,7 @@ internal open class NexoAssistantOverlayService : Service(), LifecycleOwner, Sav
                 }
             } else {
                 flushPendingDelta(runId)
-                uiState = projectRuntimeEvent(runId, event, uiState)
+                uiState = overlayProjection.applyEvent(runId, event, uiState)
             }
         }
     }
@@ -963,67 +923,9 @@ internal open class NexoAssistantOverlayService : Service(), LifecycleOwner, Sav
     private fun flushPendingDelta(runId: String) {
         deltaFlushJob?.cancel()
         deltaFlushJob = null
-        eventCoalescer.flush(runId)?.let { event ->
-            uiState = projectRuntimeEvent(runId, event, uiState)
+        overlayProjection.flushDelta(runId)?.let { event ->
+            uiState = overlayProjection.applyEvent(runId, event, uiState)
         }
-    }
-
-    private fun projectRuntimeEvent(
-        runId: String,
-        event: AgentEvent,
-        state: NexoVoiceUiState,
-    ): NexoVoiceUiState {
-        var messages = runMessageProjector.applyEvent(runId, event, state.messages)
-        var status = state.status
-        var phase = state.phase
-        when (event) {
-            is AgentEvent.UserSupplementReceived -> {
-                val id = "user-$runId-supplement-${event.index}"
-                if (messages.none { it.id == id }) {
-                    messages = messages + UserMessageUi(id = id, content = event.text)
-                }
-            }
-            is AgentEvent.ToolStarted -> status = NexoVoiceStatus.RunningTool(event.name)
-            is AgentEvent.HostedToolStarted -> status = NexoVoiceStatus.RunningTool(event.name)
-            is AgentEvent.RunFailed -> {
-                phase = NexoVoicePhase.ERROR
-                status = NexoVoiceStatus.Failed(event.reason)
-            }
-            is AgentEvent.ContextCompaction,
-            is AgentEvent.ModelRetryScheduled,
-            is AgentEvent.ProviderRequestStarted,
-            -> status = NexoVoiceStatus.Reasoning
-            else -> Unit
-        }
-        return state.copy(messages = messages, phase = phase, status = status)
-    }
-
-    private fun finishRunMessages(
-        runId: String,
-        result: AgentRuntimeWire.RunResult,
-    ): List<AgentChatMessageUi> {
-        var messages = runMessageProjector.finalizeText(
-            runId,
-            runMessageProjector.finalizeThinking(runId, uiState.messages),
-        )
-        if (!result.ok) {
-            messages = runMessageProjector.failRunningTools(
-                result.error ?: SYNTHETIC_RUNTIME_FAILED,
-                messages,
-            )
-        }
-        val notice = when {
-            result.ok && result.content.isBlank() -> SystemNoticeCode.EmptyResult
-            !result.ok && result.error == LEGACY_STOPPED_ERROR -> SystemNoticeCode.Stopped
-            !result.ok -> SystemNoticeCode.RuntimeFailed
-            else -> null
-        }
-        messages = AgentRunMessageProjector.applyResult(
-            runId, messages, result.content, notice,
-            detail = result.error.takeIf { notice == SystemNoticeCode.RuntimeFailed },
-        )
-        runMessageProjector.clearRun(runId)
-        return messages
     }
 
     private fun stopCurrentRun() {
@@ -1037,15 +939,8 @@ internal open class NexoAssistantOverlayService : Service(), LifecycleOwner, Sav
             uiState = uiState.copy(
                 phase = NexoVoicePhase.READY,
                 status = NexoVoiceStatus.Stopped,
-                messages = runMessageProjector.failRunningTools(
-                    SYNTHETIC_STOPPED,
-                    runMessageProjector.finalizeText(
-                        runId,
-                        runMessageProjector.finalizeThinking(runId, uiState.messages),
-                    ),
-                ),
+                messages = overlayProjection.stopRun(runId, uiState.messages),
             )
-            runMessageProjector.clearRun(runId)
             updateSoftInput(visible = true)
             inputFocusRequestKey++
         } else {
@@ -1109,10 +1004,11 @@ internal open class NexoAssistantOverlayService : Service(), LifecycleOwner, Sav
             return
         }
 
-        val view = windowView
+        val surface = windowSurface
+        val view = surface?.view
         val wm = windowManager
         if (view == null || wm == null || !view.isAttachedToWindow) {
-            windowView = null
+            windowSurface = null
             windowParams = null
             windowManager = null
             onComplete?.invoke(true)
@@ -1135,7 +1031,7 @@ internal open class NexoAssistantOverlayService : Service(), LifecycleOwner, Sav
             (getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager)
                 ?.hideSoftInputFromWindow(view.windowToken, 0)
             wm.removeView(view)
-            view.disposeComposition()
+            surface.disposeComposition()
             true
         }.getOrElse { throwable ->
             view.removeOnAttachStateChangeListener(attachListener)
@@ -1149,7 +1045,7 @@ internal open class NexoAssistantOverlayService : Service(), LifecycleOwner, Sav
             return
         }
 
-        windowView = null
+        windowSurface = null
         windowParams = null
         windowManager = null
         if (!view.isAttachedToWindow) {
@@ -1258,9 +1154,6 @@ internal open class NexoAssistantOverlayService : Service(), LifecycleOwner, Sav
         private const val HANDOFF_TIMEOUT_MS = 5_000L
         private const val HANDOFF_EXIT_DURATION_MS = 220L
         private const val HANDOFF_REQUEST_CODE = 0x455441
-        private const val LEGACY_STOPPED_ERROR = "已停止"
-        private const val SYNTHETIC_STOPPED = "nexo_status:stopped"
-        private const val SYNTHETIC_RUNTIME_FAILED = "nexo_status:runtime_failed"
         private const val FOREGROUND_DISMISS_TIMEOUT_MS = 2_000L
         private val mainHandler = Handler(Looper.getMainLooper())
 

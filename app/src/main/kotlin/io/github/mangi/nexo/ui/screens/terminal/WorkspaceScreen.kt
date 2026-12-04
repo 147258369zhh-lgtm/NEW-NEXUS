@@ -10,6 +10,7 @@ import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import io.github.mangi.nexo.ui.navigation.EntryBackHandler
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -34,10 +37,12 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.Settings as SettingsIcon
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -65,6 +70,7 @@ import io.github.mangi.nexo.ui.app.WorkspaceEntry
 import io.github.zhh_lgtm.nexo.application.api.ArtifactRecord
 import io.github.zhh_lgtm.nexo.application.api.ArtifactStatus
 import io.github.mangi.nexo.data.repository.NexoArtifactLedger
+import io.github.mangi.nexo.data.repository.GeneratedFilesArchive
 import io.github.mangi.nexo.data.repository.GeneratedFilesArchiveSettings
 import io.github.mangi.nexo.data.repository.GeneratedFilesArchiveSettingsStore
 import io.github.mangi.nexo.ui.app.WorkspaceFileStore
@@ -79,11 +85,12 @@ import io.github.mangi.nexo.ui.components.NexoCompactAction
 import java.io.IOException
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
 import io.github.mangi.nexo.ui.components.NexoSettingsCard as Card
@@ -97,6 +104,7 @@ import io.github.mangi.nexo.ui.components.NexoSettingsArrowPreference as ArrowPr
 import io.github.mangi.nexo.ui.components.NexoSettingsSwitchPreference as SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import io.github.mangi.nexo.ui.components.NexoWindowDialog as WindowDialog
+import kotlinx.coroutines.job
 
 private class ArchiveWorkspaceNavigation(
     val openConversation: (String) -> Unit,
@@ -423,6 +431,27 @@ private fun WorkspaceScreenContent(
                             Uri.parse("package:${context.packageName}")))
                     } catch (error: android.content.ActivityNotFoundException) { reportError(error) }
                 },
+                onUpdateCategory = { transform ->
+                    scope.launch {
+                        busy = true
+                        try {
+                            GeneratedFilesArchiveSettingsStore.updateCategoryToggles(context.applicationContext, transform)
+                        } catch (error: Throwable) { reportError(error) }
+                        finally { busy = false }
+                    }
+                },
+                onSyncExisting = {
+                    scope.launch {
+                        busy = true
+                        try {
+                            val count = withContext(Dispatchers.IO) {
+                                GeneratedFilesArchive.syncExistingArtifacts(context.applicationContext)
+                            }
+                            message = WorkspaceMessage("已同步整理 $count 个已有成果文件到总目录", isError = false)
+                        } catch (error: Throwable) { reportError(error) }
+                        finally { busy = false }
+                    }
+                },
             )
         }
         message?.let { current ->
@@ -455,6 +484,35 @@ private fun WorkspaceScreenContent(
             if (showingSettings) conversationArchiveSettings?.invoke(this)
             return@MiuixScaffoldPage
         }
+        if (showFileTabs) item(key = "unified-storage-root") {
+            UnifiedStorageRootSummaryCard(
+                settings = archiveSettings,
+                busy = busy,
+                onChooseRoot = { archiveRootLauncher.launch(null) },
+                onArchiveEnabled = { enabled ->
+                    scope.launch {
+                        busy = true
+                        try {
+                            GeneratedFilesArchiveSettingsStore.setEnabled(context.applicationContext, enabled)
+                        } catch (error: Throwable) { reportError(error) }
+                        finally { busy = false }
+                    }
+                },
+                onSyncExisting = {
+                    scope.launch {
+                        busy = true
+                        try {
+                            val count = withContext(Dispatchers.IO) {
+                                GeneratedFilesArchive.syncExistingArtifacts(context.applicationContext)
+                            }
+                            message = WorkspaceMessage("已同步整理 $count 个已有成果文件到总目录", isError = false)
+                        } catch (error: Throwable) { reportError(error) }
+                        finally { busy = false }
+                    }
+                },
+                onOpenSettings = if (combined) ({ showingSettings = true; message = null }) else null,
+            )
+        }
         if (showFileTabs) item(key = "location") {
             SmallTitle("当前位置")
             Card(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
@@ -481,18 +539,81 @@ private fun WorkspaceScreenContent(
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 12.dp),
             ) {
-                TextField(
-                    value = searchText,
-                    onValueChange = { searchText = it.take(MAX_SEARCH_CHARS) },
-                    label = stringResource(
-                        if (searchSubfolders) R.string.capability_workspace_search_subfolders else R.string.capability_workspace_search,
-                    ),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !busy,
-                )
-                NexoCompactAction("搜索选项", onClick = { showSearchOptions = !showSearchOptions }, selected = showSearchOptions,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .background(
+                                color = MiuixTheme.colorScheme.surfaceContainerHigh,
+                                shape = RoundedCornerShape(14.dp),
+                            )
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            if (searchText.isEmpty()) {
+                                Text(
+                                    text = if (searchSubfolders) "搜索当前及子文件夹文件名…" else "搜索当前文件夹文件名…",
+                                    style = MiuixTheme.textStyles.body2,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.72f),
+                                )
+                            }
+                            BasicTextField(
+                                value = searchText,
+                                onValueChange = { searchText = it.take(MAX_SEARCH_CHARS) },
+                                enabled = !busy,
+                                singleLine = true,
+                                textStyle = MiuixTheme.textStyles.body2.copy(
+                                    color = MiuixTheme.colorScheme.onSurface,
+                                ),
+                                cursorBrush = androidx.compose.ui.graphics.SolidColor(MiuixTheme.colorScheme.primary),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        if (searchText.isNotEmpty()) {
+                            IconButton(
+                                onClick = { searchText = "" },
+                                enabled = !busy,
+                                modifier = Modifier.size(22.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "清空搜索",
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                                )
+                            }
+                        }
+                    }
+                    IconButton(
+                        onClick = { showSearchOptions = !showSearchOptions },
+                        enabled = !busy,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = "搜索筛选选项",
+                            modifier = Modifier.size(20.dp),
+                            tint = if (showSearchOptions || searchSubfolders || searchContents) {
+                                MiuixTheme.colorScheme.primary
+                            } else {
+                                MiuixTheme.colorScheme.onSurfaceVariantActions
+                            },
+                        )
+                    }
+                }
                 if (showSearchOptions) SwitchPreference(
                     title = stringResource(R.string.capability_workspace_search_subfolders),
                     summary = stringResource(R.string.capability_workspace_search_scope),
@@ -862,6 +983,95 @@ private fun WorkspaceScreenContent(
 
 /** Archive configuration does not depend on the private workspace or its current folder. */
 @Composable
+private fun UnifiedStorageRootSummaryCard(
+    settings: GeneratedFilesArchiveSettings,
+    busy: Boolean,
+    onChooseRoot: () -> Unit,
+    onArchiveEnabled: (Boolean) -> Unit,
+    onSyncExisting: () -> Unit,
+    onOpenSettings: (() -> Unit)?,
+) {
+    SmallTitle("Nexo 统一存储总目录")
+    Card(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
+        val rootDisplay = settings.displayName.removePrefix("primary:").ifBlank { settings.tree }
+        ArrowPreference(
+            title = if (settings.configured) "已指定总目录：$rootDisplay" else "一键指定软件总目录",
+            summary = when {
+                !settings.configured -> "指定后，对话文件 / 会议室 / 定时任务 / 插件导出 / 自动备份 / 应用成果将全部在此分目录存放"
+                settings.enabled -> "自动分类同步中 · 已累计同步 ${settings.syncedCount} 个文件"
+                else -> "总目录已绑定但自动归档已暂停 · 点击切换目录"
+            },
+            startAction = {
+                Icon(
+                    Icons.Rounded.Folder,
+                    contentDescription = null,
+                    modifier = Modifier.padding(end = 10.dp).size(22.dp),
+                    tint = MiuixTheme.colorScheme.primary,
+                )
+            },
+            enabled = !busy,
+            onClick = onChooseRoot,
+        )
+        if (settings.configured) {
+            SwitchPreference(
+                title = "启用统一自动归档",
+                summary = "所有新产出自动按子目录落盘（外部文件上限 256MB）",
+                checked = settings.enabled,
+                enabled = !busy,
+                onCheckedChange = onArchiveEnabled,
+            )
+            Row(
+                Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                NexoCompactAction(
+                    "整理同步已有",
+                    onClick = onSyncExisting,
+                    enabled = !busy && settings.enabled,
+                    modifier = Modifier.weight(1f),
+                )
+                if (onOpenSettings != null) {
+                    NexoCompactAction(
+                        "子目录规则",
+                        onClick = onOpenSettings,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    NexoCompactAction(
+                        "更换目录",
+                        onClick = onChooseRoot,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                NexoCompactAction(
+                    "一键指定外部总目录",
+                    onClick = onChooseRoot,
+                    enabled = !busy,
+                    selected = true,
+                    modifier = Modifier.weight(1f),
+                )
+                if (onOpenSettings != null) {
+                    NexoCompactAction(
+                        "归档设置",
+                        onClick = onOpenSettings,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun WorkspaceConfigurationCard(
     settings: GeneratedFilesArchiveSettings,
     busy: Boolean,
@@ -869,12 +1079,14 @@ private fun WorkspaceConfigurationCard(
     onChooseRoot: () -> Unit,
     onArchiveEnabled: (Boolean) -> Unit,
     onPublicAccess: () -> Unit,
+    onUpdateCategory: ((GeneratedFilesArchiveSettings) -> GeneratedFilesArchiveSettings) -> Unit = {},
+    onSyncExisting: () -> Unit = {},
 ) {
-    SmallTitle("生成文件归档")
+    SmallTitle("Nexo 统一存储总目录")
     Card(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
         ArrowPreference(
-            title = "归档总目录",
-            summary = settings.displayName.removePrefix("primary:").takeIf(String::isNotBlank) ?: "尚未选择 · 点此选择文件夹",
+            title = "软件统一总目录",
+            summary = settings.displayName.removePrefix("primary:").takeIf(String::isNotBlank) ?: "尚未指定 · 点此一键选择外部文件夹",
             startAction = {
                 Icon(Icons.Rounded.Folder, contentDescription = null,
                     modifier = Modifier.padding(end = 10.dp).size(22.dp), tint = MiuixTheme.colorScheme.primary)
@@ -883,20 +1095,67 @@ private fun WorkspaceConfigurationCard(
             onClick = onChooseRoot,
         )
         SwitchPreference(
-            title = "自动归档",
+            title = "启用统一自动归档",
             summary = when {
-                !settings.configured -> "选择总目录后即可使用"
-                settings.enabled -> "已开启 · 将新成果复制到总目录"
-                else -> "已暂停 · 新成果仍保留在 Nexo 内"
+                !settings.configured -> "指定总目录后自动接管全软件输出文件"
+                settings.enabled -> "已开启 · 新成果按功能自动建子目录"
+                else -> "已暂停 · 新成果仍保留在应用内私有区"
             },
             checked = settings.enabled,
             enabled = !busy,
             onCheckedChange = { if (it && !settings.configured) onChooseRoot() else onArchiveEnabled(it) },
         )
+        if (settings.configured && settings.enabled) {
+            ArrowPreference(
+                title = "立即整理并同步已有成果文件",
+                summary = if (settings.lastSyncAtMs > 0L) "已同步 ${settings.syncedCount} 个成果文件" else "把之前已生成的文件补齐到总目录",
+                enabled = !busy,
+                onClick = onSyncExisting,
+            )
+        }
     }
-    SmallTitle("归档规则")
+    SmallTitle("子目录自动分类开关")
     Card(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
-        BasicComponent(title = "按来源自动建子文件夹", summary = "绘画会话和会议室各自归档；定时任务与其他功能也会分开。不用逐个选择目录。")
+        BasicComponent(
+            title = "按业务来源自动建子文件夹",
+            summary = "在总目录下自动创建：对话文件 / 会议室 / 定时任务 / 插件导出 / 自动备份 / 应用成果（单文件上限 256MB）",
+        )
+        SwitchPreference(
+            title = "对话文件（会话产出与下载）",
+            checked = settings.syncConversations,
+            enabled = !busy,
+            onCheckedChange = { checked -> onUpdateCategory { it.copy(syncConversations = checked) } },
+        )
+        SwitchPreference(
+            title = "会议室文件",
+            checked = settings.syncMeetings,
+            enabled = !busy,
+            onCheckedChange = { checked -> onUpdateCategory { it.copy(syncMeetings = checked) } },
+        )
+        SwitchPreference(
+            title = "定时任务产出",
+            checked = settings.syncTasks,
+            enabled = !busy,
+            onCheckedChange = { checked -> onUpdateCategory { it.copy(syncTasks = checked) } },
+        )
+        SwitchPreference(
+            title = "插件与 Mini App 导出（.nexusapp）",
+            checked = settings.syncPluginExports,
+            enabled = !busy,
+            onCheckedChange = { checked -> onUpdateCategory { it.copy(syncPluginExports = checked) } },
+        )
+        SwitchPreference(
+            title = "自动备份兜底（未单独指定备份目录时生效）",
+            checked = settings.syncBackups,
+            enabled = !busy,
+            onCheckedChange = { checked -> onUpdateCategory { it.copy(syncBackups = checked) } },
+        )
+        SwitchPreference(
+            title = "应用成果与奖励图片",
+            checked = settings.syncRewards,
+            enabled = !busy,
+            onCheckedChange = { checked -> onUpdateCategory { it.copy(syncRewards = checked) } },
+        )
     }
     SmallTitle("设备存储")
     Card(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {

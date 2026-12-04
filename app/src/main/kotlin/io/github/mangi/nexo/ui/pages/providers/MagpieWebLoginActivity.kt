@@ -20,6 +20,9 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.enableEdgeToEdge
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import io.github.mangi.nexo.agent.model.EmbeddedMagpieDaemon
 import kotlinx.coroutines.CancellationException
@@ -39,13 +42,16 @@ class MagpieWebLoginActivity : ComponentActivity() {
     private var statusView: TextView? = null
     private var uaToggleBtn: TextView? = null
     private var finished = false
+    private var loginSessionId = ""
     private var useDesktopUa = true
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
 
         val sessionId = intent.getStringExtra(EXTRA_SESSION_ID).orEmpty().trim()
+        loginSessionId = sessionId
         val initialUrl = intent.getStringExtra(EXTRA_URL).orEmpty().trim()
         val titleText = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "账号授权登录" }
         useDesktopUa = intent.getBooleanExtra(EXTRA_USE_DESKTOP_UA, true)
@@ -207,7 +213,15 @@ class MagpieWebLoginActivity : ComponentActivity() {
         root.addView(header)
         root.addView(bar)
         root.addView(wv)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, windowInsets ->
+            val topBars = windowInsets.getInsets(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout())
+            val bottomBars = windowInsets.getInsets(WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.ime())
+            header.setPadding(36 + topBars.left, 28 + topBars.top, 28 + topBars.right, 24)
+            v.setPadding(0, 0, 0, bottomBars.bottom)
+            windowInsets
+        }
         setContentView(root)
+        ViewCompat.requestApplyInsets(root)
 
         onBackPressedDispatcher.addCallback(
             this,
@@ -307,6 +321,7 @@ class MagpieWebLoginActivity : ComponentActivity() {
         setResult(
             RESULT_OK,
             Intent()
+                .putExtra(EXTRA_RESULT_SESSION_ID, loginSessionId)
                 .putExtra(EXTRA_RESULT_USER, user)
                 .putExtra(EXTRA_RESULT_AGENT, agent),
         )
@@ -318,7 +333,8 @@ class MagpieWebLoginActivity : ComponentActivity() {
         finished = true
         setResult(
             RESULT_ERROR,
-            Intent().putExtra(EXTRA_RESULT_ERROR, message),
+            Intent().putExtra(EXTRA_RESULT_SESSION_ID, loginSessionId)
+                .putExtra(EXTRA_RESULT_ERROR, message),
         )
         finish()
     }
@@ -326,7 +342,7 @@ class MagpieWebLoginActivity : ComponentActivity() {
     private fun finishCancelled() {
         if (finished) return
         finished = true
-        setResult(RESULT_CANCELED)
+        setResult(RESULT_CANCELED, Intent().putExtra(EXTRA_RESULT_SESSION_ID, loginSessionId))
         finish()
     }
 
@@ -344,6 +360,7 @@ class MagpieWebLoginActivity : ComponentActivity() {
         const val EXTRA_URL = "url"
         const val EXTRA_TITLE = "title"
         const val EXTRA_USE_DESKTOP_UA = "use_desktop_ua"
+        const val EXTRA_RESULT_SESSION_ID = "result_session_id"
         const val EXTRA_RESULT_USER = "result_user"
         const val EXTRA_RESULT_AGENT = "result_agent"
         const val EXTRA_RESULT_ERROR = "result_error"

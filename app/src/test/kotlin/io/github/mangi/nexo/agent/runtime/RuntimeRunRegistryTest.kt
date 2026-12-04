@@ -20,6 +20,35 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class RuntimeRunRegistryTest {
+    @Test fun concurrentRetriesOfOneQueueItemShareOneReceiptIncludingAfterHandoff() {
+        val run = RuntimeRunRegistry().accept("r", "chat")
+        val start = CountDownLatch(1)
+        val workers = java.util.concurrent.Executors.newFixedThreadPool(4)
+        val requestIds = setOf("00000000-0000-4000-8000-000000000001")
+        try {
+            val futures = (1..8).map {
+                workers.submit<AgentEvent.UserSupplementReceived?> {
+                    start.await()
+                    run.supplement("先给我看", "q1", sourcePluginRequestIds = requestIds)
+                }
+            }
+            start.countDown()
+            val receipt = AgentEvent.UserSupplementReceived(1, "先给我看", "q1")
+            futures.forEach { assertEquals(receipt, it.get(5, TimeUnit.SECONDS)) }
+            val steering = requireNotNull(run.session.controller.pollSteeringMessage())
+            assertEquals("先给我看", steering.text)
+            assertEquals(requestIds, steering.sourcePluginRequestIds)
+            assertEquals(null, run.session.controller.pollSteeringMessage())
+            assertEquals(null, run.supplement("其他内容", "q1"))
+            val restored = RuntimeRunRegistry.Run(run.snapshotRequest(), AgentRuntimeSession(run.runId))
+            assertEquals(receipt, restored.supplement("先给我看", "q1", sourcePluginRequestIds = requestIds))
+            assertEquals(null, restored.supplement("先给我看", "q1"))
+            assertFalse(restored.session.controller.hasPendingSteering)
+            assertEquals(2, restored.supplement("先给我看", "q2")?.index)
+            assertEquals("先给我看", restored.session.controller.pollSteeringMessage()?.text)
+        } finally { workers.shutdownNow() }
+    }
+
     @Test
     fun pendingRequestsCountTowardCapacityAndDuplicatesDoNotCreateAnotherRun() {
         val registry = RuntimeRunRegistry(capacity = 2)
@@ -82,6 +111,21 @@ class RuntimeRunRegistryTest {
     }
 
     @Test
+    fun acceptedLocalSupplementPersistsOnlyInItsOwnHandoff() {
+        val registry = RuntimeRunRegistry()
+        val first = registry.accept("first", "conversation-a")
+        val other = registry.accept("other", "conversation-b")
+        assertNotNull(first.supplement("列出目录", "queue-1"))
+        assertEquals(null, first.supplement("仅本机处理", "queue-1"))
+        assertEquals(false, first.session.controller.isOnDeviceOnly)
+        assertNotNull(first.supplement("仅本机处理", "queue-2"))
+        val saved = first.snapshotRequest()
+        assertEquals(true, saved.onDeviceOnly)
+        assertEquals(true, AgentUiHandoffPayload.from(saved.handoff!!.payload).onDeviceOnly)
+        assertEquals(false, RunProcessingConstraint.fromRequest(other.snapshotRequest()))
+    }
+
+    @Test
     fun supplementsAndCancellationBelongToTheirOwnRun() {
         val registry = RuntimeRunRegistry()
         val a = registry.accept("a", "conversation-a")
@@ -93,7 +137,7 @@ class RuntimeRunRegistryTest {
         a.session.controller.cancel()
         assertTrue(a.session.controller.isCancelled)
         assertFalse(b.session.controller.isCancelled)
-        assertEquals("补充 B", b.session.controller.pollSteeringMessage())
+        assertEquals("补充 B", b.session.controller.pollSteeringMessage()?.text)
     }
 
     @Test

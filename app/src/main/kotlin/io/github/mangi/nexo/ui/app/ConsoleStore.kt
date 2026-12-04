@@ -14,9 +14,9 @@ import io.github.mangi.nexo.agent.terminal.TerminalRuntime
 import io.github.mangi.nexo.agent.terminal.TerminalScreenBuffer
 import io.github.mangi.nexo.agent.terminal.isLinux
 import io.github.mangi.nexo.agent.terminal.ptySupported
-import io.github.mangi.nexo.agent.terminal.terminalEnvironment
 import io.github.mangi.nexo.core.AndroidAgentLogger
 import io.github.mangi.nexo.agent.terminal.LinuxEnvironmentSettingsRepository
+import io.github.zhh_lgtm.nexo.application.api.TerminalFrame as ConsoleFrame
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
@@ -30,17 +30,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-/** 控制台一帧画面：行快照不可变，渲染层按 id 复用条目、按 version 判断是否重绘。 */
-@Immutable
-internal data class ConsoleFrame(
-    val lines: List<TerminalScreenBuffer.RenderLine> = emptyList(),
-    val screenRows: Int = 0,
-    val cursorRow: Int = 0,
-    val cursorCol: Int = 0,
-    val cursorVisible: Boolean = true,
-    val sessionId: String? = null,
-)
+import io.github.mangi.nexo.agent.terminal.terminalEnvironment
 
 @Immutable
 internal data class ConsoleSessionUi(

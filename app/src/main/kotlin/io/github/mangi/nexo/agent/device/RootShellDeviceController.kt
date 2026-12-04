@@ -1,20 +1,30 @@
 package io.github.mangi.nexo.agent.device
 
 import io.github.mangi.nexo.agent.accessibility.AgentAccessibilityService
+import io.github.mangi.nexo.agent.accessibility.TextWaitQuery
+import io.github.mangi.nexo.agent.accessibility.TextWaitSignal
+import io.github.mangi.nexo.agent.runtime.AgentRunCancelledException
+import io.github.mangi.nexo.agent.runtime.DeviceExecutionChannel
+import io.github.mangi.nexo.agent.runtime.DeviceExecutionStage
+import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
 import io.github.mangi.nexo.agent.media.AgentImageCodec
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.agent.terminal.ShellProcessSupervisor
+import io.github.mangi.nexo.agent.ime.NexoVirtualImeHelper
 import io.github.mangi.nexo.agent.virtualdisplay.CanvasRoutingPolicy
+import io.github.mangi.nexo.agent.virtualdisplay.VirtualDisplayBridgeInput
 import io.github.mangi.nexo.agent.virtualdisplay.VirtualDisplayController
 import io.github.mangi.nexo.agent.virtualdisplay.VirtualDisplayFocusObservation
 import io.github.mangi.nexo.agent.virtualdisplay.VirtualDisplayLease
 import io.github.mangi.nexo.core.AgentLogger
+import io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbRuntime
 
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Rect
 import android.os.Build
+import android.os.Looper
 import android.os.SystemClock
 import android.view.Display
 import java.io.IOException
@@ -50,6 +60,7 @@ internal class RootShellDeviceController(
     private val processSupervisor = ShellProcessSupervisor(rootAvailable = rootAvailable)
 
     override fun close() {
+        WirelessAdbRuntime.closeRunConnection()
         processSupervisor.beginClosing()
         val processes = processSupervisor.takeRemainingProcesses()
         if (processes.isEmpty()) return
@@ -140,7 +151,7 @@ internal class RootShellDeviceController(
             return Observation(displayOwnedByAnotherRun(), null, null, null)
         }
         val accessibility = accessibilityClient()
-        if (accessibility == null && !rootAvailable()) {
+        if (accessibility == null && !canUseShell(displayId)) {
             return Observation(accessibilityUnavailable(), null, null, null)
         }
         val nodeLimit = maxNodes.coerceIn(1, 120)
@@ -155,8 +166,8 @@ internal class RootShellDeviceController(
         val focusSnapshot = focusLease?.let { lease ->
             VirtualDisplayController.snapshotFor(lease)
         }
-        val focus = accessibility
-            ?.currentPackageName(displayId)
+        val observedPackage = accessibility?.currentPackageName(displayId)
+        val focus = observedPackage
             ?.takeIf { it.isNotBlank() }
             ?.let { packageName ->
                 JSONObject()
@@ -176,18 +187,9 @@ internal class RootShellDeviceController(
         val elementObservation = if (includeUiTree) {
             val accessibilitySnapshot = accessibility?.captureNodeSnapshot(nodeLimit, displayId)
             if (accessibilitySnapshot != null) {
-                ElementObservation(
-                    id = accessibilitySnapshot.id,
-                    source = ElementSource.ACCESSIBILITY,
-                    packageName = accessibilitySnapshot.packageName,
-                    windowId = accessibilitySnapshot.windowId,
-                    nodes = accessibilitySnapshot.nodes.map { it.toUiNode() },
-                    maxNodes = nodeLimit,
-                    truncated = accessibilitySnapshot.truncated,
-                    accessibilitySnapshot = accessibilitySnapshot,
-                )
-            } else if (rootAvailable() && !isVirtual) {
-                val rootNodes = dumpUiNodes(nodeLimit)
+                accessibilitySnapshot.toElementObservation(nodeLimit)
+            } else if (canUseShell(displayId) && !isVirtual) {
+                val rootNodes = dumpUiNodes(nodeLimit, displayId)
                 ElementObservation(
                     id = "u${ROOT_OBSERVATION_IDS.incrementAndGet()}",
                     source = ElementSource.UIAUTOMATOR,
@@ -205,7 +207,8 @@ internal class RootShellDeviceController(
             null
         }
         val nodes = elementObservation?.nodes.orEmpty()
-        val capture = if (includeScreenshot) captureScreenshot(displayId) else ScreenCapture.notRequested()
+        val effectiveIncludeScreenshot = includeScreenshot || (isVirtual && (elementObservation == null || nodes.size < 3))
+        val capture = if (effectiveIncludeScreenshot) captureScreenshot(displayId) else ScreenCapture.notRequested()
         val image = capture.image
         if (focusLease != null && !VirtualDisplayController.validate(focusLease)) {
             return Observation(expiredDisplayLease("observe_screen"), null, null, null)
@@ -249,7 +252,7 @@ internal class RootShellDeviceController(
                 "accessibility",
                 JSONObject()
                     .put("available", accessibility != null)
-                    .put("package", accessibility?.currentPackageName(displayId).orEmpty())
+                    .put("package", observedPackage.orEmpty())
                     .put(
                         "note",
                         if (accessibility != null) {
@@ -314,27 +317,61 @@ internal class RootShellDeviceController(
         return Observation(json.toString(), image, elementObservation, coordinateSpace, display)
     }
 
+    fun displayChangeRevision(lease: VirtualDisplayLease): Long? =
+        if (VirtualDisplayController.validate(lease)) accessibilityClient()?.displayChangeRevision(lease.displayId, null, 0)
+        else null
+
+    fun observeVirtualDisplayAfterAction(
+        lease: VirtualDisplayLease,
+        previousRevision: Long?,
+        maxNodes: Int,
+    ): Observation {
+        val started = SystemClock.elapsedRealtime()
+        val service = accessibilityClient()
+        val revision = previousRevision?.let { service?.displayChangeRevision(lease.displayId, it, 220) }
+        val waited = SystemClock.elapsedRealtime() - started
+        val snapshot = VirtualDisplayController.snapshotFor(lease)
+            ?: return Observation(expiredDisplayLease("observe_screen"), null, null, null)
+        val elements = service?.captureNodeSnapshot(maxNodes, lease.displayId)?.toElementObservation(maxNodes)
+        logger.debug {
+            "Agent device action=observe_after_action display=${lease.displayId} wait_ms=$waited " +
+                "changed=${revision != null && revision != previousRevision} " +
+                "tree_ms=${SystemClock.elapsedRealtime() - started - waited} nodes=${elements?.nodes?.size ?: 0}"
+        }
+        return Observation("", null, elements, null, snapshot.width to snapshot.height)
+    }
+
+    private fun AgentAccessibilityService.NodeSnapshot.toElementObservation(maxNodes: Int): ElementObservation =
+        ElementObservation(id, ElementSource.ACCESSIBILITY, packageName, windowId, nodes.map { it.toUiNode() },
+            maxNodes, truncated, accessibilitySnapshot = this)
+
     fun tap(
         x: Int,
         y: Int,
         displayId: Int = Display.DEFAULT_DISPLAY,
         expectedLease: VirtualDisplayLease? = guiLease,
     ): String {
-        if (!isActionLeaseCurrent(displayId, expectedLease)) return expiredDisplayLease("tap")
-        if (accessibilityClient() == null && !rootAvailable()) return accessibilityUnavailable()
+        if (!isActionLeaseCurrent(displayId, expectedLease)) return leaseRejectionJson("tap", expectedLease)
+        val service = accessibilityClient()
+        if (service == null && !canUseShell(displayId)) return accessibilityUnavailable()
         validatePoint(x, y, displayId)
-        accessibilityClient()?.let { service ->
-            val result = service.gestureTap(x.toFloat(), y.toFloat(), displayId = displayId, expectedLease = expectedLease)
+        val command = "${inputCommandPrefix(displayId)} tap $x $y"
+        val result = service?.gestureTap(x.toFloat(), y.toFloat(), displayId = displayId, expectedLease = expectedLease)
+        if (CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
+            return finishVirtualGesture("tap", displayId, expectedLease, command, result) {
+                VirtualDisplayController.injectTapRpc(expectedLease, x, y)
+            }
+        }
+        if (result != null) {
             if (result.ok) {
                 waitForUiSettle("tap")
                 return nodeActionJson("tap", result)
             }
-            if (!GestureFallbackPolicy.mayFallbackToRoot(result.code)) {
+            if (!GestureFallbackPolicy.mayFallbackToRoot(result.code) || !canUseShell(displayId)) {
                 return nodeActionJson("tap", result)
             }
-            if (!rootAvailable()) return nodeActionJson("tap", result)
         }
-        return inputCommandForLease("${inputCommandPrefix(displayId)} tap $x $y", "tap", displayId, expectedLease)
+        return inputCommand(command, "tap")
     }
 
     fun longPress(
@@ -344,26 +381,30 @@ internal class RootShellDeviceController(
         displayId: Int = Display.DEFAULT_DISPLAY,
         expectedLease: VirtualDisplayLease? = guiLease,
     ): String {
-        if (!isActionLeaseCurrent(displayId, expectedLease)) return expiredDisplayLease("long_press")
-        if (accessibilityClient() == null && !rootAvailable()) return accessibilityUnavailable()
+        if (!isActionLeaseCurrent(displayId, expectedLease)) return leaseRejectionJson("long_press", expectedLease)
+        val service = accessibilityClient()
+        if (service == null && !canUseShell(displayId)) return accessibilityUnavailable()
         validatePoint(x, y, displayId)
         val duration = durationMs.coerceIn(300, 3_000)
-        accessibilityClient()?.let { service ->
-            val result = service.gestureTap(
-                x.toFloat(), y.toFloat(), duration.toLong(), displayId = displayId, expectedLease = expectedLease,
-            )
+        val command = "${inputCommandPrefix(displayId)} swipe $x $y $x $y $duration"
+        val result = service?.gestureTap(
+            x.toFloat(), y.toFloat(), duration.toLong(), displayId = displayId, expectedLease = expectedLease,
+        )?.let { if (it.ok) it.copy(method = "GESTURE_LONG_PRESS") else it }
+        if (CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
+            return finishVirtualGesture("long_press", displayId, expectedLease, command, result) {
+                VirtualDisplayController.injectLongPressRpc(expectedLease, x, y, duration)
+            }
+        }
+        if (result != null) {
             if (result.ok) {
                 waitForUiSettle("long_press")
-                return nodeActionJson("long_press", result.copy(method = "GESTURE_LONG_PRESS"))
-            }
-            if (!GestureFallbackPolicy.mayFallbackToRoot(result.code)) {
                 return nodeActionJson("long_press", result)
             }
-            if (!rootAvailable()) return nodeActionJson("long_press", result)
+            if (!GestureFallbackPolicy.mayFallbackToRoot(result.code) || !canUseShell(displayId)) {
+                return nodeActionJson("long_press", result)
+            }
         }
-        return inputCommandForLease(
-            "${inputCommandPrefix(displayId)} swipe $x $y $x $y $duration", "long_press", displayId, expectedLease,
-        )
+        return inputCommand(command, "long_press")
     }
 
     fun swipe(
@@ -375,33 +416,53 @@ internal class RootShellDeviceController(
         displayId: Int = Display.DEFAULT_DISPLAY,
         expectedLease: VirtualDisplayLease? = guiLease,
     ): String {
-        if (!isActionLeaseCurrent(displayId, expectedLease)) return expiredDisplayLease("swipe")
-        if (accessibilityClient() == null && !rootAvailable()) return accessibilityUnavailable()
+        if (!isActionLeaseCurrent(displayId, expectedLease)) return leaseRejectionJson("swipe", expectedLease)
+        val service = accessibilityClient()
+        if (service == null && !canUseShell(displayId)) return accessibilityUnavailable()
         validatePoint(x1, y1, displayId)
         validatePoint(x2, y2, displayId)
         val duration = durationMs.coerceIn(100, 2_000)
-        accessibilityClient()?.let { service ->
-            val result = service.gestureSwipe(
-                x1.toFloat(),
-                y1.toFloat(),
-                x2.toFloat(),
-                y2.toFloat(),
-                duration.toLong(),
-                displayId = displayId,
-                expectedLease = expectedLease,
-            )
+        val command = "${inputCommandPrefix(displayId)} swipe $x1 $y1 $x2 $y2 $duration"
+        val result = service?.gestureSwipe(
+            x1.toFloat(), y1.toFloat(), x2.toFloat(), y2.toFloat(), duration.toLong(),
+            displayId = displayId, expectedLease = expectedLease,
+        )
+        if (CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
+            return finishVirtualGesture("swipe", displayId, expectedLease, command, result) {
+                VirtualDisplayController.injectSwipeRpc(expectedLease, x1, y1, x2, y2, duration)
+            }
+        }
+        if (result != null) {
             if (result.ok) {
                 waitForUiSettle("swipe")
                 return nodeActionJson("swipe", result)
             }
-            if (!GestureFallbackPolicy.mayFallbackToRoot(result.code)) {
+            if (!GestureFallbackPolicy.mayFallbackToRoot(result.code) || !canUseShell(displayId)) {
                 return nodeActionJson("swipe", result)
             }
-            if (!rootAvailable()) return nodeActionJson("swipe", result)
         }
-        return inputCommandForLease(
-            "${inputCommandPrefix(displayId)} swipe $x1 $y1 $x2 $y2 $duration", "swipe", displayId, expectedLease,
-        )
+        return inputCommand(command, "swipe")
+    }
+
+    private fun finishVirtualGesture(
+        tool: String,
+        displayId: Int,
+        lease: VirtualDisplayLease?,
+        command: String,
+        accessibility: AgentAccessibilityService.NodeActionResult?,
+        bridge: () -> VirtualDisplayBridgeInput,
+    ): String {
+        if (accessibility != null && !GestureFallbackPolicy.mayFallbackToRoot(accessibility.code)) {
+            return nodeActionJson(tool, accessibility)
+        }
+        return when (bridge()) {
+            VirtualDisplayBridgeInput.SENT -> okJson(tool, "virtual_display_rpc")
+            VirtualDisplayBridgeInput.UNKNOWN -> bridgeOutcomeUnknown(tool)
+            VirtualDisplayBridgeInput.NOT_SENT -> {
+                if (canUseShell(displayId)) inputCommandForLease(command, tool, displayId, lease)
+                else accessibility?.let { nodeActionJson(tool, it) } ?: accessibilityUnavailable()
+            }
+        }
     }
 
     fun scroll(
@@ -430,8 +491,8 @@ internal class RootShellDeviceController(
                 ),
             )
         }
-        if (!rootAvailable()) return accessibilityUnavailable()
-        val beforeNodes = dumpUiNodes(120)
+        if (!canUseShell(displayId)) return accessibilityUnavailable()
+        val beforeNodes = dumpUiNodes(120, displayId)
         val targetBounds = beforeNodes
             .asSequence()
             .filter(UiNode::scrollable)
@@ -456,15 +517,55 @@ internal class RootShellDeviceController(
         if (text.length > MAX_INPUT_TEXT_CHARS) {
             return errorJson("TEXT_TOO_LONG", "input_text 最多支持 $MAX_INPUT_TEXT_CHARS 个字符")
         }
-        accessibilityClient()?.let { service ->
-            val result = service.inputTextFocused(text, displayId = displayId)
+        val isVirtual = CanvasRoutingPolicy.isVirtualDisplay(displayId)
+        val lease = guiLease
+        if (!isActionLeaseCurrent(displayId, lease)) return leaseRejectionJson("input_text", lease)
+        val result = accessibilityClient()?.let { service ->
+            dispatchNodeAction(displayId, lease) { service.inputTextFocused(text, displayId = displayId) }
+        }
+        if (result != null) {
             if (result.ok) {
-                waitForUiSettle("input_text")
+                if (!isVirtual) waitForUiSettle("input_text")
                 return nodeActionJson("input_text", result)
             }
-            return nodeActionJson("input_text", result)
+            if (result.code == "ACTION_OUTCOME_UNKNOWN") return nodeActionJson("input_text", result)
         }
-        return errorJson(
+        val lastFailure = result?.let { nodeActionJson("input_text", it) }
+        if (isVirtual) {
+            if (result?.code == "ACTION_FAILED") {
+                when (VirtualDisplayController.injectPasteTextRpc(lease, text)) {
+                    VirtualDisplayBridgeInput.SENT -> return JSONObject(okJson("input_text", "virtual_display_paste"))
+                        .put("chars", text.length).put("clipboard_written", true).toString()
+                    VirtualDisplayBridgeInput.UNKNOWN -> return bridgeOutcomeUnknown("input_text")
+                    VirtualDisplayBridgeInput.NOT_SENT -> Unit
+                }
+            }
+            return lastFailure ?: accessibilityUnavailable()
+        }
+        if (rootAvailable()) {
+            val ime = tryRootImeInput(text, replaceExisting = false)
+            if (ime.outcomeUnknown) return errorJson("ACTION_OUTCOME_UNKNOWN", ime.unknownOutcomeMessage())
+            if (ime.exitCode == 0) {
+                waitForUiSettle("input_text")
+                return JSONObject().put("ok", true).put("tool", "input_text").put("chars", text.length)
+                    .put("executor", "nexo_virtual_ime").toString()
+            }
+        }
+        if (canUseShell(displayId)) {
+            val focusedFields = dumpUiNodes(120, displayId).filter { it.focused && it.editable && it.enabled }
+            if (focusedFields.size != 1) {
+                return errorJson("FOCUS_NOT_CONFIRMED", "无线调试只会在界面中恰好一个可编辑输入框获得焦点时输入文本")
+            }
+            val result = context?.let { WirelessAdbRuntime.inputText(it, text) }
+                ?: return errorJson("WIRELESS_ADB_DISABLED", "无线调试当前不可用")
+            if (result.outcomeUnknown) return errorJson("ACTION_OUTCOME_UNKNOWN", WIRELESS_ADB_OUTCOME_UNKNOWN)
+            return if (result.ok) {
+                waitForUiSettle("input_text")
+                JSONObject().put("ok", true).put("tool", "input_text").put("chars", text.length)
+                    .put("executor", "wireless_adb").toString()
+            } else errorJson(result.errorCode.ifBlank { "INPUT_FAILED" }, result.outputText())
+        }
+        return lastFailure ?: errorJson(
             "ACCESSIBILITY_UNAVAILABLE",
             "input_text 需要无障碍服务确认真实输入焦点；本次未发送任何按键",
         )
@@ -479,16 +580,34 @@ internal class RootShellDeviceController(
         if (text.length > MAX_REPLACE_TEXT_CHARS) {
             return errorJson("TEXT_TOO_LONG", "replace_text 最多支持 $MAX_REPLACE_TEXT_CHARS 个字符")
         }
+        val targetDisplayId = observation?.accessibilitySnapshot?.displayId ?: displayId
+        val isVirtual = CanvasRoutingPolicy.isVirtualDisplay(targetDisplayId)
+        val lease = guiLease
+        if (!isActionLeaseCurrent(targetDisplayId, lease)) return leaseRejectionJson("replace_text", lease)
+        var lastFailure: String? = null
         accessibilityClient()?.let { service ->
             val snapshot = observation?.accessibilitySnapshot
-            val result = service.setTextNode(snapshot, index, text, displayId = displayId)
+            val result = dispatchNodeAction(targetDisplayId, lease) {
+                service.setTextNode(snapshot, index, text, displayId = targetDisplayId)
+            }
             if (result.ok) {
-                waitForUiSettle("replace_text")
+                if (!isVirtual) waitForUiSettle("replace_text")
                 return nodeActionJson("replace_text", result)
             }
-            return nodeActionJson("replace_text", result)
+            if (result.code == "ACTION_OUTCOME_UNKNOWN") return nodeActionJson("replace_text", result)
+            lastFailure = nodeActionJson("replace_text", result)
         }
-        return errorJson("ACCESSIBILITY_UNAVAILABLE", "replace_text 需要先启用 Nexo Agent 无障碍服务")
+        // The bridge paste inserts at the selection and the default IME can target another display.
+        if (text.isNotEmpty() && !isVirtual && rootAvailable()) {
+            val ime = tryRootImeInput(text, replaceExisting = true)
+            if (ime.outcomeUnknown) return errorJson("ACTION_OUTCOME_UNKNOWN", ime.unknownOutcomeMessage())
+            if (ime.exitCode == 0) {
+                waitForUiSettle("replace_text")
+                return JSONObject().put("ok", true).put("tool", "replace_text").put("chars", text.length)
+                    .put("executor", "nexo_virtual_ime").toString()
+            }
+        }
+        return lastFailure ?: errorJson("ACCESSIBILITY_UNAVAILABLE", "replace_text 需要先启用 Nexo Agent 无障碍服务")
     }
 
     fun clearText(
@@ -522,12 +641,12 @@ internal class RootShellDeviceController(
                 ?: return errorJson("ACCESSIBILITY_UNAVAILABLE", "无障碍服务已断开，请重新观察屏幕")
             val result = service.clickNode(snapshot, index, expectedLease)
             if (result.ok) {
-                waitForUiSettle("tap")
+                if (!CanvasRoutingPolicy.isVirtualDisplay(displayId)) waitForUiSettle("tap")
                 return nodeActionJson("tap_element", result)
             }
             return nodeActionJson("tap_element", result)
         }
-        if (!rootAvailable()) return rootRequired()
+        if (!canUseShell(displayId)) return rootRequired()
         val resolved = resolveUiAutomatorNode(observation, index)
             ?: return errorJson("STALE_NODE", "无法在当前界面唯一确认目标节点，请重新观察屏幕")
         val node = resolved.node
@@ -560,12 +679,12 @@ internal class RootShellDeviceController(
                 ?: return errorJson("ACCESSIBILITY_UNAVAILABLE", "无障碍服务已断开，请重新观察屏幕")
             val result = service.longClickNode(snapshot, index, durationMs.toLong(), expectedLease)
             if (result.ok) {
-                waitForUiSettle("long_press")
+                if (!CanvasRoutingPolicy.isVirtualDisplay(displayId)) waitForUiSettle("long_press")
                 return nodeActionJson("long_press_element", result)
             }
             return nodeActionJson("long_press_element", result)
         }
-        if (!rootAvailable()) return rootRequired()
+        if (!canUseShell(displayId)) return rootRequired()
         val resolved = resolveUiAutomatorNode(observation, index)
             ?: return errorJson("STALE_NODE", "无法在当前界面唯一确认目标节点，请重新观察屏幕")
         val node = resolved.node
@@ -607,7 +726,7 @@ internal class RootShellDeviceController(
                 result = service.scrollNode(snapshot, index, parsed, parsedAmount, expectedLease),
             )
         }
-        if (!rootAvailable()) return rootRequired()
+        if (!canUseShell(displayId)) return rootRequired()
         val resolved = resolveUiAutomatorNode(observation, index)
             ?: return scrollErrorJson(
                 "scroll_element",
@@ -644,11 +763,15 @@ internal class RootShellDeviceController(
         val normalized = button.uppercase()
         if (normalized == "PASTE" && !rootAvailable()) return rootRequired()
         val isVirtual = CanvasRoutingPolicy.isVirtualDisplay(displayId)
+        val lease = guiLease
+        if (!isActionLeaseCurrent(displayId, lease)) return leaseRejectionJson("press_key", lease)
+        if (isVirtual && normalized in setOf("NOTIFICATIONS", "QUICK_SETTINGS")) {
+            return errorJson("DISPLAY_KEY_UNSUPPORTED", "系统面板只支持主屏操作；请使用 open_system_panel")
+        }
         accessibilityClient()?.let { service ->
             when (normalized) {
                 "BACK", "HOME", "RECENTS", "NOTIFICATIONS", "QUICK_SETTINGS" -> {
-                    // 虚拟屏上若存在 Root，优先通过 input -d 定向发送按键，避免 GLOBAL_ACTION 误作用于物理主屏。
-                    if (!isVirtual || !rootAvailable()) {
+                    if (!isVirtual) {
                         val actionResult = service.globalActionResult(normalized)
                         if (actionResult.ok) {
                             waitForUiSettle("press_key")
@@ -661,24 +784,44 @@ internal class RootShellDeviceController(
                                 JSONObject(it).put("button", normalized).toString()
                             }
                         }
-                        if (!rootAvailable()) return nodeActionJson("press_key", actionResult)
+                        if (!canUseShell(displayId)) return nodeActionJson("press_key", actionResult)
                     }
                 }
                 "ENTER" -> {
-                    val result = service.imeEnter(displayId = displayId)
+                    val result = dispatchNodeAction(displayId, lease) { service.imeEnter(displayId = displayId) }
                     if (result.ok) {
-                        waitForUiSettle("press_key")
+                        if (!isVirtual) waitForUiSettle("press_key")
                         return nodeActionJson("press_key", result).let {
                             JSONObject(it).put("button", normalized).toString()
                         }
                     }
-                    return nodeActionJson("press_key", result).let {
-                        JSONObject(it).put("button", normalized).toString()
+                    if (result.code == "ACTION_OUTCOME_UNKNOWN" || result.code == "DISPLAY_LEASE_EXPIRED" ||
+                        !canUseShell(displayId)) {
+                        return nodeActionJson("press_key", result).let {
+                            JSONObject(it).put("button", normalized).toString()
+                        }
                     }
                 }
             }
         }
-        if (!rootAvailable()) return accessibilityUnavailable()
+        if (isVirtual && normalized in setOf("BACK", "HOME", "ENTER", "RECENTS", "PASTE") &&
+            isActionLeaseCurrent(displayId, lease)
+        ) {
+            val rpcKeyCode = when (normalized) {
+                "BACK" -> android.view.KeyEvent.KEYCODE_BACK
+                "HOME" -> android.view.KeyEvent.KEYCODE_HOME
+                "ENTER" -> android.view.KeyEvent.KEYCODE_ENTER
+                "RECENTS" -> android.view.KeyEvent.KEYCODE_APP_SWITCH
+                else -> android.view.KeyEvent.KEYCODE_PASTE
+            }
+            when (VirtualDisplayController.injectKeyRpc(lease, rpcKeyCode)) {
+                VirtualDisplayBridgeInput.SENT ->
+                    return JSONObject(okJson("press_key", "virtual_display_rpc")).put("button", normalized).toString()
+                VirtualDisplayBridgeInput.UNKNOWN -> return bridgeOutcomeUnknown("press_key")
+                VirtualDisplayBridgeInput.NOT_SENT -> Unit
+            }
+        }
+        if (!canUseShell(displayId)) return accessibilityUnavailable()
         val keyCode = when (normalized) {
             "BACK" -> 4
             "HOME" -> 3
@@ -695,7 +838,7 @@ internal class RootShellDeviceController(
             ).let { JSONObject(it).put("button", normalized).toString() }
             else -> return errorJson("INVALID_ARGUMENT", "button 仅支持 BACK/HOME/ENTER/RECENTS/PASTE/NOTIFICATIONS/QUICK_SETTINGS")
         }
-        return inputCommand("${inputCommandPrefix(displayId)} keyevent $keyCode", "press_key")
+        return inputCommandForLease("${inputCommandPrefix(displayId)} keyevent $keyCode", "press_key", displayId, lease)
     }
 
     fun waitMs(durationMs: Int): String {
@@ -717,23 +860,35 @@ internal class RootShellDeviceController(
     ): String {
         val needle = text.trim()
         if (needle.isBlank()) return errorJson("INVALID_ARGUMENT", "text 不能为空")
+        if (Looper.getMainLooper().isCurrentThread) return errorJson("MAIN_THREAD_WAIT", "请在工作线程等待屏幕文本")
         val timeout = timeoutMs.coerceIn(500, 60_000)
-        val deadline = System.currentTimeMillis() + timeout
+        val deadline = SystemClock.elapsedRealtime() + timeout
+        val query = TextWaitQuery(needle, includeDesc, matchMode)
+        var previous: Long? = null
         var attempts = 0
         val isVirtual = CanvasRoutingPolicy.isVirtualDisplay(displayId)
-        while (System.currentTimeMillis() <= deadline) {
+        fun checkActive() {
+            if (processSupervisor.isClosing) throw AgentRunCancelledException()
+            RuntimeInvocationScope.controller?.throwIfStopped() ?: RuntimeInvocationScope.resourceScope?.checkActive()
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+        }
+        while (true) {
+            checkActive()
             attempts++
             val service = accessibilityClient()
-            if (service == null && !rootAvailable()) return accessibilityUnavailable()
-            val nodes = service
-                ?.queryNodes(120, displayId)
-                ?.map { it.toUiNode() }
-                ?.takeIf { it.isNotEmpty() }
-                ?: if (rootAvailable() && !isVirtual) dumpUiNodes(120) else emptyList()
-            val match = nodes.firstOrNull { node ->
-                val haystacks = if (includeDesc) listOf(node.text, node.desc) else listOf(node.text)
-                haystacks.any { value -> matches(value, needle, matchMode) }
+            if (service == null && !canUseShell(displayId)) return accessibilityUnavailable()
+            val sample = if (displayId == Display.DEFAULT_DISPLAY) {
+                service?.queryMainText(query, previous, (deadline - SystemClock.elapsedRealtime()).coerceIn(0, TextWaitSignal.POLL_MS))
+            } else null
+            checkActive()
+            val useShell = !isVirtual && sample?.allowShellFallback != false && canUseShell(displayId)
+            val match = when {
+                sample?.match != null -> sample.match.toUiNode()
+                isVirtual -> service?.queryNodes(120, displayId)?.firstOrNull { query.matches(it.text, it.desc) }?.toUiNode()
+                useShell -> dumpUiNodes(120, displayId).firstOrNull { query.matches(it.text, it.desc) }
+                else -> null
             }
+            checkActive()
             if (match != null) {
                 val matchedNode = match.toJson(screenSize(displayId))
                 matchedNode.remove("index")
@@ -746,7 +901,10 @@ internal class RootShellDeviceController(
                     .put("note", "等待查询不会发布元素快照；如需节点动作，请重新调用 observe_screen")
                     .toString()
             }
-            Thread.sleep(350)
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining <= 0) break
+            previous = sample?.revision?.takeUnless { useShell }
+            if (previous == null) Thread.sleep(minOf(remaining, TextWaitSignal.POLL_MS))
         }
         return JSONObject()
             .put("ok", false)
@@ -772,7 +930,7 @@ internal class RootShellDeviceController(
         while (System.currentTimeMillis() <= deadline) {
             attempts++
             val service = accessibilityClient()
-            if (service == null && !rootAvailable()) return accessibilityUnavailable()
+            if (service == null && !canUseShell(displayId)) return accessibilityUnavailable()
             lastPackage = service?.currentPackageName(displayId).orEmpty()
             if (lastPackage == target) {
                 return JSONObject()
@@ -865,10 +1023,12 @@ internal class RootShellDeviceController(
         if (text.length > MAX_CLIPBOARD_TEXT_CHARS) {
             return errorJson("TEXT_TOO_LONG", "paste_text 最多支持 $MAX_CLIPBOARD_TEXT_CHARS 个字符")
         }
+        val lease = guiLease
+        if (!isActionLeaseCurrent(displayId, lease)) return leaseRejectionJson("paste_text", lease)
         accessibilityClient()?.let { service ->
-            val result = service.pasteText(text, displayId = displayId)
+            val result = dispatchNodeAction(displayId, lease) { service.pasteText(text, displayId = displayId) }
             if (result.ok) {
-                waitForUiSettle("input_text")
+                if (!CanvasRoutingPolicy.isVirtualDisplay(displayId)) waitForUiSettle("input_text")
                 return nodeActionJson("paste_text", result)
             }
             return nodeActionJson("paste_text", result)
@@ -899,9 +1059,9 @@ internal class RootShellDeviceController(
                     JSONObject(it).put("panel", normalized).toString()
                 }
             }
-            if (!rootAvailable()) return nodeActionJson("open_system_panel", actionResult)
+            if (!canUseShell(Display.DEFAULT_DISPLAY)) return nodeActionJson("open_system_panel", actionResult)
         }
-        if (!rootAvailable()) return accessibilityUnavailable()
+        if (!canUseShell(Display.DEFAULT_DISPLAY)) return accessibilityUnavailable()
         val command = when (accessibilityAction) {
             "NOTIFICATIONS" -> "cmd statusbar expand-notifications"
             else -> "cmd statusbar expand-settings"
@@ -1044,8 +1204,9 @@ internal class RootShellDeviceController(
                 )
             }
         }
+        val useRoot = rootAvailable()
         if (
-            !rootAvailable() ||
+            (!useRoot && context?.let(WirelessAdbRuntime::canAttemptConnection) != true) ||
             !ScreenshotOutcomePolicy.mayFallbackToRoot(
                 excludedPackagesPresent = excludedPackages.isNotEmpty(),
                 criticalWindowMissing = false,
@@ -1062,36 +1223,39 @@ internal class RootShellDeviceController(
             }
             return ScreenCapture.failed(source = "accessibility", code = code)
         }
-        logger.debug {
-            "Agent device action=capture_screenshot outcome=fallback source=root"
-        }
-        // 无需排除入口窗口时才回退 root screencap；否则宁可返回无图，也不把错误浮窗交给模型。
-        val result = runSuBytes("screencap -p", timeoutSeconds = 8)
-        if (result.exitCode != 0 || result.output.isEmpty()) {
-            logger.warn(
-                "Agent device action=capture_screenshot outcome=failed source=root " +
-                    "exitCode=${result.exitCode} outputBytes=${result.output.size} " +
-                    "errorChars=${result.stderr.length}"
-            )
-            return ScreenCapture.failed(source = "root")
+        val source = if (useRoot) "root" else "wireless_adb"
+        logger.debug { "Agent device action=capture_screenshot outcome=fallback source=$source" }
+        val screenBytes = if (useRoot) {
+            val result = runSuBytes("screencap -p", timeoutSeconds = 8)
+            if (result.exitCode != 0 || result.output.isEmpty()) {
+                logger.warn("Agent device action=capture_screenshot outcome=failed source=$source exitCode=${result.exitCode}")
+                return ScreenCapture.failed(source = source)
+            }
+            result.output
+        } else {
+            val result = WirelessAdbRuntime.captureScreenshot(requireNotNull(context))
+            if (!result.ok || result.stdout.isEmpty()) {
+                return ScreenCapture.failed(source = source, code = result.readFailureCode())
+            }
+            result.stdout
         }
         val encodeStartedAt = SystemClock.elapsedRealtime()
         val image = runCatching {
-            AgentImageCodec.fromScreenBytes(result.output, source = "screen")
+            AgentImageCodec.fromScreenBytes(screenBytes, source = "screen")
         }.onFailure { throwable ->
             logger.warn(
-                "Agent device action=encode_screenshot outcome=failed source=root " +
+                "Agent device action=encode_screenshot outcome=failed source=$source " +
                     "type=${throwable.javaClass.simpleName}"
             )
-        }.getOrNull() ?: return ScreenCapture.failed(source = "root")
+        }.getOrNull() ?: return ScreenCapture.failed(source = source, code = "SCREENSHOT_DECODE_FAILED")
         logger.debug {
-            "Agent device action=capture_screenshot outcome=completed source=root " +
+            "Agent device action=capture_screenshot outcome=completed source=$source " +
                 "encode_ms=${SystemClock.elapsedRealtime() - encodeStartedAt} " +
                 "image=${image.width}x${image.height} bytes=${image.bytes}"
         }
         return ScreenCapture(
             image = image,
-            source = "root",
+            source = source,
             complete = true,
             partial = false,
             expectedWindows = 1,
@@ -1100,15 +1264,27 @@ internal class RootShellDeviceController(
     }
 
     private fun dumpUiNodes(maxNodes: Int): List<UiNode> {
-        if (!rootAvailable()) return emptyList()
-        val result = runSuText(
+        return dumpUiNodes(maxNodes, Display.DEFAULT_DISPLAY)
+    }
+
+    private fun dumpUiNodes(maxNodes: Int, displayId: Int): List<UiNode> {
+        if (!canUseShell(displayId)) return emptyList()
+        val useRoot = rootAvailable()
+        val result = if (useRoot) runSuText(
             "uiautomator dump --compressed /data/local/tmp/nexo_window.xml >/dev/null && " +
                 "cat /data/local/tmp/nexo_window.xml && rm -f /data/local/tmp/nexo_window.xml",
-            timeoutSeconds = 10
-        )
+            timeoutSeconds = 10,
+        ) else {
+            val read = context?.let(WirelessAdbRuntime::readUiTree) ?: return emptyList()
+            if (!read.ok || read.stdout.isEmpty()) {
+                logger.warn("Agent device action=dump_ui outcome=failed source=wireless_adb code=${read.readFailureCode()}")
+                return emptyList()
+            }
+            ShellTextResult(0, read.outputText())
+        }
         if (result.exitCode != 0 || result.output.isBlank()) {
             logger.warn(
-                "Agent device action=dump_ui outcome=failed source=root " +
+                "Agent device action=dump_ui outcome=failed source=${if (useRoot) "root" else "wireless_adb"} " +
                     "exitCode=${result.exitCode} outputChars=${result.output.length}"
             )
             return emptyList()
@@ -1161,10 +1337,21 @@ internal class RootShellDeviceController(
     }
 
     private fun focusedWindow(): JSONObject {
-        if (!rootAvailable()) return JSONObject().put("source", "unavailable")
-        val result = runSuText("dumpsys window", timeoutSeconds = 8)
+        val useRoot = rootAvailable()
+        val output = if (useRoot) {
+            runSuText("dumpsys window", timeoutSeconds = 8).output
+        } else {
+            val read = context?.let(WirelessAdbRuntime::readWindowState)
+            if (read == null || !read.ok || read.stdout.isEmpty()) {
+                return JSONObject().put("source", "unavailable").put("code", read?.readFailureCode())
+            }
+            read.outputText()
+        }
+        if (output.isBlank()) return JSONObject().put("source", "unavailable")
+        val result = ShellTextResult(0, output)
         val focused = FocusedWindowParser.parse(result.output)
         return JSONObject()
+            .put("source", if (useRoot) "root" else "wireless_adb")
             .put("raw", focused?.rawLine?.take(240).orEmpty())
             .put("component", focused?.component.orEmpty())
             .put("package", focused?.packageName.orEmpty())
@@ -1178,8 +1365,15 @@ internal class RootShellDeviceController(
             }
         }
         accessibilityClient()?.displaySize(displayId)?.let { return it }
-        if (!rootAvailable()) throw DeviceControlUnavailableException()
-        val result = runSuText("wm size", timeoutSeconds = 5)
+        val output = if (rootAvailable()) {
+            runSuText("wm size", timeoutSeconds = 5).output
+        } else {
+            val read = context?.let(WirelessAdbRuntime::readDisplaySize) ?: throw DeviceControlUnavailableException()
+            if (!read.ok || read.stdout.isEmpty()) throw DeviceControlUnavailableException(read.readFailureCode())
+            read.outputText()
+        }
+        if (output.isBlank()) throw DeviceControlUnavailableException()
+        val result = ShellTextResult(0, output)
         return AndroidDisplaySizeParser.parse(result.output)
             ?: error("无法读取屏幕尺寸：${result.output.take(160)}")
     }
@@ -1216,7 +1410,7 @@ internal class RootShellDeviceController(
         val command = "${inputCommandPrefix(displayId)} swipe ${gesture.start.x} ${gesture.start.y} " +
             "${gesture.end.x} ${gesture.end.y} 300"
         var commandResult: ShellTextResult? = null
-        val invoke = { commandResult = runSuText(command, timeoutSeconds = 8) }
+        val invoke = { commandResult = runInputCommand(command, timeoutSeconds = 8) }
         val dispatched = if (CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
             VirtualDisplayController.dispatchIfLeaseCurrent(expectedLease, invoke)
         } else {
@@ -1230,6 +1424,9 @@ internal class RootShellDeviceController(
         val result = commandResult ?: return scrollErrorJson(
             tool, direction, "ACTION_FAILED", "Root 滚动命令未返回结果",
         )
+        if (result.outcomeUnknown) {
+            return scrollErrorJson(tool, direction, "ACTION_OUTCOME_UNKNOWN", result.unknownOutcomeMessage())
+        }
         if (result.output == "ROOT_REQUIRED" && result.exitCode == -1) return rootRequired()
         val commandOutcome = ShellActionOutcomePolicy.classify(result.exitCode)
         if (commandOutcome == ShellActionOutcomePolicy.Outcome.FAILED) {
@@ -1366,13 +1563,17 @@ internal class RootShellDeviceController(
                 "${node.desc}|${node.bounds.toShortString()}"
         }
 
-    private fun inputCommand(command: String, tool: String): String {
-        if (!rootAvailable()) return rootRequired()
-        val result = runSuText(command, timeoutSeconds = 8)
+    private fun inputCommand(command: String, tool: String, lease: VirtualDisplayLease? = null): String {
+        val result = runInputCommand(command, timeoutSeconds = 8, lease = lease)
+        if (result.output == "GUI_DISPLAY_LEASE_REJECTED" && result.exitCode == -1) return leaseRejectionJson(tool, lease)
+        if (result.outcomeUnknown) return errorJson("ACTION_OUTCOME_UNKNOWN", result.unknownOutcomeMessage())
+        if (result.output in setOf("ROOT_REVOKED", "WIRELESS_ADB_REVOKED")) {
+            return errorJson(result.output, result.output)
+        }
         if (result.output == "ROOT_REQUIRED" && result.exitCode == -1) return rootRequired()
         return when (ShellActionOutcomePolicy.classify(result.exitCode)) {
             ShellActionOutcomePolicy.Outcome.SUCCEEDED -> {
-                waitForUiSettle(tool)
+                if (lease == null) waitForUiSettle(tool)
                 JSONObject()
                     .put("ok", true)
                     .put("tool", tool)
@@ -1394,12 +1595,28 @@ internal class RootShellDeviceController(
         expectedLease: VirtualDisplayLease?,
     ): String {
         if (!CanvasRoutingPolicy.isVirtualDisplay(displayId)) return inputCommand(command, tool)
-        var result: String? = null
-        val dispatched = VirtualDisplayController.dispatchIfLeaseCurrent(expectedLease) {
-            result = inputCommand(command, tool)
+        if (expectedLease == null || !isActionLeaseCurrent(displayId, expectedLease)) {
+            return leaseRejectionJson(tool, expectedLease)
         }
-        return result ?: if (dispatched) errorJson("ACTION_FAILED", "Root 输入未返回结果") else expiredDisplayLease(tool)
+        return inputCommand(command, tool, expectedLease)
     }
+
+    private fun dispatchNodeAction(
+        displayId: Int,
+        lease: VirtualDisplayLease?,
+        action: () -> AgentAccessibilityService.NodeActionResult,
+    ): AgentAccessibilityService.NodeActionResult {
+        if (!CanvasRoutingPolicy.isVirtualDisplay(displayId)) return action()
+        var result: AgentAccessibilityService.NodeActionResult? = null
+        VirtualDisplayController.dispatchIfLeaseCurrent(lease) { result = action() }
+        return result ?: AgentAccessibilityService.NodeActionResult.failure(
+            "DISPLAY_LEASE_EXPIRED", "虚拟屏操作所属会话已变化，请重新观察后再操作。",
+        )
+    }
+
+    private fun bridgeOutcomeUnknown(tool: String): String = JSONObject(
+        nodeActionJson(tool, AgentAccessibilityService.NodeActionResult.outcomeUnknown()),
+    ).put("executor", "virtual_display_rpc").toString()
 
     private fun waitForUiSettle(tool: String) {
         val delayMs = when (tool) {
@@ -1464,12 +1681,48 @@ internal class RootShellDeviceController(
         )
     }
 
-    private fun runSuText(command: String, timeoutSeconds: Long): ShellTextResult {
+    private fun tryRootImeInput(text: String, replaceExisting: Boolean): ShellTextResult {
+        val lifetime = RootAccess.executionLifetime
+        var uncertain: ShellTextResult? = null
+        val injected = NexoVirtualImeHelper.tryInjectText(
+            context, text, replaceExisting, canContinue = { !lifetime.isRevoked },
+        ) { command ->
+            val result = runSuText(command, 4L, lifetime = lifetime)
+            if (result.outcomeUnknown) uncertain = result
+            result.exitCode to result.output
+        }
+        return uncertain ?: ShellTextResult(if (injected) 0 else -1, "")
+    }
+
+    private fun runSuText(
+        command: String,
+        timeoutSeconds: Long,
+        lease: VirtualDisplayLease? = null,
+        lifetime: RootExecutionLifetime = RootAccess.executionLifetime,
+    ): ShellTextResult {
+        if (lifetime.isRevoked) return ShellTextResult(-1, "ROOT_REVOKED")
         if (!rootAvailable()) return ShellTextResult(-1, "ROOT_REQUIRED")
-        val result = runRootProcess(command, timeoutSeconds)
+        val result = runRootProcess(command, timeoutSeconds, lease, lifetime)
         val output = listOf(result.output.decodeToString(), result.stderr.decodeToString())
             .filter(String::isNotBlank).joinToString("\n").trim()
-        return ShellTextResult(result.exitCode, output)
+        return ShellTextResult(result.exitCode, output, result.outcomeUnknown)
+    }
+
+    private fun canUseShell(displayId: Int): Boolean = rootAvailable() ||
+        displayId == Display.DEFAULT_DISPLAY && context?.let(WirelessAdbRuntime::canAttemptConnection) == true
+
+    private fun runInputCommand(command: String, timeoutSeconds: Long, lease: VirtualDisplayLease? = null): ShellTextResult {
+        if (rootAvailable()) return runSuText(command, timeoutSeconds, lease)
+        if (lease != null) return ShellTextResult(-1, "ROOT_REQUIRED")
+        if (context == null) {
+            return ShellTextResult(-1, "WIRELESS_ADB_DISABLED")
+        }
+        val result = WirelessAdbRuntime.executeInputCommand(context, command)
+        return ShellTextResult(
+            exitCode = result.exitCode ?: -1,
+            output = result.outputText().ifBlank { result.errorCode },
+            outcomeUnknown = result.outcomeUnknown,
+        )
     }
 
     private fun runSuBytes(command: String, timeoutSeconds: Long): ShellBytesResult {
@@ -1478,14 +1731,22 @@ internal class RootShellDeviceController(
         return ShellBytesResult(result.exitCode, result.output, result.stderr.decodeToString())
     }
 
-    private fun runRootProcess(command: String, timeoutSeconds: Long): ProcessBytesResult {
+    private fun runRootProcess(
+        command: String,
+        timeoutSeconds: Long,
+        lease: VirtualDisplayLease? = null,
+        lifetime: RootExecutionLifetime = RootAccess.executionLifetime,
+    ): ProcessBytesResult {
         val envelope = RootCommandEnvelope(command)
-        val result = runProcess(timeoutSeconds, envelope.script)
+        val result = runProcess(timeoutSeconds, envelope.script, lease, lifetime)
         val rootOutput = envelope.inspect(result.stderr.decodeToString())
+        if (rootOutput.granted) {
+            RuntimeInvocationScope.recordDeviceExecution(DeviceExecutionChannel.ROOT, DeviceExecutionStage.ROOT_VERIFIED)
+        }
         val completed = result.exitCode >= 0 && result.stderrComplete && !processSupervisor.isClosing
         if (rootOutput.denied(completed)) {
-            RootAccess.markDenied()
-            logger.warn("Agent root access outcome=denied code=ROOT_REQUIRED")
+            if (rootOutput.confirmsDenial(result.exitCode)) RootAccess.markDenied(lifetime)
+            logger.warn("Agent root access outcome=not_verified code=ROOT_REQUIRED")
             return ProcessBytesResult(-1, ByteArray(0), "ROOT_REQUIRED".toByteArray())
         }
         return result.copy(stderr = rootOutput.stderr.toByteArray())
@@ -1494,9 +1755,28 @@ internal class RootShellDeviceController(
     private fun runProcess(
         timeoutSeconds: Long,
         command: String,
+        lease: VirtualDisplayLease?,
+        lifetime: RootExecutionLifetime,
     ): ProcessBytesResult {
-        val process = processSupervisor.startShellProcess("root", command, mergeStderr = false)
-            ?: return ProcessBytesResult(-1, ByteArray(0), "GUI_PROCESS_UNAVAILABLE".toByteArray())
+        var dispatched = false
+        fun startRootProcess() = processSupervisor.startShellProcess(
+            "root", command, mergeStderr = false, rootLifetime = lifetime,
+            onProcessStarted = {
+                dispatched = true
+                RuntimeInvocationScope.recordDeviceExecution(DeviceExecutionChannel.ROOT, DeviceExecutionStage.PROCESS_STARTED)
+            },
+        )
+        val process = (if (lease == null) {
+            startRootProcess()
+        } else {
+            var started: Process? = null
+            if (!VirtualDisplayController.dispatchIfLeaseCurrent(lease) {
+                    started = startRootProcess()
+                }) return ProcessBytesResult(-1, ByteArray(0), "GUI_DISPLAY_LEASE_REJECTED".toByteArray())
+            started
+        })
+            ?: return if (lifetime.isRevoked) revokedRootProcess(dispatched)
+            else ProcessBytesResult(-1, ByteArray(0), "GUI_PROCESS_UNAVAILABLE".toByteArray())
 
         val output = ByteArrayOutputCollector()
         val stderr = ByteArrayOutputCollector()
@@ -1509,6 +1789,7 @@ internal class RootShellDeviceController(
 
         try {
             val finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+            if (lifetime.isRevoked) return revokedRootProcess(dispatched = true)
             if (!finished) {
                 finishProcess(process)
                 outputThread.join(500)
@@ -1521,6 +1802,7 @@ internal class RootShellDeviceController(
             }
             outputThread.join(500)
             stderrThread.join(500)
+            if (lifetime.isRevoked) return revokedRootProcess(dispatched = true)
             return ProcessBytesResult(process.exitValue(), output.bytes(), stderr.bytes(), stderr.completed)
         } catch (interrupted: InterruptedException) {
             Thread.currentThread().interrupt()
@@ -1529,6 +1811,13 @@ internal class RootShellDeviceController(
             finishProcess(process)
         }
     }
+
+    private fun revokedRootProcess(dispatched: Boolean) = ProcessBytesResult(
+        -1,
+        ByteArray(0),
+        (if (dispatched) "ROOT_OUTCOME_UNKNOWN" else "ROOT_REVOKED").toByteArray(),
+        outcomeUnknown = dispatched,
+    )
 
     private fun finishProcess(process: Process) {
         // 取消线程与执行线程可能同时回收；清理期间暂存中断，避免特权终止命令立即中断。
@@ -1567,6 +1856,13 @@ internal class RootShellDeviceController(
     private fun isActionLeaseCurrent(displayId: Int, lease: VirtualDisplayLease?): Boolean =
         !CanvasRoutingPolicy.isVirtualDisplay(displayId) ||
             lease != null && lease.displayId == displayId && VirtualDisplayController.validate(lease)
+
+    private fun leaseRejectionJson(tool: String, expectedLease: VirtualDisplayLease?): String =
+        when (VirtualDisplayController.leaseRejectionCode(expectedLease)) {
+            "DISPLAY_VIEW_ONLY" -> errorJson("DISPLAY_VIEW_ONLY", "当前虚拟屏处于只读截帧模式（缺少触控权限）；请先开启 Root 或系统辅助保护后再试")
+            "DISPLAY_USER_CONTROLLING" -> errorJson("DISPLAY_USER_CONTROLLING", "用户正在操作虚拟屏；$tool 未发送")
+            else -> expiredDisplayLease(tool)
+        }
 
     private fun expiredDisplayLease(tool: String): String = errorJson(
         "DISPLAY_LEASE_EXPIRED",
@@ -1647,14 +1943,6 @@ internal class RootShellDeviceController(
             .put("executor", executor)
             .toString()
 
-    private fun matches(value: String, needle: String, matchMode: String): Boolean =
-        when (matchMode.lowercase()) {
-            "exact" -> value == needle
-            "prefix" -> value.startsWith(needle)
-            "regex" -> runCatching { Regex(needle).containsMatchIn(value) }.getOrDefault(false)
-            else -> value.contains(needle, ignoreCase = true)
-        }
-
     private fun AgentAccessibilityService.UiNode.toUiNode(): UiNode =
         UiNode(
             index = index,
@@ -1676,13 +1964,18 @@ internal class RootShellDeviceController(
             hint = hint,
         )
 
-    private data class ShellTextResult(val exitCode: Int, val output: String)
+    private data class ShellTextResult(val exitCode: Int, val output: String, val outcomeUnknown: Boolean = false) {
+        fun unknownOutcomeMessage(): String =
+            if (output == "ROOT_OUTCOME_UNKNOWN") "Root 授权已撤销，动作可能已经执行。请先重新观察，避免重复操作。"
+            else WIRELESS_ADB_OUTCOME_UNKNOWN
+    }
     private data class ShellBytesResult(val exitCode: Int, val output: ByteArray, val stderr: String)
     private data class ProcessBytesResult(
         val exitCode: Int,
         val output: ByteArray,
         val stderr: ByteArray,
         val stderrComplete: Boolean = false,
+        val outcomeUnknown: Boolean = false,
     )
     private data class ResolvedUiAutomatorNode(
         val node: UiNode,
@@ -1782,6 +2075,8 @@ internal class RootShellDeviceController(
     }
 
     companion object {
+        private const val WIRELESS_ADB_OUTCOME_UNKNOWN =
+            "无线调试连接中断，动作可能已经执行。请先重新观察，避免重复操作。"
         private const val MAX_INPUT_TEXT_CHARS = 1_000
         private const val MAX_REPLACE_TEXT_CHARS = 4_000
         private const val MAX_CLIPBOARD_TEXT_CHARS = 20_000

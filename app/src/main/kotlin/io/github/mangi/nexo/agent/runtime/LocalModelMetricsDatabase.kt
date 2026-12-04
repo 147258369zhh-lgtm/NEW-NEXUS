@@ -39,6 +39,9 @@ internal data class LocalModelMetricEntity(
     val failureCode: String?,
     val startedAt: Long,
     val completedAt: Long,
+    val observedFirstTokenMs: Long? = null,
+    val engineFirstTokenMs: Long? = null,
+    val decodeRateSource: String? = null,
 )
 
 internal data class LocalModelMetricAggregateRow(
@@ -99,12 +102,20 @@ internal interface LocalModelMetricsDao {
     @Query("DELETE FROM local_model_metric_samples") fun clear()
 }
 
-@Database(entities = [LocalModelMetricEntity::class], version = 1, exportSchema = false)
+@Database(entities = [LocalModelMetricEntity::class], version = 2, exportSchema = false)
 internal abstract class LocalModelMetricsDatabase : RoomDatabase() {
     abstract fun dao(): LocalModelMetricsDao
 
     companion object {
         const val NAME = "nexo_local_model_metrics.db"
+
+        val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE local_model_metric_samples ADD COLUMN observedFirstTokenMs INTEGER")
+                db.execSQL("ALTER TABLE local_model_metric_samples ADD COLUMN engineFirstTokenMs INTEGER")
+                db.execSQL("ALTER TABLE local_model_metric_samples ADD COLUMN decodeRateSource TEXT")
+            }
+        }
 
         @Volatile private var instance: LocalModelMetricsDatabase? = null
 
@@ -113,7 +124,7 @@ internal abstract class LocalModelMetricsDatabase : RoomDatabase() {
                 context.applicationContext,
                 LocalModelMetricsDatabase::class.java,
                 NAME,
-            ).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2).build().also { instance = it }
         }
 
         @androidx.annotation.VisibleForTesting

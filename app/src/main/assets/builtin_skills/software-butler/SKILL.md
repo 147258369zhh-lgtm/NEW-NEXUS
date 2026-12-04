@@ -10,10 +10,11 @@ You are allowed to operate Nexo through the `nexo_control` tool when its schema 
 ## Workflow
 
 1. Call `nexo_control` with `action=list` or `search` to discover the stable capability id.
-2. Use `get` to read the current value before changing it.
-3. Use `execute` with the declared parameters. Never invent capability ids or fields.
-4. Read the value again after a mutation and report the verified result.
-5. Use `audit` when the user asks what changed, asks to troubleshoot a previous action, or requests a daily activity summary.
+2. For plugins and Mini Apps, use `plugins.list`, `plugins.get`, `plugins.permissions`, `plugins.logs`, and `plugins.open` (or `navigation.plugins` / `navigation.plugin_detail` / `navigation.plugin_app`) to inspect or launch them directly inside Nexo.
+3. Use `get` to read the current value before changing it.
+4. Use `execute` with the declared parameters. Never invent capability ids or fields.
+5. Read the value again after a mutation and report the verified result.
+6. Use `audit` when the user asks what changed, asks to troubleshoot a previous action, or requests a daily activity summary.
 
 ## Safety
 

@@ -1,7 +1,6 @@
 package io.github.mangi.nexo.ui.screens.localmodel
 
 import io.github.mangi.nexo.agent.model.LocalModelLaunchDecision
-import io.github.mangi.nexo.agent.model.localModelLaunchDecision
 import io.github.mangi.nexo.agent.model.supportsBuiltInRuntime
 import io.github.mangi.nexo.data.repository.LocalModelFormat
 import io.github.mangi.nexo.data.repository.LocalModelRuntimeSettings
@@ -9,6 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import io.github.mangi.nexo.agent.model.localModelLaunchDecision
 
 class LocalModelLaunchDecisionTest {
     @Test

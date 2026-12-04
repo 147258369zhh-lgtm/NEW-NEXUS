@@ -23,7 +23,6 @@ import io.github.mangi.nexo.R
 import io.github.mangi.nexo.agent.voice.LocalSpeechKind
 import io.github.mangi.nexo.agent.voice.LocalSpeechRuntime
 import io.github.mangi.nexo.agent.voice.LocalSpeechRuntimePhase
-import io.github.mangi.nexo.agent.voice.localSpeechKind
 import io.github.mangi.nexo.data.model.AsrProvider
 import io.github.mangi.nexo.data.model.DoubaoSpeechConfig
 import io.github.mangi.nexo.data.model.QwenSpeechConfig
@@ -43,6 +42,7 @@ import io.github.mangi.nexo.ui.components.NexoSettingsArrowPreference as ArrowPr
 import io.github.mangi.nexo.ui.components.NexoSettingsDropdownPreference as OverlayDropdownPreference
 import io.github.mangi.nexo.ui.components.NexoSettingsSwitchPreference as SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import io.github.mangi.nexo.agent.voice.localSpeechKind
 
 @Composable
 internal fun SpeechConnectionSection(

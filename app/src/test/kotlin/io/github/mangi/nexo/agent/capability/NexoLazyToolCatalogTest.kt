@@ -195,11 +195,61 @@ class NexoLazyToolCatalogTest {
             additionalSchemas = external,
         )
         assertEquals(0, catalog.localSchemas(JSONArray()).length())
+        val details = catalog.execute("tool_describe", JSONObject().put("tool_id", "memory_search"))!!
+        assertTrue(details.toString(), details.getBoolean("available"))
         val result = catalog.execute("tool_activate", JSONObject().put("tool_id", "memory_search"))!!
         assertTrue(result.getBoolean("ok"))
         val schemas = catalog.localSchemas(JSONArray())
         assertEquals(1, schemas.length())
         assertEquals("memory_search", schemas.getJSONObject(0).getJSONObject("function").getString("name"))
+    }
+
+    @Test fun chineseTasksFindEnglishExternalToolsAndRespectRevocation() {
+        fun schema(id: String, description: String) = JSONObject().put("type", "function").put("function",
+            JSONObject().put("name", id).put("description", description).put("parameters", JSONObject()))
+        val media = "mcp__studio__compressVideo"
+        val sheet = "plugin__office__sortRows"
+        val schemas = JSONArray().put(schema(media, "Reduce MP4 file size"))
+            .put(schema("mcp__studio__inspectVideo", "Show video metadata"))
+            .put(schema("mcp__studio__compressAudio", "Compress audio recordings"))
+            .put(schema(sheet, "Sort spreadsheet rows by column"))
+            .put(schema("plugin__office__viewSheet", "View spreadsheet cells"))
+        val disabled = mutableSetOf<String>()
+        val catalog = NexoLazyToolCatalog(InMemoryCapabilityDirectory(emptyList()), { it !in disabled },
+            { true }, additionalSchemas = schemas)
+        fun search(query: String): List<String> {
+            val tools = catalog.execute("tool_search", JSONObject().put("query", query))!!.getJSONArray("tools")
+            return List(tools.length()) { tools.getJSONObject(it).getString("tool_id") }
+        }
+        assertEquals(media, search("帮我压缩视频").firstOrNull())
+        assertEquals(sheet, search("给表格按列排序").firstOrNull())
+        val selection = JSONObject().put("tool_id", media)
+        assertTrue(catalog.execute("tool_activate", selection)!!.getBoolean("ok"))
+        disabled += media
+        assertFalse(media in search("压缩视频"))
+        assertFalse(media in catalog.activeToolIds())
+        assertFalse(catalog.execute("tool_describe", selection)!!.getBoolean("ok"))
+        assertFalse(catalog.execute("tool_activate", selection)!!.getBoolean("ok"))
+    }
+
+    @Test fun activatingPluginBundlesNexoControlAndBrowserUseWhenPermitted() {
+        val catalog = NexoLazyToolCatalog(
+            InMemoryCapabilityDirectory(
+                listOf(
+                    descriptor("plugin", EffectClass.HIGH_RISK),
+                    descriptor("nexo_control", EffectClass.HIGH_RISK),
+                    descriptor("browser_use", EffectClass.GUI_ACTION),
+                ),
+            ),
+            toolAllowed = { true },
+            discoveryAllowed = { true },
+        )
+        val result = catalog.execute("tool_activate", JSONObject().put("tool_id", "plugin"))!!
+        assertTrue(result.getBoolean("ok"))
+        val active = catalog.activeToolIds()
+        assertTrue("plugin" in active)
+        assertTrue("nexo_control" in active)
+        assertTrue("browser_use" in active)
     }
 
     private fun descriptor(id: String, effect: EffectClass) = ToolDescriptor(

@@ -60,7 +60,13 @@ data class UserMessageUi(
     val content: String,
     val images: List<String> = emptyList(),
     val isEdited: Boolean = false,
-) : AgentChatMessageUi
+    val promptOptimizedContent: String? = null,
+    val promptOptimizationAttempted: Boolean = false,
+    val promptOptimizationPendingRunId: String? = null,
+) : AgentChatMessageUi {
+    val sentOptimizedPrompt: String?
+        get() = promptOptimizedContent.takeIf { promptOptimizationPendingRunId == null }
+}
 
 @Immutable
 data class AgentMessageUi(
@@ -193,6 +199,8 @@ internal data class QueuedMessageUi(
     val pendingFileReferences: List<PendingFileReferenceUi> = emptyList(),
     val immediateInterrupt: Boolean = false,
     val selectedSkillIds: List<String> = emptyList(),
+    val sourcePluginIds: Set<String> = emptySet(),
+    val sourcePluginRequestIds: Set<String> = emptySet(),
 )
 
 @Immutable

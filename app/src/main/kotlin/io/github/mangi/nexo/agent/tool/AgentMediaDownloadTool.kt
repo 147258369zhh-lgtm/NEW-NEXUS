@@ -1,8 +1,9 @@
 package io.github.mangi.nexo.agent.tool
 
+import io.github.zhh_lgtm.nexo.kernel.api.RunArtifactReference
+
 import android.content.Context
 import io.github.mangi.nexo.agent.model.AgentModelClient
-import io.github.mangi.nexo.agent.runtime.AgentArtifactReference
 import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
 import io.github.mangi.nexo.agent.terminal.TerminalPrivateStorage
 import io.github.mangi.nexo.agent.web.WebHttpTransport
@@ -105,7 +106,7 @@ internal object AgentMediaDownloadTool {
                             val mime = NexoArtifactMedia.mimeType(registered.optString("mime_type"), name, file.path)
                             saved = true
                             return AgentModelClient.ToolResult(registered.put("sha256", sha256).toString(), sensitive = true,
-                                artifacts = listOf(AgentArtifactReference(artifactId, name, mime)))
+                                artifacts = listOf(RunArtifactReference(artifactId, name, mime)))
                         } finally {
                             partial.delete()
                             if (!saved) file.delete()

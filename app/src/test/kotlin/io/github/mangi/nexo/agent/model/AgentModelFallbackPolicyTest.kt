@@ -17,6 +17,16 @@ class AgentModelFallbackPolicyTest {
         assertFalse(AgentModelFallbackPolicy.decide(ModelFailureKind.NETWORK, false, true).useFallback)
     }
 
+    @Test fun sensitiveHistoryAndLiveToolDataPinTheCurrentModel() {
+        val boundary = AgentRunController().dataBoundary
+        val summary = AgentModelClient.ConversationMessage("assistant", "Fixture", contextSummary = true)
+        assertTrue(AgentModelFallbackPolicy.allowsAutomaticAlternate(boundary, listOf(summary)))
+        assertFalse(AgentModelFallbackPolicy.allowsAutomaticAlternate(boundary,
+            listOf(summary.copy(dataOrigins = setOf("SENSITIVE_RESULT")))))
+        boundary.recordResult("get_clipboard", "fixture", sensitive = false)
+        assertFalse(AgentModelFallbackPolicy.allowsAutomaticAlternate(boundary, emptyList()))
+    }
+
     @Test fun quotaAuthPermissionAndUnknownFailuresNeverSwitchProvider() {
         val permanent = listOf(
             AgentModelFailure.http(429, """{"error":{"code":"insufficient_quota"}}"""),
@@ -48,7 +58,7 @@ class AgentModelFallbackPolicyTest {
 
     @Test fun progressAndNonChatOperationsPreventRestart() {
         val progressEvents = listOf(
-            AgentEvent.AssistantBlockStart(1, AgentEvent.AssistantBlockKind.TEXT, 0),
+            AgentEvent.AssistantBlockDelta(1, AgentEvent.AssistantBlockKind.TEXT, 0, 1, "x"),
             AgentEvent.ToolStarted(1, "write", "write_file", "{}"),
             AgentEvent.ToolFinished(1, "read", "read_file", "done", 0, 0),
             AgentEvent.HostedToolStarted(1, "search", "web_search"),
@@ -66,6 +76,7 @@ class AgentModelFallbackPolicyTest {
         val progress = ModelFallbackProgress()
         progress.accept(AgentEvent.RoundStarted(4, 12))
         progress.accept(AgentEvent.ProviderResponseStarted(4, 503))
+        progress.accept(AgentEvent.AssistantBlockStart(4, AgentEvent.AssistantBlockKind.TEXT, 0))
         assertTrue(progress.canRestart)
     }
 

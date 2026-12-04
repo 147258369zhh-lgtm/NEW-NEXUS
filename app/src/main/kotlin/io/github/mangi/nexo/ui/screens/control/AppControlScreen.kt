@@ -183,6 +183,7 @@ internal fun appControlRoute(key: String): AppRoute? = when (key) {
     "backup" -> AppRoute.DataBackup
     "terminal" -> AppRoute.Terminal
     "settings" -> AppRoute.Settings
+    "plugins" -> AppRoute.Plugin2Center
     else -> when {
         key.startsWith("model_provider:") -> key.substringAfter(':').takeIf(String::isNotBlank)
             ?.let(AppRoute::ModelProviderDetail)
@@ -190,6 +191,14 @@ internal fun appControlRoute(key: String): AppRoute? = when (key) {
             ?.let(AppRoute::McpServerDetail)
         key.startsWith("meeting_room:") -> key.substringAfter(':').takeIf(String::isNotBlank)
             ?.let(AppRoute::MeetingRoom)
+        key.startsWith("plugin_detail:") -> key.substringAfter(':').takeIf(String::isNotBlank)
+            ?.let(AppRoute::Plugin2Preferences)
+        key.startsWith("plugin_app:") -> {
+            val payload = key.substringAfter(':')
+            val pluginId = payload.substringBefore('|').trim()
+            val pagePath = payload.substringAfter('|', "").trim()
+            pluginId.takeIf(String::isNotBlank)?.let { AppRoute.Plugin2Page(pluginId = it, pagePath = pagePath, title = "") }
+        }
         else -> null
     }
 }
@@ -315,6 +324,7 @@ internal fun AppControlScreen(
                 val request = AgentRuntimeWire.RunRequest(
                     runId = runId,
                     prompt = prompt,
+                    onDeviceOnly = io.github.mangi.nexo.agent.runtime.RunProcessingConstraint.fromUserText(prompt),
                     config = modelConfig.copy(
                         systemPrompt = modelConfig.systemPrompt.trimEnd() + "\n\n" + CONTROL_PROMPT,
                     ),

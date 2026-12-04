@@ -74,6 +74,32 @@ class AgentToolRequirementsTest {
     }
 
     @Test
+    fun wirelessAdbPublishesOnlySupportedGuiToolsWithoutRelaxingAccessibilityOnlyTools() {
+        val adb = AgentToolCapabilities(
+            rootAvailable = false,
+            accessibilityAvailable = false,
+            wirelessAdbAvailable = true,
+        )
+        val tools = AgentToolCatalog.build(terminalTools = false, browserTools = false, capabilities = adb).names()
+
+        val expected = setOf("observe_screen", "tap", "swipe", "scroll", "input_text", "press_key")
+        assertEquals(emptySet<String>(), expected - tools)
+        assertFalse("input_text" in catalog(root = true).names())
+        assertFalse(setOf("type_text", "replace_text", "clear_text", "paste_text").any { it in tools })
+        assertEquals("ACCESSIBILITY_UNAVAILABLE", adb.unavailableCode("replace_text"))
+    }
+
+    @Test
+    fun onlyCurrentScreenOcrRequiresGuiControlAmongCloudDocumentOperations() {
+        assertTrue(AgentToolRequirements.requiresGuiControl("cloud_document", JSONObject()
+            .put("operation", "ocr").put("input_source", "current_screen")))
+        assertFalse(AgentToolRequirements.requiresGuiControl("cloud_document", JSONObject()
+            .put("operation", "ocr").put("file", "authorized-file")))
+        assertFalse(AgentToolRequirements.requiresGuiControl("cloud_document", JSONObject()
+            .put("operation", "translate")))
+    }
+
+    @Test
     fun rootOnlyToolsAndPrivilegedKeysAreDeniedWithoutRoot() {
         assertTrue(AgentToolRequirements.rootDenied("press_key", JSONObject().put("button", "PASTE"), false))
         assertTrue(AgentToolRequirements.rootDenied("set_setting", JSONObject(), false))

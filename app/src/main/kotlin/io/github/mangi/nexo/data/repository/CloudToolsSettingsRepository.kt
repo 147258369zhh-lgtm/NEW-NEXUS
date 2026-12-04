@@ -63,7 +63,12 @@ internal object CloudToolsSettingsRepository {
         if (binding != null) check(OnlineMusicGeneration.bound(ProviderRepository.allProviders(), binding) != null) {
             "音乐模型已不可用，请重新选择"
         }
-        SettingsDataStore.updateCloudToolsSettings { current -> current.copy(defaultMusicGeneration = binding) }
+        SettingsDataStore.updateCloudToolsSettings { current ->
+            current.copy(
+                enabled = if (binding != null) true else current.enabled,
+                defaultMusicGeneration = binding,
+            )
+        }
     }
 
     suspend fun setDefaultVideoModel(fromImage: Boolean, binding: VideoModelBinding?) {
@@ -71,7 +76,9 @@ internal object CloudToolsSettingsRepository {
             "视频模型已不可用，请重新选择"
         }
         SettingsDataStore.updateCloudToolsSettings { current ->
-            if (fromImage) current.copy(defaultImageToVideo = binding) else current.copy(defaultVideoGeneration = binding)
+            val enabled = if (binding != null) true else current.enabled
+            if (fromImage) current.copy(enabled = enabled, defaultImageToVideo = binding)
+            else current.copy(enabled = enabled, defaultVideoGeneration = binding)
         }
     }
 

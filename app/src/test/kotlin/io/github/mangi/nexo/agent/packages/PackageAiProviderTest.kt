@@ -38,7 +38,7 @@ class PackageAiProviderTest {
     private val context get() = RuntimeEnvironment.getApplication()
     private fun environmentStore() = PackageEnvironmentStore(context,
         McpSecretStore(context) { SecretKeySpec(ByteArray(32) { (it + 1).toByte() }, "AES") })
-    @Before fun setup() { NexoDatabase.closeForTests(); context.deleteDatabase("nexo.db"); SettingsDataStore.init(context); ProviderRepository.init(context); Prefs.initLocal(context) }
+    @Before fun setup() { NexoDatabase.closeForTests(); context.deleteDatabase("nexo.db"); SettingsDataStore.init(context); ProviderRepository.init(context, testProviderApiKeyCipher()); Prefs.initLocal(context) }
     @After fun close() { NexoDatabase.closeForTests(); NexoExecutionStore.closeForTests() }
     internal suspend fun install(endpoint: String = "https://example.com/v1/chat/completions"): Pair<PackageAiDeclaration, ProviderSetting> {
         val store = CapabilityPackageStore(context)
@@ -51,7 +51,7 @@ class PackageAiProviderTest {
         val record = store.install(store.stage(Uri.fromFile(archive)))
         val row = JSONObject().put("kind", "AiProvider").put("id", "fixture").put("displayName", "插件模型")
         listOf("listModels", "sendMessage", "testConnection", "calculateInputTokens").forEach { row.put(it, JSONObject()
-            .put("function", JSONObject().put("nexus_callback", "AiProvider/fixture/$it/function"))) }
+            .put("function", JSONObject().put("nexo_callback", "AiProvider/fixture/$it/function"))) }
         store.saveRegistration(record, JSONArray().put(row))
         store.configure(record.id, enabled = true, enabledExtensions = setOf("AiProvider"))
         val registry = PackageAiRegistry(context); val declaration = registry.declarations().single()
@@ -121,7 +121,7 @@ class PackageAiProviderTest {
             }; start()
         }
         try {
-            val (_, provider) = install("http://127.0.0.1:${server.address.port}/v1/chat/completions")
+            val (_, provider) = install("http://localhost:${server.address.port}/v1/chat/completions")
             val cfg = config(provider)
             val runner = PackageHookRunner { _, _, _, host ->
                 host("package:provider-http-start", body(cfg))
@@ -170,7 +170,7 @@ class PackageAiProviderTest {
                 finally { exchange.close() }
             }; start()
         }
-        val (declaration, provider) = install("http://127.0.0.1:${server.address.port}/v1/chat/completions")
+        val (declaration, provider) = install("http://localhost:${server.address.port}/v1/chat/completions")
         val cfg = config(provider); val owner = AgentRunController()
         val invoker = PackageAiInvoker(context, PackageHookRunner { _, _, _, host ->
             host("package:provider-http-start", body(cfg))

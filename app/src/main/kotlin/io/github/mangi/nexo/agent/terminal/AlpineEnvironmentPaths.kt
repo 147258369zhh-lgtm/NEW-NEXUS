@@ -13,10 +13,11 @@ internal object AlpineEnvironmentPaths {
     const val SSH_TOOLS_MARKER = ".nexo-ssh-tools-ready"
     const val KIMI_TOOLS_MARKER = ".nexo-kimi-tools-ready"
     const val TOOLSET_REVISION = 1
-    const val APK_ANALYSIS_REVISION = 3
-    const val PYTHON_TOOLS_REVISION = 1
-    // revision 2：Debian 规格补装 libatomic1，已就绪环境需重走安装补齐依赖。
-    const val NODE_TOOLS_REVISION = 2
+    const val DEBIAN_TOOLSET_REVISION = 2
+    const val APK_ANALYSIS_REVISION = 5
+    const val PYTHON_TOOLS_REVISION = 2
+    // revision 3：Debian 补齐 build-essential/python3/g++/make 原生模块构建依赖。
+    const val NODE_TOOLS_REVISION = 3
     const val SSH_TOOLS_REVISION = 1
     const val KIMI_TOOLS_REVISION = 1
 
@@ -36,14 +37,14 @@ internal object AlpineEnvironmentPaths {
         return LinuxEnvironmentPaths.rootfsReady(rootfsPath)
     }
 
-    fun commonToolsReady(rootfsPath: String?): Boolean {
+    fun commonToolsReady(rootfsPath: String?, distribution: LinuxDistribution = LinuxDistribution.ALPINE): Boolean {
         if (!rootfsReady(rootfsPath)) return false
         val marker = File(rootfsPath, COMMON_TOOLS_MARKER)
         if (!marker.isFile) return false
         return runCatching {
-            marker.useLines { lines ->
-                lines.any { line -> line.trim() == "toolset=$TOOLSET_REVISION" }
-            }
+            val revisions = marker.readLines().map(String::trim)
+            "toolset=$TOOLSET_REVISION" in revisions && (distribution != LinuxDistribution.DEBIAN ||
+                "debian_toolset=$DEBIAN_TOOLSET_REVISION" in revisions)
         }.getOrDefault(false)
     }
 

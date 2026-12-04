@@ -1,5 +1,8 @@
 package io.github.mangi.nexo.agent.virtualdisplay
 
+import io.github.mangi.nexo.agent.runtime.DeviceExecutionChannel
+import io.github.mangi.nexo.agent.runtime.DeviceExecutionStage
+import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
 import android.app.ActivityManager
 import android.app.ActivityOptions
 import android.content.Context
@@ -18,7 +21,6 @@ import android.os.HandlerThread
 import android.os.SystemClock
 import android.view.Display
 import android.view.WindowManager
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.scale
 import io.github.mangi.nexo.agent.accessibility.AgentAccessibilityService
 import io.github.mangi.nexo.agent.device.BoundedRootCommandExecutor
@@ -53,6 +55,17 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 
+internal enum class VirtualDisplayBridgeInput { NOT_SENT, SENT, UNKNOWN }
+
+internal data class VirtualDisplayBridgeReply(val body: JSONObject?)
+
+internal fun VirtualDisplayBridgeReply?.inputOutcome(): VirtualDisplayBridgeInput = when {
+    this == null -> VirtualDisplayBridgeInput.NOT_SENT
+    body?.optBoolean("ok") == true -> VirtualDisplayBridgeInput.SENT
+    body?.optString("code") == "UNKNOWN_CMD" -> VirtualDisplayBridgeInput.NOT_SENT
+    else -> VirtualDisplayBridgeInput.UNKNOWN
+}
+
 /**
  * 虚拟屏会话与生命周期中枢。
  *
@@ -75,7 +88,7 @@ internal class VirtualDisplaySessionController(
     private val mutableSnapshots = MutableStateFlow(VirtualDisplaySnapshot.Inactive)
     val snapshots: StateFlow<VirtualDisplaySnapshot> = mutableSnapshots.asStateFlow()
 
-    private val mutablePreview = MutableStateFlow<androidx.compose.ui.graphics.ImageBitmap?>(null)
+    private val mutablePreview = MutableStateFlow<Bitmap?>(null)
     val preview = mutablePreview.asStateFlow()
     val previewSource = VirtualDisplayPreviewSource(preview, ::setPreviewHeight)
     @Volatile private var previewHeight = 0
@@ -102,6 +115,7 @@ internal class VirtualDisplaySessionController(
     private var rootBridgeProcess: Process? = null
     private var rootSurfaceToken: String? = null
     private var processSupervisor: ShellProcessSupervisor? = null
+    private val pendingRpcCommands = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.CompletableFuture<JSONObject>>()
 
     private var activeDisplayId: Int = Display.DEFAULT_DISPLAY
     private var displayWidth: Int = 1080
@@ -218,6 +232,85 @@ internal class VirtualDisplaySessionController(
             return true
         } finally { lock.unlock() }
     }
+
+    /** Non-blocking lease rejection code so callers distinguish VIEW_ONLY from genuine expiry. */
+    internal fun leaseRejectionCode(lease: VirtualDisplayLease?): String = lock.withLock {
+        val current = mutableSnapshots.value
+        when {
+            !virtualDisplayEnabled() -> "VIRTUAL_DISPLAY_DISABLED"
+            lease == null || current.lease != lease -> "DISPLAY_LEASE_EXPIRED"
+            current.userControlling -> "DISPLAY_USER_CONTROLLING"
+            !current.canTryInput -> "DISPLAY_VIEW_ONLY"
+            else -> "DISPLAY_LEASE_EXPIRED"
+        }
+    }
+
+    private fun executeBridgeRpc(
+        lease: VirtualDisplayLease?,
+        cmd: String,
+        params: JSONObject = JSONObject(),
+        timeoutMs: Long = 2_500L,
+    ): VirtualDisplayBridgeReply? {
+        val reqId = UUID.randomUUID().toString()
+        val future = java.util.concurrent.CompletableFuture<JSONObject>()
+        val line = JSONObject(params.toString()).put("id", reqId).put("cmd", cmd).toString() + "\n"
+        try {
+            var attempted = false
+            var written = false
+            dispatchIfLeaseCurrent(lease) {
+                val process = rootBridgeProcess?.takeIf { it.isAlive } ?: return@dispatchIfLeaseCurrent
+                pendingRpcCommands[reqId] = future
+                attempted = true
+                written = runCatching {
+                    RuntimeInvocationScope.recordDeviceExecution(DeviceExecutionChannel.VIRTUAL_DISPLAY_RPC, DeviceExecutionStage.REQUEST_STARTED)
+                    process.outputStream.write(line.toByteArray(Charsets.UTF_8))
+                    process.outputStream.flush()
+                }.isSuccess
+            }
+            if (!attempted) return null
+            val reply = if (written) {
+                try {
+                    future.get(timeoutMs, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    null
+                } catch (_: java.util.concurrent.TimeoutException) {
+                    null
+                } catch (_: java.util.concurrent.ExecutionException) {
+                    null
+                } catch (_: java.util.concurrent.CancellationException) {
+                    null
+                }
+            } else null
+            if (reply != null) {
+                RuntimeInvocationScope.recordDeviceExecution(DeviceExecutionChannel.VIRTUAL_DISPLAY_RPC, DeviceExecutionStage.REPLY_RECEIVED)
+            }
+            return VirtualDisplayBridgeReply(reply)
+        } finally {
+            pendingRpcCommands.remove(reqId)
+        }
+    }
+
+    internal fun injectTapRpc(lease: VirtualDisplayLease?, x: Int, y: Int): VirtualDisplayBridgeInput =
+        executeBridgeRpc(lease, "tap", JSONObject().put("x", x).put("y", y)).inputOutcome()
+
+    internal fun injectLongPressRpc(lease: VirtualDisplayLease?, x: Int, y: Int, durationMs: Int): VirtualDisplayBridgeInput =
+        executeBridgeRpc(lease, "long_press", JSONObject().put("x", x).put("y", y).put("duration_ms", durationMs),
+            timeoutMs = durationMs + 2_500L).inputOutcome()
+
+    internal fun injectSwipeRpc(lease: VirtualDisplayLease?, x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int): VirtualDisplayBridgeInput =
+        executeBridgeRpc(lease, "swipe", JSONObject().put("x1", x1).put("y1", y1).put("x2", x2).put("y2", y2).put("duration_ms", durationMs),
+            timeoutMs = durationMs + 2_500L).inputOutcome()
+
+    internal fun injectKeyRpc(lease: VirtualDisplayLease?, keyCode: Int, meta: Int = 0): VirtualDisplayBridgeInput =
+        executeBridgeRpc(lease, "key", JSONObject().put("keycode", keyCode).put("meta", meta)).inputOutcome()
+
+    internal fun injectPasteTextRpc(lease: VirtualDisplayLease?, text: String): VirtualDisplayBridgeInput =
+        executeBridgeRpc(lease, "paste_text", JSONObject().put("text", text), timeoutMs = 4_000L).inputOutcome()
+
+    internal fun queryTopPackageRpc(lease: VirtualDisplayLease?): String? =
+        executeBridgeRpc(lease, "top_window")?.body?.takeIf { it.optBoolean("ok") }
+            ?.optString("package_name")?.takeIf(String::isNotBlank)
 
     /** Run one bounded Agent dispatch; user takeover and lease transfer share this lock. */
     internal fun dispatchIfLeaseCurrent(lease: VirtualDisplayLease?, dispatch: () -> Unit): Boolean =
@@ -1067,7 +1160,10 @@ internal class VirtualDisplaySessionController(
             val current = mutableSnapshots.value
             if (!isHealthProbeCurrentLocked(probe, current) || current.startedAtElapsedMs != before.startedAtElapsedMs ||
                 !current.awaitingTargetWindow || current.packageName != before.packageName) return
-            if (observed == current.packageName) {
+            val frameConfirmed = current.hasPicture &&
+                current.lastFrameAtElapsedMs > current.startedAtElapsedMs &&
+                SystemClock.elapsedRealtime() - current.startedAtElapsedMs >= 1_500L
+            if (observed == current.packageName || frameConfirmed) {
                 mutableSnapshots.value = current.copy(awaitingTargetWindow = false,
                     failureReason = current.failureReason.takeUnless { it == "NO_TARGET_WINDOW" })
             } else if (current.failureReason == null && SystemClock.elapsedRealtime() - current.startedAtElapsedMs >= 8_000L) {
@@ -1276,9 +1372,11 @@ internal class VirtualDisplaySessionController(
                 latestFullBitmap = bitmap
                 lastDecodedAt = SystemClock.uptimeMillis()
                 val current = mutableSnapshots.value
-                if (current.active && !current.hasPicture) {
-                    mutableSnapshots.value = current.copy(lastFrameAtElapsedMs = now.coerceAtLeast(1),
-                        failureReason = current.failureReason.takeUnless { it == "NO_FIRST_FRAME" })
+                if (current.active) {
+                    mutableSnapshots.value = current.copy(
+                        lastFrameAtElapsedMs = now.coerceAtLeast(1),
+                        failureReason = current.failureReason.takeUnless { it == "NO_FIRST_FRAME" },
+                    )
                 }
             }
             val height = previewHeight
@@ -1299,7 +1397,7 @@ internal class VirtualDisplaySessionController(
         lock.withLock {
             if (previewHeight == targetHeight && latestFullBitmap === bitmap) {
                 lastPreviewAt = now
-                mutablePreview.value = preview.asImageBitmap()
+                mutablePreview.value = preview
             }
         }
     }
@@ -1459,6 +1557,14 @@ internal class VirtualDisplaySessionController(
                                 CanvasRoutingPolicy.flagProfile(ready.flags),
                             )
                             readyLatch.countDown()
+                        } else if (line.startsWith(VirtualDisplayCommandMain.CMD_PREFIX)) {
+                            val reply = runCatching {
+                                JSONObject(line.removePrefix(VirtualDisplayCommandMain.CMD_PREFIX))
+                            }.getOrNull()
+                            val id = reply?.optString("id").orEmpty()
+                            if (id.isNotEmpty()) {
+                                pendingRpcCommands.remove(id)?.complete(reply)
+                            }
                         } else if (line.startsWith(VirtualDisplayCommandMain.RESULT_PREFIX)) {
                             val result = runCatching { JSONObject(line.removePrefix(VirtualDisplayCommandMain.RESULT_PREFIX)) }.getOrNull()
                             val code = result?.optString("code").orEmpty()
@@ -1468,6 +1574,8 @@ internal class VirtualDisplaySessionController(
                     }
                 }
             }
+            pendingRpcCommands.values.forEach { it.cancel(false) }
+            pendingRpcCommands.clear()
             readyLatch.countDown()
         }
 
@@ -1549,7 +1657,7 @@ internal class VirtualDisplaySessionController(
                     proc.outputStream.close()
                     if (!proc.waitFor(4, TimeUnit.SECONDS)) throw java.util.concurrent.TimeoutException()
                     val out = output.get(250L, TimeUnit.MILLISECONDS)
-                    val json = out.lineSequence().mapNotNull { runCatching { JSONObject(it) }.getOrNull() }.lastOrNull()
+                    val json = VirtualDisplayCommandMain.parseMoveResultOutput(out)
                     when {
                         json?.optBoolean("ok") == true && json.optInt("task_id", -1) > 0 &&
                             json.optInt("target_display_id", -1) == Display.DEFAULT_DISPLAY -> VirtualDisplayMoveResult.MOVED
@@ -1903,6 +2011,20 @@ internal object VirtualDisplayController {
         controllerFor(expected.lease)?.dispatchIfSessionCurrent(expected, dispatch) ?: false
     internal fun dispatchIfLeaseCurrent(lease: VirtualDisplayLease?, dispatch: () -> Unit) =
         controllerFor(lease)?.dispatchIfLeaseCurrent(lease, dispatch) ?: false
+    internal fun leaseRejectionCode(lease: VirtualDisplayLease?): String =
+        controllerFor(lease)?.leaseRejectionCode(lease) ?: "DISPLAY_LEASE_EXPIRED"
+    internal fun injectTapRpc(lease: VirtualDisplayLease?, x: Int, y: Int): VirtualDisplayBridgeInput =
+        controllerFor(lease)?.injectTapRpc(lease, x, y) ?: VirtualDisplayBridgeInput.NOT_SENT
+    internal fun injectLongPressRpc(lease: VirtualDisplayLease?, x: Int, y: Int, durationMs: Int): VirtualDisplayBridgeInput =
+        controllerFor(lease)?.injectLongPressRpc(lease, x, y, durationMs) ?: VirtualDisplayBridgeInput.NOT_SENT
+    internal fun injectSwipeRpc(lease: VirtualDisplayLease?, x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int): VirtualDisplayBridgeInput =
+        controllerFor(lease)?.injectSwipeRpc(lease, x1, y1, x2, y2, durationMs) ?: VirtualDisplayBridgeInput.NOT_SENT
+    internal fun injectKeyRpc(lease: VirtualDisplayLease?, keyCode: Int, meta: Int = 0): VirtualDisplayBridgeInput =
+        controllerFor(lease)?.injectKeyRpc(lease, keyCode, meta) ?: VirtualDisplayBridgeInput.NOT_SENT
+    internal fun injectPasteTextRpc(lease: VirtualDisplayLease?, text: String): VirtualDisplayBridgeInput =
+        controllerFor(lease)?.injectPasteTextRpc(lease, text) ?: VirtualDisplayBridgeInput.NOT_SENT
+    internal fun queryTopPackageRpc(lease: VirtualDisplayLease?): String? =
+        controllerFor(lease)?.queryTopPackageRpc(lease)
     internal fun dispatchIfManualTargetCurrent(target: VirtualDisplayGestureTarget, dispatch: () -> Unit): Boolean =
         controllerFor(target.lease)?.dispatchIfManualTargetCurrent(target, dispatch) ?: false
     fun setUserControlling(controlling: Boolean, lease: VirtualDisplayLease? = null) =

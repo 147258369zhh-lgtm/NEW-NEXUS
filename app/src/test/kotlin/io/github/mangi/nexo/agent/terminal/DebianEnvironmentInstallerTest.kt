@@ -67,7 +67,10 @@ class DebianEnvironmentInstallerTest {
             DebianEnvironmentInstaller.APT_MIRRORS.first().securityBaseUrl,
         )
         val script = DebianEnvironmentInstaller.aptMirrorScript()
-        assertTrue(script.contains("apt-get -o Acquire::Retries=2"))
+        assertTrue(script.contains("apt-get -o APT::Sandbox::User=root -o Acquire::Retries=2"))
+        assertTrue(script.contains("Acquire::ForceIPv4=true"))
+        assertTrue(script.contains("Dir::State::lists="))
+        assertFalse(script.contains("trap 'rm -f"))
         assertFalse(script.contains("mirrors.ustc.edu.cn"))
         assertFalse(script.contains("mirrors.aliyun.com"))
     }

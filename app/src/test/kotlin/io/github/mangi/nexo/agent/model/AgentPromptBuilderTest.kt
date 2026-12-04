@@ -20,6 +20,45 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgentPromptBuilderTest {
+    @get:org.junit.Rule val files = org.junit.rules.TemporaryFolder()
+
+    @Test fun firstMediaRequestUsesOnlyTheSelectedInstancesProbe() {
+        val media = io.github.mangi.nexo.agent.terminal.LinuxCapabilityCatalog.MEDIA
+        val debian = files.newFolder("debian")
+        val alpine = files.newFolder("alpine")
+        for (root in listOf(debian, alpine)) root.resolve(io.github.mangi.nexo.agent.terminal.LinuxEnvironmentPaths.READY_MARKER).writeText("ready")
+        val bin = debian.resolve("usr/bin").apply { mkdirs() }
+        bin.resolve("ffmpeg").createNewFile()
+        val probe = bin.resolve("ffprobe")
+        probe.createNewFile()
+        val base = modelConfig("", terminalTools = true, browserTools = false)
+        val configs = listOf(base, base.copy(providerId = "nexo-local-model-runtime-builtin"))
+        fun schema(name: String, params: JSONObject = JSONObject().put("type", "object")) = AgentToolSchema.function(name, name, params)
+        val terminal = JSONArray().put(schema("terminal"))
+        val discovery = JSONArray().put(schema("tool_search")).put(schema("tool_activate"))
+        fun prompt(config: AgentModelClient.ModelConfig, root: java.io.File, task: String = "在本机压缩视频", tools: JSONArray = terminal): String {
+            val env = if (root == debian) TerminalEnvironment.DEBIAN else TerminalEnvironment.ALPINE
+            val initial = AgentPromptBuilder.buildSystemMessages(config, SkillContext.EMPTY, AgentMemoryContext.DISABLED, false,
+                executionContext = TerminalExecutionContext(env, root.absolutePath, "/workspace"), taskPrompt = task)
+            val wire = AgentPromptBuilder.forRequest(ProviderRequest(config, initial, tools))
+            return if (config.isEmbeddedLocalTextModel()) LocalTextToolProtocol.projectMessages(wire.messages, tools, 2048).first.toString()
+                else wire.messages.toString()
+        }
+        for (config in configs) assertTrue(prompt(config, debian).contains("转码能力尚未确认"))
+        debian.resolve(media.markerName).writeText("schema=2\nprofile=${media.revision}\nready=true\nversion=verified\n")
+        for (config in configs) {
+            assertTrue(prompt(config, debian).contains("已通过 FFmpeg 转码探测"))
+            assertFalse(prompt(config, debian).contains(AgentPromptBuilder.LOCAL_HINT_TOOL))
+            assertFalse(prompt(config, debian, tools = discovery).contains("已通过 FFmpeg 转码探测"))
+            assertTrue(prompt(config, alpine).contains("转码能力尚未确认"))
+            assertFalse(prompt(config, debian, "你好").contains("已通过 FFmpeg 转码探测"))
+            assertFalse(prompt(config.copy(terminalTools = false), debian).contains("已通过 FFmpeg 转码探测"))
+        }
+        val tooLarge = JSONObject().put("type", "object").put("required", JSONArray(List(120) { "argument_$it" }))
+        assertFalse(prompt(configs.last(), debian, tools = JSONArray().put(schema("terminal", tooLarge))).contains("已通过 FFmpeg 转码探测"))
+        assertTrue(probe.delete())
+        for (config in configs) assertTrue(prompt(config, debian).contains("转码能力尚未确认"))
+    }
     @Test
     fun rootPromptOnlyDependsOnGrantSoTransientProbeStatesKeepThePrefixStable() {
         fun prompt(state: RootAccessState) = AgentPromptBuilder.buildSystemMessages(
@@ -204,6 +243,71 @@ class AgentPromptBuilderTest {
         assertTrue(skillMessage.contains("description=检查屏幕 并输出 结论"))
         assertTrue(skillMessage.contains("先调用 skills_read"))
         assertEquals("读取网页", messages.getJSONObject(5).getString("content"))
+
+        val config = modelConfig("", terminalTools = false, browserTools = true)
+        val readOnly = JSONArray().put(AgentToolSchema.function("skills_read", "Read an installed skill", JSONObject().put("type", "object")))
+        val request = ProviderRequest(config, messages, readOnly)
+        assertTrue(AgentPromptBuilder.forRequest(request).messages.systemContents().any { it.contains("id=screen-audit") })
+        assertFalse(AgentPromptBuilder.forRequest(request.copy(tools = JSONArray())).messages.systemContents().any { it.contains("id=screen-audit") })
+    }
+
+    @Test
+    fun embeddedSkillHintsFollowTaskSelectionConflictsAndAvailableSchema() {
+        val config = modelConfig("", terminalTools = false, browserTools = false).copy(providerId = "nexo-local-model-runtime-builtin")
+        val budget = SkillIndexEntry("budget", "预算核对", "核对预算表中的分类总计", rootPath = "/private/sample",
+            skillFilePath = "/private/sample/SKILL.md", hasScripts = false, hasReferences = false, hasAssets = false, hasEvals = false)
+        val writing = budget.copy(id = "writing", name = "写作", description = "修改文章")
+        val read = JSONArray().put(AgentToolSchema.function("skills_read", "Read skill", JSONObject().put("type", "object")))
+        fun projected(context: SkillContext, task: String, tools: JSONArray = read): String {
+            val (messages) = AgentPromptBuilder.buildInitialMessages(config, task, emptyList(), emptyList(), context)
+            return AgentPromptBuilder.forRequest(ProviderRequest(config, messages, tools)).messages.systemContents().joinToString("\n")
+        }
+        val both = SkillContext(listOf(writing, budget))
+        val matched = projected(both, "核对预算表")
+        assertTrue(matched.contains("skillId=budget"))
+        assertFalse(matched.contains("skillId=writing"))
+        assertFalse(matched.contains(budget.rootPath))
+        assertFalse(projected(both, "核对预算表", JSONArray()).contains("skillId="))
+        val manual = projected(both.copy(selectedSkillIds = listOf("writing")), "核对预算表")
+        assertTrue(manual.contains("skillId=writing"))
+        assertFalse(manual.contains("skillId=budget"))
+        val (messages) = AgentPromptBuilder.buildInitialMessages(config, "核对预算表", emptyList(), emptyList(), both)
+        fun local(tools: JSONArray): Pair<JSONArray, Set<String>> {
+            val wire = AgentPromptBuilder.forRequest(ProviderRequest(config, messages, tools))
+            return LocalTextToolProtocol.projectMessages(wire.messages, tools, contextWindow = 2048)
+        }
+        val crowded = JSONArray(read.toString())
+        for (name in listOf("get_current_context", "web_search", "fetch_url", "launch_app", "search_apps", "observe_screen", "tap_element")) {
+            crowded.put(AgentToolSchema.function(name, "filler".repeat(7), JSONObject().put("type", "object")))
+        }
+        val (nativeMessages, exposed) = local(crowded)
+        assertTrue(exposed.size < crowded.length())
+        assertTrue("skills_read" in exposed)
+        assertTrue(nativeMessages.systemContents().any { it.contains("skillId=budget") })
+        assertFalse(nativeMessages.toString().contains(AgentPromptBuilder.LOCAL_HINT_TOOL))
+        val tooLarge = JSONObject().put("type", "object").put("required", JSONArray(List(120) { "argument_$it" }))
+        val (limited, noReader) = local(JSONArray().put(AgentToolSchema.function("skills_read", "read", tooLarge)))
+        assertFalse("skills_read" in noReader)
+        assertFalse(limited.toString().contains("skillId=budget"))
+        val conflict = budget.copy(id = "alternate", declaration = budget.declaration.copy(conflictsWith = listOf(budget.id)))
+        assertFalse(projected(SkillContext(listOf(budget, conflict)), "分类总计").contains("skillId="))
+    }
+
+    @Test
+    fun uniqueClearMatchGivesTheReadableIdWithoutUnrelatedEntries() {
+        val budget = SkillIndexEntry("budget", "预算核对", "按类别核对预算汇总", rootPath = "/private/budget",
+            skillFilePath = "/private/budget/SKILL.md", hasScripts = false, hasReferences = false, hasAssets = false, hasEvals = false)
+        val writing = budget.copy(id = "copyedit", name = "文稿校对", description = "编辑文章")
+        val config = modelConfig("", terminalTools = true, browserTools = false)
+        val (messages) = AgentPromptBuilder.buildInitialMessages(config, "请做预算核对并按类别核对预算汇总", emptyList(), emptyList(),
+            SkillContext(installedSkills = listOf(writing, budget)))
+        val read = JSONArray().put(AgentToolSchema.function("skills_read", "read", JSONObject().put("type", "object")))
+        val wire = AgentPromptBuilder.forRequest(ProviderRequest(config, messages, read)).messages.systemContents()
+        val hint = wire.single { it.contains("id=budget") }
+        assertTrue(hint.contains(JSONObject().put("skillId", "budget").toString()))
+        assertFalse(hint.contains("copyedit"))
+        assertFalse(hint.contains(budget.rootPath))
+        assertFalse(AgentPromptBuilder.forRequest(ProviderRequest(config, messages, JSONArray())).messages.systemContents().any { it.contains("id=budget") })
     }
 
     @Test

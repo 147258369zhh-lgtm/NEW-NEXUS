@@ -16,27 +16,12 @@ import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** 业务层共用同一 Provider 合同；普通授权与 Root 只在连接方式上不同。 */
-internal interface PhoneProviderAccess {
+internal interface PhoneProviderAccess : CalendarProviderAccess {
     val callerPackage: String
-
-    fun query(
-        uri: Uri,
-        columns: Array<String>,
-        selection: String?,
-        args: Array<String>?,
-        sort: String?,
-    ): Cursor?
 
     fun insert(uri: Uri, values: ContentValues): Uri?
 
-    fun delete(uri: Uri, selection: String?, args: Array<String>?): Int
-
     fun call(uri: Uri, method: String, arg: String?, extras: Bundle): Bundle?
-
-    fun applyBatch(
-        authority: String,
-        operations: ArrayList<ContentProviderOperation>,
-    ): Array<ContentProviderResult>
 }
 
 internal class AppPhoneProviderAccess(

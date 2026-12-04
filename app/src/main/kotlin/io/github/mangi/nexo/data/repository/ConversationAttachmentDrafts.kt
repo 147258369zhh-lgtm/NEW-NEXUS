@@ -156,7 +156,7 @@ internal class ConversationAttachmentDrafts(
             .put("id", image.id).put("uri", portable(image.uri)).put("preview", portable(image.dataUrl)).put("mime", image.mimeType)) } })
         .put("files", JSONArray().apply { value.files.forEach { file -> put(JSONObject()
             .put("id", file.id).put("name", file.reference.displayName).put("path", portable(file.reference.absolutePath))
-            .put("kind", file.reference.kind.name)) } })
+            .put("kind", file.reference.kind.name).put("sourceUri", file.reference.sourceUri)) } })
         .put("selectedSkillIds", JSONArray().apply { value.selectedSkillIds.forEach { put(it) } }).toString()
 
     internal fun decode(encoded: String): ConversationAttachments {
@@ -175,7 +175,7 @@ internal class ConversationAttachmentDrafts(
             } },
             List(files.length()) { index -> files.getJSONObject(index).let {
                 PendingFileReferenceDraft(it.getString("id"), AgentFileReference(it.getString("name"), local(it.getString("path")),
-                    FileReferenceKind.valueOf(it.getString("kind"))))
+                    FileReferenceKind.valueOf(it.getString("kind")), it.optString("sourceUri").takeIf(String::isNotEmpty)))
             } },
             selectedSkillIds.distinct(),
         )

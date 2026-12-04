@@ -1,9 +1,12 @@
 package io.github.mangi.nexo.agent.packages
 
 import android.app.Application
+import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
+import android.content.ComponentName
 import android.content.Intent
+import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
@@ -15,6 +18,7 @@ import androidx.work.Configuration
 import androidx.work.WorkManager
 import io.github.mangi.nexo.R
 import io.github.mangi.nexo.data.repository.McpSecretStore
+import io.github.mangi.nexo.ui.widget.PackageWidgetActivity
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -40,7 +44,7 @@ class PackageDesktopWidgetTest {
     private fun install(): PackageDesktopWidget {
         val module = PackageUiServiceTest().install()
         val rows = JSONArray(module.record.registrations).put(JSONObject().put("kind", "UiRoute").put("id", "summary").put("route", "summary")
-            .put("screen", JSONObject().put("nexus_callback", "UiRoute/summary/screen")))
+            .put("screen", JSONObject().put("nexo_callback", "UiRoute/summary/screen")))
             .put(JSONObject().put("kind", "DesktopWidget").put("id", "home").put("route", module.route).put("render", "summary")
                 .put("title", JSONObject().put("zh", "今日摘要")))
         CapabilityPackageStore(context).saveRegistration(module.record, rows)
@@ -109,6 +113,7 @@ class PackageDesktopWidgetTest {
             JSONObject().put("action", "get").put("key", "count").put("expectedRevision", 0), writable = false).isNull("value"))
     }
     @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(application = WidgetLaunchApplication::class)
     fun nativeLauncherViewsRenderActualTextProgressAndOnlyOpenTheAssociatedPage() {
         val raw = PackageUiServiceTest().document()
         raw.getJSONObject("tree").getJSONArray("children").put(JSONObject().put("__composeNode", true).put("type", "LinearProgressIndicator")
@@ -122,8 +127,15 @@ class PackageDesktopWidgetTest {
         assertEquals(60, progress.progress); assertFalse(progress.isIndeterminate)
         views.filterIsInstance<TextView>().single { it.text.toString() == "增加" }.performClick()
         val intent = shadowOf(context).nextStartedActivity
+        assertEquals(ComponentName(context, PackageWidgetActivity::class.java), intent.component)
         assertEquals(PackageDesktopWidgetService.ACTION_OPEN, intent.action)
+        assertEquals(Uri.parse("nexo-widget:open/41"), intent.data)
         assertEquals(41, intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, -1))
+        assertEquals(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP, intent.flags)
+        val pending = PendingIntent.getActivity(context, 41, intent, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
+        assertEquals(PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            shadowOf(requireNotNull(pending)).flags)
+        assertNull(PendingIntent.getActivity(context, 42, intent, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE))
         val density = context.resources.displayMetrics.density
         val width = (300 * density).toInt(); val height = (220 * density).toInt()
         root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
@@ -133,6 +145,10 @@ class PackageDesktopWidgetTest {
         val output = File("../build/reports/nexo-delivery/20261111-r5-desktop-widget/widget-native.png")
         output.parentFile.mkdirs(); output.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }; bitmap.recycle()
     }
+}
+
+class WidgetLaunchApplication : Application(), PackageWidgetActivityHost {
+    override fun packageWidgetActivityIntent(): Intent = Intent(this, PackageWidgetActivity::class.java)
 }
 
 // Windows File.renameTo cannot replace a file; emulate Android's replace semantics in this host test.

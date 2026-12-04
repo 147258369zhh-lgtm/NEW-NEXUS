@@ -81,8 +81,9 @@ class PromptBehaviorAssemblyTest {
             val imported = PromptImportCodec.inspect(text.toByteArray(), name) as PromptImportResult.Success
             assertEquals(template.blocks.single().stages, imported.preview.templates.single().blocks.single().stages)
         }
-        val legacy = config.toJson().put("version", 1)
-        assertNotNull(PromptInjectionConfig.fromJson(legacy.toString()))
+        val legacy = config.toJson().put("schema", "eta.prompt-injection").put("version", 1)
+        assertNull(PromptInjectionConfig.fromJson(legacy.toString()))
+        assertNotNull(PromptInjectionConfig.migrateLegacyStoredJson(legacy.toString()))
         val invalid = PromptBlock.fromJson(block("never").toJson().put("stages", org.json.JSONArray().put("future-stage")))
         val invalidConfig = config.copy(templates = listOf(template.copy(blocks = listOf(invalid))))
         assertTrue(PromptInjectionResolver.resolve(invalidConfig, model, PromptRunScope(projectId = "p")).isEmpty)

@@ -137,6 +137,9 @@ internal data class ConversationMessageEntity(
     @ColumnInfo(name = "image_count") val imageCount: Int = 0,
     @ColumnInfo(name = "tools_json") val toolsJson: String = "[]",
     @ColumnInfo(name = "content_parts_json", defaultValue = "'[]'") val contentPartsJson: String = "[]",
+    @ColumnInfo(name = "prompt_optimized_content") val promptOptimizedContent: String? = null,
+    @ColumnInfo(name = "prompt_optimization_attempted", defaultValue = "0") val promptOptimizationAttempted: Boolean = false,
+    @ColumnInfo(name = "prompt_optimization_pending_run_id") val promptOptimizationPendingRunId: String? = null,
 )
 
 internal data class StoryConversationRow(

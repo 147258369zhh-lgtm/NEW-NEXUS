@@ -22,7 +22,7 @@ class AgentBrowserActivityTest {
         val component = ComponentName(context, io.github.mangi.nexo.ui.screens.browser.AgentBrowserActivity::class.java)
         val info = context.packageManager.getActivityInfo(component, 0)
         assertFalse(info.exported)
-        assertEquals(context.applicationInfo.processName, info.processName)
+        assertEquals(context.applicationInfo.processName ?: context.packageName, info.processName ?: context.packageName)
     }
 
     @Test
