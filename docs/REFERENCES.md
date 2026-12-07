@@ -14,7 +14,7 @@ Nexo 从 Mangi-11 的 Eta Android 助手工程发展而来。早期工程记录�
 | Miuix | Android 界面组件、偏好设置、导航和模糊效果。[Miuix](https://github.com/compose-miuix-ui/miuix) |
 | QuickJS、Operit | JavaScript 插件使用 QuickJS。JNI 封装、Kotlin 运行时和兼容脚本改编自 Operit。QuickJS 使用 MIT 许可，上述封装按 LGPL-3.0 分发。[运行时 NOTICE、版本与许可](../plugin-runtime/NOTICE.md) · [Operit](https://github.com/AAswordman/Operit) |
 | IRIDIS、llama.cpp、MNN | Android ARM64 本地推理使用 IRIDIS 提供的 JNI 契约和原生库，支持相应 GGUF 或 MNN 模型。[IRIDIS](https://github.com/WWRJ3321/IRIDIS) · [随包声明](../app/src/main/assets/licenses/IRIDIS-NOTICE.txt) |
-| Magpie | 构建脚本从固定上游版本编译面向 ARM64 的工作进程，并收集依赖声明。[yetone/magpie](https://github.com/yetone/magpie) · [MIT 许可](../native/embedded-magpie/LICENSE-MAGPIE) · [构建脚本](../scripts/build_embedded_magpie.py) |
+| Magpie（喜鹊） | 构建脚本从固定上游版本编译面向 ARM64 的工作进程，并收集依赖声明。[yetone/magpie](https://github.com/yetone/magpie) · [MIT 许可](../native/embedded-magpie/LICENSE-MAGPIE) · [构建脚本](../scripts/build_embedded_magpie.py) |
 | PRoot、talloc、libandroid-shmem | 为免 Root 终端环境提供原生组件，保留各自版权、许可和适用的源码分发义务。[第三方声明](THIRD_PARTY_NOTICES.md) |
 | sherpa-onnx、OkHttp、Conscrypt | 分别用于语音、HTTP 网络访问和 TLS 等能力。[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) · [OkHttp](https://github.com/square/okhttp) · [Conscrypt](https://github.com/google/conscrypt) |
 | models.dev、KaTeX、Mermaid | 模型目录快照和消息中的公式、图表渲染。相关数据和静态资源随各自许可使用。[models.dev](https://models.dev/) · [KaTeX 许可](../app/src/main/assets/katex/LICENSE) · [Mermaid 许可](../app/src/main/assets/mermaid/LICENSE) |
