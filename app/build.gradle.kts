@@ -68,12 +68,50 @@ val buildEmbeddedMagpie = tasks.register<Exec>("buildEmbeddedMagpie") {
     ) + (magpieGo.orNull?.let { listOf("--go", it) } ?: emptyList()))
 }
 
+val tsnetJni = layout.buildDirectory.dir("generated/embeddedTsnet/jniLibs")
+val tsnetAssets = layout.buildDirectory.dir("generated/embeddedTsnet/assets")
+val buildEmbeddedTsnet = tasks.register<Exec>("buildEmbeddedTsnet") {
+    group = "build"
+    description = "Builds the embedded Tailscale (tsnet) ARM64 daemon and its dependency notices."
+    val script = rootProject.file("scripts/build_embedded_tsnet.py")
+    inputs.file(script)
+    inputs.dir(rootProject.file("native/embedded-tsnet"))
+    inputs.property("goOverride", magpieGo.orElse(""))
+    outputs.dirs(tsnetJni, tsnetAssets)
+    val python = if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3"
+    commandLine(listOf(
+        python, script.absolutePath,
+        "--work", magpieCache.orNull ?: magpieWork.get().asFile.absolutePath,
+        "--jni", tsnetJni.get().asFile.absolutePath,
+        "--assets", tsnetAssets.get().asFile.absolutePath,
+    ) + (magpieGo.orNull?.let { listOf("--go", it) } ?: emptyList()))
+}
+
+val adbJni = layout.buildDirectory.dir("generated/embeddedAdb/jniLibs")
+val adbAssets = layout.buildDirectory.dir("generated/embeddedAdb/assets")
+val buildEmbeddedAdb = tasks.register<Exec>("buildEmbeddedAdb") {
+    group = "build"
+    description = "Builds the integrated static ARM64 ADB client and its license notices."
+    val script = rootProject.file("scripts/build_embedded_adb.py")
+    inputs.file(script)
+    inputs.dir(rootProject.file("native/embedded-adb"))
+    inputs.property("goOverride", magpieGo.orElse(""))
+    outputs.dirs(adbJni, adbAssets)
+    val python = if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3"
+    commandLine(listOf(
+        python, script.absolutePath,
+        "--work", magpieCache.orNull ?: magpieWork.get().asFile.absolutePath,
+        "--jni", adbJni.get().asFile.absolutePath,
+        "--assets", adbAssets.get().asFile.absolutePath,
+    ) + (magpieGo.orNull?.let { listOf("--go", it) } ?: emptyList()))
+}
+
 // Android source sets consume the directory paths, not the producer of a FileCollection.
 tasks.configureEach {
     if ((name.startsWith("merge") && (name.endsWith("Assets") || name.endsWith("JniLibFolders"))) ||
         name.contains("lint", ignoreCase = true)
     ) {
-        dependsOn(buildEmbeddedMagpie)
+        dependsOn(buildEmbeddedMagpie, buildEmbeddedTsnet, buildEmbeddedAdb)
     }
 }
 
@@ -81,6 +119,10 @@ android {
     sourceSets.getByName("main").apply {
         jniLibs.directories.add(magpieJni.get().asFile.path)
         assets.directories.add(magpieAssets.get().asFile.path)
+        jniLibs.directories.add(tsnetJni.get().asFile.path)
+        assets.directories.add(tsnetAssets.get().asFile.path)
+        jniLibs.directories.add(adbJni.get().asFile.path)
+        assets.directories.add(adbAssets.get().asFile.path)
     }
     namespace = "io.github.mangi.nexo"
     compileSdk = 37
@@ -91,8 +133,8 @@ android {
         applicationId = "io.github.zhh_lgtm.nexo"
         minSdk = 33
         targetSdk = 37
-        versionCode = 2026120303
-        versionName = "0.7.24"
+        versionCode = 2026120703
+        versionName = "1.0.0"
         testInstrumentationRunner = "io.github.mangi.nexo.agent.plugin2.QuickJsInstallProbe"
         buildConfigField("String", "WORKBUDDY_BROKER_ORIGIN", "\"$workBuddyBrokerOrigin\"")
         buildConfigField("String", "OUTLOOK_CLIENT_ID", "\"$outlookClientId\"")
@@ -176,7 +218,7 @@ android {
         }
         jniLibs {
             useLegacyPackaging = true
-            keepDebugSymbols += setOf("**/libproot_exec.so", "**/libproot_loader.so", "**/libnexo_pty.so", "**/libnexo_magpie_exec.so")
+            keepDebugSymbols += setOf("**/libproot_exec.so", "**/libproot_loader.so", "**/libnexo_pty.so", "**/libnexo_magpie_exec.so", "**/libnexo_adb_exec.so")
         }
         resources {
             // 合并 Xposed 模块声明，避免 release 裁剪后模块入口失效
@@ -271,7 +313,6 @@ dependencies {
     implementation(project(":plugin-runtime"))
     coreLibraryDesugaring(libs.desugar.jdk.libs.nio)
     implementation(libs.jsoup)
-    implementation(libs.exp4j)
     implementation(libs.commons.compress)
     implementation(libs.xz)
     compileOnly(libs.libxposed.api)
@@ -328,17 +369,18 @@ dependencies {
 
     // Kotlinx Serialization：Provider 设置与运行时配置 JSON
     implementation(libs.kotlinx.serialization.json)
-    // ToolPkg compatibility: Operit-compatible manifests may use HJSON as well as JSON.
-    implementation("org.hjson:hjson:3.1.0")
 
     // Coroutines：显式引入，避免依赖传递版本不确定
     implementation(libs.kotlinx.coroutines.android)
     implementation("com.google.mlkit:translate:17.0.3")
     implementation("com.google.mlkit:language-id:17.0.6")
+    // Bundled offline Chinese+Latin OCR (zero Play Services / zero cloud dependency).
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     implementation("com.sun.mail:android-mail:1.6.8")
     implementation("com.sun.mail:android-activation:1.6.8")
     implementation(libs.kotlinx.collections.immutable)
 
+    testImplementation(libs.libxposed.api)
     testImplementation(libs.junit)
     testImplementation(libs.json)
     testImplementation(libs.room.testing)

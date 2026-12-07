@@ -14,8 +14,10 @@ import kotlinx.coroutines.flow.flowOn
 import androidx.core.app.NotificationCompat
 import io.github.mangi.nexo.agent.memory.MemoryAutomationCapture
 import io.github.mangi.nexo.agent.runtime.AgentRuntimeClient
+import io.github.mangi.nexo.application.backup.SwitchPhoneBackupScanner
 import io.github.mangi.nexo.R
 import io.github.mangi.nexo.core.AndroidAgentLogger
+import io.github.zhh_lgtm.nexo.kernel.api.BackupModuleId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
@@ -46,20 +48,27 @@ internal object NexoBackupOperations {
     suspend fun export(context: Context, output: java.io.OutputStream, password: String?, options: NexoBackupOptions,
         progress: (NexoBackupProgress) -> Unit): NexoBackupSummary {
         val validated = options.validated()
+        if (validated.format == NexoBackupFormat.FULL) {
+            if (password.isNullOrEmpty() &&
+                SwitchPhoneBackupScanner.requiresPasswordForSelection(context, validated.selectedModules)
+            ) {
+                throw NexoBackupException("所选模块包含 API 密钥或登录凭据，请设置备份密码")
+            }
+            return NexoFullBackupArchive.export(
+                context = context,
+                output = output,
+                password = password,
+                onProgress = progress,
+                selectedModules = validated.selectedModules,
+                includeAppFiles = validated.includeAppFiles,
+                includeNotepad = validated.includeNotepad,
+                compression = validated.compression,
+            )
+        }
         if (password.isNullOrEmpty() && NexoBackupContent.MODELS in validated.contents &&
             hasProviderApiKeys(context)) {
             throw NexoBackupException("模型配置包含 API 密钥，请设置备份密码")
         }
-        if (validated.format == NexoBackupFormat.FULL) return NexoFullBackupArchive.export(
-            context = context,
-            output = output,
-            password = password,
-            onProgress = progress,
-            includeAppFiles = validated.includeAppFiles,
-            includeNotepad = validated.includeNotepad,
-            includeLocalModelFiles = validated.includeLocalModelFiles,
-            compression = validated.compression,
-        )
         progress(NexoBackupProgress("logical_snapshot"))
         val encrypted = password?.takeIf { it.isNotEmpty() }?.let { NexoBackupEncryptedOutputStream(output, it) }
         val result = NexoBackupRepository.export(
@@ -75,8 +84,11 @@ internal object NexoBackupOperations {
     }
 
     suspend fun requiresPassword(context: Context, options: NexoBackupOptions): Boolean = withContext(Dispatchers.IO) {
-        if (options.format == NexoBackupFormat.FULL) NexoFullBackupArchive.requiresEncryption(context)
-        else NexoBackupContent.MODELS in options.contents && hasProviderApiKeys(context)
+        if (options.format == NexoBackupFormat.FULL) {
+            SwitchPhoneBackupScanner.requiresPasswordForSelection(context, options.selectedModules)
+        } else {
+            NexoBackupContent.MODELS in options.contents && hasProviderApiKeys(context)
+        }
     }
 
     private suspend fun hasProviderApiKeys(context: Context): Boolean =
@@ -125,6 +137,9 @@ internal object AutoBackupStore {
         val p = prefs(context)
         val format = NexoBackupFormat.entries.firstOrNull { it.name == p.getString("format", "FULL") } ?: NexoBackupFormat.FULL
         val contents = p.getStringSet("contents", NexoBackupContent.entries.map { it.name }.toSet()).orEmpty()
+        val rawModules = p.getStringSet("selected_modules", null)
+        val selectedModules = rawModules?.mapNotNull(BackupModuleId::fromWireId)?.toSet()?.takeIf { it.isNotEmpty() }
+            ?: BackupModuleId.ALL
         val compression = NexoBackupCompression.entries.firstOrNull { it.name == p.getString("compression", "FAST") }
             ?: NexoBackupCompression.FAST
         return AutoBackupSettings(p.getBoolean("enabled", false), p.getString("tree", "").orEmpty(),
@@ -132,9 +147,9 @@ internal object AutoBackupStore {
             p.getBoolean("charging", true), NexoBackupOptions(
                 format = format,
                 contents = NexoBackupContent.entries.filter { it.name in contents }.toSet().ifEmpty { NexoBackupContent.entries.toSet() },
+                selectedModules = selectedModules,
                 includeAppFiles = p.getBoolean("include_files", false),
                 includeNotepad = p.getBoolean("include_notepad", true),
-                includeLocalModelFiles = p.getBoolean("include_local_model_files", false),
                 compression = compression,
             ), p.getBoolean("unmetered", true))
     }
@@ -144,9 +159,9 @@ internal object AutoBackupStore {
             .putInt("days", value.days.coerceIn(1, 30)).putInt("hour", value.hour.coerceIn(0, 23)).putInt("keep", value.keep.coerceIn(1, 30))
             .putBoolean("charging", value.chargingOnly).putString("format", value.options.format.name)
             .putStringSet("contents", value.options.contents.map { it.name }.toSet())
+            .putStringSet("selected_modules", value.options.selectedModules.map { it.wireId }.toSet())
             .putBoolean("include_files", value.options.includeAppFiles)
             .putBoolean("include_notepad", value.options.includeNotepad)
-            .putBoolean("include_local_model_files", value.options.includeLocalModelFiles)
             .putString("compression", value.options.compression.name)
             .putBoolean("unmetered", value.unmeteredOnly).commit())
     }

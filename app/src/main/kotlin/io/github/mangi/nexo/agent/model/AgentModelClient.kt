@@ -149,11 +149,108 @@ internal object AgentModelClient {
         extensions: AgentRunExtensions = AgentRunExtensions.NONE,
         maxParallelAgents: Int = io.github.mangi.nexo.data.model.SubagentSettings.DEFAULT_MAX_PARALLEL_AGENTS,
         captureModelMedia: (Int, List<ToolFile>) -> List<io.github.zhh_lgtm.nexo.kernel.api.RunArtifactReference> = { _, _ -> emptyList() },
+        onEvent: (AgentEvent) -> Unit = {},
+    ): ModelResponse.Text = kotlinx.coroutines.runBlocking(io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope.coroutineContext(runController)) {
+        completeSuspend(
+            config = config,
+            prompt = prompt,
+            toolExecutor = toolExecutor,
+            images = images,
+            history = history,
+            provider = provider,
+            compactionConfig = compactionConfig,
+            compactionProvider = compactionProvider,
+            runController = runController,
+            skillContext = skillContext,
+            memoryContext = memoryContext,
+            additionalTools = additionalTools,
+            executionContext = executionContext,
+            capabilitiesProvider = capabilitiesProvider,
+            lazyToolCatalog = lazyToolCatalog,
+            workflowModeInstruction = workflowModeInstruction,
+            sessionId = sessionId,
+            compactOnly = compactOnly,
+            compactionSelection = compactionSelection,
+            compactionSelections = compactionSelections,
+            operationId = operationId,
+            initialUserMessageId = initialUserMessageId,
+            initialSourcePluginIds = initialSourcePluginIds,
+            initialSourcePluginRequestIds = initialSourcePluginRequestIds,
+            initialSupplementIndex = initialSupplementIndex,
+            roleplayContext = roleplayContext,
+            rewriteReply = rewriteReply,
+            assistantScreenContext = assistantScreenContext,
+            toolFilter = toolFilter,
+            onContextSnapshot = onContextSnapshot,
+            onTranscript = onTranscript,
+            initialRound = initialRound,
+            textOnlyFallback = textOnlyFallback,
+            resumeToolResult = resumeToolResult,
+            simpleChat = simpleChat,
+            metricsScope = metricsScope,
+            promptScope = promptScope,
+            runBudget = runBudget,
+            budgetGuard = budgetGuard,
+            extensions = extensions,
+            maxParallelAgents = maxParallelAgents,
+            captureModelMedia = captureModelMedia,
+            onEvent = onEvent,
+        )
+    }
+
+    suspend fun completeSuspend(
+        config: ModelConfig,
+        prompt: String,
+        toolExecutor: ToolExecutor,
+        images: List<ModelImage> = emptyList(),
+        history: List<ConversationMessage> = emptyList(),
+        provider: AgentProviderClient = ProviderClientFactory.getClient(config),
+        compactionConfig: ModelConfig = config,
+        compactionProvider: AgentProviderClient? = null,
+        runController: AgentRunController = AgentRunController(),
+        skillContext: SkillContext = SkillContext.EMPTY,
+        memoryContext: AgentMemoryContext = AgentMemoryContext.DISABLED,
+        additionalTools: JSONArray = JSONArray(),
+        executionContext: TerminalExecutionContext? = null,
+        capabilitiesProvider: () -> AgentToolCapabilities = { AgentToolCapabilities(rootAvailable = false) },
+        lazyToolCatalog: NexoLazyToolCatalog? = null,
+        workflowModeInstruction: String? = null,
+        sessionId: String = java.util.UUID.randomUUID().toString(),
+        compactOnly: Boolean = false,
+        compactionSelection: IntRange? = null,
+        compactionSelections: List<IntRange> = emptyList(),
+        operationId: String = sessionId,
+        initialUserMessageId: String = "user-$operationId",
+        initialSourcePluginIds: Set<String> = emptySet(),
+        initialSourcePluginRequestIds: Set<String> = emptySet(),
+        initialSupplementIndex: Int = 0,
+        roleplayContext: RoleplayRunContext? = null,
+        rewriteReply: Boolean = false,
+        assistantScreenContext: String = "",
+        toolFilter: ((JSONArray) -> JSONArray)? = null,
+        onContextSnapshot: (AgentContextSnapshot) -> Unit = {},
+        onTranscript: (List<ConversationMessage>) -> Unit = {},
+        initialRound: Int = 1,
+        textOnlyFallback: Boolean = false,
+        resumeToolResult: Boolean = false,
+        simpleChat: Boolean = false,
+        metricsScope: io.github.mangi.nexo.agent.runtime.AgentMetricScope? = null,
+        promptScope: PromptRunScope = PromptRunScope(),
+        runBudget: RunBudget = AgentRunBudgets.default(),
+        budgetGuard: AgentRunBudgetGuard = AgentRunBudgetGuard(runBudget, initialRound,
+            approveSoftLimit = { io.github.mangi.nexo.agent.runtime.RunBudgetConfirmation.await(runController, it) },
+            approveHardLimit = { io.github.mangi.nexo.agent.runtime.RunBudgetConfirmation.await(runController, it) }),
+        extensions: AgentRunExtensions = AgentRunExtensions.NONE,
+        maxParallelAgents: Int = io.github.mangi.nexo.data.model.SubagentSettings.DEFAULT_MAX_PARALLEL_AGENTS,
+        captureModelMedia: (Int, List<ToolFile>) -> List<io.github.zhh_lgtm.nexo.kernel.api.RunArtifactReference> = { _, _ -> emptyList() },
         onEvent: (AgentEvent) -> Unit = {}
     ): ModelResponse.Text {
-        runController.dataBoundary.recordTranscript(history)
         val embedded = ProviderClientFactory.isEmbeddedClient(config, provider)
         val projectedHistory = ChatHistoryPrivacy.project(history, embedded)
+        runController.dataBoundary.recordTranscript(
+            projectedHistory,
+            activeRunId = runController.executionIdentity?.runId?.value ?: runController.approvalPolicy?.runId,
+        )
         if (embedded && projectedHistory !== history) runController.requireOnDeviceProcessing()
         val filtered = projectedHistory.size != history.size
         if (filtered && (compactOnly || rewriteReply || resumeToolResult)) {
@@ -173,7 +270,7 @@ internal object AgentModelClient {
         )
         val discoveryNames = if (useLazyDiscovery) io.github.mangi.nexo.agent.capability.NexoToolDiscoveryCatalog.NAMES else emptySet()
         if (useLazyDiscovery && !compactOnly && !rewriteReply && !textOnlyFallback && config.supportsTools) {
-            lazyToolCatalog?.restoreUsedTools(projectedHistory)
+            lazyToolCatalog.restoreUsedTools(projectedHistory)
         }
         val effectiveCompactionProvider = compactionProvider ?: if (
             config.providerId == compactionConfig.providerId &&
@@ -218,7 +315,7 @@ internal object AgentModelClient {
             roleplayContext = roleplayContext,
             executionContext = executionContext,
             promptInjection = promptInjection,
-            lazyToolDiscovery = useLazyDiscovery && lazyToolCatalog?.enabled() == true,
+            lazyToolDiscovery = useLazyDiscovery && lazyToolCatalog.enabled(),
             workflowModeInstruction = workflowModeInstruction,
             resumeToolResult = resumeToolResult,
             simpleChat = simpleChat,
@@ -247,12 +344,10 @@ internal object AgentModelClient {
         if (compactOnly || resumeToolResult) messages.remove(currentUserIndex)
         val transcript = JSONArray()
         val cloudToolsEnabled = runCatching {
-            kotlinx.coroutines.runBlocking {
-                val context = io.github.mangi.nexo.data.datastore.SettingsDataStore.applicationContext()
-                val cloud = io.github.mangi.nexo.data.repository.CloudToolsSettingsRepository.resolveRuntimeConfig(context)
-                cloud.settings.enabled || io.github.mangi.nexo.agent.cloud.CloudToolAvailability
-                    .isAvailable(AgentCloudToolCatalog.MEDIA, cloud)
-            }
+            val context = io.github.mangi.nexo.data.datastore.SettingsDataStore.applicationContext()
+            val cloud = io.github.mangi.nexo.data.repository.CloudToolsSettingsRepository.resolveRuntimeConfig(context)
+            cloud.settings.enabled || io.github.mangi.nexo.agent.cloud.CloudToolAvailability
+                .isAvailable(AgentCloudToolCatalog.MEDIA, cloud)
         }.getOrDefault(false)
         fun toolsFor(capabilities: AgentToolCapabilities): JSONArray {
             if (simpleChat || rewriteReply || textOnlyFallback || !config.supportsTools) return JSONArray()
@@ -285,13 +380,25 @@ internal object AgentModelClient {
         }
         val tools = if (simpleChat || compactOnly || rewriteReply || textOnlyFallback) toolsFor(initialCapabilities)
             else extensions.prepare(messages, systemCount, toolsFor(initialCapabilities))
-        val auditedProvider = object : AgentProviderClient by provider {
+        val auditedProvider = object : SuspendingAgentProviderClient, AgentProviderClient by provider {
             override fun complete(request: ProviderRequest, runController: AgentRunController, onEvent: (ProviderEvent) -> Unit): ProviderResponse {
                 val projected = AgentPromptBuilder.forRequest(request)
                 if (!compactOnly) runCatching {
                     io.github.mangi.nexo.agent.prompt.PromptAssemblyAuditStore.record(operationId, promptScope, projected, promptInjection)
                 }
                 val response = provider.complete(projected, runController, onEvent)
+                if (!compactOnly && !rewriteReply) runCatching {
+                    memoryContext.recordConfirmedUsage?.invoke(operationId, projected)
+                }
+                return response
+            }
+
+            override suspend fun completeSuspend(request: ProviderRequest, runController: AgentRunController, onEvent: (ProviderEvent) -> Unit): ProviderResponse {
+                val projected = AgentPromptBuilder.forRequest(request)
+                if (!compactOnly) runCatching {
+                    io.github.mangi.nexo.agent.prompt.PromptAssemblyAuditStore.record(operationId, promptScope, projected, promptInjection)
+                }
+                val response = provider.completeSuspend(projected, runController, onEvent)
                 if (!compactOnly && !rewriteReply) runCatching {
                     memoryContext.recordConfirmedUsage?.invoke(operationId, projected)
                 }
@@ -374,7 +481,7 @@ internal object AgentModelClient {
                 AgentPromptBuilder.buildSystemMessages(
                     config, skillContext, memoryContext, capabilities.rootAvailable, roleplayContext,
                     executionContext, taskPrompt = prompt, promptInjection = promptInjection,
-                    lazyToolDiscovery = useLazyDiscovery && lazyToolCatalog?.enabled() == true,
+                    lazyToolDiscovery = useLazyDiscovery && lazyToolCatalog.enabled(),
                     workflowModeInstruction = workflowModeInstruction,
                 )
             },
@@ -449,6 +556,10 @@ internal object AgentModelClient {
                     runController.throwIfCancelled()
                 }
             }.also { runController.throwIfCancelled() }
+        } catch (suspended: io.github.zhh_lgtm.nexo.kernel.api.RunSuspendedForApprovalException) {
+            onTranscript(AgentConversationCodec.transcript(transcript, 0, loop.sensitiveToolCallIdsSnapshot()))
+            durableSnapshot(loop.contextSnapshot())?.let(onContextSnapshot)
+            throw suspended
         } catch (throwable: Throwable) {
             if (!compactOnly && !rewriteReply && !textOnlyFallback) extensions.finished(false)
             throw AgentModelExecutionException(
@@ -475,25 +586,29 @@ internal object AgentModelClient {
         )
     }
 
-    /** 注入只是附加内容：模型标识不完整或解析失败时保持原始提示，不能中断本次请求。 */
+    /** 注入只是附加内容：模型标识不完整时仍解析全局/会话等作用域，解析失败时保持原始提示，不中断请求。 */
     private fun resolvePromptInjection(
         config: ModelConfig,
         scope: PromptRunScope,
         roleplay: RoleplayRunContext?,
     ): ResolvedPromptInjection =
-        if (config.providerId.isBlank() || config.model.isBlank()) {
-            ResolvedPromptInjection()
-        } else {
-            runCatching { PromptInjectionStore.resolve(config, scope,
-                io.github.mangi.nexo.agent.prompt.PromptMacroContext(roleplay?.card,
-                    roleplay?.userName ?: "用户", roleplay?.userDescription.orEmpty())) }
-                .onSuccess { resolved ->
-                    if (resolved.skippedScopes.isNotEmpty()) {
-                        AndroidAgentLogger.warn("Prompt injection skipped invalid scopes=${resolved.skippedScopes.joinToString(",")}")
-                    }
+        runCatching {
+            PromptInjectionStore.resolve(
+                config,
+                scope,
+                io.github.mangi.nexo.agent.prompt.PromptMacroContext(
+                    roleplay?.card,
+                    roleplay?.userName ?: "用户",
+                    roleplay?.userDescription.orEmpty(),
+                ),
+            )
+        }.onSuccess { resolved ->
+            if (resolved.skippedScopes.isNotEmpty()) {
+                runCatching {
+                    AndroidAgentLogger.warn("Prompt injection skipped invalid scopes=${resolved.skippedScopes.joinToString(",")}")
                 }
-                .getOrElse { ResolvedPromptInjection() }
-        }
+            }
+        }.getOrElse { ResolvedPromptInjection() }
 
     internal fun ModelConfig.validate() {
         require(baseUrl.isNotBlank()) { "请先配置 API 地址" }
@@ -501,8 +616,7 @@ internal object AgentModelClient {
             authMode == ProviderAuthModes.API_KEY -> require(
                 apiKey.isNotBlank() ||
                     openAiEndpointMode == io.github.mangi.nexo.data.model.EmbeddedMagpieConnection.GATEWAY_MODE ||
-                    ProviderEndpoint.isLocalOrPrivate(baseUrl) ||
-                    io.github.mangi.nexo.agent.packages.PackageAiRegistry.isPackageProvider(providerId),
+                    ProviderEndpoint.isLocalOrPrivate(baseUrl),
             ) { "请先配置 API Key" }
             ProviderAuthModes.isOAuth(authMode) -> {
                 require(providerId.isNotBlank()) { "账号登录缺少服务商标识，请重新选择服务商" }
@@ -639,7 +753,7 @@ internal object AgentModelClient {
     )
 
     fun interface ToolExecutor {
-        fun execute(toolCall: ToolCall): ToolResult
+        suspend fun execute(toolCall: ToolCall): ToolResult
     }
 
     data class ToolCall(

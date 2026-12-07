@@ -54,7 +54,7 @@ class NexoExecutionDetailsTest {
         val response = AgentLoop(AgentModelClient.ModelConfig(baseUrl = "https://fixture.invalid", apiKey = "fixture", model = "fixture",
             systemPrompt = "fixture", supportsTools = true, autoCompactionEnabled = false),
             JSONArray().put(AgentConversationCodec.userTextMessage("Prepare a plan")), AgentWorkflowToolCatalog.schemas(), provider,
-            AgentModelClient.ToolExecutor { call -> AgentModelClient.ToolResult(RuntimeInvocationScope.withController(controller) {
+            AgentModelClient.ToolExecutor { call -> AgentModelClient.ToolResult(RuntimeInvocationScope.withControllerSuspend(controller) {
                 WorkflowToolExecutor.execute(context, "chat-plan", call.name, JSONObject(call.argumentsJson)).toString()
             }) }, controller, AgentTraceFormatter(), onEvent = {
                 recorder.record(it); events += it; messages = projector.applyEvent("plan-detail", it, messages)
@@ -73,7 +73,7 @@ class NexoExecutionDetailsTest {
         assertEquals("Check source file", detail.steps.single().title)
         val later = JSONObject(plan.toString()).put("expected_revision", 1)
         later.getJSONArray("steps").getJSONObject(0).put("title", "Changed later")
-        assertTrue(RuntimeInvocationScope.withController(controller) { WorkflowToolExecutor.execute(context, "chat-plan", "plan_manage", later) }.getBoolean("ok"))
+        assertTrue(RuntimeInvocationScope.withControllerSuspend(controller) { WorkflowToolExecutor.execute(context, "chat-plan", "plan_manage", later) }.getBoolean("ok"))
         assertEquals("Check source file", NexoExecutionDetails(context).read(tool.executionItemId!!)!!.steps.single().title)
         recorder.finish(AgentRuntimeWire.RunResult("plan-detail", true, response.content), false)
         val state = AgentChatHomeUiState(messages = messages, input = "", isStreaming = false, thinkingEnabled = false)

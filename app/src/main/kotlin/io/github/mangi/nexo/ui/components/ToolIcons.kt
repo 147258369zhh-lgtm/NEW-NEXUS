@@ -104,6 +104,9 @@ internal fun iconForTool(toolId: String): ImageVector = when (toolId) {
     "connector_call" -> Icons.Rounded.Hub
     "memory_get", "memory_write", "character_memory_get", "character_memory_write" ->
         Icons.Rounded.Psychology
+    "knowledge_search" -> Icons.Rounded.Search
+    "knowledge_read_section", "knowledge_table_query", "knowledge_table_upsert" ->
+        Icons.AutoMirrored.Rounded.MenuBook
     "learning_feedback" -> Icons.Rounded.Psychology
     "release_gui" -> Icons.Rounded.Smartphone
     "nexo_control" -> Icons.Rounded.Tune

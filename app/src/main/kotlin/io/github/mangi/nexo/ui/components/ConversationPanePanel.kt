@@ -13,10 +13,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -67,12 +63,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -84,6 +82,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
@@ -92,7 +91,9 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
@@ -147,18 +148,18 @@ import kotlin.math.roundToInt
  */
 private object ConversationPanelMetrics {
     val PaneHorizontalPadding = 12.dp
-    val TopInset = 8.dp
-    val AfterActionBar = 8.dp
+    val TopInset = 6.dp
+    val AfterActionBar = 6.dp
     val BottomInset = 4.dp
-    val ActionIconSize = 20.dp
-    val FirstSectionTopPadding = 8.dp
-    val SectionTopPadding = 16.dp
-    val SectionBottomPadding = 6.dp
-    val RowMinHeight = 42.dp
-    val RowGap = 3.dp
-    val RowCornerRadius = 23.dp
-    val RowOuterPadding = 17.dp
-    val RowHorizontalPadding = 16.dp
+    val ActionIconSize = 18.dp
+    val FirstSectionTopPadding = 6.dp
+    val SectionTopPadding = 12.dp
+    val SectionBottomPadding = 4.dp
+    val RowMinHeight = 40.dp
+    val RowGap = 4.dp
+    val RowCornerRadius = 18.dp
+    val RowOuterPadding = 16.dp
+    val RowHorizontalPadding = 14.dp
     val RowVerticalPadding = 4.dp
     val PinSwipeThreshold = 64.dp
     val PinSwipeMaxReveal = 112.dp
@@ -170,7 +171,7 @@ private object ConversationPanelMetrics {
     val EmptyVerticalPadding = 28.dp
     val DockVerticalPadding = 4.dp
     val DockEntryCornerRadius = 12.dp
-    val DockEntryIconSize = 20.dp
+    val DockEntryIconSize = 19.dp
     const val SettleStiffness = 146f
 }
 
@@ -182,12 +183,17 @@ private fun Modifier.conversationRowSurface(
     color: Color,
     rim: Color,
     selected: Boolean = false,
+    isSwiping: Boolean = false,
 ): Modifier {
     val tokens = LocalNexoDesignTokens.current
     val skin = tokens.skin
+    val scaledRadius = ConversationPanelMetrics.RowCornerRadius.scaledNexoCorner(tokens.cornerRadiusScale)
+    val rowShape = remember(scaledRadius) { smoothShape(scaledRadius) }
+    val opaqueBacking = if (isSwiping) Modifier.clip(rowShape).background(conversationSwipeOpaqueBackingColor(), rowShape) else Modifier
     if (skin.isGlass) {
         return this
-            .nexoTactileBounce(pressedScale = 0.974f, label = "conv-row-glass")
+            .nexoTactileBounce(pressedScale = 0.968f, label = "conv-row-glass")
+            .then(opaqueBacking)
             .nexoGlassSurface(
                 cornerRadius = ConversationPanelMetrics.RowCornerRadius,
                 elevated = selected,
@@ -195,10 +201,9 @@ private fun Modifier.conversationRowSurface(
                 shadowElevation = if (selected) 1.5.dp else 0.dp,
             )
     }
-    val scaledRadius = ConversationPanelMetrics.RowCornerRadius.scaledNexoCorner(tokens.cornerRadiusScale)
-    val rowShape = remember(scaledRadius) { smoothShape(scaledRadius) }
     return this
-        .nexoTactileBounce(pressedScale = 0.974f, label = "conv-row-classic")
+        .nexoTactileBounce(pressedScale = 0.968f, label = "conv-row-classic")
+        .then(opaqueBacking)
         .background(color, rowShape)
         .then(if (tokens.borderIntensity > 0.02f) Modifier.border(0.5.dp, rim.copy(alpha = (rim.alpha * tokens.borderIntensity).coerceIn(0f, 1f)), rowShape) else Modifier)
         .clip(rowShape)
@@ -207,7 +212,7 @@ private fun Modifier.conversationRowSurface(
 @Composable
 private fun conversationPaneRowColor(): Color {
     val tokens = LocalNexoDesignTokens.current
-    val opacityMul = io.github.mangi.nexo.ui.app.LocalAppearanceSettings.current.normalized().glassOpacityMultiplier
+    val opacityMul = io.github.mangi.nexo.ui.app.LocalAppearanceSettings.current.glassOpacityMultiplier
     val light = MiuixTheme.colorScheme.background.luminance() > 0.5f
     if (tokens.skin.isGlass) {
         val clear = tokens.glassStyle == AppearanceGlassStyle.CLEAR
@@ -218,8 +223,7 @@ private fun conversationPaneRowColor(): Color {
             Color(0xFF1C1E23).copy(alpha = alpha)
         }
     }
-    val classicAlpha = if (opacityMul >= 0.99f) 1f else opacityMul.coerceIn(0.24f, 1f)
-    return if (light) Color.White.copy(alpha = classicAlpha) else MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = classicAlpha)
+    return if (light) Color.White else MiuixTheme.colorScheme.surfaceContainerHigh
 }
 
 private val CollapsedFolderIdsSaver = Saver<Set<String>, ArrayList<String>>(
@@ -235,7 +239,7 @@ private val CollapsedFolderIdsSaver = Saver<Set<String>, ArrayList<String>>(
 internal fun conversationPaneContainerColor(): Color {
     val colors = MiuixTheme.colorScheme
     val tokens = LocalNexoDesignTokens.current
-    val opacityMul = io.github.mangi.nexo.ui.app.LocalAppearanceSettings.current.normalized().glassOpacityMultiplier
+    val opacityMul = io.github.mangi.nexo.ui.app.LocalAppearanceSettings.current.glassOpacityMultiplier
     val light = colors.background.luminance() > 0.5f
     if (tokens.skin.isGlass) {
         val clear = tokens.glassStyle == AppearanceGlassStyle.CLEAR
@@ -264,6 +268,7 @@ internal fun ConversationPanePanel(
     onConversationRename: (ConversationSummaryUi) -> Unit,
     onConversationExport: (ConversationSummaryUi) -> Unit,
     onConversationDelete: (ConversationSummaryUi) -> Unit,
+    onConversationSwipeDelete: (String) -> Unit,
     onConversationArchive: (ConversationSummaryUi) -> Unit,
     onConversationRestore: (ConversationSummaryUi) -> Unit,
     onConversationMoveToFolder: (ConversationSummaryUi) -> Unit,
@@ -303,11 +308,11 @@ internal fun ConversationPanePanel(
         mutableStateOf(emptySet<String>())
     }
     val context = LocalContext.current
-    val meetingRooms by remember(context) { MeetingRepository.rooms(context) }.collectAsState(initial = emptyList())
-    val activeMeetingRoomIds by MeetingRepository.activeRoomIds.collectAsState(initial = emptySet())
+    val meetingRooms by remember(context) { MeetingRepository.rooms(context) }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val activeMeetingRoomIds by MeetingRepository.activeRoomIds.collectAsStateWithLifecycle(initialValue = emptySet())
     val activityEnvironment = rememberConversationActivityEnvironment(activityAnimationEnabled)
     val organization by remember(context) { ConversationPaneOrganizationStore.observe(context) }
-        .collectAsState(initial = ConversationPaneOrganization())
+        .collectAsStateWithLifecycle(initialValue = ConversationPaneOrganization())
     val meetingFolders = remember(organization.meetingFolderDefinitions) {
         organization.meetingFolderDefinitions.sortedBy { it.sortOrder }.map {
             ConversationFolderUi(it.id, it.name, it.sortOrder, it.parentId)
@@ -427,17 +432,36 @@ internal fun ConversationPanePanel(
         listState.scrollToItem(0)
     }
 
+    // 单个共享时钟取代每行独立的 LaunchedEffect(delay 3d/7d)，彻底消除侧栏每行常驻协程开销。
+    var paneNowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(600_000L)
+            paneNowMillis = System.currentTimeMillis()
+        }
+    }
+
+    val preparedChatBlocks = remember(groups, collapsedFolderIds, collapsedSectionKeys, query) {
+        prepareChatDrawerBlocks(groups, collapsedFolderIds, collapsedSectionKeys, query)
+    }
+
+    val preparedMeetingBlocks = remember(meetingGroups, meetingFolders, collapsedFolderIds, collapsedSectionKeys, meetingQuery) {
+        prepareMeetingGroupBlocks(meetingGroups, meetingFolders, collapsedFolderIds, collapsedSectionKeys, meetingQuery)
+    }
+
     CompositionLocalProvider(
         LocalPaneDrag provides dragSession,
         LocalPaneDestinations provides destinations,
         LocalConversationActivityEnvironment provides activityEnvironment,
+        LocalConversationPaneNowMillis provides paneNowMillis,
     ) {
+    val glassDrawerBg = LocalNexoDesignTokens.current.skin.isGlass && LocalNexoBackdrop.current != null
     Surface(
         modifier = modifier
             .paneDragHost()
             .width(width)
             .fillMaxHeight(),
-        color = conversationPaneContainerColor(),
+        color = if (glassDrawerBg) Color.Transparent else conversationPaneContainerColor(),
         contentColor = MiuixTheme.colorScheme.onSurface,
     ) {
         // 搜索与工具条占据独立布局空间，列表只在中间视口内滚动和回弹。
@@ -490,97 +514,63 @@ internal fun ConversationPanePanel(
                     overscrollEffect = null,
                 ) {
                     if (groups.isEmpty() && !quickSearchResult.hasAny) {
-                        item {
+                        item(key = "chat_empty", contentType = "chat_empty") {
                             EmptyConversations(
                                 isSearching = query.isNotBlank(),
                                 isArchive = state.archiveViewOpen,
                             )
                         }
-                    } else if (groups.isNotEmpty()) {
-                        groups.forEachIndexed { groupIndex, group ->
-                            val folder = (group.section as? ConversationDrawerSection.Folder)?.folder
-                            if (folder != null) {
-                                val folderRows = ConversationFolderVisibilityPolicy.flattenVisibleFolders(
-                                    root = group,
-                                    collapsedFolderIds = collapsedFolderIds,
-                                    forceExpanded = query.isNotBlank(),
-                                )
-                                folderRows.forEach { folderRow ->
-                                    val folderGroup = folderRow.group
-                                    val depth = folderRow.depth
-                                    val heading = folderRow.heading
-                                val currentFolder = (folderGroup.section as ConversationDrawerSection.Folder).folder
-                                if (heading) {
-                                item(key = "folder-${currentFolder.id}") {
-                                    ConversationFolderGroup(
-                                        group = folderGroup,
-                                        collapsedFolderIds = collapsedFolderIds,
-                                        forceExpanded = query.isNotBlank(),
-                                        selectedConversationId = state.selectedConversationId,
-                                        archived = state.archiveViewOpen,
-                                        onToggleFolder = { id ->
-                                            collapsedFolderIds = if (id in collapsedFolderIds) collapsedFolderIds - id else collapsedFolderIds + id
-                                        },
-                                        onFolderActions = onRenameFolder,
-                                        onConversationSelected = onConversationSelected,
-                                        onConversationTogglePin = onConversationTogglePin,
-                                        onConversationRename = onConversationRename,
-                                        onConversationExport = onConversationExport,
-                                        onConversationDelete = onConversationDelete,
-                                        onConversationArchive = onConversationArchive,
-                                        onConversationRestore = onConversationRestore,
-                                        onConversationMoveToFolder = onConversationMoveToFolder,
-                                        onConversationDropToFolder = onConversationDropToFolder,
-                                        includeContents = false,
-                                        modifier = Modifier.padding(start = (depth * 12).dp),
-                                    )
-                                }
-                                } else {
-                                    val groupIds = folderGroup.items.mapTo(hashSetOf(), ConversationSummaryUi::id)
-                                    val branchParents = folderGroup.items.mapNotNullTo(hashSetOf()) { it.branchParentConversationId }
-                                    items(folderGroup.items, key = { it.id }) { conversation ->
-                                        ConversationTextRow(
-                                            conversation = conversation,
-                                            selected = conversation.id == state.selectedConversationId,
-                                            onClick = { onConversationSelected(conversation.id) },
-                                            onTogglePin = { onConversationTogglePin(conversation) },
-                                            onRename = { onConversationRename(conversation) },
-                                            onExport = { onConversationExport(conversation) },
-                                            onDelete = { onConversationDelete(conversation) },
-                                            onArchive = { onConversationArchive(conversation) },
-                                            onRestore = { onConversationRestore(conversation) },
-                                            onMoveToFolder = { onConversationMoveToFolder(conversation) },
+                    } else if (preparedChatBlocks.isNotEmpty()) {
+                        preparedChatBlocks.forEach { block ->
+                            when (block) {
+                                is PreparedChatDrawerBlock.FolderHeading -> {
+                                    item(key = block.key, contentType = "chat_folder_header") {
+                                        ConversationFolderGroup(
+                                            group = block.group,
+                                            collapsedFolderIds = collapsedFolderIds,
+                                            forceExpanded = query.isNotBlank(),
+                                            selectedConversationId = state.selectedConversationId,
                                             archived = state.archiveViewOpen,
-                                            hasBranchChildren = conversation.id in branchParents,
-                                            isBranchChild = conversation.branchParentConversationId in groupIds,
-                                            modifier = Modifier.padding(start = ((depth + 1) * 12).dp, end = ConversationPanelMetrics.RowOuterPadding),
+                                            onToggleFolder = { id ->
+                                                collapsedFolderIds = if (id in collapsedFolderIds) collapsedFolderIds - id else collapsedFolderIds + id
+                                            },
+                                            onFolderActions = onRenameFolder,
+                                            onConversationSelected = onConversationSelected,
+                                            onConversationTogglePin = onConversationTogglePin,
+                                            onConversationRename = onConversationRename,
+                                            onConversationExport = onConversationExport,
+                                            onConversationDelete = onConversationDelete,
+                                            onConversationSwipeDelete = onConversationSwipeDelete,
+                                            onConversationArchive = onConversationArchive,
+                                            onConversationRestore = onConversationRestore,
+                                            onConversationMoveToFolder = onConversationMoveToFolder,
+                                            onConversationDropToFolder = onConversationDropToFolder,
+                                            includeContents = false,
+                                            modifier = Modifier.padding(start = (block.depth * 12).dp),
                                         )
                                     }
                                 }
+                                is PreparedChatDrawerBlock.SectionHeading -> {
+                                    item(key = block.key, contentType = "chat_section_header") {
+                                        ConversationSectionHeader(
+                                            group = block.group,
+                                            isFirstSection = block.isFirstSection,
+                                            expanded = block.expanded,
+                                            onToggleExpanded = {
+                                                collapsedSectionKeys = if (block.sectionKey in collapsedSectionKeys) {
+                                                    collapsedSectionKeys - block.sectionKey
+                                                } else {
+                                                    collapsedSectionKeys + block.sectionKey
+                                                }
+                                            },
+                                        )
+                                    }
                                 }
-                            } else {
-                                val sectionKey = group.section.stableKey
-                                val expanded = query.isNotBlank() || sectionKey !in collapsedSectionKeys
-                                item(key = "section-$sectionKey") {
-                                    ConversationSectionHeader(
-                                        group = group,
-                                        isFirstSection = groupIndex == 0,
-                                        expanded = expanded,
-                                        onToggleExpanded = {
-                                            collapsedSectionKeys = if (sectionKey in collapsedSectionKeys) {
-                                                collapsedSectionKeys - sectionKey
-                                            } else {
-                                                collapsedSectionKeys + sectionKey
-                                            }
-                                        },
-                                    )
-                                }
-                                if (expanded) {
-                                    val groupIds = group.items.mapTo(hashSetOf(), ConversationSummaryUi::id)
-                                    val branchParents = group.items.mapNotNullTo(hashSetOf()) { it.branchParentConversationId }
+                                is PreparedChatDrawerBlock.ChatRows -> {
                                     items(
-                                        items = group.items,
+                                        items = block.items,
                                         key = { it.id },
+                                        contentType = { "chat_row" },
                                     ) { conversation ->
                                         ConversationTextRow(
                                             conversation = conversation,
@@ -590,14 +580,16 @@ internal fun ConversationPanePanel(
                                             onRename = { onConversationRename(conversation) },
                                             onExport = { onConversationExport(conversation) },
                                             onDelete = { onConversationDelete(conversation) },
+                                            onSwipeDelete = { onConversationSwipeDelete(conversation.id) },
                                             onArchive = { onConversationArchive(conversation) },
                                             onRestore = { onConversationRestore(conversation) },
                                             onMoveToFolder = { onConversationMoveToFolder(conversation) },
                                             archived = state.archiveViewOpen,
-                                            hasBranchChildren = conversation.id in branchParents,
-                                            isBranchChild = conversation.branchParentConversationId in groupIds,
+                                            hasBranchChildren = conversation.id in block.branchParents,
+                                            isBranchChild = conversation.branchParentConversationId in block.groupIds,
                                             modifier = Modifier.padding(
-                                                start = 0.dp, end = ConversationPanelMetrics.RowOuterPadding,
+                                                start = block.startPaddingDp.dp,
+                                                end = ConversationPanelMetrics.RowOuterPadding,
                                             ),
                                         )
                                     }
@@ -622,7 +614,7 @@ internal fun ConversationPanePanel(
                     overscrollEffect = null,
                 ) {
                     if (meetingGroups.isEmpty() && !quickSearchResult.hasAny) {
-                        item(key = "meeting_empty") {
+                        item(key = "meeting_empty", contentType = "meeting_empty") {
                             ListEmptyState(
                                 title = when {
                                     meetingQuery.isNotBlank() -> "没有匹配的会议室"
@@ -644,18 +636,16 @@ internal fun ConversationPanePanel(
                                 },
                             )
                         }
-                    } else if (meetingGroups.isNotEmpty()) {
-                        meetingGroups.forEach { group ->
+                    } else if (preparedMeetingBlocks.isNotEmpty()) {
+                        preparedMeetingBlocks.forEach { block ->
+                            val group = block.group
                             val folder = group.folder
-                            // A collapsed parent hides its complete subtree in either list.
-                            val hiddenByParent = folder != null && meetingQuery.isBlank() &&
-                                ConversationFolderVisibilityPolicy.hasCollapsedAncestor(folder, meetingFolders, collapsedFolderIds)
-                            if (!hiddenByParent) {
-                            val sectionKey = group.scope
-                            val expanded = meetingQuery.isNotBlank() || if (folder != null) {
-                                folder.id !in collapsedFolderIds
-                            } else sectionKey !in collapsedSectionKeys
-                            item(key = "meeting-heading:$sectionKey") {
+                            val sectionKey = block.sectionKey
+                            val expanded = block.expanded
+                            item(
+                                key = "meeting-heading:$sectionKey",
+                                contentType = if (folder != null) "meeting_folder_header" else "meeting_section_header",
+                            ) {
                                 if (folder != null) {
                                     PaneMeetingFolderHeader(folder, expanded, meetingQuery.isNotBlank(),
                                         onToggle = {
@@ -671,23 +661,26 @@ internal fun ConversationPanePanel(
                                         modifier = Modifier.paneDropTarget(PaneDropDestination(group.scope, group.pinned)))
                                 }
                             }
-                            if (expanded) items(group.rooms, key = { "meeting:${it.id}" }) { room ->
-                            MeetingRoomPaneRow(
-                                room = room,
-                                activeRun = room.id in activeMeetingRoomIds,
-                                selected = room.id == activeMeetingRoomId,
-                                archived = meetingArchiveViewOpen,
-                                onClick = { onOpenMeetingRoom(room.id) },
-                                onRename = { onMeetingRoomRename(room) },
-                                onTogglePin = { onMeetingRoomTogglePin(room) },
-                                onExport = { onMeetingRoomExport(room) },
-                                onDelete = { onMeetingRoomDelete(room) },
-                                onArchiveChange = { archivedNow ->
-                                    onMeetingRoomArchiveChange(room, archivedNow)
-                                },
-                                modifier = Modifier.padding(start = (if (folder == null) 0 else (group.depth + 1) * 12).dp),
-                            )
-                        }
+                            if (expanded) items(
+                                items = group.rooms,
+                                key = { "meeting:${it.id}" },
+                                contentType = { "meeting_row" },
+                            ) { room ->
+                                MeetingRoomPaneRow(
+                                    room = room,
+                                    activeRun = room.id in activeMeetingRoomIds,
+                                    selected = room.id == activeMeetingRoomId,
+                                    archived = meetingArchiveViewOpen,
+                                    onClick = { onOpenMeetingRoom(room.id) },
+                                    onRename = { onMeetingRoomRename(room) },
+                                    onTogglePin = { onMeetingRoomTogglePin(room) },
+                                    onExport = { onMeetingRoomExport(room) },
+                                    onDelete = { onMeetingRoomDelete(room) },
+                                    onArchiveChange = { archivedNow ->
+                                        onMeetingRoomArchiveChange(room, archivedNow)
+                                    },
+                                    modifier = Modifier.padding(start = (if (folder == null) 0 else (group.depth + 1) * 12).dp),
+                                )
                             }
                         }
                     }
@@ -708,20 +701,18 @@ internal fun ConversationPanePanel(
                         )
                         .padding(horizontal = ConversationPanelMetrics.PaneHorizontalPadding),
                 ) {
+                    val dockDividerColor = MiuixTheme.colorScheme.outline.copy(alpha = 0.30f)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = ConversationPanelMetrics.RowHorizontalPadding)
                             .height(0.75.dp)
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(
-                                        Color.Transparent,
-                                        MiuixTheme.colorScheme.outline.copy(alpha = 0.30f),
-                                        Color.Transparent,
-                                    ),
-                                ),
-                            ),
+                            .drawWithCache {
+                                val brush = Brush.horizontalGradient(
+                                    listOf(Color.Transparent, dockDividerColor, Color.Transparent),
+                                )
+                                onDrawBehind { drawRect(brush) }
+                            },
                     )
                     Spacer(Modifier.height(ConversationPanelMetrics.DockVerticalPadding))
                     PaneDock(
@@ -853,77 +844,52 @@ private fun MeetingRoomPaneRow(
 ) {
     val running = room.status == MeetingRoomStatus.RUNNING
     var showActionMenu by remember { mutableStateOf(false) }
+    var menuMounted by remember { mutableStateOf(false) }
     val density = LocalDensity.current
     val hapticFeedback = LocalHapticFeedback.current
     var swipeOffset by remember(room.id) { mutableFloatStateOf(0f) }
+    val isSwiping by remember(room.id) { derivedStateOf { kotlin.math.abs(swipeOffset) > 0.5f } }
     val pinThresholdPx = with(density) { ConversationPanelMetrics.PinSwipeThreshold.toPx() }
     val deleteThresholdPx = with(density) { ConversationPanelMetrics.DeleteSwipeThreshold.toPx() }
     val maxPinPx = with(density) { ConversationPanelMetrics.PinSwipeMaxReveal.toPx() }
     val maxDeletePx = with(density) { ConversationPanelMetrics.DeleteSwipeMaxReveal.toPx() }
     val currentOnTogglePin by rememberUpdatedState(onTogglePin)
     val currentOnDelete by rememberUpdatedState(onDelete)
-    LaunchedEffect(room.id, room.pinnedAt, selected) { swipeOffset = 0f }
     Box(
         modifier = modifier.fillMaxWidth().paneItemDropTarget(ConversationSubject.meeting(room.id)).then(
             if (archived) Modifier else Modifier.pointerInput(room.id, pinThresholdPx, deleteThresholdPx) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    var dragged = 0f
-                    val slop = awaitHorizontalTouchSlopOrCancellation(down.id) { change, overSlop ->
-                        change.consume()
-                        dragged = overSlop.coerceIn(-maxDeletePx, maxPinPx)
-                    } ?: return@awaitEachGesture
-                    swipeOffset = dragged
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == slop.id } ?: break
-                        val delta = change.positionChange().x
-                        if (delta != 0f) {
-                            dragged = (swipeOffset + delta).coerceIn(-maxDeletePx, maxPinPx)
-                            swipeOffset = dragged
-                            change.consume()
+                detectHorizontalRowSwipe(
+                    maxDeletePx = maxDeletePx,
+                    maxPinPx = maxPinPx,
+                    onStartSwipe = {},
+                    onOffsetChange = { swipeOffset = it },
+                    onCommit = { dragged ->
+                        if (dragged >= pinThresholdPx) {
+                            hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                            currentOnTogglePin()
+                        } else if (dragged <= -deleteThresholdPx) {
+                            hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                            currentOnDelete()
                         }
-                        if (!change.pressed) break
-                    }
-                    if (dragged >= pinThresholdPx) {
-                        hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
-                        currentOnTogglePin()
-                    } else if (dragged <= -deleteThresholdPx) {
-                        hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
-                        currentOnDelete()
-                    }
-                    swipeOffset = 0f
-                }
+                    },
+                    onFinished = { swipeOffset = 0f },
+                )
             },
         ),
     ) {
-        Box(
-            Modifier.matchParentSize()
-                .alpha(if (swipeOffset == 0f) 0f else 1f)
-                .background(
-                    if (swipeOffset < 0f) MiuixTheme.colorScheme.errorContainer else MiuixTheme.colorScheme.tertiaryContainer,
-                    ConversationRowShape,
-                ),
-            contentAlignment = if (swipeOffset < 0f) Alignment.CenterEnd else Alignment.CenterStart,
-        ) {
-            Row(
-                Modifier.padding(horizontal = 18.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                Icon(
-                    if (swipeOffset < 0f) Icons.Outlined.Delete else Icons.Outlined.PushPin,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                    tint = if (swipeOffset < 0f) MiuixTheme.colorScheme.onErrorContainer else MiuixTheme.colorScheme.onTertiaryContainer,
-                )
-                Text(
-                    if (swipeOffset < 0f) "删除会议室" else if (room.pinnedAt == null) "置顶会议室" else "取消置顶",
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = if (swipeOffset < 0f) MiuixTheme.colorScheme.onErrorContainer else MiuixTheme.colorScheme.onTertiaryContainer,
-                )
-            }
-        }
+        ConversationSwipeUnderlay(
+            swipeOffsetProvider = { swipeOffset },
+            pinThresholdPx = pinThresholdPx,
+            deleteThresholdPx = deleteThresholdPx,
+            shape = ConversationRowShape,
+            pinIcon = Icons.Outlined.PushPin,
+            deleteIcon = Icons.Outlined.Delete,
+            pinLabel = if (room.pinnedAt == null) "置顶会议室" else "取消置顶",
+            deleteLabel = "删除会议室",
+            iconSize = 18.dp,
+            horizontalInset = 14.dp,
+            gap = 7.dp,
+        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -937,6 +903,7 @@ private fun MeetingRoomPaneRow(
                     },
                     MiuixTheme.colorScheme.outline.copy(alpha = if (selected) .28f else .12f),
                     selected = selected,
+                    isSwiping = isSwiping,
                 )
                 .clickable(onClickLabel = room.title, onClick = onClick)
                 .padding(start = 14.dp, top = 4.dp, end = 10.dp, bottom = 4.dp),
@@ -1004,7 +971,10 @@ private fun MeetingRoomPaneRow(
                     },
                 )
                 IconButton(
-                    onClick = { showActionMenu = true },
+                    onClick = {
+                        menuMounted = true
+                        showActionMenu = true
+                    },
                     modifier = Modifier.size(32.dp),
                     minWidth = 32.dp,
                     minHeight = 32.dp,
@@ -1018,10 +988,11 @@ private fun MeetingRoomPaneRow(
                 }
             }
         }
-        WindowListPopup(
+        if (showActionMenu || menuMounted) WindowListPopup(
             show = showActionMenu,
             alignment = PopupPositionProvider.Align.End,
             onDismissRequest = { showActionMenu = false },
+            onDismissFinished = { menuMounted = false },
         ) {
             val renameText = "重命名"
             val pinText = if (room.pinnedAt == null) "置顶会议室" else "取消置顶"
@@ -1160,7 +1131,6 @@ private fun MeetingRoomPaneRow(
 @Composable
 private fun PaneCreateMeetingAction(onClick: () -> Unit) {
     val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     Row(
         modifier = Modifier
             .nexoPressScale(interaction, enabled = true, pressedScale = 0.94f, label = "pane-create-meeting")
@@ -1169,10 +1139,10 @@ private fun PaneCreateMeetingAction(onClick: () -> Unit) {
                 accent = MiuixTheme.colorScheme.primary,
                 elevated = true,
                 selected = true,
-                pressed = pressed,
+                pressed = false,
                 shadowElevation = 1.dp,
             )
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .clickable(interactionSource = interaction, indication = nexoRippleIndication(), onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1261,24 +1231,23 @@ private fun PaneActionButton(
     onClick: () -> Unit,
 ) {
     val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     val colors = MiuixTheme.colorScheme
     val fg = if (selected) colors.primary else colors.onSurface
     Box(
         modifier = Modifier
-            .size(40.dp)
+            .size(38.dp)
             .nexoPressScale(interaction, enabled = true, pressedScale = 0.91f, label = "pane-action")
             .nexoControlSurface(
                 cornerRadius = ConversationPanelMetrics.DockEntryCornerRadius,
                 accent = colors.primary,
                 elevated = false,
                 selected = selected,
-                pressed = pressed,
+                pressed = false,
                 shadowElevation = 0.dp,
             )
             .clickable(
                 interactionSource = interaction,
-                indication = null,
+                indication = nexoRippleIndication(),
                 onClickLabel = contentDescription,
                 onClick = onClick,
             ),
@@ -1354,6 +1323,7 @@ private fun ConversationFolderGroup(
     onConversationRename: (ConversationSummaryUi) -> Unit,
     onConversationExport: (ConversationSummaryUi) -> Unit,
     onConversationDelete: (ConversationSummaryUi) -> Unit,
+    onConversationSwipeDelete: (String) -> Unit,
     onConversationArchive: (ConversationSummaryUi) -> Unit,
     onConversationRestore: (ConversationSummaryUi) -> Unit,
     onConversationMoveToFolder: (ConversationSummaryUi) -> Unit,
@@ -1474,6 +1444,7 @@ private fun ConversationFolderGroup(
                             onConversationRename = onConversationRename,
                             onConversationExport = onConversationExport,
                             onConversationDelete = onConversationDelete,
+                            onConversationSwipeDelete = onConversationSwipeDelete,
                             onConversationArchive = onConversationArchive,
                             onConversationRestore = onConversationRestore,
                             onConversationMoveToFolder = onConversationMoveToFolder,
@@ -1492,6 +1463,7 @@ private fun ConversationFolderGroup(
                         onRename = { onConversationRename(conversation) },
                         onExport = { onConversationExport(conversation) },
                         onDelete = { onConversationDelete(conversation) },
+                        onSwipeDelete = { onConversationSwipeDelete(conversation.id) },
                         onArchive = { onConversationArchive(conversation) },
                         onRestore = { onConversationRestore(conversation) },
                         onMoveToFolder = { onConversationMoveToFolder(conversation) },
@@ -1576,15 +1548,7 @@ private fun conversationRecencyAccent(conversation: ConversationSummaryUi): Colo
     if (conversation.isActiveRun) return Color(0xFF28B36F)
     val activity = conversation.lastActivityAtMillis
     if (activity <= 0L) return colors.outline.copy(alpha = .58f)
-    var now by remember(activity) { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(activity) {
-        val day = 86_400_000L
-        for (boundary in listOf(activity + 3 * day + 1, activity + 7 * day + 1)) {
-            now = System.currentTimeMillis()
-            if (boundary > now) kotlinx.coroutines.delay(boundary - now)
-            now = System.currentTimeMillis()
-        }
-    }
+    val now = LocalConversationPaneNowMillis.current
     val age = (now - activity).coerceAtLeast(0L)
     return when {
         age <= 3 * 86_400_000L -> Color(0xFFF19A32)
@@ -1595,7 +1559,7 @@ private fun conversationRecencyAccent(conversation: ConversationSummaryUi): Colo
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ConversationTextRow(
+internal fun ConversationTextRow(
     conversation: ConversationSummaryUi,
     selected: Boolean,
     onClick: () -> Unit,
@@ -1603,6 +1567,7 @@ private fun ConversationTextRow(
     onRename: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
+    onSwipeDelete: () -> Unit,
     onArchive: () -> Unit,
     onRestore: () -> Unit,
     onMoveToFolder: () -> Unit,
@@ -1612,112 +1577,75 @@ private fun ConversationTextRow(
     modifier: Modifier = Modifier,
 ) {
     var showActionMenu by remember { mutableStateOf(false) }
+    var menuMounted by remember { mutableStateOf(false) }
     val hapticFeedback = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     var swipeOffset by remember(conversation.id) { mutableFloatStateOf(0f) }
-    var settleVersion by remember(conversation.id) { mutableIntStateOf(0) }
+    val isSwiping by remember(conversation.id) { derivedStateOf { kotlin.math.abs(swipeOffset) > 0.5f } }
+    var settleJob by remember(conversation.id) { mutableStateOf<Job?>(null) }
     val pinThresholdPx = with(density) { ConversationPanelMetrics.PinSwipeThreshold.toPx() }
-    val deleteThresholdPx = with(density) { ConversationPanelMetrics.DeleteSwipeThreshold.toPx() }
     val maxRevealPx = with(density) { ConversationPanelMetrics.PinSwipeMaxReveal.toPx() }
     val maxDeletePx = with(density) { ConversationPanelMetrics.DeleteSwipeMaxReveal.toPx() }
     val currentOnTogglePin by rememberUpdatedState(onTogglePin)
-    val currentOnDelete by rememberUpdatedState(onDelete)
-
-    LaunchedEffect(conversation.id, conversation.isPinned, selected) {
-        swipeOffset = 0f
-    }
-
-    LaunchedEffect(settleVersion) {
-        if (settleVersion == 0 || swipeOffset == 0f) return@LaunchedEffect
-        val settle = Animatable(swipeOffset)
-        settle.animateTo(
-            targetValue = 0f,
-            animationSpec = spring(
-                dampingRatio = 1f,
-                stiffness = ConversationPanelMetrics.SettleStiffness,
-            ),
-        ) { swipeOffset = value }
-    }
+    val currentOnSwipeDelete by rememberUpdatedState(onSwipeDelete)
+    val pinLabel = stringResource(
+        if (conversation.isPinned) R.string.action_unpin_conversation else R.string.action_pin_conversation,
+    )
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .then(if (archived) Modifier else Modifier.pointerInput(conversation.id, pinThresholdPx, deleteThresholdPx, maxRevealPx, maxDeletePx) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    var draggedPx = 0f
-                    val slopChange = awaitHorizontalTouchSlopOrCancellation(down.id) { change, overSlop ->
-                        change.consume()
-                        draggedPx = overSlop.coerceIn(-maxDeletePx, maxRevealPx)
-                    } ?: return@awaitEachGesture
-
-                    swipeOffset = draggedPx
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == slopChange.id } ?: break
-                            val horizontalDelta = change.positionChange().x
-                            if (horizontalDelta != 0f) {
-                                draggedPx = (swipeOffset + horizontalDelta).coerceIn(-maxDeletePx, maxRevealPx)
-                                swipeOffset = draggedPx
-                                change.consume()
-                            }
-                            if (!change.pressed) break
-                        }
-
+            .then(if (archived) Modifier else Modifier.pointerInput(conversation.id, pinThresholdPx, maxRevealPx, maxDeletePx) {
+                detectHorizontalRowSwipe(
+                    maxDeletePx = maxDeletePx,
+                    maxPinPx = maxRevealPx,
+                    onStartSwipe = {
+                        settleJob?.cancel()
+                        settleJob = null
+                    },
+                    onOffsetChange = { swipeOffset = it },
+                    onCommit = { draggedPx ->
                         if (shouldCommitConversationPin(draggedPx, pinThresholdPx)) {
                             hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
                             currentOnTogglePin()
-                        } else if (draggedPx <= -deleteThresholdPx) {
+                        } else if (draggedPx <= -maxDeletePx) {
                             hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
-                            currentOnDelete()
+                            currentOnSwipeDelete()
                         }
-                    } finally {
-                        settleVersion++
-                    }
-                }
+                    },
+                    onFinished = {
+                        val startOffset = swipeOffset
+                        if (startOffset != 0f) {
+                            settleJob?.cancel()
+                            settleJob = scope.launch {
+                                val settle = Animatable(startOffset)
+                                settle.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = spring(
+                                        dampingRatio = 1f,
+                                        stiffness = ConversationPanelMetrics.SettleStiffness,
+                                    ),
+                                ) { swipeOffset = value }
+                            }
+                        }
+                    },
+                )
             }),
     ) {
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .alpha(if (swipeOffset == 0f) 0f else 1f)
-                .background(
-                    color = if (swipeOffset < 0f) {
-                        MiuixTheme.colorScheme.errorContainer
-                    } else {
-                        MiuixTheme.colorScheme.tertiaryContainer
-                    },
-                    shape = ConversationRowShape,
-                ),
-            contentAlignment = if (swipeOffset < 0f) Alignment.CenterEnd else Alignment.CenterStart,
-        ) {
-            Row(
-                modifier = Modifier
-                    .then(
-                        if (swipeOffset < 0f) Modifier.padding(end = ConversationPanelMetrics.PinSwipeIconInset)
-                        else Modifier.padding(start = ConversationPanelMetrics.PinSwipeIconInset),
-                    )
-                    .padding(end = ConversationPanelMetrics.RowHorizontalPadding),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = if (swipeOffset < 0f) Icons.Outlined.Delete else Icons.Outlined.PushPin,
-                    contentDescription = null,
-                    modifier = Modifier.size(ConversationPanelMetrics.ActionIconSize),
-                    tint = if (swipeOffset < 0f) MiuixTheme.colorScheme.onErrorContainer else MiuixTheme.colorScheme.onTertiaryContainer,
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = if (swipeOffset < 0f) "删除会话" else stringResource(
-                        if (conversation.isPinned) R.string.action_unpin_conversation else R.string.action_pin_conversation,
-                    ),
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = if (swipeOffset < 0f) MiuixTheme.colorScheme.onErrorContainer else MiuixTheme.colorScheme.onTertiaryContainer,
-                    maxLines = 1,
-                )
-            }
-        }
+        ConversationSwipeUnderlay(
+            swipeOffsetProvider = { swipeOffset },
+            pinThresholdPx = pinThresholdPx,
+            deleteThresholdPx = maxDeletePx,
+            shape = ConversationRowShape,
+            pinIcon = Icons.Outlined.PushPin,
+            deleteIcon = Icons.Outlined.Delete,
+            pinLabel = pinLabel,
+            deleteLabel = "删除会话",
+            iconSize = ConversationPanelMetrics.ActionIconSize,
+            horizontalInset = 14.dp,
+            gap = 8.dp,
+        )
         val branchRailColor = MiuixTheme.colorScheme.primary.copy(alpha = .22f)
         val rowAccent = conversationRecencyAccent(conversation)
         Row(
@@ -1749,13 +1677,14 @@ private fun ConversationTextRow(
                 .conversationRowSurface(
                     color = if (selected) {
                         if (MiuixTheme.colorScheme.background.luminance() > .5f) {
-                            lerp(conversationPaneRowColor(), rowAccent, .14f)
-                        } else rowAccent.copy(alpha = .14f)
+                            lerp(conversationPaneRowColor(), MiuixTheme.colorScheme.primary, .11f)
+                        } else MiuixTheme.colorScheme.primary.copy(alpha = .16f)
                     } else {
                         conversationPaneRowColor()
                     },
-                    rim = if (selected) rowAccent.copy(alpha = .48f) else rowAccent.copy(alpha = .16f),
+                    rim = if (selected) MiuixTheme.colorScheme.primary.copy(alpha = .44f) else rowAccent.copy(alpha = .14f),
                     selected = selected,
+                    isSwiping = isSwiping,
                 )
                 .paneItemDropTarget(ConversationSubject.chat(conversation.id))
                 .combinedClickable(
@@ -1763,8 +1692,10 @@ private fun ConversationTextRow(
                     onLongClick = null,
                 )
                 .padding(
-                    horizontal = ConversationPanelMetrics.RowHorizontalPadding,
-                    vertical = ConversationPanelMetrics.RowVerticalPadding,
+                    start = ConversationPanelMetrics.RowHorizontalPadding,
+                    end = 6.dp,
+                    top = ConversationPanelMetrics.RowVerticalPadding,
+                    bottom = ConversationPanelMetrics.RowVerticalPadding,
                 ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1777,7 +1708,7 @@ private fun ConversationTextRow(
                     size = 28.dp,
                     shape = CircleShape,
                 )
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(10.dp))
             }
             Row(modifier = Modifier.weight(1f).paneDragSource(ConversationSubject.chat(conversation.id), !archived, onClick), verticalAlignment = Alignment.CenterVertically) {
                 val title = conversation.title.ifBlank { conversation.preview }
@@ -1785,7 +1716,7 @@ private fun ConversationTextRow(
                     text = title,
                     modifier = Modifier.weight(1f),
                     color = if (selected) {
-                        MiuixTheme.colorScheme.onTertiaryContainer
+                        MiuixTheme.colorScheme.primary
                     } else {
                         MiuixTheme.colorScheme.onSurface
                     },
@@ -1801,28 +1732,32 @@ private fun ConversationTextRow(
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 60.dp).padding(start = 4.dp),
+                        modifier = Modifier.widthIn(max = 60.dp).padding(start = 6.dp),
                     )
                 }
             }
             IconButton(
-                onClick = { showActionMenu = true },
-                modifier = Modifier.size(34.dp),
+                onClick = {
+                    menuMounted = true
+                    showActionMenu = true
+                },
+                modifier = Modifier.size(32.dp),
             ) {
                 Icon(
                     imageVector = Icons.Outlined.MoreHoriz,
                     contentDescription = "会话操作",
-                    modifier = Modifier.size(18.dp),
-                    tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                    modifier = Modifier.size(17.dp),
+                    tint = MiuixTheme.colorScheme.onSurfaceVariantActions.copy(alpha = if (selected) 0.85f else 0.58f),
                 )
             }
         }
 
-        WindowListPopup(
+        if (showActionMenu || menuMounted) WindowListPopup(
             show = showActionMenu,
             popupPositionProvider = ListPopupDefaults.ContextMenuPositionProvider,
             alignment = PopupPositionProvider.Align.BottomEnd,
             onDismissRequest = { showActionMenu = false },
+            onDismissFinished = { menuMounted = false },
         ) {
             val pinText = stringResource(
                 if (conversation.isPinned) {
@@ -2094,23 +2029,22 @@ private fun DockEntry(
 ) {
     val colors = MiuixTheme.colorScheme
     val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     val corner = if (useConversationShape) ConversationPanelMetrics.RowCornerRadius else 12.dp
     Box(
         modifier = modifier
-            .height(38.dp)
+            .height(36.dp)
             .nexoPressScale(interaction, enabled = true, pressedScale = 0.94f, label = "dock-$label")
             .nexoControlSurface(
                 cornerRadius = corner,
                 accent = colors.primary,
                 elevated = false,
                 selected = selected,
-                pressed = pressed,
+                pressed = false,
                 shadowElevation = 0.dp,
             )
             .clickable(
                 interactionSource = interaction,
-                indication = null,
+                indication = nexoRippleIndication(),
                 onClickLabel = label,
                 onClick = onClick,
             ),
@@ -2121,14 +2055,14 @@ private fun DockEntry(
                 icon = icon,
                 contentDescription = label,
                 size = ConversationPanelMetrics.DockEntryIconSize,
-                tint = if (selected) colors.primary else colors.onSurface,
+                tint = if (selected) colors.primary else colors.onSurfaceVariantSummary,
             )
         } else {
             Text(
                 text = label,
                 style = MiuixTheme.textStyles.footnote1,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (selected) colors.primary else colors.onSurface,
+                color = if (selected) colors.primary else colors.onSurfaceVariantSummary,
             )
         }
     }

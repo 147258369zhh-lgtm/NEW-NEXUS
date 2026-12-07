@@ -39,11 +39,7 @@ fun WidePageContent(
     content: @Composable (sidePadding: Dp) -> Unit,
 ) {
     val isWideScreen = rememberIsWideScreen()
-    val contentWidth = when (io.github.mangi.nexo.ui.app.LocalNexoPresentationProfile.current.id) {
-        "omni" -> 960.dp
-        "aurora", "frost_glass", "liquid_glass" -> 920.dp
-        else -> MaxPageContentWidth
-    }
+    val contentWidth = MaxPageContentWidth
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val sidePadding = if (isWideScreen) {
             ((maxWidth - contentWidth) / 2).coerceAtLeast(0.dp)

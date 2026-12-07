@@ -2,207 +2,118 @@
 
 package io.github.mangi.nexo.ui.screens.localmodel
 
-import io.github.mangi.nexo.agent.device.AndroidCpuTopology
-
-import io.github.mangi.nexo.ui.navigation.EntryBackHandler
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import android.Manifest
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
-import android.os.Build
-import android.os.PowerManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.CloudDownload
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.FileOpen
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Hub
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material.icons.rounded.Verified
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.mangi.nexo.R
-import io.github.zhh_lgtm.nexo.ui.providers.LocalCatalogCandidate
-import io.github.zhh_lgtm.nexo.ui.providers.LocalCatalogChrome
-import io.github.zhh_lgtm.nexo.ui.providers.LocalCatalogKind as LocalModelTypeFilter
-import io.github.zhh_lgtm.nexo.ui.providers.LocalCatalogLabels
-import io.github.zhh_lgtm.nexo.ui.providers.LocalCatalogTier
-import io.github.zhh_lgtm.nexo.ui.providers.LocalModelCatalogContent
-import io.github.zhh_lgtm.nexo.ui.providers.LocalRuntimeOperations
-import io.github.zhh_lgtm.nexo.ui.providers.LocalRuntimeOperations.Notice as RuntimeNotice
-import io.github.zhh_lgtm.nexo.ui.providers.LocalRuntimeOperations.Operation as RuntimeOperation
-import io.github.zhh_lgtm.nexo.ui.providers.LocalModelSlotBoard
-import io.github.zhh_lgtm.nexo.ui.providers.LocalModelSlotCategory
-import io.github.zhh_lgtm.nexo.ui.providers.LocalModelSlotItem
-import io.github.zhh_lgtm.nexo.ui.providers.LocalModelSlotState
+import io.github.mangi.nexo.agent.memory.LocalEmbeddingMemoryProvider
 import io.github.mangi.nexo.agent.model.LocalEmbeddingRuntimePhase
-import io.github.mangi.nexo.agent.voice.LocalSpeechKind
-import io.github.mangi.nexo.agent.device.LocalNetworkPermission
-import io.github.mangi.nexo.agent.voice.LocalSpeechRuntimePhase
-import io.github.mangi.nexo.agent.voice.LocalSpeechRuntimeSnapshot
-import io.github.mangi.nexo.agent.voice.localSpeechKind
-import io.github.mangi.nexo.agent.model.LocalModelLaunchDecision
-import io.github.mangi.nexo.agent.model.supportsBuiltInRuntime
 import io.github.mangi.nexo.agent.model.LocalModelApplicationService
-import io.github.mangi.nexo.agent.model.NpuModelTargeting
-import io.github.mangi.nexo.agent.model.QualcommNpuRuntimeManager
-import io.github.mangi.nexo.agent.model.QualcommNpuRuntimeState
-import io.github.mangi.nexo.data.model.catalogCapabilities
-import io.github.mangi.nexo.ui.model.healthCheckedAt
-import io.github.mangi.nexo.data.model.ProviderEndpoint
-import io.github.mangi.nexo.data.model.AsrProvider
+import io.github.mangi.nexo.agent.model.LocalModelLaunchDecision
+import io.github.mangi.nexo.agent.model.LocalModelNativeCrashGuard
+import io.github.mangi.nexo.agent.model.NativeCrashGuardStatus
+import io.github.mangi.nexo.agent.model.localModelLaunchDecision
+import io.github.mangi.nexo.agent.model.supportsBuiltInRuntime
+import io.github.mangi.nexo.agent.runtime.LocalModelMetricsStore
+import io.github.mangi.nexo.agent.voice.LocalSpeechKind
+import io.github.mangi.nexo.agent.voice.LocalSpeechRuntimePhase
+import io.github.mangi.nexo.agent.voice.localSpeechKind
+import io.github.mangi.nexo.application.localmodel.LocalModelCatalogService
+import io.github.mangi.nexo.application.model.NexoModelCatalog
 import io.github.mangi.nexo.data.model.SpeechSettings
-import io.github.mangi.nexo.data.model.TtsProvider
-import io.github.mangi.nexo.data.repository.LocalDevicePerformanceSnapshot
 import io.github.mangi.nexo.data.repository.LocalModelDownloadStage
 import io.github.mangi.nexo.data.repository.LocalModelFormat
 import io.github.mangi.nexo.data.repository.LocalModelPerformanceMonitor
 import io.github.mangi.nexo.data.repository.LocalModelPreset
 import io.github.mangi.nexo.data.repository.LocalModelRecord
-import io.github.mangi.nexo.application.localmodel.LocalModelCatalogService
 import io.github.mangi.nexo.data.repository.LocalModelRuntimeSettings
-import io.github.mangi.nexo.data.repository.LocalModelRuntimeSnapshot
 import io.github.mangi.nexo.data.repository.LocalModelRuntimeState
-import io.github.mangi.nexo.data.repository.LocalRuntimeBackendPolicy
-import io.github.mangi.nexo.data.repository.LocalRuntimePowerPolicy
-import io.github.mangi.nexo.data.repository.LocalRuntimeThermalPolicy
 import io.github.mangi.nexo.data.repository.SpeechSettingsRepository
 import io.github.mangi.nexo.ui.components.MiuixDialogActions
 import io.github.mangi.nexo.ui.components.MiuixScaffoldPage
+import io.github.mangi.nexo.ui.components.NexoIconButton as IconButton
+import io.github.mangi.nexo.ui.components.NexoSettingsCard as Card
+import io.github.mangi.nexo.ui.components.NexoSettingsSmallTitle as SmallTitle
+import io.github.mangi.nexo.ui.components.NexoSettingsTabs
+import io.github.mangi.nexo.ui.components.NexoWindowDialog as WindowDialog
 import io.github.mangi.nexo.ui.components.PreferenceIcon
-import io.github.mangi.nexo.ui.components.StatusSuccess
-import io.github.mangi.nexo.ui.components.NexoChoiceChip
-import io.github.mangi.nexo.ui.components.DialogChoicePreference
-import io.github.mangi.nexo.ui.components.NexoIconTile
-import io.github.mangi.nexo.ui.components.NexoIconTone
-import io.github.mangi.nexo.ui.components.NexoMotion
-import io.github.mangi.nexo.ui.components.NexoUiMetrics
-import io.github.mangi.nexo.ui.components.NexoSculptedIcon
-import io.github.mangi.nexo.ui.components.nexoPressScale
-import io.github.mangi.nexo.ui.components.nexoRippleIndication
-import io.github.mangi.nexo.ui.components.nexoControlSurface
-import io.github.mangi.nexo.ui.components.nexoGlassSurface
+import io.github.mangi.nexo.ui.navigation.EntryBackHandler
 import io.github.mangi.nexo.ui.pages.providers.ProviderSection
-import io.github.mangi.nexo.ui.pages.providers.TagChip
-import io.github.mangi.nexo.ui.pages.providers.TagChipTone
-import java.text.DecimalFormat
-import kotlinx.coroutines.CoroutineScope
+import io.github.zhh_lgtm.nexo.ui.providers.LocalCatalogKind as LocalModelTypeFilter
+import io.github.zhh_lgtm.nexo.ui.providers.LocalModelSlotBoard
+import io.github.zhh_lgtm.nexo.ui.providers.LocalModelSlotCategory
+import io.github.zhh_lgtm.nexo.ui.providers.LocalModelSlotItem
+import io.github.zhh_lgtm.nexo.ui.providers.LocalModelSlotState
+import io.github.zhh_lgtm.nexo.ui.providers.LocalRuntimeOperations
+import io.github.zhh_lgtm.nexo.ui.providers.LocalRuntimeOperations.Notice as RuntimeNotice
+import io.github.zhh_lgtm.nexo.ui.providers.LocalRuntimeOperations.Operation as RuntimeOperation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
-import io.github.mangi.nexo.ui.components.NexoSettingsCard as Card
 import top.yukonga.miuix.kmp.basic.Icon
-import io.github.mangi.nexo.ui.components.NexoIconButton as IconButton
-import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
-import io.github.mangi.nexo.ui.components.NexoSettingsSmallTitle as SmallTitle
-import io.github.mangi.nexo.ui.components.NexoSettingsTabs
-import top.yukonga.miuix.kmp.basic.Text
-import io.github.mangi.nexo.ui.components.NexoTextButton as TextButton
-import io.github.mangi.nexo.ui.components.NexoTextField as TextField
-import io.github.mangi.nexo.ui.components.NexoSettingsArrowPreference as ArrowPreference
-import io.github.mangi.nexo.ui.components.NexoSettingsDropdownPreference as OverlayDropdownPreference
-import io.github.mangi.nexo.ui.components.NexoSettingsSwitchPreference as SwitchPreference
-import top.yukonga.miuix.kmp.squircle.squircleSurface
-import top.yukonga.miuix.kmp.theme.MiuixTheme
-import io.github.mangi.nexo.ui.components.NexoWindowDialog as WindowDialog
-import io.github.mangi.nexo.agent.model.localModelLaunchDecision
-
-private enum class LocalModelNoticeTone { INFO, SUCCESS, ERROR }
 
 private const val TAB_OVERVIEW = 0
 private const val TAB_MODELS = 1
 private const val TAB_RUNTIME = 2
+private const val NOTICE_AUTO_DISMISS_MS = 3_500L
 
 internal val LocalServicePresets = listOf(
     "Ollama" to "http://127.0.0.1:11434/v1",
     "LM Studio" to "http://127.0.0.1:1234/v1",
     "llama.cpp" to "http://127.0.0.1:8080/v1",
 )
+
 @Composable
 internal fun LocalModelsScreen(
     onBack: () -> Unit,
-    onOpenSpeechRecognition: () -> Unit = {},
     onOpenSpeechSynthesis: () -> Unit = {},
     onOpenLocalService: () -> Unit = {},
 ) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val models by LocalModelCatalogService.models.collectAsStateWithLifecycle()
-    val speechSettings by remember { SpeechSettingsRepository.settingsFlow() }.collectAsStateWithLifecycle(initialValue = SpeechSettings())
+    val speechSettings by remember { SpeechSettingsRepository.settingsFlow() }
+        .collectAsStateWithLifecycle(initialValue = SpeechSettings())
     val downloadFlow = LocalModelCatalogService.download
     val downloadStatus by LocalModelCatalogService.downloadStatus.collectAsStateWithLifecycle()
     val runtime by LocalModelCatalogService.runtime.collectAsStateWithLifecycle()
+    val catalogSnapshot by NexoModelCatalog.snapshot.collectAsStateWithLifecycle()
     val modelService = remember { LocalModelApplicationService() }
     val speechRuntime by modelService.speechStates.collectAsStateWithLifecycle()
     val embeddingRuntime by modelService.embeddingState.collectAsStateWithLifecycle()
+    var crashGuardRev by remember { mutableIntStateOf(0) }
+    val crashGuardByModel by produceState<Map<String, NativeCrashGuardStatus>>(emptyMap(), models, crashGuardRev) {
+        value = withContext(Dispatchers.IO) { LocalModelNativeCrashGuard.activeStatuses(context, models) }
+    }
+    val memoryBoundRecordId by produceState<String?>(null, models, embeddingRuntime) {
+        value = withContext(Dispatchers.IO) { LocalEmbeddingMemoryProvider.resolveInstalledEmbeddingRecord(context)?.id }
+    }
     val latestMetricSamples by remember(context) {
-        io.github.mangi.nexo.agent.runtime.LocalModelMetricsStore.samples(context, limit = 5)
+        LocalModelMetricsStore.samples(context, limit = 5)
     }.collectAsStateWithLifecycle(initialValue = emptyList())
     var tab by rememberSaveable { mutableStateOf(TAB_OVERVIEW) }
     var downloadUrl by rememberSaveable { mutableStateOf(LocalModelCatalogService.defaultDownloadUrl(context)) }
@@ -216,10 +127,9 @@ internal fun LocalModelsScreen(
     var bindingSaving by rememberSaveable { mutableStateOf(false) }
     var bindingError by remember { mutableStateOf<String?>(null) }
     var deletingRecordId by rememberSaveable { mutableStateOf<String?>(null) }
-    var verifyingId by remember { mutableStateOf<String?>(null) }
     var benchmarkingId by remember { mutableStateOf<String?>(null) }
-    val runtimeOperations = remember(context, modelService, scope) {
-        LocalRuntimeOperations(scope, LocalModelRuntimePageHost(context, modelService, ::localModelType))
+    val runtimeOperations = remember(modelService, scope) {
+        LocalRuntimeOperations(scope, LocalModelRuntimePageHost(modelService, ::localModelType))
     }
     val runtimeBusy = runtimeOperations.busy
     var selectedRuntimeId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -228,8 +138,6 @@ internal fun LocalModelsScreen(
     var selectedAsrSlotId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedTtsSlotId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedEmbeddingSlotId by rememberSaveable { mutableStateOf<String?>(null) }
-    var sourceExpanded by rememberSaveable { mutableStateOf(false) }
-    var externalServiceExpanded by rememberSaveable { mutableStateOf(false) }
     var startAfterRecommendationDownload by rememberSaveable { mutableStateOf(false) }
     var performanceSnapshot by remember {
         mutableStateOf(LocalModelPerformanceMonitor.bestAvailableSnapshot())
@@ -237,6 +145,14 @@ internal fun LocalModelsScreen(
 
     LocalDevicePerformanceEffects(context = context) {
         performanceSnapshot = it
+    }
+
+    LaunchedEffect(notice, noticeTone) {
+        if (notice != null && noticeTone != LocalModelNoticeTone.ERROR) {
+            delay(NOTICE_AUTO_DISMISS_MS)
+            notice = null
+            noticeOffersRuntimeSettings = false
+        }
     }
 
     fun noticeOf(
@@ -316,7 +232,8 @@ internal fun LocalModelsScreen(
             is RuntimeNotice.Attached -> context.getString(R.string.local_models_attach_success, notice.label)
             is RuntimeNotice.Started -> context.getString(R.string.local_models_runtime_started, notice.name)
             is RuntimeNotice.Registered -> context.getString(R.string.local_models_runtime_registered_only, notice.name)
-            is RuntimeNotice.SpeechReady -> "已启动 ${notice.name}" + notice.backend?.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()
+            is RuntimeNotice.SpeechReady -> "已启动 ${notice.name}" +
+                notice.backend?.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()
             is RuntimeNotice.VectorReady -> "向量推理成功：${notice.dimension} 维 · ${notice.elapsedMs} ms · ${notice.backend}"
             is RuntimeNotice.Failed -> when (notice.operation) {
                 RuntimeOperation.STOP -> context.getString(R.string.local_models_runtime_stop_failed, notice.detail)
@@ -332,7 +249,11 @@ internal fun LocalModelsScreen(
             is RuntimeNotice.Failed, RuntimeNotice.UnsupportedSpeech -> LocalModelNoticeTone.ERROR
             else -> LocalModelNoticeTone.SUCCESS
         }
-        noticeOf(message, tone, notice is RuntimeNotice.Failed && notice.operation in setOf(RuntimeOperation.START_TEXT, RuntimeOperation.REGISTER))
+        noticeOf(
+            message,
+            tone,
+            notice is RuntimeNotice.Failed && notice.operation in setOf(RuntimeOperation.START_TEXT, RuntimeOperation.REGISTER),
+        )
         return message
     }
 
@@ -342,13 +263,36 @@ internal fun LocalModelsScreen(
         runtimeOperations.attach(record, ::reportRuntime, onFinished)
 
     fun startRecord(record: LocalModelRecord, automatic: Boolean = false) = runtimeOperations.start(
-        record, automatic, { selectedRuntimeId = it }, ::reportRuntime, onOpenSpeechRecognition,
-        openBinding = { bindingError = it; bindingRecordId = record.id },
+        record,
+        automatic,
+        { selectedRuntimeId = it },
+        ::reportRuntime,
+        openBinding = {
+            bindingError = it
+            bindingRecordId = record.id
+        },
     )
 
-    fun registerRecord(record: LocalModelRecord) = runtimeOperations.register(record, { selectedRuntimeId = it }, ::reportRuntime)
+    fun registerRecord(record: LocalModelRecord) =
+        runtimeOperations.register(record, { selectedRuntimeId = it }, ::reportRuntime)
 
-    /** Runs after an import finishes so every import entry point ends in the same visible state. */
+    fun setPrimaryRecord(record: LocalModelRecord) {
+        scope.launch {
+            try {
+                modelService.setAsPrimary(record)
+                LocalModelCatalogService.refresh()
+                noticeOf("已将 ${record.displayName} 设为当前主力模型", LocalModelNoticeTone.SUCCESS)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                noticeOf(
+                    "设为主力失败：${failure.message ?: failure.javaClass.simpleName}",
+                    LocalModelNoticeTone.ERROR,
+                )
+            }
+        }
+    }
+
     suspend fun finishImport(record: LocalModelRecord) {
         LocalModelCatalogService.refresh()
         selectedRuntimeId = record.id
@@ -403,9 +347,7 @@ internal fun LocalModelsScreen(
         if (current == null || models.none { it.id == current }) {
             selectedRuntimeId = runtime.recordId?.takeIf { id -> models.any { it.id == id } }
                 ?: models.firstOrNull { it.sourceUrl == LocalModelPreset.Qwen3DynamicInt4.url }?.id
-                ?: models.firstOrNull {
-                    it.format.supportsBuiltInRuntime()
-                }?.id
+                ?: models.firstOrNull { it.format.supportsBuiltInRuntime() }?.id
                 ?: models.firstOrNull()?.id
         }
     }
@@ -448,7 +390,8 @@ internal fun LocalModelsScreen(
                 LocalModelNoticeTone.INFO,
             ).also { startAfterRecommendationDownload = false }
             LocalModelDownloadStage.QUEUED,
-            LocalModelDownloadStage.DOWNLOADING -> Unit
+            LocalModelDownloadStage.DOWNLOADING,
+            -> Unit
             LocalModelDownloadStage.VERIFYING -> noticeOf(
                 context.getString(R.string.local_models_download_verifying),
                 LocalModelNoticeTone.INFO,
@@ -456,6 +399,7 @@ internal fun LocalModelsScreen(
             null -> Unit
         }
     }
+
     val bindingRecord = bindingRecordId?.let { id -> models.firstOrNull { it.id == id } }
     fun closeBinding() {
         if (!bindingSaving) {
@@ -475,11 +419,7 @@ internal fun LocalModelsScreen(
             onAutoAttach = {
                 bindingError = null
                 attachExternally(bindingRecord) { message, success ->
-                    if (success) {
-                        bindingRecordId = null
-                    } else {
-                        bindingError = message
-                    }
+                    if (success) bindingRecordId = null else bindingError = message
                 }
             },
             onConfirm = { endpoint, serverModelId, contextWindow, tools, vision ->
@@ -536,15 +476,12 @@ internal fun LocalModelsScreen(
         }
     }
 
-    // MNN LLMs are directory packages, so they need the tree picker instead of OpenDocument.
     val mnnFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri == null || importingMnnFolder || importing) return@rememberLauncherForActivityResult
         importingMnnFolder = true
         scope.launch {
             try {
-                val record = withContext(Dispatchers.IO) {
-                    LocalModelCatalogService.importMnnTreeUri(context, uri)
-                }
+                val record = withContext(Dispatchers.IO) { LocalModelCatalogService.importMnnTreeUri(context, uri) }
                 finishImport(record)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -572,10 +509,10 @@ internal fun LocalModelsScreen(
     } else {
         null
     }
-    // A catalog row is a preset, while the installed catalog stores content-addressed records.
-    // Resolve both through the same immutable URL/hash/file identity used by the downloader.
     val installedPresetRecords = remember(models) {
-        models.mapNotNull { record -> LocalModelCatalogService.presetForRecord(record)?.let { preset -> preset.id to record } }.toMap()
+        models.mapNotNull { record ->
+            LocalModelCatalogService.presetForRecord(record)?.let { preset -> preset.id to record }
+        }.toMap()
     }
     val runtimeRecord = models.firstOrNull { it.id == selectedRuntimeId }
     val runtimeRunning = runtime.state in setOf(
@@ -608,15 +545,22 @@ internal fun LocalModelsScreen(
         }
         ?: models.firstOrNull()
 
-    val overviewListState = androidx.compose.foundation.lazy.rememberLazyListState()
-    val modelsListState = androidx.compose.foundation.lazy.rememberLazyListState()
-    val runtimeListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val overviewListState = rememberLazyListState()
+    val modelsListState = rememberLazyListState()
+    val runtimeListState = rememberLazyListState()
     MiuixScaffoldPage(
         listState = listOf(overviewListState, modelsListState, runtimeListState)[tab],
-        aboveContent = { NexoSettingsTabs(listOf(
-            stringResource(R.string.local_models_tab_overview), stringResource(R.string.local_models_tab_models),
-            stringResource(R.string.local_models_tab_runtime),
-        ), tab, { tab = it }) },
+        aboveContent = {
+            NexoSettingsTabs(
+                listOf(
+                    stringResource(R.string.local_models_tab_overview),
+                    stringResource(R.string.local_models_tab_models),
+                    stringResource(R.string.local_models_tab_runtime),
+                ),
+                tab,
+                { tab = it },
+            )
+        },
         title = stringResource(R.string.local_models_title),
         onBack = onBack,
         actions = {
@@ -640,11 +584,34 @@ internal fun LocalModelsScreen(
                     } else {
                         null
                     },
+                    onDismiss = {
+                        notice = null
+                        noticeOffersRuntimeSettings = false
+                    },
                 )
             }
         }
         when (tab) {
             TAB_OVERVIEW -> {
+                overviewRecord?.let { rec ->
+                    crashGuardByModel[rec.id]?.takeIf { it.hasActiveProtection }?.let { guard ->
+                        item(key = "local_model_overview_crash_guard") {
+                            LocalModelCrashGuardWarningBanner(
+                                status = guard,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                                onResetGuard = {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            LocalModelNativeCrashGuard.resetCrashGuard(context, rec.id, rec.sha256)
+                                        }
+                                        crashGuardRev++
+                                        noticeOf("已解除 ${rec.displayName} 的崩溃保护，可重新尝试启动", LocalModelNoticeTone.SUCCESS)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
                 item(key = "local_model_launch") {
                     val latestMetric = overviewRecord?.let { rec ->
                         latestMetricSamples.firstOrNull { it.metrics.modelId == rec.id }?.metrics
@@ -702,7 +669,7 @@ internal fun LocalModelsScreen(
                         return LocalModelSlotItem(
                             id = record.id,
                             name = record.displayName,
-                            detail = "${record.format.name.replace('_', '-')} · ${formatLocalModelBytes(record.sizeBytes)}",
+                            detail = formatLocalModelMeta(record.displayName, record.format, record.sizeBytes),
                             running = running,
                             starting = starting,
                             failed = failed,
@@ -718,48 +685,49 @@ internal fun LocalModelsScreen(
                     val slots = listOf(
                         LocalModelSlotState(
                             category = LocalModelSlotCategory.TEXT,
-                            title = "文本对话模型",
-                            subtitle = "未安装文本模型 · 点击下载推荐",
+                            title = "文本对话",
+                            subtitle = "未安装",
                             items = textRecords.map(::slotItem),
                             selectedId = selectedTextSlotId,
                             busy = runtimeBusy,
                         ),
                         LocalModelSlotState(
                             category = LocalModelSlotCategory.VISION,
-                            title = "视觉理解模型（图片）",
-                            subtitle = "未安装视觉模型 · 点击下载 Gemma 4",
+                            title = "视觉理解",
+                            subtitle = "未安装",
                             items = visionRecords.map(::slotItem),
                             selectedId = selectedVisionSlotId,
                             busy = runtimeBusy,
                         ),
                         LocalModelSlotState(
                             category = LocalModelSlotCategory.ASR,
-                            title = "语音识别模型（ASR）",
-                            subtitle = "未安装语音识别 · 可与文本并行驻留",
+                            title = "语音识别",
+                            subtitle = "未安装",
                             items = asrRecords.map(::slotItem),
                             selectedId = selectedAsrSlotId,
                             busy = runtimeBusy,
                         ),
                         LocalModelSlotState(
                             category = LocalModelSlotCategory.TTS,
-                            title = "语音合成模型（TTS）",
-                            subtitle = "未安装语音合成 · 可与识别并行驻留",
+                            title = "语音合成",
+                            subtitle = "未安装",
                             items = ttsRecords.map(::slotItem),
                             selectedId = selectedTtsSlotId,
                             busy = runtimeBusy,
                         ),
                         LocalModelSlotState(
                             category = LocalModelSlotCategory.EMBEDDING,
-                            title = "本地向量模型（Embedding）",
-                            subtitle = "未安装向量模型 · 用于本地记忆检索",
+                            title = "向量检索",
+                            subtitle = "未安装",
                             items = embeddingRecords.map(::slotItem),
                             selectedId = selectedEmbeddingSlotId,
                             busy = runtimeBusy,
                         ),
                     )
-                    ProviderSection(title = "多类型模型分槽加载") {
+                    ProviderSection(title = "模型能力") {
                         LocalModelSlotBoard(
                             slots = slots,
+                            slotIcon = { slot -> LocalModelSlotIcon(slot) },
                             onSelect = { category, id ->
                                 when (category) {
                                     LocalModelSlotCategory.TEXT -> selectedTextSlotId = id
@@ -786,19 +754,12 @@ internal fun LocalModelsScreen(
                         )
                     }
                 }
-                item(key = "local_model_capabilities") {
-                    LocalCapabilityExpansionCard(
-                        models = models,
-                        speech = speechSettings,
-                        speechRuntime = speechRuntime,
-                    )
-                }
             }
             TAB_MODELS -> {
                 val modelTypeFilter = LocalModelTypeFilter.entries[modelTypeFilterIndex]
                 val visibleModels = models.filter { localModelMatchesType(it, modelTypeFilter) }
-                item(key = "model_library_intro") {
-                    LocalModelLibraryIntro(
+                item(key = "model_library_filter") {
+                    LocalModelTypeFilterBar(
                         selectedType = modelTypeFilter,
                         onSelectType = { modelTypeFilterIndex = it.ordinal },
                     )
@@ -825,15 +786,16 @@ internal fun LocalModelsScreen(
                             onDismiss = { LocalModelCatalogService.clearFinishedDownload(context) },
                             onRetry = {
                                 downloadStatus.sourceUrl?.let { sourceUrl ->
-                                    val preset = LocalModelCatalogService.presetFor(sourceUrl) ?: LocalModelPreset.Qwen3DynamicInt4.copy(
-                                        id = "custom-download",
-                                        url = sourceUrl,
-                                        expectedSizeBytes = null,
-                                        expectedSha256 = null,
-                                        license = "by-source",
-                                        inputModalities = listOf("text"),
-                                        outputModalities = listOf("text"),
-                                    )
+                                    val preset = LocalModelCatalogService.presetFor(sourceUrl)
+                                        ?: LocalModelPreset.Qwen3DynamicInt4.copy(
+                                            id = "custom-download",
+                                            url = sourceUrl,
+                                            expectedSizeBytes = null,
+                                            expectedSha256 = null,
+                                            license = "by-source",
+                                            inputModalities = listOf("text"),
+                                            outputModalities = listOf("text"),
+                                        )
                                     startDownload(preset, sourceUrl)
                                 }
                             },
@@ -856,25 +818,41 @@ internal fun LocalModelsScreen(
                 }
                 visibleModels.forEach { record ->
                     item(key = record.id) {
+                        val isPrimaryModel = record.boundProviderId != null &&
+                            record.boundModelSelectionId != null &&
+                            catalogSnapshot.primaryChat?.providerId == record.boundProviderId &&
+                            catalogSnapshot.primaryChat?.modelId == record.boundModelSelectionId
                         LocalModelRecordCard(
                             record = record,
                             running = runtime.recordId == record.id && runtimeRunning,
                             runtimeFailed = runtime.recordId == record.id && runtime.state == LocalModelRuntimeState.FAILED,
                             embeddingSnapshot = embeddingRuntime.takeIf { it.recordId == record.id },
+                            crashGuard = crashGuardByModel[record.id],
                             speechBound = when (localModelType(record)) {
                                 LocalModelTypeFilter.TTS -> speechSettings.localTtsModelId == record.id
                                 LocalModelTypeFilter.ASR -> speechSettings.localAsrModelId == record.id
                                 else -> false
                             },
                             speechRuntime = when (localModelType(record)) {
-                                LocalModelTypeFilter.TTS -> speechRuntime[io.github.mangi.nexo.agent.voice.LocalSpeechKind.TTS]
-                                LocalModelTypeFilter.ASR -> speechRuntime[io.github.mangi.nexo.agent.voice.LocalSpeechKind.ASR]
+                                LocalModelTypeFilter.TTS -> speechRuntime[LocalSpeechKind.TTS]
+                                LocalModelTypeFilter.ASR -> speechRuntime[LocalSpeechKind.ASR]
                                 else -> null
                             },
                             busy = runtimeBusy && selectedRuntimeId == record.id,
                             benchmarking = benchmarkingId != null,
+                            isPrimary = isPrimaryModel,
+                            onSetPrimary = { setPrimaryRecord(record) },
                             onStart = { startRecord(record) },
                             onStop = { stopRecord(record) },
+                            onResetCrashGuard = {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        LocalModelNativeCrashGuard.resetCrashGuard(context, record.id, record.sha256)
+                                    }
+                                    crashGuardRev++
+                                    noticeOf("已解除 ${record.displayName} 的崩溃保护，可重新尝试启动", LocalModelNoticeTone.SUCCESS)
+                                }
+                            },
                             onBenchmark = { benchmark(record) },
                             onDelete = { deletingRecordId = record.id },
                         )
@@ -890,8 +868,6 @@ internal fun LocalModelsScreen(
                 }
                 item(key = "source_custom") {
                     LocalCustomSourceCard(
-                        expanded = sourceExpanded,
-                        onToggle = { sourceExpanded = !sourceExpanded },
                         downloadUrl = downloadUrl,
                         onUrlChange = { downloadUrl = it.take(4_000) },
                         activeDownload = activeDownload,
@@ -914,24 +890,18 @@ internal fun LocalModelsScreen(
                                 }
                         },
                         onDownload = {
-                            val preset = LocalModelCatalogService.presetFor(downloadUrl) ?: LocalModelPreset.Qwen3DynamicInt4.copy(
-                                id = "custom-download",
-                                url = downloadUrl,
-                                expectedSizeBytes = null,
-                                expectedSha256 = null,
-                                license = "by-source",
-                                inputModalities = listOf("text"),
-                                outputModalities = listOf("text"),
-                            )
+                            val preset = LocalModelCatalogService.presetFor(downloadUrl)
+                                ?: LocalModelPreset.Qwen3DynamicInt4.copy(
+                                    id = "custom-download",
+                                    url = downloadUrl,
+                                    expectedSizeBytes = null,
+                                    expectedSha256 = null,
+                                    license = "by-source",
+                                    inputModalities = listOf("text"),
+                                    outputModalities = listOf("text"),
+                                )
                             startDownload(preset, downloadUrl)
                         },
-                    )
-                }
-                item(key = "external_service") {
-                    LocalExternalServiceCard(
-                        expanded = externalServiceExpanded,
-                        onToggle = { externalServiceExpanded = !externalServiceExpanded },
-                        onOpenLocalService = onOpenLocalService,
                     )
                 }
             }
@@ -951,6 +921,8 @@ internal fun LocalModelsScreen(
                         if (localModelType(record) == LocalModelTypeFilter.EMBEDDING) {
                             LocalEmbeddingRuntimeSettingsCard(
                                 record = record,
+                                memoryBindingReady = memoryBoundRecordId != null,
+                                memoryBoundRecordId = memoryBoundRecordId,
                                 onSettings = { transform -> saveRuntimeSettings(record, transform) },
                             )
                         } else {
@@ -960,12 +932,14 @@ internal fun LocalModelsScreen(
                             )
                         }
                     }
-                    if (localModelType(record) != LocalModelTypeFilter.EMBEDDING && localSpeechKind(record) == null && record.outputModalities.none { it in setOf("keyword", "speaker_embedding") }) item(key = "runtime_policy") {
-                        LocalRuntimePolicyCard(
-                            record = record,
-                            snapshot = performanceSnapshot,
-                            onSettings = { transform -> saveRuntimeSettings(record, transform) },
-                        )
+                    if (localModelType(record) != LocalModelTypeFilter.EMBEDDING && localSpeechKind(record) == null) {
+                        item(key = "runtime_policy") {
+                            LocalRuntimePolicyCard(
+                                record = record,
+                                snapshot = performanceSnapshot,
+                                onSettings = { transform -> saveRuntimeSettings(record, transform) },
+                            )
+                        }
                     }
                 }
             }
@@ -1004,6 +978,7 @@ internal fun LocalModelsScreen(
         }
     }
 }
+
 internal suspend fun discoverAndBindLocalService(
     record: LocalModelRecord,
     contextWindow: Int,
@@ -1044,1515 +1019,3 @@ internal fun chooseLocalServerModelId(modelIds: List<String>, displayName: Strin
     val best = scores.maxByOrNull { it.value }
     return if (best != null && best.value > 0) best.key else modelIds.first()
 }
-
-@Composable
-private fun LocalModelLaunchCard(
-    models: List<LocalModelRecord>,
-    record: LocalModelRecord?,
-    runtime: LocalModelRuntimeSnapshot,
-    speechRuntime: LocalSpeechRuntimeSnapshot?,
-    snapshot: LocalDevicePerformanceSnapshot,
-    latestMetric: io.github.zhh_lgtm.nexo.metrics.LocalRuntimeMetrics? = null,
-    downloadActive: Boolean,
-    busy: Boolean,
-    onSelectModel: (LocalModelRecord) -> Unit,
-    onBackend: (LocalModelRecord, LocalRuntimeBackendPolicy) -> Unit,
-    onStart: (LocalModelRecord) -> Unit,
-    onStop: (LocalModelRecord) -> Unit,
-    onCancelDownload: () -> Unit,
-    onDownloadAndStart: () -> Unit,
-) {
-    val total = models.sumOf(LocalModelRecord::sizeBytes)
-    val speechKind = record?.let(::localSpeechKind)
-    val speechSnapshot = speechRuntime?.takeIf { record != null && it.recordId == record.id }
-    val speechState = when (speechSnapshot?.phase) {
-        LocalSpeechRuntimePhase.STARTING -> LocalModelRuntimeState.STARTING
-        LocalSpeechRuntimePhase.READY -> LocalModelRuntimeState.READY
-        LocalSpeechRuntimePhase.STOPPING -> LocalModelRuntimeState.STARTING
-        LocalSpeechRuntimePhase.FAILED -> LocalModelRuntimeState.FAILED
-        else -> LocalModelRuntimeState.STOPPED
-    }
-    val visibleRuntimeState = if (speechKind != null) speechState else runtime.state
-    val active = if (speechKind != null) {
-        speechSnapshot?.recordId == record?.id && speechSnapshot?.phase in setOf(
-            LocalSpeechRuntimePhase.STARTING,
-            LocalSpeechRuntimePhase.READY,
-        )
-    } else {
-        record != null && runtime.recordId == record.id && runtime.state in setOf(
-            LocalModelRuntimeState.STARTING,
-            LocalModelRuntimeState.READY,
-            LocalModelRuntimeState.GENERATING,
-        )
-    }
-    val npuTarget = record?.let { NpuModelTargeting.targetOf(it.fileName) }
-    val npuModel = record?.format == LocalModelFormat.LITERT_LM && npuTarget != null
-    val npuCompatible = npuModel && NpuModelTargeting.matches(npuTarget, Build.SOC_MODEL)
-    val backendOptions = when {
-        record == null -> emptyList()
-        record.format == LocalModelFormat.ONNX && ("audio" in record.inputModalities || "audio" in record.outputModalities) -> listOf(LocalRuntimeBackendPolicy.CPU)
-        speechKind != null -> listOf(
-            LocalRuntimeBackendPolicy.AUTO,
-            LocalRuntimeBackendPolicy.CPU,
-            LocalRuntimeBackendPolicy.GPU,
-            LocalRuntimeBackendPolicy.NPU,
-        )
-        npuCompatible -> listOf(LocalRuntimeBackendPolicy.NPU)
-        else -> listOf(
-            LocalRuntimeBackendPolicy.AUTO,
-            LocalRuntimeBackendPolicy.GPU,
-            LocalRuntimeBackendPolicy.CPU,
-        )
-    }
-    val automaticLabel = stringResource(R.string.local_models_runtime_backend_auto)
-    val cpuLabel = stringResource(R.string.local_models_runtime_backend_cpu)
-    val gpuLabel = stringResource(R.string.local_models_runtime_backend_gpu)
-    val npuLabel = stringResource(R.string.local_models_runtime_backend_npu)
-    val backendLabels = backendOptions.map { backend ->
-        when (backend) {
-            LocalRuntimeBackendPolicy.AUTO -> automaticLabel
-            LocalRuntimeBackendPolicy.CPU -> cpuLabel
-            LocalRuntimeBackendPolicy.GPU -> gpuLabel
-            LocalRuntimeBackendPolicy.NPU -> npuLabel
-        }
-    }
-    val limited = snapshot.measured && (snapshot.thermalStatus >= 2 ||
-        snapshot.powerSaveMode ||
-        snapshot.availableRamBytes < 2L * 1024 * 1024 * 1024)
-
-    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                NexoIconTile(
-                    icon = Icons.Rounded.Memory,
-                    tone = NexoIconTone.MODEL,
-                    size = 44.dp,
-                    glyphSize = 23.dp,
-                )
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(
-                        stringResource(R.string.local_models_overview),
-                        style = MiuixTheme.textStyles.headline2,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                LocalRuntimeStatusBadge(
-                    state = visibleRuntimeState,
-                    running = active,
-                    hasModel = record != null,
-                    stopping = speechSnapshot?.phase == LocalSpeechRuntimePhase.STOPPING,
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .nexoGlassSurface(cornerRadius = 14.dp, shadowElevation = 0.dp)
-                    .padding(vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                LocalLaunchMetric(
-                    value = models.size.toString(),
-                    label = stringResource(R.string.local_models_metric_installed),
-                    icon = Icons.Rounded.Storage,
-                    modifier = Modifier.weight(1f),
-                )
-                Box(Modifier.size(width = 1.dp, height = 34.dp).background(MiuixTheme.colorScheme.outline.copy(alpha = .10f)))
-                LocalLaunchMetric(
-                    value = formatLocalModelBytes(total),
-                    label = stringResource(R.string.local_models_metric_storage),
-                    icon = Icons.Rounded.Download,
-                    modifier = Modifier.weight(1f),
-                )
-                Box(Modifier.size(width = 1.dp, height = 34.dp).background(MiuixTheme.colorScheme.outline.copy(alpha = .10f)))
-                LocalLaunchMetric(
-                    value = if (snapshot.measured) formatLocalModelBytes(snapshot.availableRamBytes) else "—",
-                    label = stringResource(R.string.local_models_metric_available_memory),
-                    icon = Icons.Rounded.Speed,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            if (models.isNotEmpty()) {
-                DialogChoicePreference(
-                    title = stringResource(R.string.local_models_launch_model),
-                    value = record?.displayName ?: stringResource(R.string.local_models_primary_recommendation),
-                    options = models.map(LocalModelRecord::displayName),
-                    selectedIndex = models.indexOfFirst { it.id == record?.id }.coerceAtLeast(0),
-                    onSelectedIndexChange = { index ->
-                        models.getOrNull(index)?.let(onSelectModel)
-                    },
-                )
-            }
-
-            if (record != null && backendOptions.isNotEmpty()) {
-                DialogChoicePreference(
-                    title = stringResource(R.string.local_models_launch_backend),
-                    value = backendLabels.getOrElse(backendOptions.indexOf(record.runtimeSettings.backend).coerceAtLeast(0)) { automaticLabel },
-                    options = backendLabels,
-                    selectedIndex = backendOptions.indexOf(record.runtimeSettings.backend).coerceAtLeast(0),
-                    onSelectedIndexChange = { index ->
-                        backendOptions.getOrNull(index)?.let { backend -> onBackend(record, backend) }
-                    },
-                )
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .nexoGlassSurface(cornerRadius = 18.dp, shadowElevation = 0.dp)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    PreferenceIcon(if (active) Icons.Rounded.PlayArrow else Icons.Rounded.Memory)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = record?.displayName ?: stringResource(R.string.local_models_primary_recommendation),
-                            style = MiuixTheme.textStyles.body1,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = record?.let {
-                                stringResource(
-                                    R.string.local_models_primary_installed_summary,
-                                    it.format.name.replace('_', '-'),
-                                    formatLocalModelBytes(it.sizeBytes),
-                                )
-                            } ?: stringResource(R.string.local_models_primary_missing_summary),
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            maxLines = 2,
-                        )
-                    }
-                    if (downloadActive) {
-                        LocalCompactAction(
-                            icon = Icons.Rounded.Stop,
-                            description = stringResource(R.string.local_models_cancel_download),
-                            enabled = !busy,
-                            danger = true,
-                            onClick = onCancelDownload,
-                        )
-                    } else if (active) {
-                        LocalCompactAction(
-                            icon = Icons.Rounded.Stop,
-                            description = if (busy) stringResource(R.string.local_models_runtime_stopping)
-                            else stringResource(R.string.local_models_runtime_stop),
-                            enabled = !busy,
-                            danger = true,
-                            onClick = { onStop(requireNotNull(record)) },
-                        )
-                    } else {
-                        LocalCompactAction(
-                            icon = if (record == null) Icons.Rounded.CloudDownload else if (record.outputModalities.any { it in setOf("keyword", "speaker_embedding") }) Icons.Rounded.Settings else Icons.Rounded.PlayArrow,
-                            description = when {
-                                busy -> stringResource(R.string.local_models_runtime_starting)
-                                record == null -> stringResource(R.string.local_models_download_and_start)
-                                "keyword" in record.outputModalities -> "配置唤醒"
-                                "speaker_embedding" in record.outputModalities -> "配置声纹"
-                                else -> stringResource(R.string.local_models_start_now)
-                            },
-                            enabled = !busy,
-                            prominent = true,
-                            onClick = {
-                                if (record != null) onStart(record) else onDownloadAndStart()
-                            },
-                        )
-                    }
-                }
-            }
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                TagChip(snapshot.socLabel)
-                TagChip(stringResource(R.string.local_models_android, snapshot.androidSdk))
-                val perfCoreCount = remember { AndroidCpuTopology.performanceCoreIds().size }
-                if (perfCoreCount > 0) {
-                    TagChip("${perfCoreCount} 性能核调度")
-                }
-                TagChip(
-                    stringResource(
-                        if (limited) R.string.local_models_performance_limited
-                        else R.string.local_models_performance_ready,
-                    ),
-                    if (limited) TagChipTone.Normal else TagChipTone.Emphasized,
-                )
-            }
-            if (latestMetric != null && latestMetric.failureCode == null) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    latestMetric.firstTokenMs?.let { ttft ->
-                        TagChip("首字 ${ttft} ms", TagChipTone.Emphasized)
-                    }
-                    latestMetric.tokensPerSecond?.let { tps ->
-                        TagChip(String.format(java.util.Locale.US, "生成 %.1f tok/s", tps), TagChipTone.Emphasized)
-                    }
-                    val kvUsed = latestMetric.kvCacheUsedTokens
-                    val kvCap = latestMetric.kvCacheCapacityTokens
-                    if (kvUsed != null && kvCap != null && kvCap > 0) {
-                        TagChip("KV 缓存 $kvUsed / $kvCap")
-                    }
-                    latestMetric.promptCacheHitTokens?.takeIf { it > 0 }?.let { reused ->
-                        TagChip("前缀复用 $reused tok")
-                    }
-                    latestMetric.backendDetail?.takeIf(String::isNotBlank)?.let { detail ->
-                        TagChip(detail)
-                    }
-                }
-            }
-            val runtimeMessage = if (speechKind != null) speechSnapshot?.message else runtime.message
-            if (visibleRuntimeState == LocalModelRuntimeState.FAILED && !runtimeMessage.isNullOrBlank()) {
-                Text(
-                    text = runtimeMessage,
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.error,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun LocalLaunchMetric(
-    value: String,
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier.padding(horizontal = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Icon(icon, null, modifier = Modifier.size(16.dp), tint = MiuixTheme.colorScheme.primary)
-        Text(
-            value,
-            style = MiuixTheme.textStyles.body2.copy(fontSize = 15.sp, lineHeight = 20.sp),
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            label,
-            style = MiuixTheme.textStyles.footnote1.copy(fontSize = 12.sp, lineHeight = 16.sp),
-            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
-private fun LocalRuntimeStatusBadge(
-    state: LocalModelRuntimeState,
-    running: Boolean,
-    hasModel: Boolean,
-    stopping: Boolean = false,
-) {
-    val color = when {
-        running -> StatusSuccess
-        state == LocalModelRuntimeState.FAILED -> MiuixTheme.colorScheme.error
-        hasModel -> MiuixTheme.colorScheme.error
-        else -> MiuixTheme.colorScheme.onSurfaceVariantSummary
-    }
-    val label = when {
-        stopping -> stringResource(R.string.local_models_runtime_stopping)
-        state == LocalModelRuntimeState.STARTING -> stringResource(R.string.local_models_runtime_state_starting)
-        state == LocalModelRuntimeState.GENERATING -> stringResource(R.string.local_models_runtime_state_generating)
-        state == LocalModelRuntimeState.FAILED -> stringResource(R.string.local_models_runtime_state_failed)
-        running -> stringResource(R.string.local_models_runtime_state_ready)
-        hasModel -> stringResource(R.string.local_models_runtime_state_ready)
-        else -> stringResource(R.string.local_models_runtime_state_not_installed)
-    }
-    Row(
-        modifier = Modifier
-            .squircleSurface(color.copy(alpha = .10f), 9.dp)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Box(Modifier.size(7.dp).background(color, CircleShape))
-        Text(
-            label,
-            style = MiuixTheme.textStyles.footnote1.copy(fontSize = 12.sp, lineHeight = 16.sp),
-            fontWeight = FontWeight.Medium,
-            color = color,
-        )
-    }
-}
-
-@Composable
-private fun LocalCompactAction(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    description: String,
-    onClick: () -> Unit,
-    enabled: Boolean = true,
-    prominent: Boolean = false,
-    danger: Boolean = false,
-    iconOnly: Boolean = false,
-) {
-    val appearance = io.github.mangi.nexo.ui.app.LocalAppearanceSettings.current
-    val cornerScale = appearance.buttonCornerScale.coerceIn(0.4f, 1.6f)
-    val heightScale = appearance.buttonHeightScale.coerceIn(0.82f, 1.22f)
-    val baseHeight = if (iconOnly) 38.dp else (NexoUiMetrics.statusMinHeight + 8.dp)
-    val effectiveHeight = (baseHeight.value * heightScale).dp
-    val effectiveCorner = ((if (iconOnly) 12f else 11f) * cornerScale).dp
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val tint = when {
-        danger -> MiuixTheme.colorScheme.error
-        prominent -> MiuixTheme.colorScheme.primary
-        else -> MiuixTheme.colorScheme.onSurface
-    }
-    Row(
-        modifier = Modifier
-            .height(effectiveHeight)
-            .then(if (iconOnly) Modifier.width(effectiveHeight) else Modifier)
-            .nexoPressScale(interactionSource, enabled = enabled, pressedScale = 0.94f, label = "local-act-$description")
-            .nexoControlSurface(
-                cornerRadius = effectiveCorner,
-                accent = if (danger) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.primary,
-                elevated = false,
-                selected = prominent || danger,
-                pressed = pressed && enabled,
-                shadowElevation = 0.dp,
-            )
-            .clickable(
-                enabled = enabled,
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick,
-            )
-            .padding(horizontal = if (iconOnly) 0.dp else 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = if (iconOnly) Arrangement.Center else Arrangement.spacedBy(5.dp),
-    ) {
-        NexoSculptedIcon(
-            icon = icon,
-            contentDescription = description,
-            tint = tint.copy(alpha = if (enabled) 1f else .45f),
-            size = 16.dp,
-        )
-        if (!iconOnly) Text(
-            text = description,
-            style = MiuixTheme.textStyles.footnote1.copy(fontSize = 12.sp, lineHeight = 16.sp),
-            fontWeight = FontWeight.Medium,
-            color = tint.copy(alpha = if (enabled) 1f else .45f),
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
-private fun LocalModelLibraryIntro(
-    selectedType: LocalModelTypeFilter,
-    onSelectType: (LocalModelTypeFilter) -> Unit,
-) {
-    val appearance = io.github.mangi.nexo.ui.app.LocalAppearanceSettings.current
-    val chipRadius = (11f * appearance.buttonCornerScale.coerceIn(0.4f, 1.6f)).dp
-    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                NexoIconTile(
-                    icon = Icons.Rounded.Storage,
-                    tone = NexoIconTone.MODEL,
-                    size = 38.dp,
-                    glyphSize = 20.dp,
-                )
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(
-                        stringResource(R.string.local_models_models_library_title),
-                        style = MiuixTheme.textStyles.body1,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                LocalModelTypeFilter.entries.forEach { filter ->
-                    val selected = filter == selectedType
-                    val interaction = remember { MutableInteractionSource() }
-                    val pressed by interaction.collectIsPressedAsState()
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height((32f * appearance.buttonHeightScale.coerceIn(0.82f, 1.22f)).dp)
-                            .nexoPressScale(interaction, enabled = true, pressedScale = 0.95f, label = "filter-${filter.name}")
-                            .nexoControlSurface(
-                                cornerRadius = chipRadius,
-                                accent = MiuixTheme.colorScheme.primary,
-                                elevated = false,
-                                selected = selected,
-                                pressed = pressed,
-                                shadowElevation = 0.dp,
-                            )
-                            .clickable(
-                                interactionSource = interaction,
-                                indication = null,
-                                onClick = { onSelectType(filter) },
-                            )
-                            .padding(horizontal = 4.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = localModelTypeLabel(filter),
-                            style = MiuixTheme.textStyles.footnote2.copy(
-                                fontSize = 11.5.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LocalCapabilityExpansionCard(
-    models: List<LocalModelRecord>,
-    speech: SpeechSettings,
-    speechRuntime: Map<io.github.mangi.nexo.agent.voice.LocalSpeechKind, LocalSpeechRuntimeSnapshot>,
-) {
-    val asr = models.firstOrNull { it.id == speech.localAsrModelId }
-    val tts = models.firstOrNull { it.id == speech.localTtsModelId }
-    val asrReady = speech.asr == AsrProvider.LOCAL && asr != null
-    val ttsReady = speech.tts == TtsProvider.LOCAL && tts != null
-    val visionReady = models.any { localModelType(it) == LocalModelTypeFilter.VISION }
-    val asrRuntime = speechRuntime[io.github.mangi.nexo.agent.voice.LocalSpeechKind.ASR]
-    val ttsRuntime = speechRuntime[io.github.mangi.nexo.agent.voice.LocalSpeechKind.TTS]
-    ProviderSection(title = stringResource(R.string.local_models_capability_expansion_title)) {
-        BasicComponent(
-            title = stringResource(R.string.local_models_capability_asr_title),
-            summary = asr?.displayName?.let { name ->
-                if (asrRuntime?.phase == LocalSpeechRuntimePhase.READY) "$name · ${asrRuntime.activeBackend}" else name
-            },
-            startAction = { PreferenceIcon(Icons.Rounded.Mic) },
-            endActions = {
-                TagChip(
-                    if (asrReady) stringResource(R.string.local_models_capability_connected)
-                    else stringResource(R.string.local_models_capability_not_connected),
-                    if (asrReady) TagChipTone.Emphasized else TagChipTone.Normal,
-                )
-            },
-        )
-        BasicComponent(
-            title = stringResource(R.string.local_models_capability_tts_title),
-            summary = tts?.displayName?.let { name ->
-                if (ttsRuntime?.phase == LocalSpeechRuntimePhase.READY) "$name · ${ttsRuntime.activeBackend}" else name
-            },
-            startAction = { PreferenceIcon(Icons.Rounded.GraphicEq) },
-            endActions = {
-                TagChip(
-                    if (ttsReady) stringResource(R.string.local_models_capability_connected)
-                    else stringResource(R.string.local_models_capability_not_connected),
-                    if (ttsReady) TagChipTone.Emphasized else TagChipTone.Normal,
-                )
-            },
-        )
-        BasicComponent(
-            title = stringResource(R.string.local_models_capability_vision_title),
-            startAction = { PreferenceIcon(Icons.Rounded.Verified) },
-            endActions = {
-                TagChip(
-                    if (visionReady) stringResource(R.string.local_models_capability_available)
-                    else stringResource(R.string.local_models_capability_not_connected),
-                    if (visionReady) TagChipTone.Emphasized else TagChipTone.Normal,
-                )
-            },
-        )
-    }
-}
-
-@Composable
-private fun LocalModelNotice(
-    message: String,
-    tone: LocalModelNoticeTone,
-    actionLabel: String? = null,
-    onAction: (() -> Unit)? = null,
-) {
-    val (icon, tint) = when (tone) {
-        LocalModelNoticeTone.INFO -> Icons.Rounded.Security to MiuixTheme.colorScheme.primary
-        LocalModelNoticeTone.SUCCESS -> Icons.Rounded.CheckCircle to MiuixTheme.colorScheme.primary
-        LocalModelNoticeTone.ERROR -> Icons.Rounded.WarningAmber to MiuixTheme.colorScheme.error
-    }
-    Card(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Icon(icon, null, tint = tint)
-                Text(
-                    message,
-                    style = MiuixTheme.textStyles.body2,
-                    color = if (tone == LocalModelNoticeTone.ERROR) tint else MiuixTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            if (actionLabel != null && onAction != null) {
-                TextButton(
-                    text = actionLabel,
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = onAction,
-                )
-            }
-        }
-    }
-}
-@Composable
-private fun LocalModelDownloadCard(
-    download: io.github.mangi.nexo.data.repository.LocalModelDownloadState,
-    onCancel: () -> Unit,
-    onDismiss: () -> Unit,
-    onRetry: () -> Unit,
-) {
-    val active = download.stage in setOf(
-        LocalModelDownloadStage.QUEUED,
-        LocalModelDownloadStage.DOWNLOADING,
-        LocalModelDownloadStage.VERIFYING,
-    )
-    Card(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Icon(
-                    when (download.stage) {
-                        LocalModelDownloadStage.COMPLETED -> Icons.Rounded.CheckCircle
-                        LocalModelDownloadStage.FAILED -> Icons.Rounded.WarningAmber
-                        else -> Icons.Rounded.Download
-                    },
-                    null,
-                    tint = when (download.stage) {
-                        LocalModelDownloadStage.FAILED -> MiuixTheme.colorScheme.error
-                        else -> MiuixTheme.colorScheme.primary
-                    },
-                )
-                Text(
-                    text = downloadTitle(download),
-                    style = MiuixTheme.textStyles.body1,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f),
-                )
-                if (active) {
-                    InfiniteProgressIndicator(size = 18.dp)
-                    LocalCompactAction(
-                        icon = Icons.Rounded.Stop,
-                        description = stringResource(R.string.local_models_cancel_download),
-                        danger = true,
-                        onClick = onCancel,
-                    )
-                } else {
-                    if (download.sourceUrl != null &&
-                        download.stage in setOf(LocalModelDownloadStage.FAILED, LocalModelDownloadStage.CANCELLED)
-                    ) {
-                        LocalCompactAction(
-                            icon = Icons.Rounded.Refresh,
-                            description = stringResource(R.string.local_models_retry_download),
-                            onClick = onRetry,
-                        )
-                    }
-                    LocalCompactAction(
-                        icon = Icons.Rounded.Close,
-                        description = stringResource(R.string.local_models_clear_download),
-                        onClick = onDismiss,
-                    )
-                }
-            }
-            val progress = download.progress
-            if (active && download.stage != LocalModelDownloadStage.VERIFYING && progress != null) {
-                Box(
-                    Modifier.fillMaxWidth().height(5.dp).squircleSurface(
-                        color = MiuixTheme.colorScheme.secondaryContainer,
-                        cornerRadius = 3.dp,
-                    ),
-                ) {
-                    Box(
-                        Modifier.fillMaxWidth(progress).height(5.dp).squircleSurface(
-                            color = MiuixTheme.colorScheme.primary,
-                            cornerRadius = 3.dp,
-                        ),
-                    )
-                }
-            }
-            if (download.bytesDownloaded > 0 ||
-                download.message != null ||
-                download.stage == LocalModelDownloadStage.VERIFYING
-            ) {
-                Text(
-                    text = when (download.stage) {
-                        LocalModelDownloadStage.VERIFYING -> stringResource(R.string.local_models_download_verifying)
-                        LocalModelDownloadStage.FAILED,
-                        LocalModelDownloadStage.CANCELLED -> download.message.orEmpty()
-                        else -> stringResource(
-                            R.string.local_models_download_progress,
-                            formatLocalModelBytes(download.bytesDownloaded),
-                            download.totalBytes?.let(::formatLocalModelBytes) ?: "—",
-                        )
-                    },
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = if (download.stage == LocalModelDownloadStage.FAILED) {
-                        MiuixTheme.colorScheme.error
-                    } else {
-                        MiuixTheme.colorScheme.onSurfaceVariantSummary
-                    },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun LocalModelRecordCard(
-    record: LocalModelRecord,
-    running: Boolean,
-    runtimeFailed: Boolean,
-    embeddingSnapshot: io.github.mangi.nexo.agent.model.LocalEmbeddingRuntimeSnapshot? = null,
-    speechBound: Boolean,
-    speechRuntime: LocalSpeechRuntimeSnapshot?,
-    busy: Boolean,
-    benchmarking: Boolean,
-    onStart: () -> Unit,
-    onStop: () -> Unit,
-    onBenchmark: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    val scope = rememberCoroutineScope()
-    val builtIn = record.format.supportsBuiltInRuntime()
-    val modelType = localModelType(record)
-    val chatCapable = modelType == LocalModelTypeFilter.TEXT || modelType == LocalModelTypeFilter.VISION
-    val speechRunning = speechRuntime?.recordId == record.id &&
-        speechRuntime.phase in setOf(LocalSpeechRuntimePhase.READY, LocalSpeechRuntimePhase.STARTING)
-    val embeddingRunning = embeddingSnapshot?.phase in setOf(
-        io.github.mangi.nexo.agent.model.LocalEmbeddingRuntimePhase.STARTING,
-        io.github.mangi.nexo.agent.model.LocalEmbeddingRuntimePhase.READY,
-    )
-    val active = running || speechRunning || embeddingRunning
-    val typeIcon = when (modelType) {
-        LocalModelTypeFilter.VISION -> Icons.Rounded.Image
-        LocalModelTypeFilter.TTS -> Icons.Rounded.GraphicEq
-        LocalModelTypeFilter.ASR -> Icons.Rounded.Mic
-        LocalModelTypeFilter.EMBEDDING -> Icons.Rounded.Hub
-        LocalModelTypeFilter.TEXT -> Icons.Rounded.Memory
-    }
-    Card(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-        Column(
-            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(
-                    modifier = Modifier.size(36.dp).squircleSurface(
-                        MiuixTheme.colorScheme.secondaryContainer,
-                        11.dp,
-                    ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(typeIcon, null, tint = MiuixTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        record.displayName,
-                        style = MiuixTheme.textStyles.body1,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        stringResource(
-                            R.string.local_models_format,
-                            record.format.name.replace('_', '-'),
-                            formatLocalModelBytes(record.sizeBytes),
-                        ),
-                        style = MiuixTheme.textStyles.footnote1,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    LocalRuntimeSignal(
-                        if (active) LocalModelRuntimeState.READY else LocalModelRuntimeState.STOPPED,
-                    )
-                    Text(
-                        if (runtimeFailed || speechRuntime?.recordId == record.id && speechRuntime.phase == LocalSpeechRuntimePhase.FAILED) "运行失败"
-                        else if (embeddingRunning) "向量引擎已就绪" else stringResource(
-                            when {
-                                running || speechRunning -> R.string.local_models_runtime_running
-                                speechBound -> R.string.local_models_speech_bound
-                                else -> R.string.local_models_badge_installed
-                            },
-                        ),
-                        style = MiuixTheme.textStyles.footnote1,
-                        color = if (active) StatusSuccess else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
-                }
-            }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                TagChip("本地", TagChipTone.Emphasized)
-                val capabilities = catalogCapabilities(record.inputModalities, record.outputModalities,
-                    text = localModelMatchesType(record, LocalModelTypeFilter.TEXT), tools = record.supportsTools)
-                capabilities.forEach { TagChip(it.label) }
-                if (capabilities.isEmpty()) TagChip(localModelTypeLabel(modelType))
-                if (chatCapable && record.contextWindow > 0) {
-                    TagChip(stringResource(R.string.local_models_context_chip, formatCompactLocalContext(record.contextWindow)))
-                }
-                record.lastVerifiedAt?.let { TagChip("文件校验 · ${healthCheckedAt(it)}") }
-            }
-            if (record.lastBenchmark != null) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    TagChip(
-                        stringResource(R.string.local_models_benchmark_latency, record.lastBenchmark.latencyMs),
-                        TagChipTone.Emphasized,
-                    )
-                    record.lastBenchmark.tokensPerSecond?.let { speed ->
-                        TagChip(stringResource(R.string.local_models_benchmark_throughput, speed))
-                    }
-                }
-            }
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (chatCapable && !builtIn) {
-                    LocalCompactAction(
-                        icon = Icons.Rounded.Speed,
-                        description = stringResource(R.string.local_models_benchmark_action),
-                        enabled = !busy && !benchmarking,
-                        onClick = onBenchmark,
-                    )
-                }
-                LocalCompactAction(
-                    icon = Icons.Rounded.DeleteOutline,
-                    description = stringResource(R.string.local_models_delete),
-                    enabled = !busy && !benchmarking,
-                    danger = true,
-                    onClick = onDelete,
-                )
-                LocalCompactAction(
-                    icon = when {
-                        running || speechRunning || embeddingRunning -> Icons.Rounded.Stop
-                        modelType == LocalModelTypeFilter.TTS || modelType == LocalModelTypeFilter.ASR -> Icons.Rounded.PlayArrow
-                        chatCapable && builtIn -> Icons.Rounded.PlayArrow
-                        chatCapable -> Icons.Rounded.Dns
-                        else -> Icons.Rounded.Settings
-                    },
-                    description = when {
-                        busy -> stringResource(R.string.local_models_runtime_starting)
-                        "keyword" in record.outputModalities -> "配置唤醒"
-                        "speaker_embedding" in record.outputModalities -> "配置声纹"
-                        embeddingRunning -> "停止向量引擎"
-                        running || speechRunning -> stringResource(R.string.local_models_runtime_stop)
-                        speechBound && modelType == LocalModelTypeFilter.TTS -> "已设为播报模型"
-                        speechBound && modelType == LocalModelTypeFilter.ASR -> "已设为识别模型"
-                        chatCapable && builtIn -> stringResource(R.string.local_models_start_now)
-                        chatCapable -> stringResource(R.string.local_models_start_and_attach)
-                        modelType == LocalModelTypeFilter.TTS -> "设为播报模型"
-                        modelType == LocalModelTypeFilter.ASR -> "设为识别模型"
-                        else -> localModelTypeLabel(modelType)
-                    },
-                    enabled = !busy,
-                    prominent = !running && !speechRunning && !speechBound && !embeddingRunning,
-                    danger = running || speechRunning,
-                    onClick = when {
-                        embeddingRunning -> onStop
-                        running || speechRunning -> onStop
-                        modelType == LocalModelTypeFilter.TTS || modelType == LocalModelTypeFilter.ASR -> onStart
-                        chatCapable && builtIn -> onStart
-                        else -> onStart
-                    },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun LocalAddModelsSection(
-    importing: Boolean,
-    importingMnnFolder: Boolean,
-    onImport: () -> Unit,
-    onImportMnnFolder: () -> Unit,
-) {
-    ProviderSection(title = stringResource(R.string.local_models_models_add_title)) {
-        ArrowPreference(
-            title = "导入模型文件",
-            summary = if (importing) stringResource(R.string.local_models_importing) else "LiteRT-LM · GGUF · MNN",
-            enabled = !importing,
-            startAction = {
-                if (importing) InfiniteProgressIndicator(size = 22.dp)
-                else PreferenceIcon(Icons.Rounded.FileOpen)
-            },
-            onClick = onImport,
-        )
-        ArrowPreference(
-            title = "导入模型目录",
-            summary = if (importingMnnFolder) stringResource(R.string.local_models_importing_mnn) else "MNN · ONNX 语音包",
-            enabled = !importingMnnFolder,
-            startAction = {
-                if (importingMnnFolder) InfiniteProgressIndicator(size = 22.dp)
-                else PreferenceIcon(Icons.Rounded.Folder)
-            },
-            onClick = onImportMnnFolder,
-        )
-    }
-}
-
-@Composable
-private fun LocalPremiumModelsCard(
-    downloadInProgress: Boolean,
-    activeDownloadPresetId: String?,
-    installedRecords: Map<String, LocalModelRecord>,
-    busy: Boolean,
-    typeFilter: LocalModelTypeFilter,
-    presets: List<LocalModelPreset>,
-    snapshot: LocalDevicePerformanceSnapshot,
-    onDownload: (LocalModelPreset) -> Unit,
-    onStart: (LocalModelRecord) -> Unit,
-) {
-    val presetsById = remember(presets) { presets.associateBy { it.id } }
-    val candidates = remember(presets, installedRecords, snapshot) {
-        presets.map { preset ->
-            LocalCatalogCandidate(
-                id = preset.id,
-                tier = localCatalogTier(preset),
-                kind = localPresetType(preset),
-                input = preset.inputModalities.map(String::lowercase).toSet(),
-                output = preset.outputModalities.map(String::lowercase).toSet(),
-                installed = installedRecords.containsKey(preset.id),
-                recommendedForDevice = isPresetRecommendedForDevice(preset, snapshot.totalRamBytes, Build.SOC_MODEL),
-                format = LocalModelFormat.fromFileName(preset.url)?.name?.replace('_', '-') ?: "MODEL",
-                size = preset.expectedSizeBytes?.let(::formatLocalModelBytes) ?: "—",
-            )
-        }
-    }
-    LocalModelCatalogContent(
-        candidates = candidates,
-        filter = typeFilter,
-        downloadInProgress = downloadInProgress,
-        activeDownloadPresetId = activeDownloadPresetId,
-        busy = busy,
-        labels = LocalCatalogLabels(
-            title = if (typeFilter == LocalModelTypeFilter.TEXT) stringResource(R.string.local_models_catalog_recommended)
-                else localModelTypeLabel(typeFilter),
-            empty = stringResource(R.string.local_models_empty),
-            installed = stringResource(R.string.local_models_badge_installed),
-            download = stringResource(R.string.local_models_download),
-            start = stringResource(R.string.local_models_runtime_start),
-        ),
-        titleFor = { id -> localCatalogTitle(presetsById.getValue(id)) },
-        kindLabel = { localModelTypeLabel(it) },
-        tierLabel = { localCatalogTierLabel(it) },
-        kindIcon = { type ->
-            when (type) {
-                LocalModelTypeFilter.VISION -> Icons.Rounded.Image
-                LocalModelTypeFilter.TTS -> Icons.Rounded.GraphicEq
-                LocalModelTypeFilter.ASR -> Icons.Rounded.Mic
-                LocalModelTypeFilter.EMBEDDING -> Icons.Rounded.Hub
-                LocalModelTypeFilter.TEXT -> Icons.Rounded.Memory
-            }
-        },
-        startIcon = Icons.Rounded.Hub,
-        downloadIcon = Icons.Rounded.CloudDownload,
-        onDownload = { id -> presetsById[id]?.let(onDownload) },
-        onStart = { id -> installedRecords[id]?.let(onStart) },
-        chrome = AppLocalCatalogChrome,
-    )
-}
-
-private object AppLocalCatalogChrome : LocalCatalogChrome {
-    @Composable
-    override fun Section(title: String, content: @Composable ColumnScope.() -> Unit) =
-        ProviderSection(title = title, content = content)
-
-    @Composable
-    override fun Badge(text: String) = TagChip(text, TagChipTone.Emphasized)
-
-    @Composable
-    override fun Progress(modifier: Modifier) {
-        Box(
-            modifier = modifier.nexoControlSurface(cornerRadius = 11.dp, accent = MiuixTheme.colorScheme.primary, selected = true),
-            contentAlignment = Alignment.Center,
-        ) {
-            InfiniteProgressIndicator(size = 18.dp)
-        }
-    }
-
-    @Composable
-    override fun Action(icon: ImageVector, description: String, enabled: Boolean, iconOnly: Boolean, onClick: () -> Unit) =
-        LocalCompactAction(icon = icon, description = description, enabled = enabled, iconOnly = iconOnly, onClick = onClick)
-}
-
-@Composable
-private fun localModelTypeLabel(type: LocalModelTypeFilter): String = stringResource(
-    when (type) {
-        LocalModelTypeFilter.TEXT -> R.string.local_models_filter_text
-        LocalModelTypeFilter.TTS -> R.string.local_models_filter_tts
-        LocalModelTypeFilter.ASR -> R.string.local_models_filter_asr
-        LocalModelTypeFilter.VISION -> R.string.local_models_filter_vision
-        LocalModelTypeFilter.EMBEDDING -> R.string.local_models_filter_embedding
-    },
-)
-
-@Composable
-private fun localCatalogTierLabel(tier: LocalCatalogTier): String = stringResource(
-    when (tier) {
-        LocalCatalogTier.LIGHT -> R.string.local_models_catalog_tier_light
-        LocalCatalogTier.BALANCED -> R.string.local_models_catalog_tier_balanced
-        LocalCatalogTier.HIGH -> R.string.local_models_catalog_tier_high
-        LocalCatalogTier.LARGE -> R.string.local_models_catalog_tier_large
-    },
-)
-
-@Composable
-private fun localCatalogTitle(preset: LocalModelPreset): String = preset.displayName.takeIf(String::isNotBlank) ?: when (preset.id) {
-    LocalModelPreset.Qwen3DynamicInt4.id -> stringResource(R.string.local_models_qwen3_title)
-    LocalModelPreset.Qwen3OnePointSevenB.id -> stringResource(R.string.local_models_qwen17_title)
-    LocalModelPreset.Qwen3FourB.id -> stringResource(R.string.local_models_qwen4_title)
-    LocalModelPreset.Gemma3OneBInt4.id -> stringResource(R.string.local_models_gemma3_title)
-    LocalModelPreset.Gemma4E2B.id -> stringResource(R.string.local_models_gemma4_title)
-    LocalModelPreset.Qwen25Small.id -> stringResource(R.string.local_models_qwen_title)
-    LocalModelPreset.Qwen25OnePointFiveB.id -> stringResource(R.string.local_models_qwen15_title)
-    LocalModelPreset.Qwen25ThreeB.id -> stringResource(R.string.local_models_qwen25_3b_title)
-    else -> preset.id
-}
-
-private fun localModelCapabilityStatus(record: LocalModelRecord): Int = when {
-    localModelMatchesType(record, LocalModelTypeFilter.TEXT) &&
-        record.runtime in setOf(
-            io.github.mangi.nexo.data.repository.LocalModelRuntime.BUILT_IN_LITERT_LM,
-            io.github.mangi.nexo.data.repository.LocalModelRuntime.BUILT_IN_LLAMA_CPP,
-            io.github.mangi.nexo.data.repository.LocalModelRuntime.BUILT_IN_MNN,
-        ) -> R.string.local_models_status_supported
-
-    localModelMatchesType(record, LocalModelTypeFilter.TEXT) -> R.string.local_models_status_experimental
-    localModelMatchesType(record, LocalModelTypeFilter.EMBEDDING) -> R.string.local_models_status_supported
-    else -> R.string.local_models_status_reserved
-}
-
-@Composable
-private fun LocalRuntimeModelSelectorCard(
-    models: List<LocalModelRecord>,
-    record: LocalModelRecord?,
-    onSelect: (LocalModelRecord) -> Unit,
-) {
-    ProviderSection(title = null) {
-        if (models.isEmpty()) {
-            BasicComponent(
-                title = stringResource(R.string.local_models_runtime_no_models_hint),
-                startAction = { PreferenceIcon(Icons.Rounded.Memory) },
-            )
-        } else {
-            OverlayDropdownPreference(
-                title = stringResource(R.string.local_models_runtime_model),
-                items = models.map(LocalModelRecord::displayName),
-                selectedIndex = models.indexOfFirst { it.id == record?.id }.coerceAtLeast(0),
-                onSelectedIndexChange = { index -> models.getOrNull(index)?.let(onSelect) },
-            )
-        }
-    }
-}
-
-@Composable
-private fun LocalRuntimeParametersCard(
-    record: LocalModelRecord,
-    onSettings: (((LocalModelRuntimeSettings) -> LocalModelRuntimeSettings)) -> Unit,
-) {
-    if (record.format == LocalModelFormat.LITERT_LM && localSpeechKind(record) != null) {
-        val backends = listOf(LocalRuntimeBackendPolicy.AUTO, LocalRuntimeBackendPolicy.CPU,
-            LocalRuntimeBackendPolicy.GPU, LocalRuntimeBackendPolicy.NPU)
-        val labels = listOf(R.string.local_models_runtime_backend_auto, R.string.local_models_runtime_backend_cpu,
-            R.string.local_models_runtime_backend_gpu, R.string.local_models_runtime_backend_npu).map { stringResource(it) }
-        ProviderSection(title = stringResource(R.string.local_models_runtime_compute_group)) {
-            OverlayDropdownPreference(
-                title = stringResource(R.string.local_models_launch_backend),
-                summary = stringResource(R.string.local_models_speech_litert_parameters),
-                items = labels,
-                selectedIndex = backends.indexOf(record.runtimeSettings.backend).coerceAtLeast(0),
-                onSelectedIndexChange = { index -> backends.getOrNull(index)?.let { backend ->
-                    onSettings { it.copy(backend = backend) }
-                } },
-            )
-            LocalSpeechIdlePreference(record, onSettings)
-        }
-        return
-    }
-    if (record.format == LocalModelFormat.ONNX && ("audio" in record.inputModalities || "audio" in record.outputModalities)) {
-        val threadLimit = when { "keyword" in record.outputModalities -> 2; "speaker_embedding" in record.outputModalities -> 4; else -> 8 }
-        ProviderSection(title = stringResource(R.string.local_models_runtime_compute_group)) {
-            OverlayDropdownPreference(
-                title = stringResource(R.string.local_models_runtime_threads),
-                items = (1..threadLimit).map(Int::toString),
-                selectedIndex = (record.runtimeSettings.threads - 1).coerceIn(0, threadLimit - 1),
-                onSelectedIndexChange = { index -> onSettings { it.copy(threads = (index + 1).coerceIn(1, threadLimit)) } },
-            )
-            if (localSpeechKind(record) != null) LocalSpeechIdlePreference(record, onSettings)
-        }
-        return
-    }
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val settings = record.runtimeSettings
-    val npuTarget = NpuModelTargeting.targetOf(record.fileName)
-    val npuModel = record.format == LocalModelFormat.LITERT_LM && npuTarget != null
-    val npuCompatible = npuModel && NpuModelTargeting.matches(npuTarget, Build.SOC_MODEL)
-    val embeddedContext = NpuModelTargeting.historyBudget(record.fileName)
-    val npuState by QualcommNpuRuntimeManager.state.collectAsStateWithLifecycle()
-    var npuError by remember(record.id) { mutableStateOf<String?>(null) }
-    LaunchedEffect(record.id) {
-        QualcommNpuRuntimeManager.initialize(context)
-    }
-    val threadChoices = (1..8).toList()
-    val contextChoices = if (npuModel) {
-        listOf(embeddedContext)
-    } else {
-        listOf(2_048, 4_096, 8_192, 16_384, 32_768, 65_536, 131_072)
-            .let { choices -> (choices + settings.contextWindow).distinct().sorted() }
-    }
-    val outputChoices = listOf(256, 512, 1_024, 2_048, 4_096, 8_192)
-        .let { choices -> (choices + settings.maxOutputTokens).distinct().sorted() }
-    val temperatureChoices = listOf(0f, 0.2f, 0.4f, 0.6f, 0.7f, 0.8f, 1.0f, 1.2f, 1.5f)
-        .let { choices -> (choices + settings.temperature).distinct().sorted() }
-    val topKChoices = listOf(20, 40, 64, 96, 128)
-        .let { choices -> (choices + settings.topK).distinct().sorted() }
-    val topPChoices = listOf(0.7f, 0.8f, 0.9f, 0.95f, 1f)
-        .let { choices -> (choices + settings.topP).distinct().sorted() }
-    Column(Modifier.fillMaxWidth()) {
-        ProviderSection(title = stringResource(R.string.local_models_runtime_compute_group)) {
-            if (npuModel && !npuCompatible) {
-                Text(
-                    stringResource(R.string.local_models_npu_runtime_incompatible, npuTarget.orEmpty().uppercase()),
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.error,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                )
-            }
-            if (npuModel) {
-                BasicComponent(
-                    title = stringResource(R.string.local_models_npu_runtime_title),
-                    summary = when (val state = npuState) {
-                        is QualcommNpuRuntimeState.Installed -> stringResource(
-                            R.string.local_models_npu_runtime_installed,
-                            state.arch,
-                        )
-                        is QualcommNpuRuntimeState.Unsupported -> state.reason
-                        QualcommNpuRuntimeState.NotInstalled -> stringResource(R.string.local_models_npu_runtime_missing)
-                        QualcommNpuRuntimeState.Downloading -> stringResource(R.string.local_models_npu_runtime_downloading)
-                        is QualcommNpuRuntimeState.Verifying -> stringResource(R.string.local_models_npu_runtime_verifying)
-                        is QualcommNpuRuntimeState.NeedsRepair -> state.reason
-                        is QualcommNpuRuntimeState.Failed -> state.reason
-                    },
-                    startAction = { PreferenceIcon(Icons.Rounded.Memory) },
-                    endActions = {
-                        val busy = npuState is QualcommNpuRuntimeState.Downloading ||
-                            npuState is QualcommNpuRuntimeState.Verifying
-                        LocalCompactAction(
-                            icon = if (npuState is QualcommNpuRuntimeState.Installed) {
-                                Icons.Rounded.Refresh
-                            } else {
-                                Icons.Rounded.CloudDownload
-                            },
-                            description = stringResource(
-                                if (npuState is QualcommNpuRuntimeState.Installed) {
-                                    R.string.local_models_npu_runtime_check
-                                } else {
-                                    R.string.local_models_npu_runtime_install
-                                },
-                            ),
-                            enabled = !busy && npuState !is QualcommNpuRuntimeState.Unsupported,
-                            prominent = npuState !is QualcommNpuRuntimeState.Installed,
-                            onClick = {
-                                scope.launch {
-                                    npuError = runCatching {
-                                        QualcommNpuRuntimeManager.ensureInstalled(context)
-                                    }.exceptionOrNull()?.message
-                                }
-                            },
-                        )
-                    },
-                )
-                npuError?.takeIf(String::isNotBlank)?.let { message ->
-                    Text(
-                        message,
-                        style = MiuixTheme.textStyles.footnote1,
-                        color = MiuixTheme.colorScheme.error,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                    )
-                }
-            }
-            OverlayDropdownPreference(
-                title = stringResource(R.string.local_models_runtime_threads),
-                items = threadChoices.map { it.toString() },
-                selectedIndex = threadChoices.indexOf(settings.threads).coerceAtLeast(0),
-                onSelectedIndexChange = { index ->
-                    threadChoices.getOrNull(index)?.let { threads ->
-                        onSettings { it.copy(threads = threads) }
-                    }
-                },
-            )
-            OverlayDropdownPreference(
-                title = stringResource(R.string.local_models_runtime_context),
-                items = contextChoices.map(::formatCompactLocalContext),
-                selectedIndex = contextChoices.indexOf(
-                    if (npuModel) embeddedContext else settings.contextWindow,
-                ).coerceAtLeast(0),
-                onSelectedIndexChange = { index ->
-                    contextChoices.getOrNull(index)?.let { context -> if (!npuModel) {
-                        onSettings { it.copy(contextWindow = context) }
-                    } }
-                },
-            )
-            OverlayDropdownPreference(
-                title = stringResource(R.string.local_models_runtime_max_output),
-                items = outputChoices.map { it.toString() },
-                selectedIndex = outputChoices.indexOf(settings.maxOutputTokens).coerceAtLeast(0),
-                onSelectedIndexChange = { index ->
-                    outputChoices.getOrNull(index)?.let { output ->
-                        onSettings { it.copy(maxOutputTokens = output) }
-                    }
-                },
-            )
-        }
-        ProviderSection(title = stringResource(R.string.local_models_runtime_sampling_group)) {
-            OverlayDropdownPreference(
-                title = stringResource(R.string.local_models_runtime_temperature),
-                summary = stringResource(R.string.local_models_runtime_temperature_summary),
-                items = temperatureChoices.map { it.toString() },
-                selectedIndex = temperatureChoices.indexOf(settings.temperature).coerceAtLeast(0),
-                onSelectedIndexChange = { index ->
-                    temperatureChoices.getOrNull(index)?.let { temperature ->
-                        onSettings { it.copy(temperature = temperature) }
-                    }
-                },
-            )
-            OverlayDropdownPreference(
-                title = stringResource(R.string.local_models_runtime_top_p),
-                summary = stringResource(R.string.local_models_runtime_top_p_summary),
-                items = topPChoices.map { it.toString() },
-                selectedIndex = topPChoices.indexOf(settings.topP).coerceAtLeast(0),
-                onSelectedIndexChange = { index ->
-                    topPChoices.getOrNull(index)?.let { topP ->
-                        onSettings { it.copy(topP = topP) }
-                    }
-                },
-            )
-            OverlayDropdownPreference(
-                title = stringResource(R.string.local_models_runtime_top_k),
-                summary = stringResource(R.string.local_models_runtime_top_k_summary),
-                items = topKChoices.map { it.toString() },
-                selectedIndex = topKChoices.indexOf(settings.topK).coerceAtLeast(0),
-                onSelectedIndexChange = { index ->
-                    topKChoices.getOrNull(index)?.let { topK ->
-                        onSettings { it.copy(topK = topK) }
-                    }
-                },
-            )
-        }
-        ProviderSection(title = stringResource(R.string.local_models_runtime_capabilities_group)) {
-            SwitchPreference(
-                title = stringResource(R.string.local_models_runtime_thinking),
-                summary = stringResource(R.string.local_models_runtime_thinking_summary),
-                checked = settings.thinkingEnabled,
-                onCheckedChange = { enabled ->
-                    onSettings { it.copy(thinkingEnabled = enabled) }
-                },
-            )
-            if (record.supportsVision) {
-                SwitchPreference(
-                    title = stringResource(R.string.local_models_runtime_vision),
-                    summary = stringResource(R.string.local_models_runtime_vision_summary),
-                    checked = settings.imageInputEnabled,
-                    onCheckedChange = { enabled ->
-                        onSettings { it.copy(imageInputEnabled = enabled) }
-                    },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun LocalEmbeddingRuntimeSettingsCard(
-    record: LocalModelRecord,
-    onSettings: (((LocalModelRuntimeSettings) -> LocalModelRuntimeSettings)) -> Unit,
-) {
-    val settings = record.runtimeSettings
-    val threadChoices = (1..8).toList()
-    val backends = listOf(
-        LocalRuntimeBackendPolicy.AUTO,
-        LocalRuntimeBackendPolicy.GPU,
-        LocalRuntimeBackendPolicy.CPU,
-    )
-    val autoLabel = stringResource(R.string.local_models_runtime_backend_auto)
-    val gpuLabel = stringResource(R.string.local_models_runtime_backend_gpu)
-    val cpuLabel = stringResource(R.string.local_models_runtime_backend_cpu)
-    val backendLabels = backends.map {
-        when (it) {
-            LocalRuntimeBackendPolicy.AUTO -> autoLabel
-            LocalRuntimeBackendPolicy.GPU -> gpuLabel
-            else -> cpuLabel
-        }
-    }
-    ProviderSection(title = stringResource(R.string.local_models_runtime_compute_group)) {
-        OverlayDropdownPreference(
-            title = "向量推理后端",
-            items = backendLabels,
-            selectedIndex = backends.indexOf(settings.backend).coerceAtLeast(0),
-            onSelectedIndexChange = { index -> backends.getOrNull(index)?.let { backend ->
-                onSettings { it.copy(backend = backend) }
-            } },
-        )
-        OverlayDropdownPreference(
-            title = stringResource(R.string.local_models_runtime_threads),
-            items = threadChoices.map(Int::toString),
-            selectedIndex = threadChoices.indexOf(settings.threads).coerceAtLeast(0),
-            onSelectedIndexChange = { index -> threadChoices.getOrNull(index)?.let { threads ->
-                onSettings { it.copy(threads = threads) }
-            } },
-        )
-    }
-}
-
-@Composable
-private fun LocalSpeechIdlePreference(record: LocalModelRecord,
-    onSettings: (((LocalModelRuntimeSettings) -> LocalModelRuntimeSettings)) -> Unit) {
-    val choices = (listOf(1, 5, 10, 15, 30, 60) + record.runtimeSettings.idleUnloadMinutes).distinct().sorted()
-    OverlayDropdownPreference(
-        title = stringResource(R.string.local_models_runtime_idle),
-        items = choices.map { stringResource(R.string.local_models_runtime_idle_value, it) },
-        selectedIndex = choices.indexOf(record.runtimeSettings.idleUnloadMinutes).coerceAtLeast(0),
-        onSelectedIndexChange = { index -> choices.getOrNull(index)?.let { minutes ->
-            onSettings { it.copy(idleUnloadMinutes = minutes) }
-        } },
-    )
-}
-
-@Composable
-private fun LocalRuntimePolicyCard(
-    record: LocalModelRecord,
-    snapshot: LocalDevicePerformanceSnapshot,
-    onSettings: (((LocalModelRuntimeSettings) -> LocalModelRuntimeSettings)) -> Unit,
-) {
-    val settings = record.runtimeSettings
-    val builtIn = record.format.supportsBuiltInRuntime()
-    val idleChoices = listOf(5, 10, 15, 30, 60, 120)
-        .let { choices -> (choices + settings.idleUnloadMinutes).distinct().sorted() }
-    ProviderSection(title = stringResource(R.string.local_models_runtime_policy)) {
-            if (builtIn) {
-                SwitchPreference(
-                    title = stringResource(R.string.local_models_runtime_auto_connect),
-                    checked = settings.autoConnect,
-                    onCheckedChange = { enabled ->
-                        onSettings { it.copy(autoConnect = enabled) }
-                    },
-                )
-                SwitchPreference(
-                    title = stringResource(R.string.local_models_runtime_auto_start),
-                    checked = settings.autoStart,
-                    onCheckedChange = { enabled ->
-                        onSettings { it.copy(autoStart = enabled) }
-                    },
-                )
-            }
-            OverlayDropdownPreference(
-                title = stringResource(R.string.local_models_runtime_idle),
-                items = idleChoices.map { minutes ->
-                    stringResource(R.string.local_models_runtime_idle_value, minutes)
-                },
-                selectedIndex = idleChoices.indexOf(settings.idleUnloadMinutes).coerceAtLeast(0),
-                onSelectedIndexChange = { index ->
-                    idleChoices.getOrNull(index)?.let { minutes ->
-                        onSettings { it.copy(idleUnloadMinutes = minutes) }
-                    }
-                },
-            )
-            OverlayDropdownPreference(
-                title = stringResource(R.string.local_models_runtime_power_policy),
-                items = listOf(
-                    stringResource(R.string.local_models_runtime_power_follow),
-                    stringResource(R.string.local_models_runtime_power_pause),
-                ),
-                selectedIndex = when (settings.powerPolicy) {
-                    LocalRuntimePowerPolicy.FOLLOW_SYSTEM -> 0
-                    LocalRuntimePowerPolicy.PAUSE_IN_BATTERY_SAVER -> 1
-                },
-                onSelectedIndexChange = { index ->
-                    onSettings {
-                        it.copy(
-                            powerPolicy = if (index == 1) {
-                                LocalRuntimePowerPolicy.PAUSE_IN_BATTERY_SAVER
-                            } else {
-                                LocalRuntimePowerPolicy.FOLLOW_SYSTEM
-                            },
-                        )
-                    }
-                },
-            )
-            OverlayDropdownPreference(
-                title = stringResource(R.string.local_models_runtime_thermal_policy),
-                items = listOf(
-                    stringResource(R.string.local_models_runtime_thermal_balanced),
-                    stringResource(R.string.local_models_runtime_thermal_stability),
-                    stringResource(R.string.local_models_runtime_thermal_pause),
-                ),
-                selectedIndex = when (settings.thermalPolicy) {
-                    LocalRuntimeThermalPolicy.BALANCED -> 0
-                    LocalRuntimeThermalPolicy.STABILITY_FIRST -> 1
-                    LocalRuntimeThermalPolicy.PAUSE_WHEN_SEVERE -> 2
-                },
-                onSelectedIndexChange = { index ->
-                    val policy = when (index) {
-                        1 -> LocalRuntimeThermalPolicy.STABILITY_FIRST
-                        2 -> LocalRuntimeThermalPolicy.PAUSE_WHEN_SEVERE
-                        else -> LocalRuntimeThermalPolicy.BALANCED
-                    }
-                    onSettings { it.copy(thermalPolicy = policy) }
-                },
-            )
-            if (snapshot.powerSaveMode) {
-                Text(
-                    stringResource(R.string.local_models_warning_power_saving),
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.error,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                )
-            }
-            if (snapshot.thermalStatus >= 2) {
-                Text(
-                    stringResource(R.string.local_models_warning_thermal),
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.error,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                )
-            }
-    }
-}
-@Composable
-private fun LocalCustomSourceCard(
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    downloadUrl: String,
-    onUrlChange: (String) -> Unit,
-    activeDownload: Boolean,
-    onRestoreRecommended: () -> Unit,
-    onSaveAddress: () -> Unit,
-    onDownload: () -> Unit,
-) {
-    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Column(Modifier.fillMaxWidth()) {
-            ArrowPreference(
-                title = stringResource(R.string.local_models_section_source),
-                summary = if (expanded) stringResource(R.string.local_models_section_source_hint)
-                else downloadUrl,
-                startAction = { PreferenceIcon(Icons.Rounded.Link) },
-                onClick = onToggle,
-            )
-            if (expanded) {
-                Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
-                    TextField(
-                        value = downloadUrl,
-                        onValueChange = onUrlChange,
-                        label = stringResource(R.string.local_models_download_address),
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth(),
-                        singleLine = true,
-                    )
-                    Text(
-                        stringResource(R.string.local_models_download_address_summary),
-                        style = MiuixTheme.textStyles.footnote1,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                    )
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        TextButton(
-                            text = stringResource(R.string.local_models_use_recommended),
-                            onClick = onRestoreRecommended,
-                        )
-                        TextButton(
-                            text = stringResource(R.string.local_models_save_address),
-                            colors = ButtonDefaults.textButtonColorsPrimary(),
-                            onClick = onSaveAddress,
-                        )
-                    }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(stringResource(R.string.local_models_download_note), Modifier.weight(1f),
-                            style = MiuixTheme.textStyles.footnote1)
-                        LocalCompactAction(Icons.Rounded.CloudDownload,
-                            stringResource(R.string.local_models_download), onDownload,
-                            enabled = !activeDownload, prominent = activeDownload, iconOnly = true)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LocalExternalServiceCard(
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    onOpenLocalService: () -> Unit,
-) {
-    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-        Column(Modifier.fillMaxWidth()) {
-            ArrowPreference(
-                title = stringResource(R.string.local_models_sources_service_title),
-                summary = stringResource(R.string.local_models_sources_service_summary),
-                startAction = { PreferenceIcon(Icons.Rounded.Dns) },
-                onClick = onToggle,
-            )
-            if (expanded) {
-                Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
-                    Text(
-                        stringResource(R.string.local_models_sources_service_detail),
-                        style = MiuixTheme.textStyles.footnote1,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
-                    TextButton(
-                        text = stringResource(R.string.local_models_sources_open_service),
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                        onClick = onOpenLocalService,
-                    )
-                }
-            }
-        }
-    }
-}
-

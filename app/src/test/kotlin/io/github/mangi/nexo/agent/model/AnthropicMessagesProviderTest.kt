@@ -44,8 +44,10 @@ class AnthropicMessagesProviderTest {
                     CustomBody("output_config", kotlinx.serialization.json.Json.parseToJsonElement("""{"effort":"medium"}""")),
                 ),
             ), budgetOutputTokenCeiling = 6144)
-            val result = AgentModelRetry { _, _ -> error("parameter correction should not sleep") }
-                .complete(1, request, AnthropicMessagesProvider, AgentRunController(), {}, { _, _ -> }, {})
+            val result = kotlinx.coroutines.runBlocking {
+                AgentModelRetry { _, _ -> error("parameter correction should not sleep") }
+                    .complete(1, request, AnthropicMessagesProvider, AgentRunController(), {}, { _, _ -> }, {})
+            }
             assertEquals(2, result.round)
             assertEquals("ok", result.response.assistantMessage.getString("content"))
         }

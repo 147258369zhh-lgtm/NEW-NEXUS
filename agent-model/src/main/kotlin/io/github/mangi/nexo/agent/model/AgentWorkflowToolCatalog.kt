@@ -44,12 +44,12 @@ object AgentWorkflowToolCatalog {
         return function(
             "request_user_input",
             "Ask the user for a missing decision or information and wait for their answer, then continue the same task. Use concise questions and 2-3 options when useful. Do not request passwords or credentials. Cancellation and timeout return an explicit failure; do not assume an answer or approval.",
-            JSONObject().put("question", string("Question for the user", maxLength = 2_000))
+            JSONObject().put("question", string("Question for the user (optional when structured questions array is provided)", required = false, maxLength = 2_000))
                 .put("options", JSONObject().put("type", "array").put("maxItems", 8).put("uniqueItems", true)
                     .put("items", string("One suggested answer", maxLength = 200)))
                 .put("allow_free_text", boolean("Allow a written answer", required = false).put("default", true))
                 .put("questions", JSONObject().put("type", "array").put("maxItems", 6).put("items", questionSchema)),
-            required = arrayOf("question"),
+            required = emptyArray(),
         )
     }
 
@@ -115,11 +115,11 @@ object AgentWorkflowToolCatalog {
                         .put("description", string("What will be done", required = false))
                         .put("depends_on", stringArray("Existing step ids", required = false))
                         .put("required_capabilities", stringArray("Required capabilities", required = false))
-                        .put("effect", enum("Effect class", EffectNames))
+                        .put("effect", enum("Effect class (defaults to READ)", EffectNames, required = false))
                         .put("estimated_cost", string("Estimated cost", required = false))
-                        .put("verification", string("How success is verified"))
-                        .put("reversible", boolean("Whether the step is reversible")))
-                    .put("required", JSONArray(listOf("id", "title", "verification", "reversible")))
+                        .put("verification", string("How success is verified", required = false))
+                        .put("reversible", boolean("Whether the step is reversible", required = false)))
+                    .put("required", JSONArray(listOf("id", "title")))
                     .put("additionalProperties", false),
                 required = false,
             )),

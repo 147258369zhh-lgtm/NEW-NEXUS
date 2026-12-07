@@ -8,7 +8,9 @@ import io.github.mangi.nexo.core.ModuleLogger
 
 import android.content.Context
 import io.github.mangi.nexo.config.Prefs
+import io.github.mangi.nexo.hook.HookCircuitGuards
 import io.github.libxposed.api.XposedModule
+import io.github.zhh_lgtm.nexo.kernel.api.HookModuleId
 import java.lang.reflect.Method
 
 internal object SystemUiHooks {
@@ -45,21 +47,23 @@ internal object SystemUiHooks {
                 return@install
             }
 
-            hooks.intercept(
+            hooks.interceptGuarded(
+                moduleId = HookModuleId.VIRTUAL_DISPLAY_UNLOCK,
                 id = "systemui.ocr-long-press",
                 executable = onLongPressedMethod,
-                description = "OplusOcrScreenBusiness.onLongPressed"
+                description = "OplusOcrScreenBusiness.onLongPressed",
+                guard = HookCircuitGuards.systemUiGesture,
             ) { chain ->
                 // 开关关闭则走原 OCR 逻辑。
                 if (!Prefs.isEnabled(Prefs.Keys.GESTURE_BAR_CIRCLE_TO_SEARCH)) {
-                    return@intercept chain.proceed()
+                    return@interceptGuarded chain.proceed()
                 }
                 val context = resolveContext(chain.getThisObject())
                 if (context == null) {
                     logger.warnThrottled("systemui_context") {
                         "SystemUI 无法取得 Context，回退原 OCR 逻辑"
                     }
-                    return@intercept chain.proceed()
+                    return@interceptGuarded chain.proceed()
                 }
 
                 if (NexoAssistantGestureInvoker.trigger(context, logger, "SystemUI")) {

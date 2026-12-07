@@ -168,8 +168,10 @@ class RunModelBudgetCoordinatorTest {
             RunModelBudgetCoordinator(store, { price() }) { _, failure -> controller.abort(failure) }.bind(controller, run)
             val delegate = provider(listOf(ProviderEvent.RequestStarted,
                 ProviderEvent.Usage(AgentTokenUsage(inputTokens = 1, outputTokens = 1, billingBasis = AgentBillingTokens.OPENAI))))
-            val summary = AgentContextSummarizer(config.copy(contextWindow = 4_096), delegate, controller, false).summarize(
-                listOf(AgentModelClient.ConversationMessage("user", "fixture history")))
+            val summary = kotlinx.coroutines.runBlocking {
+                AgentContextSummarizer(config.copy(contextWindow = 4_096), delegate, controller, false).summarize(
+                    listOf(AgentModelClient.ConversationMessage("user", "fixture history")))
+            }
             assertEquals("fixture reply", summary)
             val wrapped = BudgetedAgentProvider.wrap(delegate)
             wrapped.complete(request.copy(config = config.copy(model = "backup-model"), purpose = ProviderRequestPurpose.FALLBACK), controller) {}

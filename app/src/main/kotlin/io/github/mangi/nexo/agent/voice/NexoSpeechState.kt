@@ -16,6 +16,8 @@ internal data class NexoSpeechState(
     val speaking: Boolean = false,
     /** 朗读期间回声消除可用，说一句话就能打断。 */
     val bargeInArmed: Boolean = false,
+    /** 用户手动暂停双工监听/打断采集（不终止当前朗读）。 */
+    val duplexMuted: Boolean = false,
     /** Task-facing phase; independent duplex capture is reported by bargeInArmed. */
     val canonical: VoiceSessionSnapshot = VoiceSessionSnapshot(),
 ) {

@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import io.github.mangi.nexo.agent.control.NexoSettingsControlPlane
 import io.github.zhh_lgtm.nexo.application.api.SettingsActorKind
+import io.github.zhh_lgtm.nexo.kernel.api.BackupModuleId
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlinx.coroutines.NonCancellable
@@ -96,18 +97,29 @@ internal object AutoBackupSettingsRepository {
         .put("enabled", value.enabled).put("directoryTree", value.tree).put("intervalDays", value.days)
         .put("hour", value.hour).put("keepCount", value.keep).put("chargingOnly", value.chargingOnly)
         .put("unmeteredOnly", value.unmeteredOnly)
-        .put("format", value.options.format.name).put("contents", JSONArray(value.options.contents.map { it.name }.sorted()))
+        .put("format", value.options.format.name)
+        .put("contents", JSONArray(value.options.contents.map { it.name }.sorted()))
+        .put("selectedModules", JSONArray(value.options.selectedModules.map { it.wireId }.sorted()))
         .put("includeAppFiles", value.options.includeAppFiles).put("includeNotepad", value.options.includeNotepad)
-        .put("includeLocalModelFiles", value.options.includeLocalModelFiles).put("compression", value.options.compression.name)
+        .put("compression", value.options.compression.name)
 
     internal fun decode(value: JSONObject): AutoBackupSettings {
         val contents = value.getJSONArray("contents")
+        val rawModules = value.optJSONArray("selectedModules")
+        val selectedModules = if (rawModules == null) {
+            BackupModuleId.ALL
+        } else {
+            (0 until rawModules.length()).map { index ->
+                val raw = rawModules.getString(index)
+                BackupModuleId.fromWireId(raw) ?: throw IllegalArgumentException("未知备份模块：$raw")
+            }.toSet()
+        }
         return AutoBackupSettings(value.getBoolean("enabled"), value.getString("directoryTree"),
             value.getInt("intervalDays"), value.getInt("hour"), value.getInt("keepCount"), value.getBoolean("chargingOnly"),
             NexoBackupOptions(format = NexoBackupFormat.valueOf(value.getString("format")),
                 contents = (0 until contents.length()).map { NexoBackupContent.valueOf(contents.getString(it)) }.toSet(),
+                selectedModules = selectedModules,
                 includeAppFiles = value.getBoolean("includeAppFiles"), includeNotepad = value.optBoolean("includeNotepad", true),
-                includeLocalModelFiles = value.optBoolean("includeLocalModelFiles", false),
                 compression = NexoBackupCompression.valueOf(value.getString("compression"))),
             value.optBoolean("unmeteredOnly", true))
     }

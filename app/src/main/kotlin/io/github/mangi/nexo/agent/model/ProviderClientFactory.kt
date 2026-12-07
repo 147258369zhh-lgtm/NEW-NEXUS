@@ -11,8 +11,9 @@ internal object ProviderClientFactory {
         config.isEmbeddedLocalTextModel() && provider === getClient(config)
 
     fun getClient(config: AgentModelClient.ModelConfig): AgentProviderClient {
-        if (io.github.mangi.nexo.agent.packages.PackageAiRegistry.isPackageProvider(config.providerId))
-            return PackageAiAgentProvider(io.github.mangi.nexo.data.datastore.SettingsDataStore.applicationContext())
+        if (config.providerId.startsWith("package-ai-")) {
+            error("旧插件模型服务商已移除，请切换至其他可用模型服务商")
+        }
         if (config.providerId == LocalModelRepository.BUILTIN_PROVIDER_ID) {
             return LiteRtLmAgentProvider
         }

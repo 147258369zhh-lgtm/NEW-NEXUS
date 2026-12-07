@@ -3,6 +3,7 @@ package io.github.mangi.nexo.agent.tool
 import android.content.Context
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.core.AgentLogger
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -15,7 +16,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36])
 class AgentLocalSkillInstallAuthorizationTest {
     @Test
-    fun installationRequiresInspectionInTheSameExecutor() {
+    fun installationRequiresInspectionInTheSameExecutor(): Unit = runBlocking {
         val tools = tools()
 
         val result = tools.execute(installCall(replaceExisting = false))
@@ -28,7 +29,7 @@ class AgentLocalSkillInstallAuthorizationTest {
     }
 
     @Test
-    fun replacementStillRequiresLinkedPriorConflict() {
+    fun replacementStillRequiresLinkedPriorConflict(): Unit = runBlocking {
         val tools = tools()
 
         val result = tools.execute(installCall(replaceExisting = true))
@@ -41,7 +42,7 @@ class AgentLocalSkillInstallAuthorizationTest {
     }
 
     @Test
-    fun oneConfirmationCannotAuthorizeReplacingMultiplePaths() {
+    fun oneConfirmationCannotAuthorizeReplacingMultiplePaths(): Unit = runBlocking {
         val tools = tools()
 
         val result = tools.execute(
@@ -59,7 +60,7 @@ class AgentLocalSkillInstallAuthorizationTest {
     }
 
     @Test
-    fun replacementMustExactlyReplayLinkedConflictCapability() {
+    fun replacementMustExactlyReplayLinkedConflictCapability(): Unit = runBlocking {
         val tools = tools(
             pending = pendingConflict(),
         )
@@ -82,7 +83,7 @@ class AgentLocalSkillInstallAuthorizationTest {
     }
 
     @Test
-    fun linkedConflictCanBeReplayedWithoutPromptWording() {
+    fun linkedConflictCanBeReplayedWithoutPromptWording(): Unit = runBlocking {
         val tools = tools(
             pending = pendingConflict(),
         )

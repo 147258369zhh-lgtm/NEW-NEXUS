@@ -64,6 +64,7 @@ internal fun DetachedTask.toRecordJson(): JSONObject = JSONObject()
     .put("completion_notified", completionNotified)
     .put("isolated_group", isolatedGroup ?: JSONObject.NULL)
 
+@Suppress("DEPRECATION")
 internal fun JSONObject.toDetachedTask(): DetachedTask = DetachedTask(
     id = getString("id"),
     pid = getLong("pid"),
@@ -72,7 +73,7 @@ internal fun JSONObject.toDetachedTask(): DetachedTask = DetachedTask(
     cwd = getString("cwd"),
     identity = getString("identity"),
     environment = when (optString("environment")) {
-        TerminalEnvironment.ALPINE.wireName -> TerminalEnvironment.ALPINE
+        TerminalEnvironment.UBUNTU.wireName -> TerminalEnvironment.UBUNTU
         TerminalEnvironment.DEBIAN.wireName -> TerminalEnvironment.DEBIAN
         else -> TerminalEnvironment.ANDROID
     },

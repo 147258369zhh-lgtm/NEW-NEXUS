@@ -46,7 +46,7 @@
     {"id": "attio", "name": "Attio", "summary": "查看 CRM 里的公司、联系人与备注。", "category": "COLLAB", "auth": "OAUTH", "mark": "AT", "tint": "#2C6BF2", "endpoint": "https://mcp.attio.com/mcp"},
     {"id": "postman", "name": "Postman", "summary": "查看工作区、集合与 API 请求。", "category": "DEV", "auth": "OAUTH", "mark": "PM", "tint": "#FF6C37", "endpoint": "https://mcp.postman.com/mcp"},
     {"id": "railway", "name": "Railway", "summary": "管理项目、服务与部署。", "category": "DEV", "auth": "OAUTH", "mark": "R", "tint": "#0B0D0E", "endpoint": "https://mcp.railway.com/mcp"},
-    {"id": "tencent_lbs", "name": "腾讯位置服务", "summary": "地址转坐标、地点搜索与路线，公开端点，无需令牌。", "category": "DATA", "auth": "URL_KEY", "mark": "地", "tint": "#12B7F5", "endpoint": "https://mcp.map.qq.com/mcp", "domestic": true},
+    {"id": "tencent_lbs", "name": "腾讯位置服务", "summary": "地址转坐标、地点搜索与路线，需高德/腾讯位置服务 Key。", "category": "DATA", "auth": "URL_KEY", "mark": "地", "tint": "#12B7F5", "endpoint": "https://mcp.map.qq.com/mcp", "domestic": true},
     {"id": "baidu_map", "name": "百度地图", "summary": "百度地图官方 MCP：地理编码、地点检索与路线规划，需要开放平台 AK。", "category": "DATA", "auth": "URL_KEY", "mark": "百", "tint": "#2932E1", "endpoint": "https://mcp.map.baidu.com/mcp", "domestic": true},
     {"id": "tianyancha", "name": "天眼查", "summary": "企业工商信息、股东与风险查询，需要天眼查开放平台令牌。", "category": "DATA", "auth": "HEADERS", "mark": "天", "tint": "#F5731B", "endpoint": "https://mcp.tianyancha.com/mcp", "domestic": true},
     {"id": "juhe", "name": "聚合数据", "summary": "聚合数据 API 集合的 MCP 网关，令牌开通哪些接口就能用哪些。", "category": "DATA", "auth": "HEADERS", "mark": "聚", "tint": "#1F8BFF", "endpoint": "https://mcp.juhe.cn/mcp", "domestic": true},

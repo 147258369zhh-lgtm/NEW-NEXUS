@@ -27,12 +27,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.navigationevent.NavigationEventInfo
-import androidx.navigationevent.compose.NavigationBackHandler
-import androidx.navigationevent.compose.rememberNavigationEventState
 import io.github.mangi.nexo.R
+import io.github.mangi.nexo.ui.navigation.EntryBackHandler
 import io.github.mangi.nexo.agent.terminal.LinuxDistribution
 import io.github.mangi.nexo.agent.terminal.LinuxEnvironmentPaths
+import io.github.mangi.nexo.agent.terminal.LinuxEnvironmentSettingsRepository
 import io.github.mangi.nexo.agent.terminal.LinuxFileExplorer
 import io.github.mangi.nexo.agent.terminal.ShellProcessSupervisor
 import io.github.mangi.nexo.ui.components.NexoMonospace
@@ -62,8 +61,15 @@ internal fun LinuxFilesScreen(
     val linuxDistribution = remember(distribution) {
         LinuxDistribution.entries.firstOrNull { it.wireName == distribution }
     }
-    val rootfsDir = remember(linuxDistribution) {
-        linuxDistribution?.let { LinuxEnvironmentPaths.rootfsDir(appContext, it) }
+    val linuxBackend = remember(linuxDistribution) {
+        linuxDistribution?.let { LinuxEnvironmentSettingsRepository.backend(appContext, it) }
+    }
+    val rootfsDir = remember(linuxDistribution, linuxBackend) {
+        if (linuxDistribution != null && linuxBackend != null) {
+            LinuxEnvironmentPaths.rootfsDir(appContext, linuxDistribution, linuxBackend)
+        } else {
+            null
+        }
     }
     val installed = rootfsDir != null && LinuxEnvironmentPaths.rootfsReady(rootfsDir.absolutePath)
 
@@ -77,6 +83,7 @@ internal fun LinuxFilesScreen(
     var listError by remember { mutableStateOf<Int?>(null) }
     var openFilePath by remember { mutableStateOf<String?>(null) }
     var fileResult by remember { mutableStateOf<LinuxFileExplorer.ReadResult?>(null) }
+    var richPreviewFile by remember { mutableStateOf<java.io.File?>(null) }
 
     LaunchedEffect(currentPath, linuxDistribution) {
         val dir = rootfsDir ?: return@LaunchedEffect
@@ -84,7 +91,7 @@ internal fun LinuxFilesScreen(
         entries = null
         listError = null
         val result = withContext(Dispatchers.IO) {
-            LinuxFileExplorer.list(shellSupervisor, dir, currentPath)
+            LinuxFileExplorer.list(shellSupervisor, dir, currentPath, backend = linuxBackend ?: LinuxEnvironmentPaths.backendOf(dir.absolutePath))
         }
         when (result) {
             is LinuxFileExplorer.ListResult.Success -> entries = result.entries
@@ -101,23 +108,44 @@ internal fun LinuxFilesScreen(
         val path = openFilePath ?: return@LaunchedEffect
         val dir = rootfsDir ?: return@LaunchedEffect
         fileResult = null
+        richPreviewFile = null
+        val fileName = path.substringAfterLast('/')
+        val mime = android.webkit.MimeTypeMap.getSingleton()
+            .getMimeTypeFromExtension(fileName.substringAfterLast('.', "").lowercase())
+            ?: "application/octet-stream"
+        val isRichMedia = mime.startsWith("image/") || mime.startsWith("video/") || mime.startsWith("audio/") ||
+            mime == "application/pdf" || mime == "application/zip" ||
+            io.github.mangi.nexo.ui.components.isOfficeDocumentKind(
+                io.github.mangi.nexo.ui.components.classifyDocumentKind(mime, fileName),
+            )
+        if (isRichMedia) {
+            val hostFile = withContext(Dispatchers.IO) {
+                val candidate = java.io.File(dir, path.trimStart('/')).canonicalFile
+                val rootCanon = dir.canonicalFile
+                if (candidate.toPath().startsWith(rootCanon.toPath()) && candidate.isFile && candidate.canRead() &&
+                    candidate.length() in 1L..(32L * 1024 * 1024)
+                ) {
+                    candidate
+                } else null
+            }
+            if (hostFile != null) {
+                richPreviewFile = hostFile
+                return@LaunchedEffect
+            }
+        }
         fileResult = withContext(Dispatchers.IO) {
-            LinuxFileExplorer.readText(shellSupervisor, dir, path)
+            LinuxFileExplorer.readText(shellSupervisor, dir, path, backend = linuxBackend ?: LinuxEnvironmentPaths.backendOf(dir.absolutePath))
         }
     }
 
     fun closeFile() {
         openFilePath = null
         fileResult = null
+        richPreviewFile = null
     }
 
-    // 查看文件时系统返回键先退回列表，再退出页面。
-    val viewerBackState = rememberNavigationEventState(NavigationEventInfo.None)
-    NavigationBackHandler(
-        state = viewerBackState,
-        isBackEnabled = openFilePath != null,
-        onBackCompleted = { closeFile() },
-    )
+    // 查看文件时系统返回键与手势返回先退回列表，再退出页面。
+    EntryBackHandler(enabled = openFilePath != null, onBack = ::closeFile)
 
     MiuixScaffoldPage(
         title = stringResource(R.string.linux_files_title),
@@ -135,51 +163,79 @@ internal fun LinuxFilesScreen(
                 }
             }
             openFilePath != null -> {
-                item(key = "viewer-path") {
-                    PathBar(openFilePath.orEmpty())
-                }
-                when (val result = fileResult) {
-                    is LinuxFileExplorer.ReadResult.Text -> {
-                        if (result.truncated) {
-                            item(key = "viewer-truncated") {
-                                HintText(stringResource(R.string.linux_files_truncated_hint))
-                            }
+                val activeRichFile = richPreviewFile
+                if (activeRichFile != null) {
+                    val fileName = openFilePath.orEmpty().substringAfterLast('/')
+                    val mime = android.webkit.MimeTypeMap.getSingleton()
+                        .getMimeTypeFromExtension(fileName.substringAfterLast('.', "").lowercase())
+                        ?: "application/octet-stream"
+                    item(key = "viewer-path") { PathBar(openFilePath.orEmpty()) }
+                    item(key = "viewer-rich-media") {
+                        val source = remember(activeRichFile, fileName, mime) {
+                            io.github.mangi.nexo.ui.components.NexoAttachmentSource(
+                                uri = android.net.Uri.fromFile(activeRichFile).toString(),
+                                label = fileName,
+                                mime = mime,
+                                byteCount = activeRichFile.length(),
+                                validate = { activeRichFile.isFile && activeRichFile.canRead() },
+                            )
                         }
-                        item(key = "viewer-content") {
-                            Card(
-                                modifier = Modifier
-                                    .padding(horizontal = 16.dp)
-                                    .padding(bottom = 12.dp),
-                                insideMargin = PaddingValues(16.dp),
-                            ) {
-                                SelectionContainer {
-                                    Text(
-                                        text = result.content,
-                                        style = MiuixTheme.textStyles.footnote1
-                                            .copy(fontFamily = NexoMonospace),
-                                    )
+                        Card(
+                            modifier = Modifier
+                                .padding(horizontal = 16.dp)
+                                .padding(bottom = 12.dp),
+                            insideMargin = PaddingValues(14.dp),
+                        ) {
+                            io.github.mangi.nexo.ui.components.NexoAttachmentContent(source = source)
+                        }
+                    }
+                } else {
+                    item(key = "viewer-path") {
+                        PathBar(openFilePath.orEmpty())
+                    }
+                    when (val result = fileResult) {
+                        is LinuxFileExplorer.ReadResult.Text -> {
+                            if (result.truncated) {
+                                item(key = "viewer-truncated") {
+                                    HintText(stringResource(R.string.linux_files_truncated_hint))
+                                }
+                            }
+                            item(key = "viewer-content") {
+                                Card(
+                                    modifier = Modifier
+                                        .padding(horizontal = 16.dp)
+                                        .padding(bottom = 12.dp),
+                                    insideMargin = PaddingValues(16.dp),
+                                ) {
+                                    SelectionContainer {
+                                        Text(
+                                            text = result.content,
+                                            style = MiuixTheme.textStyles.footnote1
+                                                .copy(fontFamily = NexoMonospace),
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
-                    LinuxFileExplorer.ReadResult.Binary -> {
-                        item(key = "viewer-binary") {
-                            StateMessage(stringResource(R.string.linux_files_binary_hint), Icons.AutoMirrored.Rounded.InsertDriveFile)
+                        LinuxFileExplorer.ReadResult.Binary -> {
+                            item(key = "viewer-binary") {
+                                StateMessage(stringResource(R.string.linux_files_binary_hint), Icons.AutoMirrored.Rounded.InsertDriveFile)
+                            }
                         }
-                    }
-                    LinuxFileExplorer.ReadResult.NotFile -> {
-                        item(key = "viewer-not-file") {
-                            StateMessage(stringResource(R.string.linux_files_error_not_file), Icons.Rounded.ErrorOutline)
+                        LinuxFileExplorer.ReadResult.NotFile -> {
+                            item(key = "viewer-not-file") {
+                                StateMessage(stringResource(R.string.linux_files_error_not_file), Icons.Rounded.ErrorOutline)
+                            }
                         }
-                    }
-                    LinuxFileExplorer.ReadResult.Unreadable,
-                    LinuxFileExplorer.ReadResult.CommandFailed,
-                    LinuxFileExplorer.ReadResult.NotInstalled -> {
-                        item(key = "viewer-error") {
-                            StateMessage(stringResource(R.string.linux_files_error_unreadable), Icons.Rounded.ErrorOutline)
+                        LinuxFileExplorer.ReadResult.Unreadable,
+                        LinuxFileExplorer.ReadResult.CommandFailed,
+                        LinuxFileExplorer.ReadResult.NotInstalled -> {
+                            item(key = "viewer-error") {
+                                StateMessage(stringResource(R.string.linux_files_error_unreadable), Icons.Rounded.ErrorOutline)
+                            }
                         }
+                        null -> item(key = "viewer-loading") { LoadingRow() }
                     }
-                    null -> item(key = "viewer-loading") { LoadingRow() }
                 }
             }
             else -> {

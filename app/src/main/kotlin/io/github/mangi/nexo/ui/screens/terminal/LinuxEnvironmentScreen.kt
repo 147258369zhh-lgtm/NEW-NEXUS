@@ -38,6 +38,7 @@ import kotlinx.coroutines.job
 private const val BASE = "base"
 private const val TOOLS = "tools"
 private const val APK_ANALYSIS = "apk_analysis"
+private const val REPAIR_SELINUX = "repair_selinux"
 
 @Composable
 internal fun LinuxEnvironmentScreen(context: Context, onNavigate: (AppRoute) -> Unit, onBack: () -> Unit) {
@@ -75,8 +76,7 @@ internal fun LinuxEnvironmentScreen(context: Context, onNavigate: (AppRoute) -> 
     val selectedDistribution = selectedInstance.distribution
     val backend = selectedInstance.backend
     val requiresRoot = backend == LinuxExecutionBackend.CHROOT && !capabilities.root.isGranted
-    val installer = remember(appContext, backend) { AlpineEnvironmentInstaller(appContext, backend = backend) }
-    val debianInstaller = remember(appContext, backend) { DebianEnvironmentInstaller(appContext, backend = backend) }
+    val ubuntuInstaller = remember(appContext, backend) { UbuntuEnvironmentInstaller(appContext, backend = backend) }
     val apkAnalysisInstaller = remember(appContext, selectedDistribution, backend) { LinuxApkAnalysisInstaller(appContext, selectedDistribution, backend = backend) }
     val profiles = remember(selectedDistribution, backend) {
         ((LinuxPackageProfiles.ALL + LinuxPlaywrightProfile.profile).filter { it.specs.containsKey(selectedDistribution) } +
@@ -86,8 +86,7 @@ internal fun LinuxEnvironmentScreen(context: Context, onNavigate: (AppRoute) -> 
         profiles.associate { it.id to LinuxPackageProfileInstaller(appContext, selectedDistribution, it, backend = backend) }
     }
     // No file traversal or command probe runs during composition. A single background batch refreshes this instance.
-    var status by remember(installer) { mutableStateOf<AlpineEnvironmentStatus?>(null) }
-    var debianStatus by remember(debianInstaller) { mutableStateOf<DebianEnvironmentStatus?>(null) }
+    var debianStatus by remember(ubuntuInstaller) { mutableStateOf<UbuntuEnvironmentStatus?>(null) }
     var profileStatuses by remember(selectedDistribution, backend) { mutableStateOf<Map<String, LinuxPackageProfileStatus>>(emptyMap()) }
     var failedChecks by remember(selectedDistribution, backend) { mutableStateOf<Set<String>>(emptySet()) }
     var apkAnalysisMarker by remember(selectedDistribution, backend) { mutableStateOf(false) }
@@ -98,22 +97,20 @@ internal fun LinuxEnvironmentScreen(context: Context, onNavigate: (AppRoute) -> 
     var visibleProbeJob by remember { mutableStateOf<Job?>(null) }
     val currentInstance = rememberUpdatedState(LinuxExecutionSelection(selectedDistribution, backend))
     var busyTarget by remember { mutableStateOf<String?>(null) }
-    var progress by remember { mutableStateOf<AlpineInstallProgress?>(null) }
     var debianProgress by remember { mutableStateOf<DebianInstallProgress?>(null) }
     var profileProgressSummary by remember { mutableStateOf<String?>(null) }
     var profileResults by remember(selectedDistribution, backend) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var apkAnalysisProgress by remember { mutableStateOf<ApkAnalysisInstallProgress?>(null) }
     var resultMessage by remember { mutableStateOf<String?>(null) }
+    var selinuxRepairRecommended by remember(selectedDistribution, backend) { mutableStateOf(false) }
+    val sharedRootfsDir = remember(appContext) { LinuxEnvironmentPaths.sharedUbuntuRootfsDir(appContext) }
+    val workspaceDirPath = remember(appContext) {
+        TerminalRuntime.userWorkspacePath.ifBlank { TerminalPrivateStorage.workspace(appContext.filesDir).absolutePath }
+    }
     val progressGate = remember { LinuxToolboxProgressGate() }
-    val selectedBaseReady = when (selectedDistribution) {
-        LinuxDistribution.ALPINE -> status?.state?.let { it != AlpineEnvironmentState.NOT_INSTALLED } == true
-        LinuxDistribution.DEBIAN -> debianStatus?.state?.let { it != DebianEnvironmentState.NOT_INSTALLED } == true
-    }
-    val selectedToolsReady = when (selectedDistribution) {
-        LinuxDistribution.ALPINE -> status?.state == AlpineEnvironmentState.READY
-        LinuxDistribution.DEBIAN -> debianStatus?.state == DebianEnvironmentState.READY
-    }
-    val checked = when (selectedDistribution) { LinuxDistribution.ALPINE -> status != null; LinuxDistribution.DEBIAN -> debianStatus != null }
+    val selectedBaseReady = debianStatus?.state?.let { it != DebianEnvironmentState.NOT_INSTALLED } == true
+    val selectedToolsReady = debianStatus?.state == DebianEnvironmentState.READY
+    val checked = debianStatus != null
     val idle = busyTarget == null
 
     suspend fun refreshStatus() {
@@ -122,22 +119,22 @@ internal fun LinuxEnvironmentScreen(context: Context, onNavigate: (AppRoute) -> 
         try {
             val snapshot = withContext(Dispatchers.IO) {
                 LinuxToolboxStatusSnapshot(
-                    alpine = if (selectedDistribution == LinuxDistribution.ALPINE) installer.status() else null,
-                    debian = if (selectedDistribution == LinuxDistribution.DEBIAN) debianInstaller.status() else null,
+                    debian = ubuntuInstaller.status(),
                     apkAnalysisMarker = apkAnalysisInstaller.hasInstallationMarker(),
                     profiles = profileInstallers.mapValues { (_, value) -> value.cachedStatus() },
                     installed = profileInstallers.filterValues { it.hasInstallationMarker() }.keys.toSet(),
+                    selinuxRepairRecommended = UbuntuEnvironmentInstaller.needsSharedRootfsSelinuxRepair(sharedRootfsDir),
                 )
             }
             currentCoroutineContext().ensureActive()
             if (currentInstance.value != instance) return
             Snapshot.withMutableSnapshot {
-                status = snapshot.alpine
                 debianStatus = snapshot.debian
                 apkAnalysisMarker = snapshot.apkAnalysisMarker
                 apkAnalysisReady = false
                 profileStatuses = snapshot.profiles
                 installedMarkers = snapshot.installed
+                selinuxRepairRecommended = snapshot.selinuxRepairRecommended
                 failedChecks = emptySet()
                 cacheRevision++
             }
@@ -177,7 +174,7 @@ internal fun LinuxEnvironmentScreen(context: Context, onNavigate: (AppRoute) -> 
                     try { refreshStatus() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
                 }
             }
-            finally { progress = null; debianProgress = null; profileProgressSummary = null; apkAnalysisProgress = null; busyTarget = null }
+            finally { debianProgress = null; profileProgressSummary = null; apkAnalysisProgress = null; busyTarget = null }
         }
         if (backend == LinuxExecutionBackend.PROOT) {
             requestExecutionNotifications()
@@ -188,33 +185,18 @@ internal fun LinuxEnvironmentScreen(context: Context, onNavigate: (AppRoute) -> 
         } else coroutineScope.launch { operation() }
     }
     fun installBase(upgrade: Boolean = false) = launchInstallation(BASE) {
-        resultMessage = when (selectedDistribution) {
-            LinuxDistribution.ALPINE -> {
-                val callback: suspend (AlpineInstallProgress) -> Unit = { withContext(Dispatchers.Main.immediate) {
-                    if (progressGate.accept(it.stage, it.downloadedBytes)) progress = it
-                } }
-                (if (upgrade) installer.upgradeBase(callback) else installer.installBase(callback)).toMessage(context)
-            }
-            LinuxDistribution.DEBIAN -> {
-                val callback: suspend (DebianInstallProgress) -> Unit = { withContext(Dispatchers.Main.immediate) {
-                    if (progressGate.accept(it.stage, it.downloadedBytes)) debianProgress = it
-                } }
-                (if (upgrade) debianInstaller.upgradeBase(callback) else debianInstaller.installBase(callback)).toMessage(context)
-            }
-        }
+        val callback: suspend (DebianInstallProgress) -> Unit = { withContext(Dispatchers.Main.immediate) {
+            if (progressGate.accept(it.stage, it.downloadedBytes)) debianProgress = it
+        } }
+        resultMessage = (if (upgrade) ubuntuInstaller.upgradeBase(callback) else ubuntuInstaller.installBase(callback)).toMessage(context)
     }
     fun installTools() = launchInstallation(TOOLS) {
-        resultMessage = when (selectedDistribution) {
-            LinuxDistribution.ALPINE -> installer.installTools { withContext(Dispatchers.Main.immediate) {
-                    if (progressGate.accept(it.stage, it.downloadedBytes)) progress = it
-                } }.toMessage(context)
-            LinuxDistribution.DEBIAN -> debianInstaller.installTools { withContext(Dispatchers.Main.immediate) {
-                    if (progressGate.accept(it.stage, it.downloadedBytes)) debianProgress = it
-                } }.toMessage(context)
-        }
+        resultMessage = ubuntuInstaller.installTools { withContext(Dispatchers.Main.immediate) {
+            if (progressGate.accept(it.stage, it.downloadedBytes)) debianProgress = it
+        } }.toMessage(context)
     }
     fun installProfile(profile: LinuxPackageProfile, maintain: Boolean) = launchInstallation(profile.id) {
-        val title = context.getString(profile.toolboxTitle())
+        val title = profile.resolveToolboxTitle(context)
         val result = profileInstallers.getValue(profile.id).install(force = maintain, repair = maintain) {
             withContext(Dispatchers.Main.immediate) {
                 val step = Triple(it.stage, it.profileId, it.detail?.takeIf { _ -> it.totalBytes > 0 })
@@ -279,6 +261,39 @@ internal fun LinuxEnvironmentScreen(context: Context, onNavigate: (AppRoute) -> 
             coroutineScope.launch { operation() }
         }
     }
+    fun repairOwnershipAndSelinux() {
+        if (busyTarget != null || refreshing) return
+        if (!capabilities.root.isGranted) {
+            resultMessage = "需要 Root 授权"
+            return
+        }
+        visibleProbeJob?.cancel()
+        busyTarget = REPAIR_SELINUX
+        resultMessage = null
+        profileProgressSummary = "正在修复权限与 SELinux 标签…"
+        coroutineScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    UbuntuEnvironmentInstaller.normalizeSharedRootfsOwnership(appContext, sharedRootfsDir)
+                    LinuxOfflinePackageStore.restoreWorkspaceOwnership(appContext, workspaceDirPath)
+                }
+                if (screenActive) {
+                    refreshStatus()
+                    resultMessage = "权限与 SELinux 标签已修复"
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (screenActive) {
+                    resultMessage = context.getString(R.string.linux_toolbox_operation_failed) +
+                        linuxPackageDiagnosticText(error.message.orEmpty(), 400).takeIf { it.isNotBlank() }?.let { "\n$it" }.orEmpty()
+                }
+            } finally {
+                profileProgressSummary = null
+                busyTarget = null
+            }
+        }
+    }
     var category by rememberSaveable { mutableIntStateOf(0) }
     var toolCategory by rememberSaveable { mutableIntStateOf(0) }
     // Only an installed capability in the visible category starts a guest probe. Uninstalled packages use the cache.
@@ -317,15 +332,16 @@ internal fun LinuxEnvironmentScreen(context: Context, onNavigate: (AppRoute) -> 
     val toolsScroll = rememberLazyListState()
     val workScroll = rememberLazyListState()
     val activeProgress = when (busyTarget) {
-        BASE, TOOLS -> when (selectedDistribution) { LinuxDistribution.ALPINE -> progress?.summary(context, progressGate.retrying); LinuxDistribution.DEBIAN -> debianProgress?.summary(context, progressGate.retrying) }
+        BASE, TOOLS -> debianProgress?.summary(context, progressGate.retrying)
         APK_ANALYSIS -> apkAnalysisProgress?.summary(context, progressGate.retrying)
         else -> profileProgressSummary
     }
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
     MiuixScaffoldPage(listState = listOf(overviewScroll, toolsScroll, workScroll)[category], aboveContent = {
-        NexoSegmentedTabs(listOf(stringResource(R.string.linux_toolbox_overview), stringResource(R.string.linux_toolbox_tools), stringResource(R.string.linux_toolbox_work)), category, { category = it }, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+        NexoSegmentedTabs(listOf(stringResource(R.string.linux_toolbox_overview), stringResource(R.string.linux_toolbox_tools), stringResource(R.string.linux_toolbox_work)), category, { category = it }, Modifier.padding(horizontal = pageHorizontal, vertical = 6.dp))
     }, title = stringResource(R.string.linux_toolbox_title), onBack = onBack) {
         item(key = "instance") {
-            LinuxToolboxCard(title = listOfNotNull(selectedDistribution.displayName(), when (selectedDistribution) { LinuxDistribution.ALPINE -> status?.version; LinuxDistribution.DEBIAN -> debianStatus?.version }).joinToString(" "),
+            LinuxToolboxCard(title = listOfNotNull(selectedDistribution.displayName(), debianStatus?.version).joinToString(" "),
                 summary = backend.displayName() + " · " + stringResource(if (backend == LinuxExecutionBackend.CHROOT) R.string.linux_toolbox_root_identity else R.string.linux_toolbox_normal_identity),
                 icon = Icons.Rounded.Terminal, busy = !idle || refreshing,
                 status = when {
@@ -344,46 +360,54 @@ internal fun LinuxEnvironmentScreen(context: Context, onNavigate: (AppRoute) -> 
                 } }, enabled = idle && !refreshing)
             }
         }
-        resultMessage?.let { message -> item(key = "result") { Text(message, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) } }
+        resultMessage?.let { message -> item(key = "result") { Text(message, modifier = Modifier.padding(horizontal = pageHorizontal, vertical = 8.dp)) } }
         if (category == 0) {
             item(key = "quick-actions") { LinuxToolboxQuickActions(stringResource(R.string.linux_toolbox_terminal), stringResource(R.string.linux_files_entry_title), selectedBaseReady && idle && !requiresRoot,
                 { onNavigate(AppRoute.Terminal) }, { onNavigate(AppRoute.LinuxFiles(selectedDistribution.wireName)) }) }
-            item(key = "configuration") {
-                LinuxToolboxCard(stringResource(R.string.linux_toolbox_instance), stringResource(R.string.linux_toolbox_instance_summary), Icons.Rounded.Layers) {
-                    LinuxDistribution.entries.forEach { distribution ->
-                        NexoCompactAction(distribution.displayName(), { resultMessage = null; coroutineScope.launch { LinuxEnvironmentSettingsRepository.select(distribution) } }, selected = distribution == selectedDistribution, enabled = idle && !refreshing)
-                    }
-                }
+            item(key = "shared-ubuntu-base") {
+                UbuntuSharedBaseCard(
+                    backend = backend,
+                    rootfsPath = sharedRootfsDir.absolutePath,
+                    workspacePath = workspaceDirPath,
+                    baseReady = selectedBaseReady,
+                    rootGranted = capabilities.root.isGranted,
+                    selinuxRepairRecommended = selinuxRepairRecommended,
+                    busy = !idle || refreshing,
+                    repairing = busyTarget == REPAIR_SELINUX,
+                    onSwitchBackend = ::switchBackend,
+                    onRepairOwnership = ::repairOwnershipAndSelinux,
+                )
             }
-            item(key = "identity") {
-                LinuxToolboxCard(stringResource(R.string.linux_toolbox_identity), stringResource(if (backend == LinuxExecutionBackend.CHROOT) R.string.linux_toolbox_root_reason else R.string.linux_toolbox_normal_reason), Icons.Rounded.Security) {
-                    NexoCompactAction(stringResource(R.string.linux_toolbox_normal), { switchBackend(LinuxExecutionBackend.PROOT) }, selected = backend == LinuxExecutionBackend.PROOT, enabled = idle && !refreshing)
-                    NexoCompactAction(stringResource(R.string.linux_toolbox_root), { switchBackend(LinuxExecutionBackend.CHROOT) }, selected = backend == LinuxExecutionBackend.CHROOT, enabled = idle && !refreshing && capabilities.root.isGranted)
-                }
+            item(key = "remote-dev-quick") {
+                RemoteDevQuickCard(
+                    context = appContext,
+                    ubuntuReady = selectedBaseReady && !requiresRoot,
+                    externalBusy = !idle || refreshing,
+                )
             }
             if (!capabilities.root.isGranted) item(key = "root-permission") {
-                NexoSettingsCard(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                    DetailListRow(stringResource(R.string.capability_enhancements), stringResource(R.string.linux_toolbox_root_permission_summary), Icons.Rounded.Security, enabled = idle, tone = NexoIconTone.RISK, onClick = { onNavigate(AppRoute.SystemEnhance) })
+                NexoSettingsCard(Modifier.padding(horizontal = pageHorizontal, vertical = 6.dp)) {
+                    DetailListRow(stringResource(R.string.capability_enhancements), "需要 Root", Icons.Rounded.Security, enabled = idle, tone = NexoIconTone.RISK, onClick = { onNavigate(AppRoute.SystemEnhance) })
                 }
             }
-            item(key = "tool-shortcut") { NexoSettingsCard(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) { DetailListRow(stringResource(R.string.linux_toolbox_tools), stringResource(R.string.linux_toolbox_tools_summary), Icons.Rounded.Build, tone = NexoIconTone.TOOL, onClick = { category = 1 }) } }
+            item(key = "tool-shortcut") { NexoSettingsCard(Modifier.padding(horizontal = pageHorizontal, vertical = 6.dp)) { DetailListRow(stringResource(R.string.linux_toolbox_tools), null, Icons.Rounded.Build, tone = NexoIconTone.TOOL, onClick = { category = 1 }) } }
             item(key = "sources") { LinuxSourceSettingsRow(appContext) }
             item(key = "limits") { LinuxResourceSettingsRow(appContext) }
         }
         if (category == 1) {
             item(key = "tool-categories") {
-                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = pageHorizontal, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(R.string.linux_toolbox_development, R.string.linux_toolbox_documents, R.string.linux_toolbox_data, R.string.linux_toolbox_services, R.string.linux_toolbox_network_security, R.string.linux_toolbox_utilities).forEachIndexed { index, res ->
                         NexoCompactAction(stringResource(res), { toolCategory = index }, selected = toolCategory == index)
                     }
                 }
             }
-            if (!selectedToolsReady) item(key = "setup-note") { Text(stringResource(R.string.settings_linux_extensions_require_setup), modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
+            if (!selectedToolsReady) item(key = "setup-note") { Text(stringResource(R.string.settings_linux_extensions_require_setup), modifier = Modifier.padding(horizontal = pageHorizontal, vertical = 8.dp)) }
             profiles.filter { it.toolboxCategory() == toolCategory }.forEach { profile -> item(key = profile.id) {
                 val measured = profileStatuses[profile.id]
                 val ready = measured?.ready == true
                 val isBusy = busyTarget == profile.id
-                val title = stringResource(profile.toolboxTitle())
+                val title = profile.toolboxTitleRes()?.let { stringResource(it) } ?: profile.displayName.ifBlank { profile.id }
                 LinuxToolboxCapabilityCard(title, when (toolCategory) { 0 -> Icons.Rounded.Code; 1 -> Icons.Rounded.Description; 2 -> Icons.Rounded.Storage; 4 -> Icons.Rounded.Security; 5 -> Icons.Rounded.Build; else -> Icons.Rounded.Cloud },
                     busy = isBusy, tone = when (toolCategory) { 0 -> NexoIconTone.AUTOMATION; 1 -> NexoIconTone.MEMORY; 2 -> NexoIconTone.DATA; 4 -> NexoIconTone.RISK; 5 -> NexoIconTone.TOOL; else -> NexoIconTone.SYSTEM },
                     status = when {
@@ -431,11 +455,11 @@ internal fun LinuxEnvironmentScreen(context: Context, onNavigate: (AppRoute) -> 
         }
         if (category == 2) {
             item(key = "files") {
-                NexoSettingsCard(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                    DetailListRow(stringResource(R.string.capability_workspace), stringResource(R.string.capability_workspace_summary), Icons.Rounded.FolderOpen, tone = NexoIconTone.MEMORY, onClick = { onNavigate(AppRoute.Workspace) })
-                    DetailListRow(stringResource(R.string.shared_folders_entry_title), stringResource(R.string.linux_environment_shared_folders_summary), Icons.Rounded.FolderShared, enabled = selectedBaseReady && idle, tone = NexoIconTone.TOOL, onClick = { onNavigate(AppRoute.SharedFolders) })
-                    DetailListRow(stringResource(R.string.linux_files_entry_title), stringResource(R.string.linux_files_entry_summary), Icons.Rounded.Folder, enabled = selectedBaseReady && idle && !requiresRoot, tone = NexoIconTone.SYSTEM, onClick = { onNavigate(AppRoute.LinuxFiles(selectedDistribution.wireName)) })
-                    DetailListRow(stringResource(R.string.linux_toolbox_terminal), stringResource(R.string.linux_toolbox_terminal_summary), Icons.Rounded.Terminal, enabled = selectedBaseReady && idle && !requiresRoot, tone = NexoIconTone.AUTOMATION, onClick = { onNavigate(AppRoute.Terminal) })
+                NexoSettingsCard(Modifier.padding(horizontal = pageHorizontal, vertical = 6.dp)) {
+                    DetailListRow(stringResource(R.string.capability_workspace), null, Icons.Rounded.FolderOpen, tone = NexoIconTone.MEMORY, onClick = { onNavigate(AppRoute.Workspace) })
+                    DetailListRow(stringResource(R.string.shared_folders_entry_title), null, Icons.Rounded.FolderShared, enabled = selectedBaseReady && idle, tone = NexoIconTone.TOOL, onClick = { onNavigate(AppRoute.SharedFolders) })
+                    DetailListRow(stringResource(R.string.linux_files_entry_title), null, Icons.Rounded.Folder, enabled = selectedBaseReady && idle && !requiresRoot, tone = NexoIconTone.SYSTEM, onClick = { onNavigate(AppRoute.LinuxFiles(selectedDistribution.wireName)) })
+                    DetailListRow(stringResource(R.string.linux_toolbox_terminal), null, Icons.Rounded.Terminal, enabled = selectedBaseReady && idle && !requiresRoot, tone = NexoIconTone.AUTOMATION, onClick = { onNavigate(AppRoute.Terminal) })
                 }
             }
         }
@@ -444,11 +468,11 @@ internal fun LinuxEnvironmentScreen(context: Context, onNavigate: (AppRoute) -> 
 
 
 private data class LinuxToolboxStatusSnapshot(
-    val alpine: AlpineEnvironmentStatus?,
     val debian: DebianEnvironmentStatus?,
     val apkAnalysisMarker: Boolean,
     val profiles: Map<String, LinuxPackageProfileStatus>,
     val installed: Set<String>,
+    val selinuxRepairRecommended: Boolean = false,
 )
 
 // Only the current artifact owns its counters. A decreasing counter is a new attempt, not lost progress.
@@ -483,16 +507,6 @@ internal class LinuxToolboxProgressGate(private val clock: () -> Long = SystemCl
 
 private fun Long.toReadableSize(context: Context): String = Formatter.formatShortFileSize(context, this)
 
-private fun AlpineInstallProgress.summary(context: Context, retrying: Boolean): String {
-    if (retrying) return context.getString(R.string.linux_toolbox_retrying_download)
-    val stageName = stage.displayName(context)
-    if (stage != AlpineInstallStage.DOWNLOADING || totalBytes <= 0L) {
-        return stageName
-    }
-    val percent = (downloadedBytes * 100L / totalBytes).coerceIn(0L, 100L)
-    return context.getString(R.string.linux_progress_percent, stageName, percent)
-}
-
 private fun DebianInstallProgress.summary(context: Context, retrying: Boolean): String {
     if (retrying) return context.getString(R.string.linux_toolbox_retrying_download)
     val stageName = stage.displayName(context)
@@ -503,7 +517,7 @@ private fun DebianInstallProgress.summary(context: Context, retrying: Boolean): 
 
 private fun PackageProfileInstallProgress.summary(context: Context, profileTitle: String, retrying: Boolean = false): String {
     val actualTitle = profileId?.let { id -> (LinuxPackageProfiles.ALL + LinuxPlaywrightProfile.profile).firstOrNull { it.id == id } }
-        ?.let { context.getString(it.toolboxTitle()) } ?: profileTitle
+        ?.resolveToolboxTitle(context) ?: profileTitle
     val stageText = when (stage) {
         PackageProfileInstallStage.WAITING -> context.getString(R.string.linux_profile_stage_waiting)
         PackageProfileInstallStage.CHECKING -> context.getString(R.string.linux_profile_stage_checking)
@@ -544,22 +558,10 @@ private fun ApkAnalysisInstallProgress.summary(context: Context, retrying: Boole
     return context.getString(R.string.linux_tool_progress_percent, stageName, name, percent)
 }
 
-private fun AlpineInstallResult.toMessage(context: Context): String = when (this) {
-    AlpineInstallResult.AlreadyReady -> context.getString(R.string.linux_already_ready)
-    is AlpineInstallResult.BaseInstalled -> context.getString(R.string.linux_base_install_complete, version)
-    is AlpineInstallResult.ToolsInstalled -> context.getString(R.string.linux_install_complete, version)
-    AlpineInstallResult.BaseNotInstalled -> context.getString(R.string.linux_base_required)
-    is AlpineInstallResult.UnsupportedAbi -> context.getString(R.string.linux_unsupported_abi, abi)
-    AlpineInstallResult.RootUnavailable -> context.getString(R.string.linux_root_unavailable)
-    AlpineInstallResult.BusyBoxUnavailable -> context.getString(R.string.linux_busybox_unavailable)
-    AlpineInstallResult.EnvironmentUnavailable -> context.getString(R.string.linux_environment_unavailable)
-    is AlpineInstallResult.Failed -> message ?: context.getString(R.string.linux_stage_failed, stage.displayName(context))
-}
-
 private fun DebianInstallResult.toMessage(context: Context): String = when (this) {
-    DebianInstallResult.AlreadyReady -> context.getString(R.string.linux_debian_already_ready)
-    is DebianInstallResult.BaseInstalled -> context.getString(R.string.linux_debian_base_install_complete, version)
-    is DebianInstallResult.ToolsInstalled -> context.getString(R.string.linux_debian_install_complete, version)
+    DebianInstallResult.AlreadyReady -> context.getString(R.string.linux_ubuntu_already_ready)
+    is DebianInstallResult.BaseInstalled -> context.getString(R.string.linux_ubuntu_base_install_complete, version)
+    is DebianInstallResult.ToolsInstalled -> context.getString(R.string.linux_ubuntu_install_complete, version)
     DebianInstallResult.BaseNotInstalled -> context.getString(R.string.linux_base_required)
     is DebianInstallResult.UnsupportedAbi -> context.getString(R.string.linux_unsupported_abi, abi)
     DebianInstallResult.RootUnavailable -> context.getString(R.string.linux_root_unavailable)
@@ -576,7 +578,7 @@ private fun PackageProfileInstallResult.toMessage(
         context.getString(R.string.linux_profile_already_ready, profileTitle)
     PackageProfileInstallResult.EnvironmentNotReady -> context.getString(R.string.linux_base_required)
     is PackageProfileInstallResult.DependencyMissing -> {
-        val dependencyTitle = LinuxPackageProfiles.ALL.firstOrNull { it.id == profileId }?.let { context.getString(it.toolboxTitle()) } ?: profileId
+        val dependencyTitle = LinuxPackageProfiles.ALL.firstOrNull { it.id == profileId }?.resolveToolboxTitle(context) ?: profileId
         context.getString(R.string.linux_profile_dependency_missing, dependencyTitle)
     }
     PackageProfileInstallResult.Installed ->
@@ -612,16 +614,6 @@ private fun ApkAnalysisInstallResult.toMessage(context: Context): String = when 
     }
 }
 
-private fun AlpineInstallStage.displayName(context: Context): String = context.getString(
-    when (this) {
-        AlpineInstallStage.CHECKING -> R.string.linux_stage_checking
-        AlpineInstallStage.DOWNLOADING -> R.string.linux_stage_downloading
-        AlpineInstallStage.EXTRACTING -> R.string.linux_stage_extracting
-        AlpineInstallStage.INSTALLING_TOOLS -> R.string.linux_stage_installing_tools
-        AlpineInstallStage.COMPLETE -> R.string.linux_stage_complete
-    },
-)
-
 private fun DebianInstallStage.displayName(context: Context): String = context.getString(
     when (this) {
         DebianInstallStage.CHECKING -> R.string.linux_stage_checking
@@ -644,7 +636,7 @@ private fun ApkAnalysisInstallStage.displayName(context: Context): String = cont
     },
 )
 
-private fun LinuxPackageProfile.toolboxTitle(): Int = when (id) {
+internal fun LinuxPackageProfile.toolboxTitleRes(): Int? = when (id) {
     "python" -> R.string.linux_toolbox_profile_python
     "node" -> R.string.linux_toolbox_profile_node
     "c_cpp" -> R.string.linux_toolbox_profile_c_cpp
@@ -656,12 +648,18 @@ private fun LinuxPackageProfile.toolboxTitle(): Int = when (id) {
     "java_build" -> R.string.linux_toolbox_profile_java_build
     "node_dev" -> R.string.linux_toolbox_profile_node_dev
     "python_dev" -> R.string.linux_toolbox_profile_python_dev
+    "dev_cli" -> R.string.linux_toolbox_profile_dev_cli
+    "ai_web_service" -> R.string.linux_toolbox_profile_ai_web_service
     "media" -> R.string.linux_toolbox_profile_media
+    "media_pro" -> R.string.linux_toolbox_profile_media_pro
     "pdf" -> R.string.linux_toolbox_profile_pdf
     "pdf_fonts" -> R.string.linux_toolbox_profile_pdf_fonts
     "ocr" -> R.string.linux_toolbox_profile_ocr
     "tex" -> R.string.linux_toolbox_profile_tex
+    "office_modern" -> R.string.linux_toolbox_profile_office_modern
+    "doc_convert" -> R.string.linux_toolbox_profile_doc_convert
     "data" -> R.string.linux_toolbox_profile_data
+    "data_modern" -> R.string.linux_toolbox_profile_data_modern
     "duckdb" -> R.string.linux_toolbox_profile_duckdb
     "scientific" -> R.string.linux_toolbox_profile_scientific
     "ssh" -> R.string.linux_toolbox_profile_ssh
@@ -677,6 +675,7 @@ private fun LinuxPackageProfile.toolboxTitle(): Int = when (id) {
     "system_performance" -> R.string.linux_toolbox_profile_system_performance
     "database_clients" -> R.string.linux_toolbox_profile_database_clients
     "file_sync" -> R.string.linux_toolbox_profile_file_sync
+    "cloud_git_sync" -> R.string.linux_toolbox_profile_cloud_git_sync
     "vector_graphics" -> R.string.linux_toolbox_profile_vector_graphics
     "archive_utilities" -> R.string.linux_toolbox_profile_archive_utilities
     "webp_tools" -> R.string.linux_toolbox_profile_webp_tools
@@ -684,8 +683,11 @@ private fun LinuxPackageProfile.toolboxTitle(): Int = when (id) {
     "structured_data" -> R.string.linux_toolbox_profile_structured_data
     "excel_workbooks" -> R.string.linux_toolbox_profile_excel_workbooks
     "ocr_chi_tra" -> R.string.linux_toolbox_profile_ocr_chi_tra
-    else -> R.string.linux_toolbox_tools
+    else -> null
 }
+
+internal fun LinuxPackageProfile.resolveToolboxTitle(context: Context): String =
+    toolboxTitleRes()?.let(context::getString) ?: displayName.ifBlank { id }
 
 private fun LinuxPackageProfile.toolboxSummary(): Int = when (id) {
     "python" -> R.string.linux_toolbox_profile_python_summary
@@ -712,7 +714,7 @@ private fun LinuxPackageProfile.toolboxSummary(): Int = when (id) {
     else -> R.string.linux_toolbox_tools_summary
 }
 
-private fun LinuxPackageProfile.toolboxCategory(): Int = when (id) {
+internal fun LinuxPackageProfile.toolboxCategory(): Int = when (id) {
     "python" -> 0
     "node" -> 0
     "c_cpp" -> 0
@@ -721,13 +723,13 @@ private fun LinuxPackageProfile.toolboxCategory(): Int = when (id) {
     "java" -> 0
     "java_build" -> 0
     "node_dev" -> 0
-    "python_dev", LinuxFridaClientProbe.PROFILE_ID -> 0
-    "media", "webp_tools", "pandoc" -> 1
+    "python_dev", "dev_cli", "playwright_browser", "ai_web_service", LinuxFridaClientProbe.PROFILE_ID -> 0
+    "media", "media_pro", "webp_tools", "pandoc", "office_modern", "doc_convert" -> 1
     "pdf" -> 1
     "pdf_fonts" -> 1
     "ocr", "ocr_chi_tra" -> 1
     "tex" -> 1
-    "data", "structured_data", "excel_workbooks" -> 2
+    "data", "data_modern", "structured_data", "excel_workbooks" -> 2
     "duckdb" -> 2
     "scientific" -> 2
     "ssh" -> 3
@@ -742,7 +744,7 @@ private fun LinuxPackageProfile.toolboxCategory(): Int = when (id) {
     "file_forensics" -> 5
     "system_performance" -> 5
     "database_clients" -> 5
-    "file_sync" -> 5
+    "file_sync", "cloud_git_sync" -> 5
     "vector_graphics" -> 5
     else -> 0
 }

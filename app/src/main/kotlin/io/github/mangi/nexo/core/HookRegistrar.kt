@@ -1,7 +1,12 @@
 package io.github.mangi.nexo.core
 
+import android.content.Context
+import android.os.Process
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
+import io.github.mangi.nexo.config.Prefs
+import io.github.zhh_lgtm.nexo.kernel.api.HookModuleId
+import io.github.zhh_lgtm.nexo.kernel.api.HookModuleTelemetry
 import java.lang.reflect.Executable
 
 internal enum class HookInstallStatus {
@@ -161,6 +166,54 @@ internal class HookRegistrar(
             logger.error("安装 Hook 失败: $description", exception)
             null
         }
+    }
+
+    fun interceptGuarded(
+        moduleId: HookModuleId,
+        id: String,
+        executable: Executable,
+        description: String,
+        priority: Int = XposedInterface.PRIORITY_DEFAULT,
+        guard: HookModuleGuard = HookModuleGuard.shared,
+        hooker: (XposedInterface.Chain) -> Any?
+    ): XposedInterface.HookHandle? = intercept(
+        id = id,
+        executable = executable,
+        description = description,
+        priority = priority,
+    ) { chain ->
+        guard.execute(moduleId, chain, hooker)
+    }
+
+    fun reportTelemetry(
+        moduleId: HookModuleId,
+        context: Context? = null,
+        processName: String = HookModuleGuard.currentProcessName,
+        installIncompatible: Boolean = false,
+        incompatibleDetail: String = "",
+    ) {
+        val currentReport = journal.report()
+        val gen = Prefs.hookResetGeneration(moduleId)
+        val breakerSnap = HookModuleGuard.shared.breaker.snapshot(moduleId, gen)
+        HookTelemetryProtocol.reportAsync(
+            context = context,
+            telemetry = HookModuleTelemetry(
+                moduleId = moduleId,
+                installedCount = currentReport.installedCount,
+                missingCount = currentReport.missingCount,
+                failedCount = currentReport.failedCount,
+                skippedCount = currentReport.skippedCount,
+                circuitOpen = breakerSnap.isOpen,
+                consecutiveFailures = breakerSnap.consecutiveFailures,
+                lastErrorType = breakerSnap.lastErrorType,
+                processName = processName,
+                pid = runCatching { Process.myPid() }.getOrDefault(0),
+                resetGeneration = gen,
+                updatedAtMs = System.currentTimeMillis(),
+                installIncompatible = installIncompatible,
+                incompatibleDetail = incompatibleDetail,
+            ),
+        )
     }
 
     fun missing(id: String, description: String, detail: String) {

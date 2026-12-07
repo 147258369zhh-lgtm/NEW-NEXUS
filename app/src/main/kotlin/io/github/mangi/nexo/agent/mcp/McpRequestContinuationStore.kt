@@ -1,10 +1,10 @@
 package io.github.mangi.nexo.agent.mcp
 
 import android.content.Context
-import android.util.AtomicFile
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.agent.runtime.RunInputRequest
 import io.github.mangi.nexo.agent.runtime.RunDataBoundary
+import io.github.mangi.nexo.agent.runtime.RunInvocationContext
 import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
 import io.github.mangi.nexo.data.model.*
 import io.github.mangi.nexo.data.repository.McpServerRepository
@@ -12,6 +12,9 @@ import io.github.mangi.nexo.agent.workflow.WorkflowRevisionStore
 import io.github.zhh_lgtm.nexo.kernel.api.RunSource
 import io.github.zhh_lgtm.nexo.kernel.api.UserInputPart
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -23,22 +26,19 @@ import org.json.JSONObject
 internal object McpElicitationScope {
     data class Binding(val session: McpContinuationSession, val inputRequestId: String, val page: Int,
         val currentRunId: String)
-    private val local = ThreadLocal<Binding?>()
-    val current: Binding? get() = local.get()
+    val current: Binding? get() = RunInvocationContext.current()?.mcpElicitation as? Binding
     fun <T> withInput(session: McpContinuationSession, requestId: String, action: () -> T): T {
-        val before = local.get()
         val run = RuntimeInvocationScope.controller?.executionIdentity?.runId?.value ?: error("MCP_INPUT_RUN_CONTEXT_REQUIRED")
-        local.set(Binding(session, requestId, 0, run))
-        return try { action() }
+        return try {
+            RunInvocationContext.withSyncUpdate({ it.copy(mcpElicitation = Binding(session, requestId, 0, run)) }, action)
+        }
         catch (stopped: io.github.mangi.nexo.agent.runtime.AgentRunCancelledException) { runCatching { session.unrecoverable("MCP_CONTINUATION_CANCELLED") }; throw stopped }
         catch (paused: io.github.mangi.nexo.agent.runtime.AgentRunPauseException) { runCatching { session.unrecoverable("MCP_CONTINUATION_PAUSED") }; throw paused }
         catch (cancelled: kotlinx.coroutines.CancellationException) { runCatching { session.unrecoverable("MCP_CONTINUATION_CANCELLED") }; throw cancelled }
-        finally { if (before == null) local.remove() else local.set(before) }
     }
     fun <T> withPage(page: Int, action: () -> T): T {
-        val before = local.get() ?: return action()
-        local.set(before.copy(page = page))
-        return try { action() } finally { local.set(before) }
+        val before = current ?: return action()
+        return RunInvocationContext.withSyncUpdate({ it.copy(mcpElicitation = before.copy(page = page)) }, action)
     }
     fun attach(body: JSONObject) {
         val binding = current ?: return
@@ -61,7 +61,9 @@ internal class McpRequestContinuationStore(context: Context) {
         check(root.isDirectory || root.mkdirs())
         // Protocol state expires after 30 minutes and is never transported by backup.
         val obsolete = System.currentTimeMillis() - 60 * 60_000L
-        root.listFiles()?.filter { it.isFile && it.name.endsWith(".json") && it.lastModified() < obsolete }?.forEach { AtomicFile(it).delete() }
+        root.listFiles()?.filter { it.isFile && (it.name.endsWith(".json") || it.name.endsWith(".json.tmp")) && it.lastModified() < obsolete }?.forEach {
+            Files.deleteIfExists(it.toPath())
+        }
         require((root.listFiles()?.count { it.name.endsWith(".json") } ?: 0) < 128) { "MCP_CONTINUATION_STORAGE_LIMIT" }
         val id = "mcp-cont-${UUID.randomUUID()}"
         body.put("id", id).put("created_at", System.currentTimeMillis()).put("updated_at", System.currentTimeMillis())
@@ -72,7 +74,7 @@ internal class McpRequestContinuationStore(context: Context) {
     fun read(id: String): JSONObject = synchronized(lock) {
         val file = target(id)
         require(file.isFile && file.length() <= MAX_BYTES) { "MCP_CONTINUATION_UNAVAILABLE" }
-        val bytes = AtomicFile(file).openRead().use { it.readNBytes(MAX_BYTES.toInt() + 1) }
+        val bytes = file.inputStream().use { it.readNBytes(MAX_BYTES.toInt() + 1) }
         require(bytes.size <= MAX_BYTES)
         JSONObject(bytes.toString(Charsets.UTF_8)).also { require(it.getString("id") == id) }
     }
@@ -89,10 +91,21 @@ internal class McpRequestContinuationStore(context: Context) {
     private fun write(id: String, body: JSONObject) {
         val bytes = body.toString().toByteArray(Charsets.UTF_8)
         require(bytes.size <= MAX_BYTES) { "MCP_CONTINUATION_TOO_LARGE" }
-        val file = AtomicFile(target(id))
-        val output = file.startWrite()
-        try { output.write(bytes); output.fd.sync(); file.finishWrite(output) }
-        catch (failure: Throwable) { file.failWrite(output); throw failure }
+        val destination = target(id).toPath()
+        val staged = root.toPath().resolve("$id.json.tmp")
+        try {
+            staged.toFile().outputStream().use { output ->
+                output.write(bytes)
+                output.fd.sync()
+            }
+            try {
+                Files.move(staged, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(staged, destination, StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            Files.deleteIfExists(staged)
+        }
     }
     private fun target(id: String): File {
         require(id.matches(Regex("mcp-cont-[a-f0-9-]{36}"))) { "MCP_CONTINUATION_ID_INVALID" }

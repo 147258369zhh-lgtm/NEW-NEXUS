@@ -16,7 +16,7 @@ internal object VertexGenerateContentRequest {
         body.put("contents", VertexContentHistory.contents(messages))
 
         val system = (0 until messages.length()).mapNotNull { index ->
-            messages.optJSONObject(index)?.takeIf { it.optString("role") == "system" }
+            messages.optJSONObject(index)?.takeIf { it.optString("role") in setOf("system", "developer") }
                 ?.let { providerMessageText(it.opt("content")) }?.takeIf(String::isNotBlank)
         }.joinToString("\n\n")
         if (system.isNotBlank()) {
@@ -83,9 +83,11 @@ internal object VertexContentHistory {
             messages.optJSONObject(it)?.let(GeminiEphemeralState::isRunStart) == true
         } ?: (messages.length() - 1 downTo 0).firstOrNull {
             messages.optJSONObject(it)?.let { message ->
-                message.optString("role") == "user" && !message.optBoolean("_nexo_observation")
+                message.optString("role") == "user" && !message.optBoolean("_nexo_observation") &&
+                    !message.optBoolean("_nexo_prompt_injection")
             } == true
         } ?: messages.length()
+        val lastObjectIndex = (messages.length() - 1 downTo 0).firstOrNull { messages.optJSONObject(it) != null } ?: -1
 
         val result = JSONArray()
         val history = mutableListOf<String>()
@@ -113,10 +115,13 @@ internal object VertexContentHistory {
         for (index in 0 until messages.length()) {
             val message = messages.optJSONObject(index) ?: continue
             val role = message.optString("role")
-            if (role == "system") continue
+            if (role == "system" || role == "developer") continue
+            val isInjectedAssistant = role == "assistant" && message.optBoolean("_nexo_prompt_injection")
+            val isTrailingPrefill = isInjectedAssistant && index == lastObjectIndex
+            if (isInjectedAssistant && !isTrailingPrefill) continue
             val nativeParts = GeminiEphemeralState.vertexParts(message)
-            if (index < start || (role == "assistant" && nativeParts == null) ||
-                (role == "tool" && message.optString("tool_call_id") !in liveCalls)
+            if (!isTrailingPrefill && (index < start || (role == "assistant" && nativeParts == null) ||
+                (role == "tool" && message.optString("tool_call_id") !in liveCalls))
             ) {
                 history += historyText(message)
                 continue
@@ -124,7 +129,12 @@ internal object VertexContentHistory {
             flushHistory()
             when (role) {
                 "user" -> appendTurn("user", userParts(message.opt("content")))
-                "assistant" -> if (nativeParts != null) {
+                "assistant" -> if (isTrailingPrefill) {
+                    val prefillText = providerMessageText(message.opt("content"))
+                    if (prefillText.isNotBlank()) {
+                        appendTurn("model", JSONArray().put(JSONObject().put("text", prefillText)))
+                    }
+                } else if (nativeParts != null) {
                     val clonedParts = JSONArray()
                     val toolCalls = message.optJSONArray("tool_calls")
                     var callCursor = 0

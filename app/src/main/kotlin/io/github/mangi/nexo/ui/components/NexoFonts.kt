@@ -1,8 +1,9 @@
 package io.github.mangi.nexo.ui.components
 
-import androidx.compose.ui.text.font.DeviceFontFamilyName
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import io.github.mangi.nexo.R
 
@@ -16,21 +17,56 @@ internal val NexoMonospace = FontFamily(
     Font(R.font.jetbrains_mono_bold, FontWeight.Bold),
 )
 
-/** 现代几何标准黑体（Manrope 几何方正西文 + 系统标准黑体回退）。 */
-internal val NexoGeometricSans = FontFamily(
-    Font(R.font.manrope_variable, FontWeight.Normal),
-    Font(R.font.manrope_variable, FontWeight.Medium),
-    Font(R.font.manrope_variable, FontWeight.SemiBold),
-    Font(R.font.manrope_variable, FontWeight.Bold),
+/**
+ * 官方原版未修改 OPPO Sans 4.0（可变字重，OPPO 官方授权全球免费商用，版权声明见 assets/licenses/OPPO_SANS_4_0_LICENSE.txt）。
+ * 笔画舒展清晰、屏显阅读极佳，作为 Nexo 默认推荐字体。
+ */
+@OptIn(ExperimentalTextApi::class)
+internal val NexoOppoSans = FontFamily(
+    Font(
+        resId = R.font.oppo_sans_4,
+        weight = FontWeight.Light,
+        variationSettings = FontVariation.Settings(FontVariation.weight(300)),
+    ),
+    Font(
+        resId = R.font.oppo_sans_4,
+        weight = FontWeight.Normal,
+        variationSettings = FontVariation.Settings(FontVariation.weight(400)),
+    ),
+    Font(
+        resId = R.font.oppo_sans_4,
+        weight = FontWeight.Medium,
+        variationSettings = FontVariation.Settings(FontVariation.weight(500)),
+    ),
+    Font(
+        resId = R.font.oppo_sans_4,
+        weight = FontWeight.SemiBold,
+        variationSettings = FontVariation.Settings(FontVariation.weight(600)),
+    ),
+    Font(
+        resId = R.font.oppo_sans_4,
+        weight = FontWeight.Bold,
+        variationSettings = FontVariation.Settings(FontVariation.weight(700)),
+    ),
 )
 
-/** 清朗屏显方正黑体（优先匹配系统内置 sans-serif-medium / OPPO Sans / MiSans / HarmonyOS Sans 标准黑体族）。 */
-internal val NexoCleanSquareSans = FontFamily(
-    Font(DeviceFontFamilyName("sans-serif"), FontWeight.Normal),
-    Font(DeviceFontFamilyName("sans-serif-medium"), FontWeight.Medium),
-    Font(DeviceFontFamilyName("sans-serif-medium"), FontWeight.SemiBold),
-    Font(DeviceFontFamilyName("sans-serif"), FontWeight.Bold),
+/**
+ * 官方原版未修改 HarmonyOS Sans SC（华为官方授权全球免费商用，版权声明见 assets/licenses/HARMONYOS_SANS_LICENSE_NOTICE.txt）。
+ * 几何克制、结构通透，大屏与长文均耐看。
+ */
+internal val NexoHarmonySansSc = FontFamily(
+    Font(R.font.harmonyos_sans_sc_regular, FontWeight.Light),
+    Font(R.font.harmonyos_sans_sc_regular, FontWeight.Normal),
+    Font(R.font.harmonyos_sans_sc_medium, FontWeight.Medium),
+    Font(R.font.harmonyos_sans_sc_medium, FontWeight.SemiBold),
+    Font(R.font.harmonyos_sans_sc_medium, FontWeight.Bold),
 )
+
+/** 兼容旧版几何黑体预设：直接指向正版 HarmonyOS Sans SC。 */
+internal val NexoGeometricSans: FontFamily = NexoHarmonySansSc
+
+/** 兼容旧版清朗屏显黑体预设：直接指向正版 OPPO Sans 4.0。 */
+internal val NexoCleanSquareSans: FontFamily = NexoOppoSans
 
 /** 思源黑体（Noto Sans SC）：主流应用标准现代方正黑体。 */
 internal val NexoNotoSansSc = FontFamily(
@@ -47,4 +83,5 @@ internal val NexoDengXianSc = FontFamily(
     Font(R.font.dengxian_sc, FontWeight.SemiBold),
     Font(R.font.dengxian_sc, FontWeight.Bold),
 )
+
 

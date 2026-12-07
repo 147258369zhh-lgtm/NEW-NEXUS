@@ -26,7 +26,9 @@ import android.os.SystemClock
 import android.provider.Settings
 import io.github.mangi.nexo.config.PowerAssistantTarget
 import io.github.mangi.nexo.config.Prefs
+import io.github.mangi.nexo.hook.HookCircuitGuards
 import io.github.libxposed.api.XposedModule
+import io.github.zhh_lgtm.nexo.kernel.api.HookModuleId
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.function.Consumer
@@ -137,10 +139,9 @@ internal object AssistantManager {
                     detail = "未找到 VoiceInteractionManagerService.onBootPhase(int)"
                 )
             } else {
-                hooks.intercept(
-                    id = "system.assistant-boot-phase",
-                    executable = onBootPhaseMethod,
-                    description = "VoiceInteractionManagerService.onBootPhase"
+                hooks.interceptGuarded(
+                    HookModuleId.VIRTUAL_DISPLAY_UNLOCK, "system.assistant-boot-phase", onBootPhaseMethod,
+                    "VoiceInteractionManagerService.onBootPhase", guard = HookCircuitGuards.assistantLifecycle,
                 ) { chain ->
                     val phase = chain.getArg(0) as Int
                     val result = chain.proceed()
@@ -1091,10 +1092,9 @@ internal object AssistantManager {
             return
         }
 
-        hooks.intercept(
-            id = "system.assistant-${methodName.removePrefix("on").lowercase()}",
-            executable = method,
-            description = "VoiceInteractionManagerService.$methodName"
+        hooks.interceptGuarded(
+            HookModuleId.VIRTUAL_DISPLAY_UNLOCK, "system.assistant-${methodName.removePrefix("on").lowercase()}",
+            method, "VoiceInteractionManagerService.$methodName", guard = HookCircuitGuards.assistantLifecycle,
         ) { chain ->
             val targetUserId = when (methodName) {
                 "onUserSwitching" -> resolveTargetUserId(chain.getArg(1))

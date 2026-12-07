@@ -26,7 +26,27 @@ internal interface AgentRunExtensions : AutoCloseable {
         val denied = intercept(call)
         if (denied != null) return denied
         val result = try { execute() } catch (failure: Throwable) {
-            try { toolFailed(call) } catch (_: Exception) { }
+            if (failure !is io.github.zhh_lgtm.nexo.kernel.api.RunSuspendedForApprovalException) {
+                try { toolFailed(call) } catch (_: Exception) { }
+            }
+            throw failure
+        }
+        try { completed(call, result) } catch (failure: Exception) {
+            io.github.mangi.nexo.core.AndroidAgentLogger.warn("Package result hook failed after tool settled: ${failure.javaClass.simpleName}")
+        }
+        return result
+    }
+
+    suspend fun executeToolSuspend(
+        call: AgentModelClient.ToolCall,
+        execute: suspend () -> AgentModelClient.ToolResult,
+    ): AgentModelClient.ToolResult {
+        val denied = intercept(call)
+        if (denied != null) return denied
+        val result = try { execute() } catch (failure: Throwable) {
+            if (failure !is io.github.zhh_lgtm.nexo.kernel.api.RunSuspendedForApprovalException) {
+                try { toolFailed(call) } catch (_: Exception) { }
+            }
             throw failure
         }
         try { completed(call, result) } catch (failure: Exception) {

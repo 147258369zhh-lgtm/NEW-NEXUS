@@ -136,8 +136,6 @@
 -keep class io.github.mangi.nexo.agent.accessibility.AccessibilityRecoveryCommandMain {
     public static void main(java.lang.String[]);
 }
-# Plugin runtime is called from WebView through reflection by Android's
-# @JavascriptInterface bridge. Keep the bridge and its annotated members.
--keepclassmembers class io.github.mangi.nexo.agent.capability.ToolPackageWebBridge {
-    @android.webkit.JavascriptInterface <methods>;
+-keep class io.github.mangi.nexo.agent.device.privileged.NexoPrivilegedServerMain {
+    public static void main(java.lang.String[]);
 }

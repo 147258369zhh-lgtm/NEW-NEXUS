@@ -220,10 +220,17 @@ class RunBudgetGuard(
 }
 
 object AgentRunBudgets {
+    @Volatile
+    private var interactiveGoalOverride: RunBudget? = null
+
+    fun configureInteractiveGoal(budget: RunBudget?) {
+        interactiveGoalOverride = budget
+    }
+
     fun default(): RunBudget = RunBudget()
 
     // Goal continuations retain an explicit separate budget.
-    fun forInteractiveGoal(): RunBudget = RunBudget(
+    fun forInteractiveGoal(): RunBudget = interactiveGoalOverride ?: RunBudget(
         softRounds = 48, hardRounds = 64,
         softDurationMs = 45L * 60_000L, hardDurationMs = 60L * 60_000L,
         softToolCalls = 100, hardToolCalls = 300,

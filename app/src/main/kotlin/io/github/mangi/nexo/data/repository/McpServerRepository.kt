@@ -57,20 +57,49 @@ internal object McpServerRepository {
     }
     @Volatile
     private lateinit var applicationContext: Context
+    private val enabledCountGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile
+    private var cachedEnabledServerCount: Int? = null
+
+    internal fun cachedEnabledServerCountOrNull(): Int? = cachedEnabledServerCount
+
+    internal fun mcpConfigGeneration(): Long = enabledCountGeneration.get()
+
+    private fun invalidateEnabledServerCount() {
+        enabledCountGeneration.incrementAndGet()
+        cachedEnabledServerCount = null
+    }
+
+    private fun cacheEnabledServerCount(generation: Long, count: Int) {
+        if (enabledCountGeneration.get() == generation) {
+            cachedEnabledServerCount = count
+        }
+    }
 
     fun init(context: Context) {
         applicationContext = context.applicationContext
+        invalidateEnabledServerCount()
         McpOAuthAndroidFlow.installRepositoryBridge(oauthBridge)
     }
 
     fun serversFlow(): Flow<List<McpServerSetting>> = dao().serversFlow()
         .distinctUntilChanged()
-        .map { entities -> entities.map { it.toDomain() } }
+        .map { entities ->
+            val generation = enabledCountGeneration.get()
+            entities.map { it.toDomain() }.also { servers ->
+                cacheEnabledServerCount(generation, servers.count(McpServerSetting::enabled))
+            }
+        }
         // Tool schemas may contain large JSON documents. Room moves its query off main, but
         // downstream mapping otherwise inherits the UI collector's dispatcher.
         .flowOn(Dispatchers.Default)
 
-    suspend fun servers(): List<McpServerSetting> = dao().servers().map { it.toDomain() }
+    suspend fun servers(): List<McpServerSetting> {
+        val generation = enabledCountGeneration.get()
+        return dao().servers().map { it.toDomain() }.also { servers ->
+            cacheEnabledServerCount(generation, servers.count(McpServerSetting::enabled))
+        }
+    }
 
     suspend fun enabledServers(): List<McpServerSetting> = servers().filter(McpServerSetting::enabled)
 
@@ -198,6 +227,7 @@ internal object McpServerRepository {
                 }
             }
         }
+        invalidateEnabledServerCount()
         true
     }
 
@@ -288,6 +318,7 @@ internal object McpServerRepository {
                 secretStore.restoreOAuthBinding(added.id, null)
                 dao().insert(added.toEntity())
             }
+            invalidateEnabledServerCount()
             added
         }
 
@@ -368,6 +399,7 @@ internal object McpServerRepository {
         }
         if (invalidate) McpOAuthAndroidFlow.cancel(server.id)
         if (clearOAuth) oauthStore().remove(server.id)
+        invalidateEnabledServerCount()
     }
 
     suspend fun setToolEnabled(serverId: String, toolName: String, enabled: Boolean) =
@@ -437,6 +469,7 @@ internal object McpServerRepository {
         McpOAuthAndroidFlow.cancel(serverId)
         oauthStore().remove(serverId)
         secretStore.setCredentialGeneration(serverId, null)
+        invalidateEnabledServerCount()
     }
 
     fun bearerToken(server: McpServerSetting): String? {

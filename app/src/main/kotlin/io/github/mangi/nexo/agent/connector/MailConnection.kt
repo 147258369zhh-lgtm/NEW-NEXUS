@@ -7,6 +7,8 @@ import com.sun.mail.imap.protocol.IMAPProtocol
 import io.github.mangi.nexo.fork.a2a.A2ASecretStore
 import java.time.Instant
 import java.util.Properties
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.mail.AuthenticationFailedException
 import javax.mail.Folder
 import javax.mail.MessagingException
@@ -14,6 +16,8 @@ import javax.mail.Session
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -69,6 +73,7 @@ internal class MailConnection(
     context: Context,
     private val secrets: A2ASecretStore = A2ASecretStore(context.applicationContext),
     private val outlook: OutlookDeviceAuthorization = OutlookDeviceAuthorization(),
+    private val now: () -> Instant = Instant::now,
     private val outlookInbox: (MailPreset, String, String) -> Int = ::openOutlookInbox,
 ) {
 
@@ -82,7 +87,15 @@ internal class MailConnection(
         require(preset.id != "outlook_mail" && MailDirectory.find(preset.id) === preset)
         val address = mailboxAddress(email)
         require(method in preset.login && credential.length in 1..8_192 && credential.isNotBlank() && credential.none(Char::isISOControl))
-        ConnectorCredentialAliases.mail(preset).save(secrets, JSONObject().put("email", address).put("login", method.name).put("credential", credential).toString())
+        ConnectorCredentialAliases.mail(preset).save(
+            secrets,
+            JSONObject()
+                .put("email", address)
+                .put("login", method.name)
+                .put("credential", credential)
+                .put("grant_revision", UUID.randomUUID().toString())
+                .toString(),
+        )
     }
 
     suspend fun beginOutlookAuthorization(preset: MailPreset, email: String, clientId: String): OutlookDeviceAuthorization.Challenge {
@@ -113,29 +126,26 @@ internal class MailConnection(
 
     suspend fun check(preset: MailPreset): MailCheck = withContext(Dispatchers.IO) {
         require(MailDirectory.find(preset.id) === preset)
-        val account = checkNotNull(read(preset))
+        val isOutlook = preset.id == "outlook_mail"
+        val account = read(preset) ?: if (isOutlook) {
+            throw OutlookAuthorizationException(OutlookAuthorizationException.Kind.EXPIRED)
+        } else {
+            error("Mail account not configured: ${preset.id}")
+        }
         val method = MailLogin.valueOf(account.getString("login"))
         check(method in preset.login)
         val session = Session.getInstance(settings(preset, method))
         val email = account.getString("email")
-        val isOutlook = preset.id == "outlook_mail"
         val clientId = outlookClientId(preset, account)
         if (isOutlook && clientId == null) throw OutlookAuthorizationException(OutlookAuthorizationException.Kind.EXPIRED)
         val accessToken = account.getString("credential")
         val credential = if (clientId == null) accessToken else {
             val expiresAt = Instant.ofEpochMilli(account.getLong("expires"))
-            val refresh = account.optString("refresh").takeIf { !account.isNull("refresh") && it.isNotBlank() }
-            val now = Instant.now()
-            when {
-                refresh != null && !expiresAt.isAfter(now.plusSeconds(60)) -> {
-                    val updated = withContext(NonCancellable) {
-                        outlook.refresh(OutlookDeviceAuthorization.Grant(clientId, accessToken, refresh, expiresAt))
-                            .also { saveOutlook(preset, email, it) }
-                    }
-                    updated.accessToken
-                }
-                expiresAt.isAfter(now) -> accessToken
-                else -> throw OutlookAuthorizationException(OutlookAuthorizationException.Kind.EXPIRED)
+            val currentNow = now()
+            if (expiresAt.isAfter(currentNow.plusSeconds(60))) {
+                accessToken
+            } else {
+                refreshOutlookSerialized(preset = preset, previousAccessToken = accessToken)
             }
         }
         coroutineContext.ensureActive()
@@ -149,6 +159,53 @@ internal class MailConnection(
         MailCheck(inbox, outbound)
     }
 
+    private suspend fun refreshOutlookSerialized(preset: MailPreset, previousAccessToken: String): String =
+        refreshMutex(preset.id).withLock {
+            // Double-check after acquiring per-account mutex so concurrent callers reuse a newly
+            // refreshed access token instead of double-consuming Microsoft's refresh token.
+            val rawBefore = ConnectorCredentialAliases.mail(preset).load(secrets)
+                ?: throw OutlookAuthorizationException(OutlookAuthorizationException.Kind.EXPIRED)
+            val latest = JSONObject(rawBefore)
+            val latestClientId = outlookClientId(preset, latest)
+                ?: throw OutlookAuthorizationException(OutlookAuthorizationException.Kind.EXPIRED)
+            val latestEmail = latest.getString("email")
+            val latestAccess = latest.getString("credential")
+            val latestExpiresAt = Instant.ofEpochMilli(latest.getLong("expires"))
+            val latestRefresh = latest.optString("refresh").takeIf { !latest.isNull("refresh") && it.isNotBlank() }
+            val lockedNow = now()
+            if (latestExpiresAt.isAfter(lockedNow.plusSeconds(60)) ||
+                (latestAccess != previousAccessToken && latestExpiresAt.isAfter(lockedNow))
+            ) {
+                return@withLock latestAccess
+            }
+            if (latestRefresh == null) {
+                if (latestExpiresAt.isAfter(lockedNow)) return@withLock latestAccess
+                throw OutlookAuthorizationException(OutlookAuthorizationException.Kind.EXPIRED)
+            }
+            val stableRevision = latest.optString("grant_revision")
+                .takeIf { !latest.isNull("grant_revision") && it.isNotBlank() }
+                ?: MailCapabilityBusAdapter.legacyGrantRevision(secrets, preset)
+            val updated = withContext(NonCancellable) {
+                try {
+                    outlook.refresh(
+                        OutlookDeviceAuthorization.Grant(latestClientId, latestAccess, latestRefresh, latestExpiresAt),
+                    ).also { refreshed ->
+                        saveOutlook(preset, latestEmail, refreshed, preserveGrantRevision = stableRevision)
+                    }
+                } catch (failure: OutlookAuthorizationException) {
+                    if (failure.kind == OutlookAuthorizationException.Kind.EXPIRED &&
+                        ConnectorCredentialAliases.mail(preset).load(secrets) == rawBefore
+                    ) {
+                        // Clear invalidated refresh/credential state on invalid_grant / expired_token
+                        // so subsequent runs prompt re-auth instead of retrying a dead refresh token.
+                        runCatching { ConnectorCredentialAliases.mail(preset).delete(secrets) }
+                    }
+                    throw failure
+                }
+            }
+            updated.accessToken
+        }
+
     private fun requireOutlook(preset: MailPreset) {
         require(preset.id == "outlook_mail" && MailDirectory.find(preset.id) === preset)
     }
@@ -156,10 +213,25 @@ internal class MailConnection(
     private fun outlookClientId(preset: MailPreset, account: JSONObject): String? =
         if (preset.id != "outlook_mail" || account.isNull("client_id")) null else account.getString("client_id")
 
-    private fun saveOutlook(preset: MailPreset, email: String, grant: OutlookDeviceAuthorization.Grant) {
-        ConnectorCredentialAliases.mail(preset).save(secrets, JSONObject().put("email", email).put("login", MailLogin.TOKEN.name)
-            .put("client_id", grant.clientId).put("credential", grant.accessToken)
-            .put("expires", grant.expiresAt.toEpochMilli()).put("refresh", grant.refreshToken).toString())
+    private fun saveOutlook(
+        preset: MailPreset,
+        email: String,
+        grant: OutlookDeviceAuthorization.Grant,
+        preserveGrantRevision: String? = null,
+    ) {
+        val revision = preserveGrantRevision?.takeIf(String::isNotBlank) ?: UUID.randomUUID().toString()
+        ConnectorCredentialAliases.mail(preset).save(
+            secrets,
+            JSONObject()
+                .put("email", email)
+                .put("login", MailLogin.TOKEN.name)
+                .put("client_id", grant.clientId)
+                .put("credential", grant.accessToken)
+                .put("expires", grant.expiresAt.toEpochMilli())
+                .put("refresh", grant.refreshToken ?: JSONObject.NULL)
+                .put("grant_revision", revision)
+                .toString(),
+        )
     }
 
     private fun mailboxAddress(email: String): String = email.trim().also { address ->
@@ -170,6 +242,11 @@ internal class MailConnection(
     private fun read(preset: MailPreset) = ConnectorCredentialAliases.mail(preset).load(secrets)?.let(::JSONObject)
 
     companion object {
+        private val refreshMutexes = ConcurrentHashMap<String, Mutex>()
+
+        internal fun refreshMutex(presetId: String): Mutex =
+            refreshMutexes.computeIfAbsent(presetId) { Mutex() }
+
         internal fun settings(preset: MailPreset, method: MailLogin): Properties = Properties().apply {
             for (protocol in listOf("imaps", "smtp")) {
                 setProperty("mail.$protocol.connectiontimeout", "12000")

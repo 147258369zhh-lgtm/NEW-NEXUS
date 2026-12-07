@@ -5,9 +5,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import io.github.mangi.nexo.ui.components.NexoIconTone
+import io.github.mangi.nexo.ui.app.LocalNexoThemeTokens
 import io.github.mangi.nexo.ui.components.NexoCompactAction
+import io.github.mangi.nexo.ui.components.NexoIconTone
 import io.github.mangi.nexo.ui.components.NexoSettingsCard
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
@@ -27,11 +29,21 @@ internal fun LinuxToolboxCard(
     tone: NexoIconTone = NexoIconTone.TOOL,
     actions: @Composable () -> Unit = {},
 ) {
-    NexoSettingsCard(modifier.padding(horizontal = 16.dp, vertical = 6.dp), insideMargin = PaddingValues(16.dp)) {
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
+    NexoSettingsCard(
+        modifier.padding(horizontal = pageHorizontal, vertical = 6.dp),
+        insideMargin = PaddingValues(16.dp),
+    ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(icon, contentDescription = null, tint = tone.accent, modifier = Modifier.size(22.dp))
-                Text(title, style = MiuixTheme.textStyles.headline2, modifier = Modifier.weight(1f))
+                Text(
+                    title,
+                    style = MiuixTheme.textStyles.headline2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
                 if (busy) InfiniteProgressIndicator(size = 18.dp)
             }
             Text(summary, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
@@ -53,8 +65,9 @@ internal fun LinuxToolboxCapabilityCard(
     tone: NexoIconTone = NexoIconTone.TOOL,
     actions: @Composable () -> Unit = {},
 ) {
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
     NexoSettingsCard(
-        modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+        modifier.padding(horizontal = pageHorizontal, vertical = 6.dp),
         insideMargin = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -67,7 +80,13 @@ internal fun LinuxToolboxCapabilityCard(
                 Icon(icon, contentDescription = null, tint = tone.accent, modifier = Modifier.size(22.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(title, style = MiuixTheme.textStyles.headline2, modifier = Modifier.weight(1f))
+                        Text(
+                            title,
+                            style = MiuixTheme.textStyles.headline2,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
                         if (busy) InfiniteProgressIndicator(size = 18.dp)
                     }
                     status?.let {
@@ -86,7 +105,8 @@ internal fun LinuxToolboxCapabilityCard(
 
 @Composable
 internal fun LinuxToolboxQuickActions(terminal: String, files: String, enabled: Boolean, onTerminal: () -> Unit, onFiles: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
+    Row(Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         NexoCompactAction(terminal, onTerminal, Modifier.weight(1f), enabled = enabled)
         NexoCompactAction(files, onFiles, Modifier.weight(1f), enabled = enabled)
     }

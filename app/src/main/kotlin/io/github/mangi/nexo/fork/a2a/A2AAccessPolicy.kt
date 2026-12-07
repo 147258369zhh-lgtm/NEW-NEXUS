@@ -89,15 +89,10 @@ internal data class A2AToolAccess(
 }
 
 internal class A2AAccessPolicyStore(context: Context) {
-    @Suppress("DEPRECATION")
-    private val preferences = context.applicationContext.getSharedPreferences(
-        PREFERENCES_NAME,
-        // The A2A service owns a separate process. Multi-process mode makes the service
-        // observe tier changes written by the settings UI instead of retaining stale values.
-        Context.MODE_PRIVATE or Context.MODE_MULTI_PROCESS,
-    )
+    private val store = A2ACrossProcessPrefs(context.applicationContext ?: context, PREFERENCES_NAME)
 
     fun observePeers(): Flow<Map<String, String>> = callbackFlow {
+        val preferences = store.freshPreferences()
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
             trySend(Unit)
         }
@@ -106,51 +101,73 @@ internal class A2AAccessPolicyStore(context: Context) {
         awaitClose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
     }.conflate().map { peerTiers() }.flowOn(Dispatchers.IO)
 
-    fun peerTiers(): Map<String, String> = preferences.all
-        .filterKeys { it.startsWith(KEY_PREFIX) }
-        .mapNotNull { (key, value) ->
-            val peerId = key.removePrefix(KEY_PREFIX)
-            val tier = value as? String
-            peerId.takeIf(String::isNotBlank)?.let { it to (tier?.takeIf(A2AToolTier.configurable::contains) ?: A2AToolTier.READ_ONLY) }
-        }.toMap()
+    fun peerTiers(): Map<String, String> = peerTiersFrom(store.readAll())
 
-    fun tier(peerId: String): String = peerTiers()[peerId] ?: A2AToolTier.READ_ONLY
+    fun tier(peerId: String): String = peerTiers()[safePeerId(peerId)] ?: A2AToolTier.READ_ONLY
 
-    fun customTools(peerId: String): Set<String> {
-        val raw = preferences.getStringSet(CUSTOM_PREFIX + safePeerId(peerId), null)
-            ?: return accessForLegacyTier(peerId).allowedTools.intersect(A2AToolAccess.CONFIGURABLE_TOOLS)
-        return raw.intersect(A2AToolAccess.CONFIGURABLE_TOOLS)
-    }
+    fun customTools(peerId: String): Set<String> = customToolsFrom(store.readAll(), peerId)
 
     fun setCustomTools(peerId: String, tools: Set<String>) {
         A2AToolAccess.custom(peerId, tools)
-        check(preferences.edit().putStringSet(CUSTOM_PREFIX + safePeerId(peerId), tools.toSet())
-            .putString(KEY_PREFIX + safePeerId(peerId), A2AToolTier.CUSTOM).commit()) {
+        val safeId = safePeerId(peerId)
+        check(
+            store.mutate {
+                putStringSet(CUSTOM_PREFIX + safeId, tools.toSet())
+                putString(KEY_PREFIX + safeId, A2AToolTier.CUSTOM)
+            },
+        ) {
             "A2A authorization policy was not saved"
         }
     }
 
     fun setTier(peerId: String, tier: String) {
         require(tier in A2AToolTier.configurable) { "Unsupported A2A tool tier" }
-        check(preferences.edit().putString(KEY_PREFIX + safePeerId(peerId), tier).commit()) {
+        check(store.mutate { putString(KEY_PREFIX + safePeerId(peerId), tier) }) {
             "A2A authorization policy was not saved"
         }
     }
 
     fun observePeer(peerId: String) {
         val key = KEY_PREFIX + safePeerId(peerId)
-        if (!preferences.contains(key)) {
-            check(preferences.edit().putString(key, A2AToolTier.READ_ONLY).commit()) {
-                "A2A authorization policy was not initialized"
-            }
+        check(
+            store.mutate {
+                if (!contains(key)) putString(key, A2AToolTier.READ_ONLY)
+            },
+        ) {
+            "A2A authorization policy was not initialized"
         }
     }
 
-    fun accessFor(peerId: String): A2AToolAccess = if (tier(peerId) == A2AToolTier.CUSTOM) {
-        A2AToolAccess.custom(peerId, customTools(peerId))
-    } else accessForLegacyTier(peerId)
+    fun accessFor(peerId: String): A2AToolAccess {
+        val values = store.readAll()
+        val currentTier = peerTiersFrom(values)[safePeerId(peerId)] ?: A2AToolTier.READ_ONLY
+        return if (currentTier == A2AToolTier.CUSTOM) {
+            A2AToolAccess.custom(peerId, customToolsFrom(values, peerId))
+        } else {
+            accessForLegacyTier(peerId, currentTier)
+        }
+    }
 
-    private fun accessForLegacyTier(peerId: String): A2AToolAccess = when (tier(peerId)) {
+    private fun peerTiersFrom(values: Map<String, Any>): Map<String, String> = values
+        .filterKeys { it.startsWith(KEY_PREFIX) }
+        .mapNotNull { (key, value) ->
+            val peerId = key.removePrefix(KEY_PREFIX)
+            val tier = value as? String
+            peerId.takeIf(String::isNotBlank)?.let {
+                it to (tier?.takeIf(A2AToolTier.configurable::contains) ?: A2AToolTier.READ_ONLY)
+            }
+        }.toMap()
+
+    @Suppress("UNCHECKED_CAST")
+    private fun customToolsFrom(values: Map<String, Any>, peerId: String): Set<String> {
+        val safeId = safePeerId(peerId)
+        val raw = (values[CUSTOM_PREFIX + safeId] as? Set<String>)
+            ?: return accessForLegacyTier(peerId, peerTiersFrom(values)[safeId] ?: A2AToolTier.READ_ONLY)
+                .allowedTools.intersect(A2AToolAccess.CONFIGURABLE_TOOLS)
+        return raw.intersect(A2AToolAccess.CONFIGURABLE_TOOLS)
+    }
+
+    private fun accessForLegacyTier(peerId: String, tier: String): A2AToolAccess = when (tier) {
         A2AToolTier.RESTRICTED -> A2AToolAccess.restricted(peerId)
         else -> A2AToolAccess.readOnly(peerId)
     }

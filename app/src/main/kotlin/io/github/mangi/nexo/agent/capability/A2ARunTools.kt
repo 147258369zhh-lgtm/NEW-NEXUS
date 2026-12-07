@@ -8,6 +8,7 @@ import io.github.zhh_lgtm.nexo.kernel.api.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -93,14 +94,14 @@ private class A2ARunExecutor(context: Context, private val peer: A2AAgentEntity)
     override fun contains(toolName: String) = listOf("send", "status", "cancel").any { toolName == A2ARunSnapshot.toolName(peer.id, it) }
     override fun close() = client.close()
 
-    override fun execute(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
+    override suspend fun execute(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
         val controller = RuntimeInvocationScope.controller
         val owner = controller?.executionIdentity?.runId?.value ?: "unbound"
         var localId: String? = null
         return try {
-            val result = runBlocking(Dispatchers.IO + RuntimeInvocationScope.coroutineContext()) {
-                controller?.throwIfCancelled()
-                if (dao.agent(peer.id)?.acceptsBinding(peer) != true) return@runBlocking JSONObject()
+            val result = withContext(Dispatchers.IO) {
+                controller?.awaitIfPaused()
+                if (dao.agent(peer.id)?.acceptsBinding(peer) != true) return@withContext JSONObject()
                     .put("ok", false).put("code", "HOST_TOOL_UNAVAILABLE")
                 val arguments = JSONObject(toolCall.argumentsJson)
                 when (toolCall.name) {

@@ -128,6 +128,7 @@ class PromptImportCodecTest {
             name = "Round trip",
             description = "keeps transfer metadata",
             enabled = false,
+            rawMode = true,
             blocks = listOf(
                 PromptBlock(
                     id = "prefix",
@@ -136,6 +137,15 @@ class PromptImportCodecTest {
                     enabled = true,
                     position = PromptBlockPosition.SYSTEM_PREFIX,
                     order = 10,
+                ),
+                PromptBlock(
+                    id = "depth",
+                    title = "Depth",
+                    content = "depth body",
+                    enabled = true,
+                    position = PromptBlockPosition.HISTORY_DEPTH,
+                    order = 15,
+                    depth = 4,
                 ),
                 PromptBlock(
                     id = "post",
@@ -148,6 +158,12 @@ class PromptImportCodecTest {
             ),
         )
 
+        val nativeExported = PromptImportCodec.exportNative(template)
+        val nativeRestored = success(nativeExported.toByteArray(), "roundtrip.json").templates.single()
+        assertTrue(nativeRestored.rawMode)
+        assertEquals(PromptBlockPosition.HISTORY_DEPTH, nativeRestored.blocks[1].position)
+        assertEquals(4, nativeRestored.blocks[1].depth)
+
         val exported = PromptImportCodec.exportMarkdownTemplate(template)
         assertTrue(exported.contains("<!-- nexo-block"))
         assertFailure(PromptImportErrorCode.UNSUPPORTED_FORMAT, exported.replace("nexo-", "eta-").toByteArray(), "legacy.md")
@@ -158,9 +174,12 @@ class PromptImportCodecTest {
         assertEquals(template.name, markdown.name)
         assertEquals(template.description, markdown.description)
         assertFalse(markdown.enabled)
-        assertEquals(listOf("Prefix", "Post"), markdown.blocks.map { it.title })
-        assertEquals(listOf(true, false), markdown.blocks.map { it.enabled })
-        assertEquals(PromptBlockPosition.POST_HISTORY, markdown.blocks[1].position)
+        assertTrue(markdown.rawMode)
+        assertEquals(listOf("Prefix", "Depth", "Post"), markdown.blocks.map { it.title })
+        assertEquals(listOf(true, true, false), markdown.blocks.map { it.enabled })
+        assertEquals(PromptBlockPosition.HISTORY_DEPTH, markdown.blocks[1].position)
+        assertEquals(4, markdown.blocks[1].depth)
+        assertEquals(PromptBlockPosition.POST_HISTORY, markdown.blocks[2].position)
         assertFalse(markdown.blocks.any { it.content.contains("nexo-block") })
 
         val text = success(
@@ -170,9 +189,12 @@ class PromptImportCodecTest {
         assertEquals(template.name, text.name)
         assertEquals(template.description, text.description)
         assertFalse(text.enabled)
-        assertEquals(listOf("Prefix", "Post"), text.blocks.map { it.title })
-        assertEquals(listOf(true, false), text.blocks.map { it.enabled })
-        assertEquals(PromptBlockPosition.POST_HISTORY, text.blocks[1].position)
+        assertTrue(text.rawMode)
+        assertEquals(listOf("Prefix", "Depth", "Post"), text.blocks.map { it.title })
+        assertEquals(listOf(true, true, false), text.blocks.map { it.enabled })
+        assertEquals(PromptBlockPosition.HISTORY_DEPTH, text.blocks[1].position)
+        assertEquals(4, text.blocks[1].depth)
+        assertEquals(PromptBlockPosition.POST_HISTORY, text.blocks[2].position)
         assertFalse(text.blocks.any { it.content.contains("nexo-block") || it.content.contains("enabled=") })
     }
 

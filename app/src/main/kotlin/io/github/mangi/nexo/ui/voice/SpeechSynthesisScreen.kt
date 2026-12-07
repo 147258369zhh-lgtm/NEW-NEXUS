@@ -5,7 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,7 +84,7 @@ internal fun SpeechSynthesisScreen(onBack: () -> Unit, onOpenLocalModels: () -> 
 /** 试听使用当前草稿；播放中再次点击停止，错误直接显示在行摘要里。 */
 @Composable
 private fun SpeechPreviewSection(store: SpeechSettingsStore, text: String, onTextChange: (String) -> Unit) {
-    val playback by store.playback.state.collectAsState()
+    val playback by store.playback.state.collectAsStateWithLifecycle()
     val playing = playback.messageId != null
 
     Column {

@@ -373,7 +373,7 @@ func TestDaemonPresetsAndChineseProviders(t *testing.T) {
 			cnIDs[p.ID] = true
 		}
 	}
-	for _, want := range []string{"deepseek", "zhipu", "kimi-code-cn", "xiaomi", "baidu-qianfan", "tencent-cloud", "volcengine", "bailian-token-plan"} {
+	for _, want := range []string{"deepseek", "zhipu", "kimi-code-cn", "xiaomi", "teleai", "baidu-qianfan", "tencent-cloud", "volcengine", "bailian-token-plan"} {
 		if !cnIDs[want] {
 			t.Fatalf("missing Chinese preset %q in /nexo-magpie/presets", want)
 		}

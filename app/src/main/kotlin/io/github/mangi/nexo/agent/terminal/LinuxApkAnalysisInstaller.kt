@@ -68,23 +68,23 @@ private fun InstallerCommandResult.apkFailure(kind: LinuxInstallFailureKind, sub
     )
 
 internal fun linuxApkAnalysisReady(rootfs: File): Boolean {
-    val marker = File(rootfs, AlpineEnvironmentPaths.APK_ANALYSIS_MARKER)
+    val marker = File(rootfs, LinuxEnvironmentPaths.APK_ANALYSIS_MARKER)
     if (!marker.isFile) return false
     return runCatching {
         marker.useLines { lines ->
-            lines.any { line -> line.trim() == "profile=${AlpineEnvironmentPaths.APK_ANALYSIS_REVISION}" }
+            lines.any { line -> line.trim() == "profile=${LinuxEnvironmentPaths.APK_ANALYSIS_REVISION}" }
         }
     }.getOrDefault(false)
 }
 
+@Suppress("DEPRECATION")
 internal fun linuxApkAnalysisRuntimePackage(distribution: LinuxDistribution): String = when (distribution) {
-    LinuxDistribution.ALPINE -> "openjdk25-jre-headless"
-    LinuxDistribution.DEBIAN -> "openjdk-21-jre-headless"
+    LinuxDistribution.UBUNTU, LinuxDistribution.DEBIAN -> "openjdk-21-jre-headless"
 }
 
+@Suppress("DEPRECATION")
 internal fun linuxApkAnalysisSupportPackages(distribution: LinuxDistribution): List<String> = when (distribution) {
-    LinuxDistribution.ALPINE -> listOf("openjdk25-jre-headless")
-    LinuxDistribution.DEBIAN -> listOf("openjdk-21-jre-headless", "zipalign", "apksigner")
+    LinuxDistribution.UBUNTU, LinuxDistribution.DEBIAN -> listOf("openjdk-21-jre-headless", "zipalign", "apksigner")
 }
 
 private const val APK_ANALYSIS_SYSTEM_JAVA = "/usr/bin/java"
@@ -102,7 +102,7 @@ internal class LinuxApkAnalysisInstaller(
 ) {
     private val rootfs = LinuxEnvironmentPaths.rootfsDir(context, distribution, backend)
 
-    fun hasInstallationMarker(): Boolean = File(rootfs, AlpineEnvironmentPaths.APK_ANALYSIS_MARKER).isFile
+    fun hasInstallationMarker(): Boolean = File(rootfs, LinuxEnvironmentPaths.APK_ANALYSIS_MARKER).isFile
 
     fun isReady(): Boolean = linuxApkAnalysisReady(rootfs)
 
@@ -135,7 +135,7 @@ internal class LinuxApkAnalysisInstaller(
     ): ApkAnalysisInstallResult = withContext(Dispatchers.IO) {
         onProgress(ApkAnalysisInstallProgress(ApkAnalysisInstallStage.CHECKING))
         if (!LinuxEnvironmentPaths.rootfsReady(rootfs.absolutePath) ||
-            !File(rootfs, AlpineEnvironmentPaths.COMMON_TOOLS_MARKER).isFile
+            !File(rootfs, LinuxEnvironmentPaths.COMMON_TOOLS_MARKER).isFile
         ) {
             return@withContext ApkAnalysisInstallResult.EnvironmentNotReady
         }
@@ -206,7 +206,7 @@ internal class LinuxApkAnalysisInstaller(
 
         coroutineContext.ensureActive()
         onProgress(ApkAnalysisInstallProgress(ApkAnalysisInstallStage.PREPARING))
-        val staging = AlpineEnvironmentPaths.profileStagingDir(context, "$PROFILE_ID-${UUID.randomUUID()}")
+        val staging = LinuxEnvironmentPaths.profileStagingDir(context, "$PROFILE_ID-${UUID.randomUUID()}")
         try {
             prepareStaging(staging, downloadedArtifacts)?.let {
                 return@withContext ApkAnalysisInstallResult.Failed(ApkAnalysisInstallStage.PREPARING, it)
@@ -214,7 +214,7 @@ internal class LinuxApkAnalysisInstaller(
 
             onProgress(ApkAnalysisInstallProgress(ApkAnalysisInstallStage.INSTALLING_JAVA))
             val javaPath = findInstalledJava()
-            val hasSigningTools = distribution != LinuxDistribution.DEBIAN ||
+            val hasSigningTools =
                 runGuest("command -v zipalign >/dev/null 2>&1 && command -v apksigner >/dev/null 2>&1").exitCode == 0
             val effectiveJava = if (javaPath != null && hasSigningTools) {
                 javaPath
@@ -230,6 +230,9 @@ internal class LinuxApkAnalysisInstaller(
                 return@withContext result
             }
 
+            if (backend == LinuxExecutionBackend.CHROOT) {
+                UbuntuEnvironmentInstaller.normalizeSharedRootfsOwnership(context, rootfs)
+            }
             LinuxOfflinePackageStore.restoreStoreOwnership(context)
             LinuxOfflinePackageStore.sealDebStore(context, distribution)
             LinuxOfflinePackageStore.recordApkAnalysisInstalled(context, distribution)
@@ -383,7 +386,7 @@ internal class LinuxApkAnalysisInstaller(
                     pending,
                     listOf(pendingTools to APK_ANALYSIS_HOME) + activeLinks.map { "$pending/$it" to "/usr/local/bin/$it" },
                     verify = "printf '%s\\n' NEXO_APK_VERIFYING\n" + probeScript() + "\n" + markerScript(marker),
-                    marker = marker to "/${AlpineEnvironmentPaths.APK_ANALYSIS_MARKER}",
+                    marker = marker to "/${LinuxEnvironmentPaths.APK_ANALYSIS_MARKER}",
                 ))
             }
             // Once swapping starts, finish the bounded verify/rollback transaction even if the caller is cancelled.
@@ -428,7 +431,7 @@ internal class LinuxApkAnalysisInstaller(
     )
 
     private fun markerScript(marker: String): String = """
-        printf '%s\n' 'profile=${AlpineEnvironmentPaths.APK_ANALYSIS_REVISION}' \
+        printf '%s\n' 'profile=${LinuxEnvironmentPaths.APK_ANALYSIS_REVISION}' \
           'jadx=$JADX_VERSION' 'apktool=$APKTOOL_VERSION' 'smali=$SMALI_VERSION' 'baksmali=$SMALI_VERSION' \
           > ${shellQuote(marker)} && chmod 0644 ${shellQuote(marker)} || exit 86
     """.trimIndent()
@@ -441,6 +444,7 @@ internal class LinuxApkAnalysisInstaller(
         command, timeout, distribution.terminalEnvironment, rootfs.absolutePath,
         identity = if (backend == LinuxExecutionBackend.PROOT) "user" else "root",
         onOutput = onOutput,
+        linuxBackend = backend,
     )
 
     companion object {
@@ -578,7 +582,7 @@ internal class LinuxApkAnalysisInstaller(
 
 /** Prefer system Java, but reuse a healthy Nexo Java when it is the only usable runtime. */
 internal fun linuxApkJavaSelection(candidates: List<String> = APK_ANALYSIS_JAVA_CANDIDATES): String = buildString {
-    appendLine("export LC_ALL=C")
+    appendLine("export LANG=C.UTF-8 LC_ALL=C.UTF-8")
     for (java in candidates) {
         appendLine("if (\n${linuxApkJavaProbe(java)}\n) >/dev/null 2>&1; then")
         appendLine("  printf '%s\\n' ${shellQuote(java)}; exit 0")
@@ -599,7 +603,7 @@ internal fun linuxApkJavaProbe(java: String = APK_ANALYSIS_SYSTEM_JAVA): String 
 """.trimIndent()
 
 internal fun linuxApkAnalysisProbe(bin: String, java: String, versions: Map<String, String>): String = buildString {
-    appendLine("export LC_ALL=C")
+    appendLine("export LANG=C.UTF-8 LC_ALL=C.UTF-8")
     appendLine(linuxApkJavaProbe(java))
     APK_ANALYSIS_COMMANDS.forEachIndexed { index, name ->
         val version = versions.getValue(name)

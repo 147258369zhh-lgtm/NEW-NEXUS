@@ -2,9 +2,9 @@ package io.github.mangi.nexo.agent.browser
 
 import org.json.JSONObject
 
-/** 浏览器文本结果的最终 UTF-8 载荷闸门。 */
+/** 浏览器文本结果的最终 UTF-8 载荷闸门（24 KB 上限 + 结构化分页降级）。 */
 internal object BrowserPayloadLimiter {
-    const val MAX_BYTES = 12 * 1024
+    const val MAX_BYTES = 24 * 1024
 
     fun serialize(envelope: JSONObject, maxBytes: Int = MAX_BYTES): String {
         require(maxBytes >= 512)
@@ -22,6 +22,30 @@ internal object BrowserPayloadLimiter {
                 }
                 if (elements.length() == originalCount) {
                     envelope.remove("elements_truncated")
+                } else {
+                    val offset = envelope.optInt("offset", 0).coerceAtLeast(0)
+                    envelope.put("has_more", true)
+                    envelope.put("next_offset", offset + elements.length())
+                }
+            }
+        }
+
+        envelope.optJSONArray("entries")?.let { entries ->
+            if (encodedSize() > maxBytes) {
+                envelope.put("truncated", true)
+                // First drop large response_body fields from oldest entries before dropping entries.
+                for (i in 0 until entries.length()) {
+                    if (encodedSize() <= maxBytes) break
+                    entries.optJSONObject(i)?.let { item ->
+                        if (item.has("response_body")) {
+                            item.remove("response_body")
+                            item.put("body_omitted_for_size", true)
+                        }
+                    }
+                }
+                while (entries.length() > 1 && encodedSize() > maxBytes) {
+                    entries.remove(0)
+                    envelope.put("total", entries.length())
                 }
             }
         }
@@ -62,7 +86,7 @@ internal object BrowserPayloadLimiter {
         listOf(
             "ok", "tool", "action", "status", "code", "message", "content_source",
             "network_policy", "url", "display_url", "host", "title", "http_status",
-            "risk_challenge",
+            "risk_challenge", "tab_id", "active_tab_id", "active_frame",
         ).forEach { key ->
             if (!envelope.has(key)) return@forEach
             val value = envelope.opt(key)

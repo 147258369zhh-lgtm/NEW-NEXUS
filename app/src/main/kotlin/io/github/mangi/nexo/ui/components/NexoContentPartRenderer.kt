@@ -5,6 +5,7 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,7 +21,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
@@ -99,7 +107,7 @@ internal fun interface NexoArtifactUriResolver {
 }
 
 /**
- * One adapter for every kernel ContentPart. Chat, meetings, DSH and remote Hosts can share this
+ * One adapter for every kernel ContentPart. Chat, meetings and remote Hosts can share this
  * renderer while retaining their own surrounding layout and action policy.
  */
 @Composable
@@ -160,20 +168,7 @@ internal fun NexoContentPartRenderer(
                 if (expanded) NexoExecutionReferenceDetail(part.itemId.value, Modifier.padding(top = 8.dp))
             }
         }
-        is PlanCardPart -> {
-            var expanded by remember(part.partId) { mutableStateOf(false) }
-            Column(modifier) {
-                NexoActionCard("执行计划", "", if (expanded) "收起" else "展开", {
-                    if (onOpenPlan != null) onOpenPlan(part.planId.value) else expanded = !expanded
-                }, Modifier)
-                if (expanded) {
-                    val executionItemId = part.executionItemId
-                    if (executionItemId != null) NexoExecutionReferenceDetail(executionItemId.value, Modifier.padding(top = 8.dp))
-                    else Text("此历史计划未关联版本记录", style = MiuixTheme.textStyles.footnote2,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                }
-            }
-        }
+        is PlanCardPart -> NexoPlanCardInline(part, onOpenPlan, modifier)
         is UserInputPart -> NexoUserInputBlock(part, onUserInput, modifier, actionsEnabled)
         is ApprovalPart -> NexoApprovalBlock(part, onApproval, modifier, actionsEnabled)
     }
@@ -237,11 +232,11 @@ private fun NexoWebArtifactBlock(artifactId: String, label: String, modifier: Mo
         }
         Unit
     }
-    NexoSurface(modifier) {
+    NexoSurface(modifier, cornerRadius = 18.dp) {
         thumbnail?.let { MarkdownImageBlock(MarkdownImage(0, it, label), Modifier.fillMaxWidth(), open) }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(label, style = MiuixTheme.textStyles.body1)
+                Text(label, style = MiuixTheme.textStyles.body2.copy(fontWeight = FontWeight.Normal))
                 Text("交互作品", style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
             }
             NexoCompactAction(text = if (opening) "正在打开" else "预览", enabled = !opening, onClick = open)
@@ -258,18 +253,9 @@ private fun NexoVideoBlock(
 
 @Composable
 private fun NexoPartText(text: String, markdown: Boolean, modifier: Modifier) {
-    if (markdown && NexoWebArtworkStore.accepts(null, text)) {
-        val context = LocalContext.current
-        val scope = rememberCoroutineScope()
-        var opening by remember { mutableStateOf(false) }
-        NexoActionCard("网页作品", "", if (opening) "正在打开" else "预览", {
-            if (!opening) scope.launch {
-                opening = true
-                try { NexoWebArtworkActivity.openSource(context, text, null) }
-                catch (failure: Exception) { if (failure is kotlinx.coroutines.CancellationException) throw failure; Toast.makeText(context, "作品暂不可预览", Toast.LENGTH_SHORT).show() }
-                finally { opening = false }
-            }
-        }, modifier, compactAction = true)
+    val richKind = remember(markdown, text) { if (markdown) classifyRichCodeBlock(null, text) else null }
+    if (richKind != null) {
+        ChatRichBlockCard(kind = richKind, code = text, language = null, modifier = modifier)
     } else if (markdown) {
         SelectionContainer { StaticMarkdown(content = text, tone = MarkdownTone.Answer, modifier = modifier.fillMaxWidth()) }
     } else {
@@ -279,6 +265,152 @@ private fun NexoPartText(text: String, markdown: Boolean, modifier: Modifier) {
             color = MiuixTheme.colorScheme.onSurface,
             modifier = modifier.fillMaxWidth(),
         ) }
+    }
+}
+
+@Composable
+private fun NexoPlanCardInline(
+    part: PlanCardPart,
+    onOpenPlan: ((String) -> Unit)?,
+    modifier: Modifier,
+) {
+    var expanded by remember(part.partId) { mutableStateOf(false) }
+    val colors = MiuixTheme.colorScheme
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.surfaceContainer.copy(alpha = 0.72f))
+            .border(0.5.dp, colors.outline.copy(alpha = 0.34f), shape),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    if (onOpenPlan != null) onOpenPlan(part.planId.value) else expanded = !expanded
+                }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(colors.primary.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Checklist, null, Modifier.size(17.dp), tint = colors.primary)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text("执行计划", style = MiuixTheme.textStyles.body2.copy(fontWeight = FontWeight.SemiBold), color = colors.onSurface)
+                Text(
+                    text = if (part.executionItemId != null) "点击${if (expanded) "收起" else "展开"}步骤与执行详情" else "计划记录 · ${part.planId.value.takeLast(8)}",
+                    style = MiuixTheme.textStyles.footnote2,
+                    color = colors.onSurfaceVariantSummary,
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.surface.copy(alpha = 0.75f))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(if (expanded) "收起" else "展开", style = MiuixTheme.textStyles.footnote2, color = colors.primary)
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = colors.primary,
+                )
+            }
+        }
+        AnimatedVisibility(visible = expanded) {
+            Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
+                val executionItemId = part.executionItemId
+                if (executionItemId != null) NexoExecutionReferenceDetail(executionItemId.value)
+                else Text("此历史计划未关联版本记录", style = MiuixTheme.textStyles.footnote2, color = colors.onSurfaceVariantSummary)
+            }
+        }
+    }
+}
+
+/** Renders a message's content parts, grouping consecutive ImageParts into an adaptive grid. */
+@Composable
+internal fun NexoContentPartList(
+    parts: List<ContentPart>,
+    resolveArtifact: NexoArtifactUriResolver,
+    onOpenFile: (ArtifactId) -> Unit = {},
+    onOpenImage: ((uri: String, label: String, artifactId: String) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val grouped = remember(parts) {
+        buildList<List<ContentPart>> {
+            var currentImages = mutableListOf<ImagePart>()
+            fun flushImages() {
+                if (currentImages.isNotEmpty()) {
+                    add(currentImages.toList())
+                    currentImages = mutableListOf()
+                }
+            }
+            parts.forEach { part ->
+                if (part is ImagePart) currentImages.add(part)
+                else {
+                    flushImages()
+                    add(listOf(part))
+                }
+            }
+            flushImages()
+        }
+    }
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        grouped.forEach { group ->
+            if (group.size >= 2 && group.all { it is ImagePart }) {
+                val images = group.filterIsInstance<ImagePart>()
+                val resolved by produceState<List<Triple<String, String, String>>>(emptyList(), images) {
+                    value = withContext(Dispatchers.IO) {
+                        val access = NexoArtifactAccess(context)
+                        images.mapNotNull { img ->
+                            val uri = resolveArtifact.resolve(img.artifactId) ?: access.readableUri(img.artifactId.value)
+                            uri?.let { Triple(it, "图片 ${img.artifactId.value}", img.artifactId.value) }
+                        }
+                    }
+                }
+                if (resolved.isNotEmpty()) {
+                    NexoImageGrid(
+                        uris = resolved.map { it.first },
+                        labels = resolved.map { it.second },
+                        onOpenImage = { idx ->
+                            resolved.getOrNull(idx)?.let { (uri, label, artId) ->
+                                onOpenImage?.invoke(uri, label, artId)
+                            }
+                        },
+                    )
+                }
+            } else {
+                group.forEach { part ->
+                    NexoContentPartRenderer(
+                        part = part,
+                        resolveArtifact = resolveArtifact,
+                        onOpenFile = onOpenFile,
+                        onOpenImage = onOpenImage?.let { handler ->
+                            { uri, label ->
+                                val artId = when (part) {
+                                    is ImagePart -> part.artifactId.value
+                                    is FilePart -> part.artifactId.value
+                                    else -> ""
+                                }
+                                handler(uri, label, artId)
+                            }
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -398,6 +530,7 @@ private fun NexoArtifactUnavailable(kind: String, modifier: Modifier, loading: B
 private fun NexoSurface(
     modifier: Modifier,
     danger: Boolean = false,
+    cornerRadius: androidx.compose.ui.unit.Dp = 14.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val outline = if (danger) MiuixTheme.colorScheme.error.copy(alpha = 0.55f)
@@ -405,8 +538,8 @@ private fun NexoSurface(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f), RoundedCornerShape(8.dp))
-            .border(0.5.dp, outline, RoundedCornerShape(8.dp))
+            .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f), RoundedCornerShape(cornerRadius))
+            .border(0.5.dp, outline, RoundedCornerShape(cornerRadius))
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) { content() }

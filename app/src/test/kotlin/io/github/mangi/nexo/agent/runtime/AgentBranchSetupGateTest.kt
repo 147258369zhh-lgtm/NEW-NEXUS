@@ -6,6 +6,7 @@ import io.github.mangi.nexo.data.db.*
 import io.github.mangi.nexo.data.datastore.SettingsDataStore
 import io.github.mangi.nexo.fork.conversations.ConversationExtensionDatabase
 import io.github.mangi.nexo.fork.projects.ProjectDatabase
+import io.github.mangi.nexo.storage.DatabaseRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -22,11 +23,11 @@ import org.robolectric.annotation.Config
 class AgentBranchSetupGateTest {
     private val context = RuntimeEnvironment.getApplication()
     private fun close() {
-        NexoDatabase.closeForTests(); ConversationExtensionDatabase.closeForTests(); ProjectDatabase.closeForTests()
+        DatabaseRegistry.closeAllForTests(context)
     }
     @Before fun reset() {
         SettingsDataStore.init(context)
-        close(); listOf("nexo.db", "nexo_fork.db", "nexo_projects.db").forEach(context::deleteDatabase)
+        DatabaseRegistry.deleteAllForTests(context)
     }
     @After fun tearDown() { close() }
 
@@ -48,7 +49,7 @@ class AgentBranchSetupGateTest {
             handoff = AgentRuntimeWire.EntryHandoff("blocked-run", AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE, "child"),
             config = AgentModelClient.ModelConfig(baseUrl = "https://unused.invalid/v1", apiKey = "", model = "unused", systemPrompt = ""))
         val session = AgentRuntimeSession(request.runId)
-        val outcome = executor.execute(session, request)
+        val outcome = runBlocking { executor.execute(session, request) }
         assertFalse(outcome.result.ok)
         assertEquals(context.getString(io.github.mangi.nexo.R.string.branch_setup_required), outcome.result.error)
         assertFalse(permissionsRequested)

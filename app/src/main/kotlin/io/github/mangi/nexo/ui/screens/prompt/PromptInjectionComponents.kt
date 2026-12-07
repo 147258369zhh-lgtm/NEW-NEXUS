@@ -10,13 +10,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Face
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.SportsBar
 import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -31,6 +33,7 @@ import io.github.mangi.nexo.R
 import io.github.mangi.nexo.agent.prompt.PromptScopeType
 import io.github.mangi.nexo.agent.prompt.PromptTarget
 import io.github.mangi.nexo.ui.components.NexoIconTile
+import io.github.mangi.nexo.ui.components.NexoIconTone
 import io.github.mangi.nexo.ui.components.StatusError
 import io.github.mangi.nexo.ui.components.StatusSuccess
 import io.github.mangi.nexo.ui.components.StatusWarning
@@ -83,12 +86,14 @@ internal fun PromptPill(
 internal fun PromptIconBadge(
     icon: ImageVector,
     modifier: Modifier = Modifier,
+    tone: NexoIconTone = NexoIconTone.MODEL,
     tint: androidx.compose.ui.graphics.Color? = null,
 ) {
     NexoIconTile(
         icon = icon,
         modifier = modifier,
-        accentColor = tint ?: MiuixTheme.colorScheme.primary,
+        tone = tone,
+        accentColor = tint,
         size = 38.dp,
         glyphSize = 20.dp,
     )
@@ -199,6 +204,7 @@ internal fun promptCount(value: Int): String =
 
 internal fun PromptScopeType.titleRes(): Int = when (this) {
     PromptScopeType.GLOBAL -> R.string.prompt_injection_global
+    PromptScopeType.PROVIDER -> R.string.prompt_injection_scope_model
     PromptScopeType.MODEL -> R.string.prompt_injection_scope_model
     PromptScopeType.PROJECT -> R.string.prompt_injection_scope_project
     PromptScopeType.CONVERSATION -> R.string.prompt_injection_scope_conversation
@@ -209,16 +215,36 @@ internal fun PromptScopeType.titleRes(): Int = when (this) {
     PromptScopeType.AUTOMATION -> R.string.prompt_injection_scope_automation
 }
 
+@Composable
+internal fun PromptScopeType.titleText(): String = when (this) {
+    PromptScopeType.PROVIDER -> "服务商"
+    else -> stringResource(titleRes())
+}
+
 internal fun PromptScopeType.icon(): ImageVector = when (this) {
     PromptScopeType.GLOBAL -> Icons.Rounded.Public
+    PromptScopeType.PROVIDER -> Icons.Rounded.Dns
     PromptScopeType.MODEL -> Icons.Rounded.Memory
-    PromptScopeType.PROJECT -> Icons.Rounded.Forum
+    PromptScopeType.PROJECT -> Icons.Rounded.FolderOpen
     PromptScopeType.CONVERSATION -> Icons.Rounded.Forum
     PromptScopeType.SUBAGENT -> Icons.Rounded.SupportAgent
     PromptScopeType.MEETING -> Icons.Rounded.Groups
     PromptScopeType.MEETING_PARTICIPANT -> Icons.Rounded.Person
-    PromptScopeType.CHARACTER -> Icons.Rounded.SportsBar
+    PromptScopeType.CHARACTER -> Icons.Rounded.Face
     PromptScopeType.AUTOMATION -> Icons.Rounded.Schedule
+}
+
+internal fun PromptScopeType.iconTone(): NexoIconTone = when (this) {
+    PromptScopeType.GLOBAL -> NexoIconTone.SYSTEM
+    PromptScopeType.PROVIDER -> NexoIconTone.TOOL
+    PromptScopeType.MODEL -> NexoIconTone.MODEL
+    PromptScopeType.PROJECT -> NexoIconTone.DATA
+    PromptScopeType.CONVERSATION -> NexoIconTone.MODEL
+    PromptScopeType.SUBAGENT -> NexoIconTone.TOOL
+    PromptScopeType.MEETING -> NexoIconTone.SYSTEM
+    PromptScopeType.MEETING_PARTICIPANT -> NexoIconTone.MEMORY
+    PromptScopeType.CHARACTER -> NexoIconTone.MEMORY
+    PromptScopeType.AUTOMATION -> NexoIconTone.AUTOMATION
 }
 
 @Composable

@@ -6,7 +6,7 @@ object ChatRunRecovery {
     data class Snapshot<T, A>(val completed: List<T>, val active: A?, val terminalKnown: Boolean)
 
     /** A run may finish during the active query. A failed source still contributes its peers' known results. */
-    fun <T, A : Any> snapshot(
+    inline fun <T, A : Any> snapshot(
         readResults: () -> Results<T>,
         readActive: () -> A?,
         stableRunId: (T) -> String,
@@ -42,11 +42,11 @@ object ChatRunRecovery {
     /** Acknowledgement and checkpoint removal are safe only after the chat save succeeds. */
     suspend fun settle(
         changed: Boolean, receipts: List<String>, interrupted: List<String>, save: suspend () -> Boolean,
-        acknowledge: (String) -> Boolean, remove: (String) -> Unit, afterSave: suspend (Set<String>) -> Unit,
+        acknowledge: suspend (String) -> Boolean, remove: suspend (String) -> Unit, afterSave: suspend (Set<String>) -> Unit,
     ) {
         if ((!changed && receipts.isEmpty() && interrupted.isEmpty()) || !save()) return
-        val acknowledged = receipts.filterTo(mutableSetOf(), acknowledge)
-        interrupted.forEach(remove)
+        val acknowledged = receipts.filterTo(mutableSetOf()) { acknowledge(it) }
+        interrupted.forEach { remove(it) }
         afterSave(acknowledged)
     }
 }

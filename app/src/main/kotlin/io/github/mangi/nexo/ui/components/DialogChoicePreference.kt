@@ -115,6 +115,7 @@ fun DialogChoicePreference(
                     pressedScale = 0.993f,
                     label = "dialog-choice-trigger-scale",
                 )
+                .clip(smoothShape(12.dp))
                 .clickable(
                     enabled = enabled,
                     interactionSource = triggerInteraction,

@@ -136,9 +136,17 @@ internal class OutlookDeviceAuthorization(
         suspendCancellableCoroutine { continuation ->
             val form = FormBody.Builder().apply { fields.forEach { (k, v) -> add(k, v) } }.build()
             val call = http.newCall(Request.Builder().url("$authority/$endpoint").post(form).build())
-            continuation.invokeOnCancellation { call.cancel() }
+            val controllerBinding = io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope.controller?.register(call::cancel)
+            fun finish() { controllerBinding?.close() }
+            continuation.invokeOnCancellation {
+                call.cancel()
+                finish()
+            }
             call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) = continuation.resumeWithException(outlookNetwork(e))
+                override fun onFailure(call: Call, e: IOException) {
+                    finish()
+                    if (continuation.isActive) continuation.resumeWithException(outlookNetwork(e))
+                }
 
                 override fun onResponse(call: Call, response: Response) {
                     val reply = try {
@@ -152,13 +160,20 @@ internal class OutlookDeviceAuthorization(
                             Reply(it.code, obj)
                         }
                     } catch (e: OutlookAuthorizationException) {
-                        continuation.resumeWithException(e); return
+                        finish()
+                        if (continuation.isActive) continuation.resumeWithException(e)
+                        return
                     } catch (e: IOException) {
-                        continuation.resumeWithException(outlookNetwork(e)); return
+                        finish()
+                        if (continuation.isActive) continuation.resumeWithException(outlookNetwork(e))
+                        return
                     } catch (_: JSONException) {
-                        continuation.resumeWithException(OutlookAuthorizationException(OutlookAuthorizationException.Kind.MALFORMED)); return
+                        finish()
+                        if (continuation.isActive) continuation.resumeWithException(OutlookAuthorizationException(OutlookAuthorizationException.Kind.MALFORMED))
+                        return
                     }
-                    continuation.resume(reply)
+                    finish()
+                    if (continuation.isActive) continuation.resume(reply)
                 }
             })
         }

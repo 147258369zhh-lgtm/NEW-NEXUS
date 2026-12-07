@@ -1,0 +1,8 @@
+License Notice
+Copyright Huawei Device Co., Ltd. All rights reserved.
+
+This software bundles unmodified copies of HarmonyOS Sans SC fonts
+(HarmonyOS_SansSC_Regular.ttf and HarmonyOS_SansSC_Medium.ttf)
+under the HarmonyOS Sans Fonts License Agreement (royalty-free worldwide license
+for unmodified embedding in application software).
+Official source: https://developer.huawei.com/consumer/en/doc/design-guides/font-0000001828772001

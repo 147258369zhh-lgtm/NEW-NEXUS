@@ -7,6 +7,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.net.Uri
@@ -18,8 +19,11 @@ import android.os.UserManager
 import android.provider.Settings
 import io.github.mangi.nexo.BuildConfig
 import io.github.mangi.nexo.agent.accessibility.AccessibilityProtectionProtocol
+import io.github.mangi.nexo.config.Prefs
+import io.github.mangi.nexo.core.HookModuleGuard
 import io.github.mangi.nexo.core.ModuleLogger
 import io.github.mangi.nexo.core.safeLogType
+import io.github.zhh_lgtm.nexo.kernel.api.HookModuleId
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -52,6 +56,7 @@ internal class AccessibilityServiceEnforcer(
     private var controlReceiverRegistered = false
     private var packageReceiverRegistered = false
     private var lifecycleReceiverRegistered = false
+    private var remotePrefListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
     private var registrationRetryIndex = 0
 
     @Volatile
@@ -60,8 +65,24 @@ internal class AccessibilityServiceEnforcer(
     fun start(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
         if (!started.compareAndSet(false, true)) return
+        registerHotToggleListener(context)
         if (!schedule(context, reason = "system_ready", delayMs = 0L)) {
             started.set(false)
+        }
+    }
+
+    private fun registerHotToggleListener(context: Context) {
+        if (remotePrefListener != null) return
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null ||
+                key == HookModuleId.ACCESSIBILITY_KEEP_ALIVE.enabledPrefKey ||
+                key == HookModuleId.ACCESSIBILITY_KEEP_ALIVE.resetGenerationPrefKey
+            ) {
+                schedule(context, reason = "hook_module_hot_toggle", delayMs = 0L)
+            }
+        }
+        if (Prefs.registerRemoteListener(listener)) {
+            remotePrefListener = listener
         }
     }
 
@@ -74,18 +95,23 @@ internal class AccessibilityServiceEnforcer(
             return
         }
         if (repairInProgress.get()) return
-        enforce(context, reason)
-        if (
-            shouldScheduleAccessibilityHealthCheck(
-                ownerUnlocked = isOwnerUnlocked(context),
-                serviceConfigured = isExpectedServiceConfigured(context),
-            )
-        ) {
-            scheduleHealthCheck(
-                context = context,
-                reason = reason,
-                delayMs = SERVICE_REBIND_GRACE_MS,
-            )
+        val ran = HookModuleGuard.shared.runGuarded(HookModuleId.ACCESSIBILITY_KEEP_ALIVE) {
+            enforce(context, reason)
+            if (
+                shouldScheduleAccessibilityHealthCheck(
+                    ownerUnlocked = isOwnerUnlocked(context),
+                    serviceConfigured = isExpectedServiceConfigured(context),
+                )
+            ) {
+                scheduleHealthCheck(
+                    context = context,
+                    reason = reason,
+                    delayMs = SERVICE_REBIND_GRACE_MS,
+                )
+            }
+        }
+        if (!ran && !isEnforcementEnabled(context)) {
+            unregisterActiveObservers(context)
         }
     }
 
@@ -648,16 +674,11 @@ internal class AccessibilityServiceEnforcer(
     }
 
     private fun isEnforcementEnabled(context: Context): Boolean {
-        val defaultValue = if (AccessibilityProtectionProtocol.DEFAULT_ENABLED) {
-            ENABLED
-        } else {
-            DISABLED
+        val gen = Prefs.hookResetGeneration(HookModuleId.ACCESSIBILITY_KEEP_ALIVE)
+        if (HookModuleGuard.shared.breaker.isBypassed(HookModuleId.ACCESSIBILITY_KEEP_ALIVE, gen)) {
+            return false
         }
-        return Settings.Global.getInt(
-            context.contentResolver,
-            AccessibilityProtectionProtocol.SETTING_NAME,
-            defaultValue,
-        ) == ENABLED
+        return Prefs.isHookModuleEnabled(HookModuleId.ACCESSIBILITY_KEEP_ALIVE)
     }
 
     private fun isOwnerUnlocked(context: Context): Boolean = try {
@@ -691,55 +712,22 @@ internal class AccessibilityServiceEnforcer(
      * Settings 没有公开 CAS；缺失时再读一次最新快照，尽量不覆盖同时启用的其他服务。
      */
     private fun mergeLatestAccessibilitySetting(resolver: ContentResolver): String? {
-        val initialValue = Settings.Secure.getString(
-            resolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-        )
-        if (
-            appendAccessibilityServiceIfMissing(
-                initialValue,
-                SERVICE_COMPONENT.flattenToString(),
-            ) == null
-        ) {
-            return null
-        }
-        return appendAccessibilityServiceIfMissing(
-            Settings.Secure.getString(
-                resolver,
-                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-            ),
-            SERVICE_COMPONENT.flattenToString(),
-        )
+        val target = SERVICE_COMPONENT.flattenToString()
+        if (appendAccessibilityServiceIfMissing(Settings.Secure.getString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES), target) == null) return null
+        return appendAccessibilityServiceIfMissing(Settings.Secure.getString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES), target)
     }
 
     private fun removeLatestAccessibilitySetting(resolver: ContentResolver): String? {
-        val initialValue = Settings.Secure.getString(
-            resolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-        )
-        if (
-            removeAccessibilityServiceIfPresent(
-                initialValue,
-                SERVICE_COMPONENT.flattenToString(),
-            ) == null
-        ) {
-            return null
-        }
-        return removeAccessibilityServiceIfPresent(
-            Settings.Secure.getString(
-                resolver,
-                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-            ),
-            SERVICE_COMPONENT.flattenToString(),
-        )
+        val target = SERVICE_COMPONENT.flattenToString()
+        if (removeAccessibilityServiceIfPresent(Settings.Secure.getString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES), target) == null) return null
+        return removeAccessibilityServiceIfPresent(Settings.Secure.getString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES), target)
     }
 
     private fun isExpectedServiceValid(context: Context): Boolean {
-        val directBootFlags = directBootFlags()
         val serviceInfo = try {
             context.packageManager.getServiceInfo(
                 SERVICE_COMPONENT,
-                PackageManager.ComponentInfoFlags.of(directBootFlags.toLong()),
+                PackageManager.ComponentInfoFlags.of(directBootFlags().toLong()),
             )
         } catch (_: PackageManager.NameNotFoundException) {
             return false
@@ -747,13 +735,10 @@ internal class AccessibilityServiceEnforcer(
             logFailure("无法校验 Nexo 无障碍服务组件", failure)
             return false
         }
-        val applicationInfo = serviceInfo.applicationInfo
-        val validComponent =
-            serviceInfo.enabled &&
-                applicationInfo.enabled &&
-                serviceInfo.exported &&
-                serviceInfo.permission == Manifest.permission.BIND_ACCESSIBILITY_SERVICE
-        return validComponent
+        return serviceInfo.enabled &&
+            serviceInfo.applicationInfo.enabled &&
+            serviceInfo.exported &&
+            serviceInfo.permission == Manifest.permission.BIND_ACCESSIBILITY_SERVICE
     }
 
     private fun isControlCallerTrusted(
@@ -762,11 +747,10 @@ internal class AccessibilityServiceEnforcer(
         protocolVersion: Int,
         senderUid: Int,
     ): Boolean {
-        val directBootFlags = directBootFlags()
-        val applicationInfo = try {
+        val appInfo = try {
             context.packageManager.getApplicationInfo(
                 APP_PACKAGE,
-                PackageManager.ApplicationInfoFlags.of(directBootFlags.toLong()),
+                PackageManager.ApplicationInfoFlags.of(directBootFlags().toLong()),
             )
         } catch (_: PackageManager.NameNotFoundException) {
             return false
@@ -774,51 +758,31 @@ internal class AccessibilityServiceEnforcer(
             logFailure("无法校验无障碍保护控制调用方", failure)
             return false
         }
-        return applicationInfo.enabled &&
-            isAccessibilityControlRequestValid(
-                ordered = ordered,
-                protocolVersion = protocolVersion,
-                senderUid = senderUid,
-                appUid = applicationInfo.uid,
-            )
+        return appInfo.enabled && isAccessibilityControlRequestValid(ordered, protocolVersion, senderUid, appInfo.uid)
     }
 
-    private fun directBootFlags(): Int =
-        PackageManager.MATCH_DIRECT_BOOT_AWARE or
-            PackageManager.MATCH_DIRECT_BOOT_UNAWARE
+    private fun directBootFlags(): Int = PackageManager.MATCH_DIRECT_BOOT_AWARE or PackageManager.MATCH_DIRECT_BOOT_UNAWARE
 
-    private fun post(delayMs: Long = 0L, block: () -> Unit): Boolean =
-        try {
-            handler.postDelayed(block, delayMs)
-        } catch (failure: RuntimeException) {
-            logger.warnThrottled("accessibility_handler_rejected", LOG_INTERVAL_MS) {
-                "无障碍保护后台 Handler 拒绝任务: type=${failure.safeLogType()}"
-            }
-            false
+    private fun post(delayMs: Long = 0L, block: () -> Unit): Boolean = try {
+        handler.postDelayed(block, delayMs)
+    } catch (failure: RuntimeException) {
+        logger.warnThrottled("accessibility_handler_rejected", LOG_INTERVAL_MS) {
+            "无障碍保护后台 Handler 拒绝任务: type=${failure.safeLogType()}"
         }
+        false
+    }
 
     private fun logFailure(message: String, failure: Throwable? = null) {
         logger.warnThrottled("accessibility_failure", LOG_INTERVAL_MS) {
-            if (failure == null) {
-                message
-            } else {
-                "$message: type=${failure.safeLogType()}"
-            }
+            if (failure == null) message else "$message: type=${failure.safeLogType()}"
         }
     }
 
-    private fun logRestore(
-        reason: String,
-        restoredServices: Boolean,
-        restoredMasterSwitch: Boolean,
-    ) {
+    private fun logRestore(reason: String, restoredServices: Boolean, restoredMasterSwitch: Boolean) {
         val now = SystemClock.elapsedRealtime()
         if (lastRestoreLogAt != 0L && now - lastRestoreLogAt < LOG_INTERVAL_MS) return
         lastRestoreLogAt = now
-        logger.info(
-            "已恢复 Nexo 无障碍: reason=$reason " +
-                "serviceList=$restoredServices masterSwitch=$restoredMasterSwitch",
-        )
+        logger.info("已恢复 Nexo 无障碍: reason=$reason serviceList=$restoredServices masterSwitch=$restoredMasterSwitch")
     }
 
     private companion object {
@@ -845,210 +809,4 @@ internal class AccessibilityServiceEnforcer(
             AccessibilityProtectionProtocol.ACTION_RECOVER,
         )
     }
-}
-
-internal enum class AccessibilityConnectionStatus {
-    CONNECTED,
-    DISCONNECTED,
-    UNKNOWN,
-}
-
-internal fun accessibilityConnectionStatus(
-    protocolVersion: Int?,
-    status: String?,
-): AccessibilityConnectionStatus {
-    if (protocolVersion != AccessibilityProtectionProtocol.VERSION) {
-        return AccessibilityConnectionStatus.UNKNOWN
-    }
-    return when (status) {
-        AccessibilityProtectionProtocol.HEALTH_STATUS_CONNECTED ->
-            AccessibilityConnectionStatus.CONNECTED
-        AccessibilityProtectionProtocol.HEALTH_STATUS_DISCONNECTED ->
-            AccessibilityConnectionStatus.DISCONNECTED
-        else -> AccessibilityConnectionStatus.UNKNOWN
-    }
-}
-
-internal data class AccessibilityRepairAttempt(
-    val number: Int,
-    val disabledDurationMs: Long,
-)
-
-/**
- * 连续失败时最多尝试三轮，再冷却一分钟，避免服务持续崩溃时形成无限拉起循环。
- */
-internal class AccessibilityRepairLimiter(
-    disabledDurationsMs: LongArray = longArrayOf(500L, 1_000L, 2_000L),
-    private val cooldownMs: Long = 60_000L,
-) {
-    private val disabledDurationsMs = disabledDurationsMs.copyOf()
-    private var attempts = 0
-    private var lastAttemptAt: Long? = null
-
-    init {
-        require(this.disabledDurationsMs.isNotEmpty())
-        require(this.disabledDurationsMs.all { it >= 0L })
-        require(cooldownMs > 0L)
-    }
-
-    @Synchronized
-    fun nextAttempt(now: Long): AccessibilityRepairAttempt? {
-        val lastAttempt = lastAttemptAt
-        if (
-            attempts >= disabledDurationsMs.size &&
-            lastAttempt != null &&
-            now - lastAttempt < cooldownMs
-        ) {
-            return null
-        }
-        if (attempts >= disabledDurationsMs.size) attempts = 0
-        return AccessibilityRepairAttempt(
-            number = attempts + 1,
-            disabledDurationMs = disabledDurationsMs[attempts],
-        ).also {
-            attempts += 1
-            lastAttemptAt = now
-        }
-    }
-
-    @Synchronized
-    fun reset() {
-        attempts = 0
-        lastAttemptAt = null
-    }
-}
-
-/**
- * OEM 持续反删设置时逐步退避到 30 秒；稳定一分钟后恢复快速响应。
- */
-internal class AccessibilityRestoreBackoff(
-    delaysMs: LongArray = longArrayOf(300L, 1_000L, 5_000L, 30_000L),
-    private val stableWindowMs: Long = 60_000L,
-) {
-    private val delaysMs = delaysMs.copyOf()
-    private var level = 0
-    private var lastRestoreAt: Long? = null
-
-    init {
-        require(this.delaysMs.isNotEmpty())
-        require(this.delaysMs.all { it >= 0L })
-        require(stableWindowMs > 0L)
-    }
-
-    @Synchronized
-    fun delayFor(now: Long): Long {
-        resetIfStable(now)
-        return delaysMs[level]
-    }
-
-    @Synchronized
-    fun recordRestore(now: Long) {
-        resetIfStable(now)
-        level = (level + 1).coerceAtMost(delaysMs.lastIndex)
-        lastRestoreAt = now
-    }
-
-    @Synchronized
-    fun reset() {
-        level = 0
-        lastRestoreAt = null
-    }
-
-    private fun resetIfStable(now: Long) {
-        val previous = lastRestoreAt ?: return
-        if (now >= previous && now - previous >= stableWindowMs) {
-            level = 0
-            lastRestoreAt = null
-        }
-    }
-}
-
-internal fun isAccessibilityControlRequestValid(
-    ordered: Boolean,
-    protocolVersion: Int,
-    senderUid: Int,
-    appUid: Int,
-): Boolean =
-    ordered &&
-        protocolVersion == AccessibilityProtectionProtocol.VERSION &&
-        senderUid >= 0 &&
-        senderUid == appUid
-
-internal fun shouldScheduleAccessibilityHealthCheck(
-    ownerUnlocked: Boolean,
-    serviceConfigured: Boolean,
-): Boolean = ownerUnlocked && serviceConfigured
-
-internal fun appendAccessibilityServiceIfMissing(
-    currentValue: String?,
-    componentName: String,
-): String? {
-    val entries = accessibilityServiceEntries(currentValue)
-    val targetIdentity = flattenedComponentIdentity(componentName)
-    if (
-        entries.any { entry ->
-            entry == componentName ||
-                (
-                    targetIdentity != null &&
-                        flattenedComponentIdentity(entry) == targetIdentity
-                )
-        }
-    ) {
-        return null
-    }
-    return (entries + componentName).joinToString(":")
-}
-
-internal fun removeAccessibilityServiceIfPresent(
-    currentValue: String?,
-    componentName: String,
-): String? {
-    val entries = accessibilityServiceEntries(currentValue)
-    val targetIdentity = flattenedComponentIdentity(componentName)
-    var removed = false
-    val kept = entries.filter { entry ->
-        val matches =
-            entry == componentName ||
-                (
-                    targetIdentity != null &&
-                        flattenedComponentIdentity(entry) == targetIdentity
-                )
-        if (matches) removed = true
-        !matches
-    }
-    return if (removed) kept.joinToString(":") else null
-}
-
-internal fun containsAccessibilityService(
-    currentValue: String?,
-    componentName: String,
-): Boolean {
-    val targetIdentity = flattenedComponentIdentity(componentName)
-    return accessibilityServiceEntries(currentValue).any { entry ->
-        entry == componentName ||
-            (
-                targetIdentity != null &&
-                    flattenedComponentIdentity(entry) == targetIdentity
-                )
-    }
-}
-
-private fun accessibilityServiceEntries(value: String?): List<String> =
-    value.orEmpty()
-        .split(':')
-        .map(String::trim)
-        .filter(String::isNotEmpty)
-
-private fun flattenedComponentIdentity(value: String): Pair<String, String>? {
-    val separator = value.indexOf('/')
-    if (separator <= 0 || separator == value.lastIndex) return null
-    val packageName = value.substring(0, separator)
-    val rawClassName = value.substring(separator + 1)
-    val className = if (rawClassName.startsWith('.')) {
-        packageName + rawClassName
-    } else {
-        rawClassName
-    }
-    if (packageName.isBlank() || className.isBlank()) return null
-    return packageName to className
 }

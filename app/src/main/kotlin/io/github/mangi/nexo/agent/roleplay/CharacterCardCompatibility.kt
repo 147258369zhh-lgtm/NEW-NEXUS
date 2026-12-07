@@ -16,7 +16,7 @@ internal object CharacterCardCompatibility {
         val fields = listOf(card.description, card.personality, card.scenario, card.firstMessage,
             card.exampleMessages, card.systemPrompt, card.postHistoryInstructions) + card.alternateGreetings +
             ((card.extensions["depth_prompt"] as? JsonObject)?.text("prompt") ?: "") +
-            (card.characterBook?.get("entries") as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.text("content") }
+            CharacterWorldbookSupport.rawEntries(card.characterBook).map { it.text("content") }
         if (fields.any { CharacterMacros.hasUnsupportedMacros(it, card) }) {
             add("含未支持的宏，已保留原文，不执行变量、条件或脚本操作。")
         }
@@ -33,7 +33,7 @@ internal object CharacterCardCompatibility {
             }
         }
         val unsupported = CharacterWorldbook.unsupportedEntries(card)
-        if (unsupported.isNotEmpty()) add("${unsupported.size} 条世界书使用未支持的触发条件，已跳过这些条目。")
+        if (unsupported.isNotEmpty()) add("${unsupported.size} 条世界书含未实现的扩展标记，已忽略扩展标记并保留条目匹配。")
         if ((card.data["assets"] as? JsonArray)?.isNotEmpty() == true) add("附带资源清单已保留，本版使用角色卡主图，不加载额外资源。")
         if (card.data.strings("group_only_greetings").isNotEmpty()) add("群聊专用开场白已保留，本版仅用于单角色对话。")
     }

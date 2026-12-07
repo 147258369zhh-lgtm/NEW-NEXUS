@@ -29,6 +29,7 @@ internal class PinnedLinuxToolInstaller(
         distribution: LinuxDistribution,
         rootfs: File,
         offlineOnly: Boolean = false,
+        backend: LinuxExecutionBackend = LinuxEnvironmentPaths.backendOf(rootfs.absolutePath),
         onStage: suspend (PackageProfileInstallStage) -> Unit = {},
         onProgress: suspend (downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): Boolean {
@@ -55,7 +56,11 @@ internal class PinnedLinuxToolInstaller(
             }
             coroutineContext.ensureActive()
             onStage(PackageProfileInstallStage.INSTALLING)
-            activate(tool, distribution, artifact, archive, rootfs, onStage)
+            val activated = activate(tool, distribution, artifact, archive, rootfs, backend, onStage)
+            if (activated && backend == LinuxExecutionBackend.CHROOT) {
+                UbuntuEnvironmentInstaller.normalizeSharedRootfsOwnership(context, rootfs)
+            }
+            activated
         } catch (error: java.io.IOException) {
             if (tool == ManagedLinuxTool.RUST) throw error
             false
@@ -71,13 +76,14 @@ internal class PinnedLinuxToolInstaller(
         artifact: VerifiedArtifact,
         archive: File,
         rootfs: File,
+        backend: LinuxExecutionBackend,
         onStage: suspend (PackageProfileInstallStage) -> Unit,
     ): Boolean {
-        if (tool == ManagedLinuxTool.RUST) return activateRust(distribution, artifact, archive, rootfs, onStage)
+        if (tool == ManagedLinuxTool.RUST) return activateRust(distribution, artifact, archive, rootfs, backend, onStage)
         if (tool != ManagedLinuxTool.UV && tool != ManagedLinuxTool.NODE) {
-            return activateSdk(tool, distribution, artifact, archive, rootfs)
+            return activateSdk(tool, distribution, artifact, archive, rootfs, backend)
         }
-        if (LinuxEnvironmentPaths.backendOf(rootfs.absolutePath) == LinuxExecutionBackend.PROOT) {
+        if (backend == LinuxExecutionBackend.PROOT) {
             return activateRootless(tool, artifact, archive, rootfs)
         }
         val command = when (tool) {
@@ -130,13 +136,20 @@ internal class PinnedLinuxToolInstaller(
         }
     }
 
-    private suspend fun activateSdk(tool: ManagedLinuxTool, distribution: LinuxDistribution, artifact: VerifiedArtifact, archive: File, rootfs: File): Boolean {
+    private suspend fun activateSdk(
+        tool: ManagedLinuxTool,
+        distribution: LinuxDistribution,
+        artifact: VerifiedArtifact,
+        archive: File,
+        rootfs: File,
+        backend: LinuxExecutionBackend,
+    ): Boolean {
         val name = tool.name.lowercase()
         val installVersion = artifact.version + "-" + java.util.UUID.randomUUID()
         val staging = File(rootfs, "opt/nexo/$name.installing-$installVersion")
         val guestTarget = "/opt/nexo/$name/$installVersion"
         val guestStaging = "/opt/nexo/$name.installing-$installVersion"
-        if(LinuxEnvironmentPaths.backendOf(rootfs.absolutePath) == LinuxExecutionBackend.PROOT) {
+        if(backend == LinuxExecutionBackend.PROOT) {
             if(staging.exists() && !staging.deleteRecursively()) return false
             if(tool == ManagedLinuxTool.GRADLE) LinuxSdkZipExtractor.extract(archive, staging)
             else RootlessLinuxInstaller.extract(archive, staging, xz = false, stripComponents = 1)
@@ -169,9 +182,10 @@ internal class PinnedLinuxToolInstaller(
             "printf %s ${shellQuote("#!/bin/sh\n" + env + "exec $guestTarget/bin/$command \"${'$'}@\"\n")} > /usr/local/bin/$command.$installVersion.tmp && chmod 0755 /usr/local/bin/$command.$installVersion.tmp && mv -f /usr/local/bin/$command.$installVersion.tmp /usr/local/bin/$command || exit 71"
         }
         val environment = distribution.terminalEnvironment
-        val verified = InstallerShellRunner.run("$installCommand\nchmod 0755 ${binaries.joinToString(" ") { "$guestTarget/bin/$it" }} || exit 71\n$testCommand || exit 72", 300, environment, rootfs.absolutePath)
+        val guestIdentity = if (backend == LinuxExecutionBackend.PROOT) "user" else "root"
+        val verified = InstallerShellRunner.run("$installCommand\nchmod 0755 ${binaries.joinToString(" ") { "$guestTarget/bin/$it" }} || exit 71\n$testCommand || exit 72", 300, environment, rootfs.absolutePath, identity = guestIdentity, linuxBackend = backend)
         if(verified.exitCode != 0 || !verified.output.contains(artifact.version.substringBeforeLast(".0.3"))) return false
-        val activated = InstallerShellRunner.run("mkdir -p /usr/local/bin\n$wrappers\nrm -rf $guestStaging", 60, environment, rootfs.absolutePath)
+        val activated = InstallerShellRunner.run("mkdir -p /usr/local/bin\n$wrappers\nrm -rf $guestStaging", 60, environment, rootfs.absolutePath, identity = guestIdentity, linuxBackend = backend)
         return activated.exitCode == 0
     }
 
@@ -180,6 +194,7 @@ internal class PinnedLinuxToolInstaller(
         artifact: VerifiedArtifact,
         archive: File,
         rootfs: File,
+        backend: LinuxExecutionBackend,
         onStage: suspend (PackageProfileInstallStage) -> Unit,
     ): Boolean {
         val id = artifact.version + "-" + java.util.UUID.randomUUID()
@@ -190,6 +205,8 @@ internal class PinnedLinuxToolInstaller(
         val hostArchive = File(rootfs, packed.removePrefix("/"))
         suspend fun guest(command: String, seconds: Long) = InstallerShellRunner.run(
             command, seconds, distribution.terminalEnvironment, rootfs.absolutePath,
+            identity = if (backend == LinuxExecutionBackend.PROOT) "user" else "root",
+            linuxBackend = backend,
         )
         fun requireSuccess(result: InstallerCommandResult, step: String) {
             if (result.exitCode != 0) throw java.io.IOException(
@@ -198,7 +215,7 @@ internal class PinnedLinuxToolInstaller(
         }
         try {
             requireSuccess(guest("mkdir -p $source /opt/nexo/rust /usr/local/bin", 30), "staging")
-            if (LinuxEnvironmentPaths.backendOf(rootfs.absolutePath) == LinuxExecutionBackend.PROOT) {
+            if (backend == LinuxExecutionBackend.PROOT) {
                 archive.copyTo(hostArchive, overwrite = true)
             } else {
                 requireSuccess(InstallerShellRunner.run("""
@@ -399,28 +416,20 @@ internal object PinnedLinuxToolArtifacts {
         distribution: LinuxDistribution,
         abis: List<String>,
     ): VerifiedArtifact? {
-        val libc = if (distribution == LinuxDistribution.ALPINE) "musl" else "gnu"
+        val libc = "gnu"
         return abis.firstNotNullOfOrNull { abi ->
             when (abi) {
                 "arm64-v8a" -> uvArtifact(
                     architecture = "aarch64",
                     libc = libc,
-                    sha256 = if (libc == "musl") {
-                        "68174084fe40b6300361c5b2038066120dc62c92920c22a0f31f6fc74b066b57"
-                    } else {
-                        "14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2"
-                    },
-                    sizeBytes = if (libc == "musl") 17_347_393L else 16_275_135L,
+                    sha256 = "14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2",
+                    sizeBytes = 16_275_135L,
                 )
                 "x86_64" -> uvArtifact(
                     architecture = "x86_64",
                     libc = libc,
-                    sha256 = if (libc == "musl") {
-                        "5597970380083a340b7983af05a84824b4db1c62b7059c796935b7fd6dc95fd2"
-                    } else {
-                        "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c"
-                    },
-                    sizeBytes = if (libc == "musl") 18_964_884L else 17_113_138L,
+                    sha256 = "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c",
+                    sizeBytes = 17_113_138L,
                 )
                 else -> null
             }
@@ -446,11 +455,12 @@ internal object PinnedLinuxToolArtifacts {
         )
     }
 
+    @Suppress("DEPRECATION")
     private fun nodeArtifact(
         distribution: LinuxDistribution,
         abis: List<String>,
     ): VerifiedArtifact? {
-        if (distribution != LinuxDistribution.DEBIAN) return null
+        if (distribution != LinuxDistribution.UBUNTU && distribution != LinuxDistribution.DEBIAN) return null
         return abis.firstNotNullOfOrNull { abi ->
             when (abi) {
                 "arm64-v8a" -> nodeArtifact(

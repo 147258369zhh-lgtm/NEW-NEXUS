@@ -1,5 +1,12 @@
 package io.github.zhh_lgtm.nexo.run
 
+import io.github.zhh_lgtm.nexo.kernel.api.PendingApprovalRequest
+import io.github.zhh_lgtm.nexo.kernel.api.RunId
+import io.github.zhh_lgtm.nexo.kernel.api.RunSuspendedForApprovalException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -69,6 +76,92 @@ class RunSessionTest {
         session.updateTranscript(listOf("late input"))
         assertEquals(listOf(listOf("user input") to null, listOf("user input") to "context"), writes)
         assertEquals(Result("run", false), session.terminalResult)
+    }
+
+    @Test
+    fun isTerminalFlagReadsLockFreeWhileCheckpointHoldsSessionLock() {
+        val lockAcquired = CountDownLatch(1)
+        val releaseLock = CountDownLatch(1)
+        val session = newSession(recordCheckpoint = { _, _ ->
+            lockAcquired.countDown()
+            assertTrue(releaseLock.await(5, TimeUnit.SECONDS))
+        })
+        val worker = Thread { session.updateTranscript(listOf("persisting")) }
+        worker.start()
+        try {
+            assertTrue(lockAcquired.await(2, TimeUnit.SECONDS))
+            val readCompleted = AtomicBoolean(false)
+            val reader = Thread {
+                assertFalse(session.isTerminalFlag)
+                assertFalse(session.isTerminal)
+                readCompleted.set(true)
+            }
+            reader.start()
+            reader.join(500)
+            assertTrue("isTerminalFlag must not block behind recordCheckpoint lock", readCompleted.get())
+        } finally {
+            releaseLock.countDown()
+            worker.join(2_000)
+        }
+        assertTrue(session.complete(Result("run", true), {}, {}, {}))
+        assertTrue(session.isTerminalFlag)
+        assertTrue(session.isTerminal)
+    }
+
+    @Test
+    fun agentTurnDriverInvokesOnToolsSuspendedBeforeRethrowingApprovalSuspension() = runBlocking {
+        val approval = PendingApprovalRequest(
+            approvalId = "apr-driver-1",
+            runId = RunId("run-driver-1"),
+            toolName = "terminal",
+            origin = "local_chat",
+            riskClass = "WRITE",
+            summaryJson = "{}",
+            createdAtMs = 1L,
+            expiresAtMs = 60_000L,
+        )
+        var suspendedReply: AgentTurnDriver.Reply<String, String>? = null
+        var suspendedReceipts: List<String>? = null
+        val host = object : AgentTurnDriver.Host<String, String, String, String> {
+            override suspend fun beforeRound(round: Int) = Unit
+            override suspend fun consumeSteering() = false
+            override suspend fun consumeSteeringOrSeal() = false
+            override suspend fun advanceWorkflow() = false
+            override suspend fun requestModel(round: Int) =
+                AgentTurnDriver.Reply(round = round, present = true, body = "assistant-with-tools", calls = listOf("call-1", "call-2"))
+            override suspend fun publishAssistant(reply: AgentTurnDriver.Reply<String, String>) = Unit
+            override suspend fun publishTranscript() = Unit
+            override suspend fun executeTools(
+                reply: AgentTurnDriver.Reply<String, String>,
+                onReceipt: suspend (String) -> Unit,
+            ): List<String> {
+                onReceipt("done-tool-1")
+                throw RunSuspendedForApprovalException(approval)
+            }
+            override suspend fun onToolsSuspended(
+                reply: AgentTurnDriver.Reply<String, String>,
+                completedReceipts: List<String>,
+            ) {
+                suspendedReply = reply
+                suspendedReceipts = completedReceipts
+            }
+            override suspend fun recordReceipt(receipt: String) = Unit
+            override suspend fun attachToolObservations(round: Int, receipts: List<String>) = Unit
+            override fun unanswered(receipt: String) = false
+            override fun fileCheck(receipt: String): RunTurnContinuation.FileCheck? = null
+            override suspend fun checkStopped() = Unit
+            override suspend fun guideOnUnchangedFiles() = Unit
+            override fun fail(reason: AgentTurnDriver.Failure): Nothing = error(reason.name)
+            override suspend fun enforceWorkflowCompletion() = Unit
+            override fun terminalContent(reply: AgentTurnDriver.Reply<String, String>) = reply.body
+            override suspend fun finish(reply: AgentTurnDriver.Reply<String, String>, content: String) = content
+        }
+        val thrown = runCatching {
+            AgentTurnDriver.run(initialRound = 1, acceptsSteering = false, trackFileChecks = false, host = host)
+        }.exceptionOrNull()
+        assertTrue(thrown is RunSuspendedForApprovalException)
+        assertEquals("assistant-with-tools", suspendedReply?.body)
+        assertEquals(listOf("done-tool-1"), suspendedReceipts)
     }
 
     private fun newSession(

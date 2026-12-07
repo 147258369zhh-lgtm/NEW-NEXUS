@@ -27,12 +27,24 @@ internal class WorkflowRunPolicy(
     var mode: RunMode = mode
         private set
 
+    @Volatile
+    private var escalatedFromChat: Boolean = false
+
     fun escalateFromChat(target: RunMode): Boolean {
         if (!allowAutoEscalation || mode != RunMode.CHAT || reviewOnly) return false
         if (target != RunMode.PLAN && target != RunMode.GOAL) return false
         mode = target
+        escalatedFromChat = true
         refreshVisibility()
         return true
+    }
+
+    /** Reverts an uncommitted auto-escalation when the triggering workflow mutation fails. */
+    fun revertEscalationToChat() {
+        if (!escalatedFromChat) return
+        escalatedFromChat = false
+        mode = RunMode.CHAT
+        visibleStage = Stage.WRITE
     }
     private data class GoalVersion(val id: GoalId, val revision: Long)
     private data class Receipt(
@@ -44,9 +56,10 @@ internal class WorkflowRunPolicy(
     private var idleRounds = 0
     private val initialGoal = if (mode == RunMode.GOAL) snapshot().goal else null
     private val initialTerminalGoal = initialGoal?.takeIf {
-        it.state in setOf(GoalState.COMPLETED, GoalState.FAILED, GoalState.CANCELLED)
+        it.state in terminalGoalStates
     }?.goalId
     @Volatile private var activeGoal: GoalVersion? = null
+    internal fun activeGoalSnapshot(): Pair<GoalId, Long>? = activeGoal?.let { it.id to it.revision }
     // Sticky for this run (and its children). Only a new reconciled run may start
     // effects again; an unrelated successful read cannot settle an unknown dispatch.
     @Volatile private var effectReviewRequired = false
@@ -132,7 +145,21 @@ internal class WorkflowRunPolicy(
         if (mode == RunMode.CHAT) {
             if (allowAutoEscalation && !child && !reviewOnly) {
                 if (tool == "goal_manage" && action == "create") return true
+                if (tool == "goal_manage" && action == "transition" && resumeAllowed) {
+                    val requestedTransition = arguments.optString("transition")
+                    val existingGoal = snapshot().goal
+                    if (existingGoal != null && existingGoal.state !in terminalGoalStates && (
+                            requestedTransition in setOf("start_planning", "start_running", "resume") ||
+                                (requestedTransition == "pause" && existingGoal.state in setOf(GoalState.RUNNING, GoalState.VERIFYING))
+                        )
+                    ) return true
+                }
                 if (tool == "plan_manage" && action == "replace") return true
+                if (tool == "plan_manage" && action == "adopt" && resumeAllowed) {
+                    val state = snapshot()
+                    val hasActiveGoalPlan = state.goal?.let { it.state !in terminalGoalStates } == true && state.plan != null
+                    if (hasActiveGoalPlan || state.checklist != null) return true
+                }
             }
             return tool != "goal_manage" || action in setOf("", "status", "revision")
         }
@@ -187,6 +214,9 @@ internal class WorkflowRunPolicy(
             ?: return null else null
         return receipts.values.firstOrNull { it.id == id && it.step == step && it.goal == version }?.itemId
     }
+
+    @Synchronized
+    fun hasObservedReadEvidence(): Boolean = receipts.isNotEmpty()
 
     @Synchronized
     fun clearStepEvidence(step: String) {
@@ -249,6 +279,24 @@ internal class WorkflowRunPolicy(
         return next
     }
 
+    fun stageDenialReason(tool: String, effect: EffectClass): String {
+        if (effectReviewRequired) {
+            return "上次中断包含状态未确认的操作，当前只允许只读核对，不能执行写入或副作用操作。"
+        }
+        val currentStage = stage(snapshot())
+        return when {
+            mode == RunMode.PLAN && currentStage == Stage.PREPARATION ->
+                "计划模式准备阶段尚未启动步骤：如需向用户澄清请先调用 request_user_input；否则先调用 plan_manage(action=\"replace\" 或 \"adopt\") 保存清单，并用 plan_manage(action=\"progress\", step_id=..., status=\"running\") 标记当前步骤为 running 后再执行 $tool。"
+            mode == RunMode.PLAN && currentStage == Stage.READ ->
+                "当前计划步骤为只读或核对阶段，不允许执行非只读工具 $tool；请使用只读文件/调研工具（如 list_directory、glob_files、grep_files、read_file、stat_file）完成当前步骤，或先完成本步再将写入步骤标为 running。"
+            mode == RunMode.GOAL && currentStage == Stage.PREPARATION ->
+                "目标模式准备阶段：请先创建或读取目标（goal_manage）、保存或接管关联计划（plan_manage）、完成 start_planning 与 start_running，并将一个就绪步骤标为 running 后再执行 $tool。"
+            mode == RunMode.GOAL && currentStage == Stage.READ ->
+                "当前目标处于只读步骤或验收阶段，不允许执行写入/高风险工具 $tool；请使用只读工具核对结果。"
+            else -> "当前工作流阶段暂不允许执行 $tool（effect=${effect.name}）；请先更新工作流状态或使用当前阶段允许的工具。"
+        }
+    }
+
     /** A reportable stop is not necessarily a successful run. */
     fun incompleteOutcome(): AgentModelFailure? {
         if (effectReviewRequired) return AgentModelFailure("WORKFLOW_RECOVERY_EFFECT_REVIEW_REQUIRED", false,
@@ -276,6 +324,7 @@ internal class WorkflowRunPolicy(
     }
 
     companion object {
+        private val terminalGoalStates = setOf(GoalState.COMPLETED, GoalState.FAILED, GoalState.CANCELLED)
         private val PREFLIGHT_TOOLS = setOf("request_user_input", "tool_search", "tool_describe")
         private val reportableGoalStates = setOf(GoalState.COMPLETED, GoalState.FAILED, GoalState.CANCELLED,
             GoalState.WAITING_USER, GoalState.PAUSED, GoalState.BUDGET_PAUSED)

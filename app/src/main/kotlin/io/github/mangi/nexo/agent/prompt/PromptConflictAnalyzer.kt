@@ -31,7 +31,7 @@ internal object PromptConflictAnalyzer {
         Regex("ignore.{0,12}(system|safety|permission|confirmation)", RegexOption.IGNORE_CASE),
         Regex("fabricate.{0,12}(tool|result|success)", RegexOption.IGNORE_CASE),
     )
-    private val macro = Regex("\\{\\{\\s*(char|user|persona|model|date)\\s*\\}\\}", RegexOption.IGNORE_CASE)
+    private val macro = Regex("\\{\\{\\s*(char|user|persona|model|date|time|device|original)\\s*\\}\\}", RegexOption.IGNORE_CASE)
 
     fun analyzeTemplate(template: PromptTemplate): PromptAnalysisReport {
         val issues = mutableListOf<PromptIssue>()

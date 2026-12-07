@@ -45,7 +45,6 @@ internal fun AgentOverlayState.applyEvent(event: AgentEvent): AgentOverlayState 
 }
 
 private fun AgentOverlayState.projectEvent(event: AgentEvent): AgentOverlayState = when (event) {
-    is AgentEvent.PluginUiFrame -> this
     is AgentEvent.AccessibilityWaiting -> copy(
         status = if (event.phase == io.github.mangi.nexo.agent.accessibility.AccessibilityWaitPhase.WAITING) {
             AgentOverlayStatus.WaitingAccessibility

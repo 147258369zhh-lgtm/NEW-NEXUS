@@ -5,35 +5,20 @@ import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
 import io.github.mangi.nexo.agent.runtime.AgentRunCancelledException
-import io.github.mangi.nexo.agent.runtime.AgentRunPauseException
 import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
-import io.github.mangi.nexo.agent.terminal.LinuxEnvironmentPaths
-import io.github.mangi.nexo.agent.terminal.LinuxEnvironmentSettingsRepository
-import io.github.mangi.nexo.agent.terminal.ProotCommandBuilder
-import io.github.mangi.nexo.agent.terminal.ShellProcessSupervisor
-import io.github.mangi.nexo.agent.terminal.TerminalRuntime
+import io.github.mangi.nexo.agent.terminal.DefaultUbuntuSubprocessRunner
+import io.github.zhh_lgtm.nexo.kernel.api.PluginInvocationPath
+import io.github.zhh_lgtm.nexo.kernel.api.PluginTrustTier
+import io.github.zhh_lgtm.nexo.kernel.api.RunSuspendedForApprovalException
+import io.github.zhh_lgtm.nexo.kernel.api.UbuntuSubprocessRunner
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.BufferedWriter
-import java.io.File
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
-import java.util.concurrent.ConcurrentHashMap
-import java.nio.file.Files
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.io.path.ExperimentalPathApi
-import kotlin.io.path.deleteRecursively
-import java.util.concurrent.atomic.AtomicInteger
 
 internal data class Plugin2LogEntry(
     val timestamp: Long,
@@ -70,48 +55,135 @@ internal fun requirePlugin2InvocationRecord(
 
 /**
  * Dual-engine isolated runtime manager for Plugin 2.0:
- * - `quickjs` -> runs inside [Plugin2SandboxService] (`android:isolatedProcess="true"`)
- * - `javascript` / `python` -> runs inside the Nexo Linux container (node / python3) over JSON-RPC 2.0 stdin/stdout
+ * - `quickjs` -> [QuickJsPluginBackend] inside [Plugin2SandboxService] (`android:isolatedProcess="true"`)
+ * - `python` / `javascript` (`node`) -> [UbuntuPluginSubprocessBackend] over Stage 5A's [UbuntuSubprocessRunner]
+ *
+ * Neither engine executes third-party code inside Nexo's UI process.
  */
 internal class Plugin2RuntimeManager private constructor(context: Context) {
     private val appContext = context.applicationContext
     val store = Plugin2Store(appContext)
     val storageEngine = MiniAppStorageEngine(File(store.rootDir, "data"))
     val permissionStore = MiniAppPermissionStore(appContext)
+    private val quickJsClient = Plugin2QuickJsClient(appContext)
+    private val logsByPlugin = ConcurrentHashMap<String, ArrayDeque<Plugin2LogEntry>>()
+    private val uiResultsByPlugin = ConcurrentHashMap<String, JSONObject>()
+
+    @Volatile
+    private var ubuntuRunnerProvider: () -> UbuntuSubprocessRunner = {
+        DefaultUbuntuSubprocessRunner(appContext)
+    }
+
+    @Volatile
+    private var residentLauncherProvider: () -> ResidentDaemonLauncher = {
+        UbuntuResidentDaemonLauncher(appContext, appendLog = ::appendLog)
+    }
+
+    private val quickJsBackend = QuickJsPluginBackend(
+        quickJsClient = quickJsClient,
+        preferencesProvider = { record, isolatedExport ->
+            if (isolatedExport) JSONObject() else store.preferences().getAll(record.id, record.manifest)
+        },
+        verifyCurrent = { record -> requireCurrentInvocation(record.id, record) },
+    )
+
+    internal val residentDaemonPool = Plugin2ResidentDaemonPool(
+        cacheRootProvider = { appContext.cacheDir },
+        dataDirProvider = store::dataDirFor,
+        preferencesProvider = { record, isolatedExport ->
+            if (isolatedExport) JSONObject() else store.preferences().getAll(record.id, record.manifest)
+        },
+        launcherProvider = { residentLauncherProvider() },
+        appendLog = ::appendLog,
+        verifyCurrent = { record -> requireCurrentInvocation(record.id, record) },
+        networkUrlValidator = { record, rawUrl ->
+            Plugin2RuntimeFenceEnforcer.enforceNetworkUrl(record, rawUrl, permissionStore)
+        },
+    )
+
+    internal val ubuntuBackend = UbuntuPluginSubprocessBackend(
+        cacheRootProvider = { appContext.cacheDir },
+        dataDirProvider = store::dataDirFor,
+        preferencesProvider = { record, isolatedExport ->
+            if (isolatedExport) JSONObject() else store.preferences().getAll(record.id, record.manifest)
+        },
+        runnerProvider = { ubuntuRunnerProvider() },
+        appendLog = ::appendLog,
+        verifyCurrent = { record -> requireCurrentInvocation(record.id, record) },
+        networkUrlValidator = { record, rawUrl ->
+            Plugin2RuntimeFenceEnforcer.enforceNetworkUrl(record, rawUrl, permissionStore)
+        },
+        residentPool = residentDaemonPool,
+    )
+
     val capabilityBroker: MiniAppCapabilityBroker = MiniAppCapabilityBroker(
         appContext = appContext,
         store = store,
         storage = storageEngine,
         permissions = permissionStore,
         toolInvoker = { target, args, isolatedExport ->
-            invokeHandler(target.plugin.id, target.tool.handler, args, expectedRecord = target.plugin, isolatedExport = isolatedExport)
+            invokeHandler(
+                pluginId = target.plugin.id,
+                handler = target.tool.handler,
+                args = args,
+                expectedRecord = target.plugin,
+                isolatedExport = isolatedExport,
+                invocationPath = if (isolatedExport) {
+                    PluginInvocationPath.PLUGIN_TO_PLUGIN_EXPORT
+                } else {
+                    PluginInvocationPath.PLUGIN_UI_BRIDGE
+                },
+            )
         },
         checkToolRuntime = { target, isolatedExport ->
             val runtime = requireToolRuntime(target.plugin, isolatedExport)
-            if (runtime.type != Plugin2RuntimeTypes.QUICKJS) currentPluginLinuxRootfs()
+            if (ubuntuBackend.supports(runtime.type) && !ubuntuBackend.isAvailable(target.plugin)) {
+                throw Plugin2LinuxUnavailable("Ubuntu 24.04 运行环境未就绪", "PLUGIN2_LINUX_UNAVAILABLE")
+            }
         },
     )
-    private val quickJsClient = Plugin2QuickJsClient(appContext)
-    private val logsByPlugin = ConcurrentHashMap<String, ArrayDeque<Plugin2LogEntry>>()
-    private val residentWorkers = ConcurrentHashMap<String, ResidentProcess>()
-    private val activeWorkers = ConcurrentHashMap.newKeySet<ResidentProcess>()
-    private val rpcSeq = AtomicInteger(1)
 
-    init {
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            store.revisionFlow().collect {
-                activeWorkers.forEach { worker ->
-                    if (!isCurrentInvocation(worker.record)) {
-                        residentWorkers.remove(worker.record.id, worker)
-                        runCatching { worker.close() }
-                    }
-                }
-            }
-        }
+    val invocationBus: Plugin2InvocationBus by lazy { Plugin2InvocationBus(this) }
+    val eventDispatcher: Plugin2EventDispatcher get() = invocationBus.eventDispatcher
+    val watcherEngine: Plugin2WatcherEngine by lazy {
+        Plugin2WatcherEngine(
+            appContext = appContext,
+            store = store,
+            handlerInvoker = { record, handler, args ->
+                invokeHandler(
+                    pluginId = record.id,
+                    handler = handler,
+                    args = args,
+                    expectedRecord = record,
+                    invocationPath = PluginInvocationPath.SYSTEM_EVENT_OR_SCHEDULE,
+                )
+            },
+            appendLog = ::appendLog,
+        )
     }
 
     @Volatile
     var onToast: ((String) -> Unit)? = null
+
+    fun bindUbuntuSubprocessRunner(provider: () -> UbuntuSubprocessRunner) {
+        ubuntuRunnerProvider = provider
+    }
+
+    fun resetUbuntuSubprocessRunner() {
+        ubuntuRunnerProvider = { DefaultUbuntuSubprocessRunner(appContext) }
+    }
+
+    fun bindResidentDaemonLauncher(provider: (() -> ResidentDaemonLauncher)?) {
+        residentLauncherProvider = provider ?: { UbuntuResidentDaemonLauncher(appContext, appendLog = ::appendLog) }
+    }
+
+    fun residentStatus(pluginId: String): ResidentStatus = residentDaemonPool.statusFor(pluginId)
+
+    suspend fun evictIdleResidentDaemons(): List<String> = residentDaemonPool.evictIdle()
+
+    fun evictAllResidentDaemons() = residentDaemonPool.evictAll()
+
+    suspend fun onTrimMemory(level: Int) = residentDaemonPool.onTrimMemory(level)
 
     fun logsFor(pluginId: String): List<Plugin2LogEntry> {
         val q = logsByPlugin[pluginId] ?: return emptyList()
@@ -131,13 +203,33 @@ internal class Plugin2RuntimeManager private constructor(context: Context) {
     }
 
     fun stopWorker(pluginId: String) {
-        residentWorkers.remove(pluginId)?.close()
-        activeWorkers.filter { it.record.id == pluginId }.forEach { it.close() }
+        quickJsBackend.stopPlugin(pluginId)
+        ubuntuBackend.stopPlugin(pluginId)
+        capabilityBroker.clearPluginSessionState(pluginId)
+        uiResultsByPlugin.remove(pluginId)
         storageEngine.closeApp(pluginId)
+    }
+
+    fun setUiResult(pluginId: String, value: Any?) {
+        val wrapper = JSONObject()
+            .put("pluginId", pluginId)
+            .put("value", value ?: JSONObject.NULL)
+            .put("updatedAt", System.currentTimeMillis())
+        uiResultsByPlugin[pluginId] = wrapper
+    }
+
+    fun peekUiResult(pluginId: String): JSONObject? = uiResultsByPlugin[pluginId]?.let { JSONObject(it.toString()) }
+
+    fun consumeUiResult(pluginId: String): JSONObject? = uiResultsByPlugin.remove(pluginId)
+
+    fun stopAllWorkers() {
+        quickJsBackend.stopAll()
+        ubuntuBackend.stopAll()
     }
 
     suspend fun uninstallApp(pluginId: String) {
         stopWorker(pluginId)
+        watcherEngine.clearSnapshots(pluginId)
         storageEngine.deleteAppData(pluginId)
         permissionStore.clearForApp(pluginId)
         store.uninstall(pluginId)
@@ -153,14 +245,56 @@ internal class Plugin2RuntimeManager private constructor(context: Context) {
 
     private fun verifyIsolatedSample(directory: File, manifest: Plugin2Manifest, sample: JSONObject?): String {
         check(!store.isSafeMode() || manifest.runtime == null) { "安全模式已暂停运行插件样例" }
-        return verifyGitHubPluginSample(directory, manifest, sample) { code, handler, args ->
-            quickJsClient.invoke(code, handler, args, JSONObject()) { _, _ -> error("样例不提供宿主工具或账号访问") }
-        }
-    }
-
-    fun stopAllWorkers() {
-        residentWorkers.keys.toList().forEach { residentWorkers.remove(it)?.close() }
-        activeWorkers.toList().forEach { it.close() }
+        return verifyGitHubPluginSample(
+            directory = directory,
+            manifest = manifest,
+            sample = sample,
+            invoke = { code, handler, args ->
+                quickJsClient.invoke(code, handler, args, JSONObject()) { _, _ -> error("样例不提供宿主工具或账号访问") }
+            },
+            linuxInvoke = { dir, def, handler, args ->
+                val runner = ubuntuRunnerProvider()
+                val runtime = def.runtime
+                if (runtime == null || !ubuntuBackend.supports(runtime.type) || !runner.isAvailable(requireRootless = true)) {
+                    null
+                } else {
+                    val stagingBackend = UbuntuPluginSubprocessBackend(
+                        cacheRootProvider = { appContext.cacheDir },
+                        dataDirProvider = { File(appContext.cacheDir, "p2-sample-data").apply { mkdirs() } },
+                        preferencesProvider = { _, _ -> JSONObject() },
+                        runnerProvider = { runner },
+                        appendLog = ::appendLog,
+                        defaultRootlessForTrusted = true,
+                    )
+                    val ephemeralRecord = Plugin2Record(
+                        id = def.id,
+                        version = def.version,
+                        enabled = true,
+                        approved = true,
+                        sourceKind = "sample",
+                        sourcePath = dir.absolutePath,
+                        installDir = dir.absolutePath,
+                        installedAt = 0L,
+                        updatedAt = 0L,
+                        manifest = def,
+                        trustTier = PluginTrustTier.THIRD_PARTY_IMPORTED,
+                    )
+                    runBlocking(Dispatchers.IO) {
+                        val out = stagingBackend.invoke(
+                            Plugin2BackendInvocation(
+                                record = ephemeralRecord,
+                                runtime = runtime.copy(resident = false),
+                                handler = handler,
+                                args = args,
+                                isolatedExport = true,
+                                path = PluginInvocationPath.AGENT_TOOL_OR_CLI,
+                            ),
+                        ) { _, _ -> error("样例不提供宿主工具或账号访问") }
+                        JSONObject().put("ok", true).put("result", out)
+                    }
+                }
+            },
+        )
     }
 
     suspend fun invokeHandler(
@@ -169,23 +303,37 @@ internal class Plugin2RuntimeManager private constructor(context: Context) {
         args: JSONObject = JSONObject(),
         expectedRecord: Plugin2Record? = null,
         isolatedExport: Boolean = false,
+        invocationPath: PluginInvocationPath = PluginInvocationPath.AGENT_TOOL_OR_CLI,
     ): JSONObject = withContext(Dispatchers.IO + RuntimeInvocationScope.coroutineContext()) {
         val record = requireCurrentInvocation(pluginId, expectedRecord)
         val runtime = requireToolRuntime(record, isolatedExport)
-
+        val backend: Plugin2BackendEngine = when {
+            quickJsBackend.supports(runtime.type) -> quickJsBackend
+            ubuntuBackend.supports(runtime.type) -> ubuntuBackend
+            else -> error("不支持的 runtime 类型：${runtime.type}")
+        }
+        val invocation = Plugin2BackendInvocation(
+            record = record,
+            runtime = runtime,
+            handler = handler,
+            args = args,
+            isolatedExport = isolatedExport,
+            path = invocationPath,
+        )
         try {
-            val res = when (runtime.type) {
-                Plugin2RuntimeTypes.QUICKJS -> invokeQuickJs(record, runtime, handler, args, isolatedExport)
-                Plugin2RuntimeTypes.JAVASCRIPT, Plugin2RuntimeTypes.PYTHON ->
-                    invokeLinuxProcess(record, runtime, handler, args)
-                else -> error("不支持的 runtime 类型：${runtime.type}")
+            val res = backend.invoke(invocation) { method, params ->
+                invokeHostBridge(record.id, method, params, expectedRecord = record)
             }
             requireCurrentInvocation(pluginId, record)
             store.recordSuccess(pluginId)
             res
         } catch (t: Throwable) {
             if (t is CancellationException || t is AgentRunCancelledException || t is Plugin2InvocationDenied ||
-                RuntimeInvocationScope.controller?.isOnDeviceOnly == true || !isCurrentInvocation(record)) throw t
+                t is RunSuspendedForApprovalException ||
+                RuntimeInvocationScope.controller?.isOnDeviceOnly == true || !isCurrentInvocation(record)
+            ) {
+                throw t
+            }
             val msg = t.message ?: t.javaClass.simpleName
             appendLog(pluginId, "ERROR", "[$handler] $msg")
             store.recordFailure(pluginId, msg)
@@ -196,11 +344,11 @@ internal class Plugin2RuntimeManager private constructor(context: Context) {
     private fun requireToolRuntime(record: Plugin2Record, isolatedExport: Boolean): Plugin2RuntimeRef {
         val runtime = record.manifest.runtime
             ?: throw Plugin2InvocationDenied("插件未配置运行时", "PLUGIN2_TOOL_RUNTIME_UNAVAILABLE")
-        if (runtime.type == Plugin2RuntimeTypes.PYTHON || runtime.type == Plugin2RuntimeTypes.JAVASCRIPT) {
-            throw Plugin2InvocationDenied("独立隔离就绪前，Python 和 Node 插件已暂停运行", "PLUGIN2_LINUX_RUNTIME_PAUSED")
+        if (runtime.type !in Plugin2RuntimeTypes.ALL) {
+            throw Plugin2InvocationDenied("不支持的插件运行时：${runtime.type}", "PLUGIN2_TOOL_RUNTIME_DENIED")
         }
-        if (isolatedExport && runtime.type != Plugin2RuntimeTypes.QUICKJS) {
-            throw Plugin2InvocationDenied("跨插件工具须在隔离 QuickJS 中运行", "PLUGIN2_TOOL_RUNTIME_DENIED")
+        if (isolatedExport && runtime.type !in Plugin2RuntimeTypes.ALL) {
+            throw Plugin2InvocationDenied("跨插件工具运行环境不受支持", "PLUGIN2_TOOL_RUNTIME_DENIED")
         }
         if (!runCatching { record.resolveInstallFile(runtime.entry).let { it.isFile && it.canRead() } }.getOrDefault(false)) {
             throw Plugin2InvocationDenied("插件运行入口不可用", "PLUGIN2_TOOL_ENTRY_UNAVAILABLE")
@@ -214,11 +362,23 @@ internal class Plugin2RuntimeManager private constructor(context: Context) {
             method == "files.readBase64" ||
             method == "files.writeBase64" ||
             method == "network.getResource" ||
+            method == "network.fetch" ||
             method.startsWith("models.") ||
+            method.startsWith("speech.") ||
+            method == "bus.call" ||
             method.startsWith("tools.") ||
             method.startsWith("permissions.") ||
+            method.startsWith("workspace.") ||
+            method.startsWith("artifact.") ||
+            method == "location.get" ||
+            method == "maps.open" ||
+            method.startsWith("media.") ||
+            method.startsWith("screen.") ||
+            method.startsWith("clipboard.") ||
+            method.startsWith("notifications.") ||
+            method == "share.send" ||
             method == "app.info" ||
-            method.substringBefore('.').lowercase() in setOf("root", "shell", "adb", "accessibility", "device", "gui", "hostdb", "system")
+            MiniAppPolicyAdapter.isForbiddenHostMethod(method)
 
     private fun isCurrentInvocation(record: Plugin2Record): Boolean = runCatching {
         requireCurrentInvocation(record.id, record)
@@ -236,17 +396,30 @@ internal class Plugin2RuntimeManager private constructor(context: Context) {
         expectedRecord: Plugin2Record? = null,
         fromPage: Boolean = false,
         approveToolCall: (suspend (MiniAppToolApprovalRequest) -> Boolean)? = null,
+        pickImage: (suspend (JSONObject) -> JSONObject)? = null,
+        captureWindow: (suspend (JSONObject) -> EncodedPluginImage?)? = null,
+        launchShare: (suspend (android.content.Intent, String) -> Boolean)? = null,
         onStreamChunk: ((String) -> Unit)? = null,
     ): JSONObject {
         val record = requireCurrentInvocation(pluginId, expectedRecord)
         if (isBrokerMethod(method)) {
-            val brokerResult = capabilityBroker.dispatch(pluginId, method, params, record,
-                approveToolCall = approveToolCall.takeIf { fromPage }, onStreamChunk = onStreamChunk, fromPage = fromPage)
+            val brokerResult = capabilityBroker.dispatch(
+                pluginId = pluginId,
+                method = method,
+                params = params,
+                expectedRecord = record,
+                approveToolCall = approveToolCall.takeIf { fromPage },
+                onStreamChunk = onStreamChunk,
+                fromPage = fromPage,
+                pickImage = pickImage.takeIf { fromPage },
+                captureWindow = captureWindow.takeIf { fromPage },
+                launchShare = launchShare.takeIf { fromPage },
+            )
             requireCurrentInvocation(pluginId, record)
             return JSONObject().put("ok", true).put("result", brokerResult)
         }
         if (method in PLUGIN2_PRIVATE_FILE_METHODS) {
-            capabilityBroker.authorizeHostFileAction(pluginId, MiniAppPermissions.FILES_PRIVATE, method, record)
+            capabilityBroker.authorizeHostFileAction(pluginId, MiniAppPermissions.FILES_PRIVATE, method, record, params)
         }
         val response = when (method) {
             "log" -> {
@@ -304,6 +477,11 @@ internal class Plugin2RuntimeManager private constructor(context: Context) {
                 val all = store.preferences().getAll(pluginId, record.manifest)
                 JSONObject().put("ok", true).put("result", all)
             }
+            "ui.setResult" -> {
+                val value = if (params.has("value")) params.opt("value") else JSONObject.NULL
+                setUiResult(pluginId, value)
+                JSONObject().put("ok", true).put("result", JSONObject().put("stored", true))
+            }
             "ui.toast" -> {
                 val msg = params.optString("message").trim()
                 if (msg.isNotEmpty()) {
@@ -323,7 +501,6 @@ internal class Plugin2RuntimeManager private constructor(context: Context) {
                 JSONObject().put("ok", true).put("result", arr)
             }
             "agent.chat" -> {
-                // Only a mounted plugin page can hand over a draft. Headless plugins have no chat dispatcher.
                 JSONObject().put("ok", true).put("result", JSONObject().put("dispatched", false).put("reply", ""))
             }
             else -> JSONObject().put("ok", false).put("error", "UNSUPPORTED_HOST_METHOD:$method")
@@ -334,26 +511,12 @@ internal class Plugin2RuntimeManager private constructor(context: Context) {
 
     suspend fun dispatchObserveHook(event: String, payload: JSONObject) {
         require(event != Plugin2HookEvents.AGENT_TOOL_BEFORE && event != Plugin2HookEvents.AGENT_TOOL_AFTER)
-        observeHooks(event, payload)
+        eventDispatcher.dispatchEvent(event, payload)
     }
 
     suspend fun dispatchToolAfter(target: Plugin2ToolEntry, result: JSONObject) {
         val payload = JSONObject().put("tool", target.qualifiedName).put("result", result)
-        observeHooks(Plugin2HookEvents.AGENT_TOOL_AFTER, payload, target.plugin)
-    }
-
-    private suspend fun observeHooks(event: String, payload: JSONObject, recipient: Plugin2Record? = null) {
-        if (RuntimeInvocationScope.controller?.isOnDeviceOnly == true || store.isSafeMode()) return
-        val recipients = (recipient?.let(::listOf) ?: store.listOperational())
-            .filter { it.manifest.runtime?.type == Plugin2RuntimeTypes.QUICKJS }
-        recipients.forEach { record ->
-            val hooks = record.manifest.contributes.hooks.filter { it.event == event && it.mode == "observe" }
-            hooks.forEach { hook ->
-                if (RuntimeInvocationScope.controller?.isOnDeviceOnly == true) return
-                runCatching { invokeHandler(record.id, hook.handler, payload, expectedRecord = record) }
-                    .onFailure { appendLog(record.id, "WARN", "hook $event failed: ${it.message}") }
-            }
-        }
+        eventDispatcher.dispatchEvent(Plugin2HookEvents.AGENT_TOOL_AFTER, payload, recipientPluginId = target.plugin.id)
     }
 
     suspend fun dispatchToolBefore(target: Plugin2ToolEntry, arguments: JSONObject): JSONObject {
@@ -366,7 +529,7 @@ internal class Plugin2RuntimeManager private constructor(context: Context) {
         val current = JSONObject(initialPayload.toString())
         hooks.forEach { hook ->
             if (RuntimeInvocationScope.controller?.isOnDeviceOnly == true) return initialPayload
-            runCatching {
+            try {
                 val out = invokeHandler(record.id, hook.handler, current, expectedRecord = record)
                 if (RuntimeInvocationScope.controller?.isOnDeviceOnly == true) return initialPayload
                 if (out.optBoolean("cancel", false)) {
@@ -381,259 +544,17 @@ internal class Plugin2RuntimeManager private constructor(context: Context) {
                         current.put(k, patch.get(k))
                     }
                 }
-            }.onFailure {
-                appendLog(record.id, "ERROR", "transform hook $event failed: ${it.message}")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (cancelled: AgentRunCancelledException) {
+                throw cancelled
+            } catch (suspended: RunSuspendedForApprovalException) {
+                throw suspended
+            } catch (failure: Throwable) {
+                appendLog(record.id, "ERROR", "transform hook $event failed: ${failure.message}")
             }
         }
         return if (RuntimeInvocationScope.controller?.isOnDeviceOnly == true) initialPayload else current
-    }
-
-    private fun invokeQuickJs(
-        record: Plugin2Record,
-        runtime: Plugin2RuntimeRef,
-        handler: String,
-        args: JSONObject,
-        isolatedExport: Boolean,
-    ): JSONObject {
-        val entryFile = record.resolveInstallFile(runtime.entry)
-        val code = entryFile.readText(Charsets.UTF_8)
-        val prefsJson = if (isolatedExport) JSONObject() else store.preferences().getAll(record.id, record.manifest)
-        val owner = RuntimeInvocationScope.controller
-        val invocationContext = RuntimeInvocationScope.coroutineContext()
-        requireCurrentInvocation(record.id, record)
-        val raw = quickJsClient.invoke(
-            code = code,
-            handler = handler,
-            args = args,
-            preferences = prefsJson,
-        ) { method, params ->
-            check(owner?.isOnDeviceOnly != true) { "PLUGIN2_ON_DEVICE_ONLY" }
-            if (isolatedExport) throw Plugin2InvocationDenied("跨插件工具不可访问宿主桥", "PLUGIN2_TOOL_HOST_ACCESS_DENIED")
-            kotlinx.coroutines.runBlocking(invocationContext) { invokeHostBridge(record.id, method, params, expectedRecord = record) }.also {
-                check(owner?.isOnDeviceOnly != true) { "PLUGIN2_ON_DEVICE_ONLY" }
-            }
-        }
-        if (!raw.optBoolean("ok", false)) {
-            error(raw.optString("error", "QUICKJS_EXECUTION_FAILED"))
-        }
-        val res: Any? = raw.opt("result")
-        return when {
-            res is JSONObject -> res
-            res is JSONArray -> JSONObject().put("items", res)
-            res == null || res == JSONObject.NULL -> JSONObject()
-            else -> JSONObject().put("text", res.toString())
-        }
-    }
-
-    private suspend fun currentPluginLinuxRootfs(): String {
-        val dist = LinuxEnvironmentSettingsRepository.selectedFlow(appContext).first()
-        val backend = LinuxEnvironmentSettingsRepository.backendFlow(appContext, dist).first()
-        val rootfs = LinuxEnvironmentPaths.rootfsDir(appContext, dist, backend).absolutePath
-        requirePlugin2LinuxBackend(backend, TerminalRuntime.rootAvailable,
-            LinuxEnvironmentPaths.rootfsReady(rootfs), ProotCommandBuilder.available())
-        return rootfs
-    }
-
-    private suspend fun invokeLinuxProcess(
-        record: Plugin2Record,
-        runtime: Plugin2RuntimeRef,
-        handler: String,
-        args: JSONObject,
-    ): JSONObject {
-        val rootfs = try {
-            currentPluginLinuxRootfs()
-        } catch (unavailable: Plugin2LinuxUnavailable) {
-            stopWorker(record.id)
-            throw unavailable
-        }
-        requireCurrentInvocation(record.id, record)
-        val target = LinuxWorkerTarget(rootfs, record.installDir, record.updatedAt)
-        if (runtime.resident) {
-            val worker = residentWorkers.compute(record.id) { _, existing ->
-                if (existing != null && existing.target == target && existing.isAlive()) existing
-                else {
-                    existing?.close()
-                    startProcessWorker(record, target, runtime)
-                }
-            }!!
-            return worker.request(rpcSeq.getAndIncrement(), handler, args)
-        }
-
-        residentWorkers.remove(record.id)?.close()
-        val oneShot = startProcessWorker(record, target, runtime)
-        return try {
-            oneShot.request(rpcSeq.getAndIncrement(), handler, args)
-        } finally {
-            oneShot.close()
-        }
-    }
-
-    private data class LinuxWorkerTarget(val rootfs: String, val installDir: String, val updatedAt: Long)
-
-    @OptIn(ExperimentalPathApi::class)
-    private fun startProcessWorker(record: Plugin2Record, target: LinuxWorkerTarget, runtime: Plugin2RuntimeRef): ResidentProcess {
-        val pluginId = record.id
-        val workspace = store.dataDirFor(pluginId).absolutePath
-        val staging = Files.createTempDirectory(appContext.cacheDir.toPath(), "p2-linux-")
-        val supervisor = ShellProcessSupervisor(allowTreeFallback = false, rootAvailable = { false }, workspacePath = workspace)
-        var started: Process? = null
-        try {
-            val codeDir = staging.resolve("code").toFile()
-            copyPlugin2LinuxCode(File(target.installDir), codeDir)
-            val entry = codeDir.toPath().resolve(runtime.entry).normalize()
-            require(entry.startsWith(codeDir.toPath()) && Files.isRegularFile(entry)) { "插件运行入口无效" }
-            val payload = ProotCommandBuilder.payload(target.rootfs, plugin2GuestCommand(runtime),
-                workspace = workspace, inputsWorkspace = codeDir.absolutePath,
-                tempDirectory = staging.resolve("tmp").toFile(), publicStorageGranted = false)
-            requireCurrentInvocation(pluginId, record)
-            val proc = supervisor.startShellProcess(identity = "user", command = payload, mergeStderr = false)
-                ?: throw Plugin2LinuxUnavailable("无法为 PRoot 插件启动受管进程组")
-            started = proc
-            val worker = ResidentProcess(record, target, proc, supervisor, staging)
-            activeWorkers.add(worker)
-            try {
-                requireCurrentInvocation(pluginId, record)
-            } catch (failure: Plugin2InvocationDenied) {
-                worker.close()
-                started = null
-                throw failure
-            }
-            Thread({
-                runCatching {
-                    proc.errorStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
-                        lines.forEach { appendLog(pluginId, "STDERR", it) }
-                    }
-                }
-            }, "p2-stderr-$pluginId").apply { isDaemon = true }.start()
-            return worker
-        } catch (failure: Throwable) {
-            started?.let { supervisor.terminateAndReap(it); supervisor.unregisterProcess(it) }
-            staging.deleteRecursively()
-            throw failure
-        }
-    }
-
-    private inner class ResidentProcess(
-        val record: Plugin2Record,
-        val target: LinuxWorkerTarget,
-        private val process: Process,
-        private val supervisor: ShellProcessSupervisor,
-        private val staging: java.nio.file.Path,
-    ) {
-        private val pluginId = record.id
-        private val lock = Any()
-        private val closed = AtomicBoolean()
-        private val writer = BufferedWriter(OutputStreamWriter(process.outputStream, Charsets.UTF_8))
-        private val reader = BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8))
-
-        fun isAlive(): Boolean = !closed.get() && process.isAlive
-
-        suspend fun request(id: Int, handler: String, args: JSONObject): JSONObject = suspendCancellableCoroutine { result ->
-            synchronized(lock) {
-                if (!result.isActive) return@synchronized
-                result.invokeOnCancellation { close() }
-                val controller = RuntimeInvocationScope.controller
-                val binding = controller?.register(::close)
-                val restriction = controller?.onDeviceProcessingRequired(::close)
-                try {
-                    result.resumeWith(runCatching {
-                        controller?.throwIfCancelled()
-                        try {
-                            requireCurrentInvocation(pluginId, record)
-                            exchange(id, handler, args)
-                        } catch (denied: Plugin2InvocationDenied) {
-                            close()
-                            throw denied
-                        } finally { controller?.throwIfCancelled() }
-                    })
-                } finally {
-                    restriction?.close()
-                    binding?.close()
-                }
-            }
-        }
-
-        private fun exchange(id: Int, handler: String, args: JSONObject): JSONObject {
-            check(isAlive()) { "PLUGIN2_WORKER_NOT_RUNNING" }
-            val req = JSONObject()
-                .put("jsonrpc", "2.0")
-                .put("id", id)
-                .put("method", "plugin.invoke")
-                .put("params", JSONObject().put("handler", handler).put("args", args))
-                .toString()
-            val reply = try {
-                writer.write(req)
-                writer.write("\n")
-                writer.flush()
-                readReceipt(id)
-            } catch (failure: Exception) {
-                if (failure is CancellationException || failure is AgentRunCancelledException ||
-                    failure is AgentRunPauseException) throw failure
-                runCatching { close() }.exceptionOrNull()?.let { failure.addSuppressed(it) }
-                throw Plugin2CallUnconfirmed(failure)
-            }
-            if (reply.has("error")) {
-                val errObj = reply.optJSONObject("error")
-                error(errObj?.optString("message") ?: reply.opt("error")?.toString() ?: "PLUGIN2_RPC_ERROR")
-            }
-            val result = reply.opt("result")
-            return when {
-                result is JSONObject -> result
-                result is JSONArray -> JSONObject().put("items", result)
-                result == null || result == JSONObject.NULL -> JSONObject()
-                else -> JSONObject().put("text", result.toString())
-            }
-        }
-
-        private fun readReceipt(id: Int): JSONObject {
-            while (true) {
-                val line = reader.readLine()
-                    ?: error("插件子进程已退出（exit=${runCatching { process.exitValue() }.getOrNull()}）")
-                requireCurrentInvocation(pluginId, record)
-                val trimmed = line.trim()
-                if (!trimmed.startsWith("{")) {
-                    appendLog(pluginId, "STDOUT", trimmed)
-                    continue
-                }
-                val msg = runCatching { JSONObject(trimmed) }.getOrNull() ?: continue
-                // Reverse host RPC call from child process
-                if (msg.has("method") && !msg.has("result") && !msg.has("error")) {
-                    val revId = msg.opt("id")
-                    val revMethod = msg.getString("method")
-                    val revParams = msg.optJSONObject("params") ?: JSONObject()
-                    val reply = kotlinx.coroutines.runBlocking(RuntimeInvocationScope.coroutineContext()) {
-                        runCatching { invokeHostBridge(pluginId, revMethod, revParams, expectedRecord = record) }
-                            .getOrElse { JSONObject().put("ok", false).put("error", it.message ?: "HOST_ERROR") }
-                    }
-                    if (revId != null && revId != JSONObject.NULL) {
-                        requireCurrentInvocation(pluginId, record)
-                        val resp = JSONObject().put("jsonrpc", "2.0").put("id", revId)
-                        if (reply.optBoolean("ok", false)) resp.put("result", reply.opt("result") ?: JSONObject.NULL)
-                        else resp.put("error", JSONObject().put("message", reply.optString("error", "HOST_ERROR")))
-                        writer.write(resp.toString())
-                        writer.write("\n")
-                        writer.flush()
-                    }
-                    continue
-                }
-                if (msg.optInt("id", -1) == id) {
-                    check(msg.has("result") || msg.has("error")) { "PLUGIN2_RPC_RESPONSE_INVALID" }
-                    return msg
-                }
-            }
-        }
-
-        @OptIn(ExperimentalPathApi::class)
-        fun close() {
-            if (!closed.compareAndSet(false, true)) return
-            activeWorkers.remove(this)
-            try {
-                supervisor.terminateAndReap(process)
-            } finally {
-                supervisor.unregisterProcess(process)
-                staging.deleteRecursively()
-            }
-        }
     }
 
     companion object {

@@ -249,7 +249,7 @@ internal object RuntimeDirectMediaActions {
     }
 
     /** A direct command uses a single durable fence even if the selected image adapter changes later. */
-    suspend fun dispatchOnce(context: Context, command: Command, dispatch: () -> AgentModelClient.ToolResult):
+    suspend fun dispatchOnce(context: Context, command: Command, dispatch: suspend () -> AgentModelClient.ToolResult):
         AgentModelClient.ToolResult {
         if (command.operation in queryOperations) return dispatch()
         val fingerprint = CloudRequestLedger.fingerprint(JSONObject().put("subject", command.subject.key)
@@ -317,6 +317,73 @@ internal object RuntimeDirectMediaActions {
             video -> "视频已生成。"
             else -> "图片已生成。"
         }
+    }
+
+    /** Coroutine-native direct media execution without `runBlocking`. */
+    suspend fun executeSuspend(
+        request: AgentRuntimeWire.RunRequest,
+        command: Command,
+        authorize: suspend (AgentModelClient.ToolCall) -> CapabilityAuthorization,
+        dispatch: suspend (Command) -> AgentModelClient.ToolResult,
+        checkActive: () -> Unit,
+        event: (AgentEvent) -> Unit,
+    ): AgentRuntimeWire.RunResult {
+        val call = command.call
+        checkActive()
+        val authorization = authorize(call)
+        if (authorization is CapabilityAuthorization.Denied) {
+            return AgentRuntimeWire.RunResult(
+                request.runId, false, "", authorization.reason,
+                operation = request.operation, failureCode = authorization.code,
+            )
+        }
+        checkActive()
+        event(AgentEvent.ToolStarted(call.round, call.id, call.name, argsPreview = "{}"))
+        val result = try {
+            dispatch(command)
+        } catch (suspended: io.github.zhh_lgtm.nexo.kernel.api.RunSuspendedForApprovalException) {
+            throw suspended
+        } catch (failure: Exception) {
+            event(AgentEvent.ToolFinished(
+                call.round, call.id, call.name, "ok=false", 0, 0,
+                success = false, effectUnknown = true, failureCode = "DIRECT_MEDIA_RECEIPT_MISSING",
+            ))
+            throw failure
+        }
+        val receipt = safeReceipt(command, result)
+        val ok = receipt.getBoolean("ok")
+        val code = receipt.optString("code").takeIf(String::isNotBlank)
+        val effectUnknown = receipt.optBoolean("outcome_unknown")
+        val taskId = receipt.optString("task_id").takeIf(::validTaskId)
+        val artifacts = result.artifacts.distinctBy { it.id }.take(8)
+        receipt.put("artifacts", AgentArtifactReferenceCodec.encode(artifacts))
+        event(AgentEvent.ToolFinished(
+            call.round, call.id, call.name, "ok=$ok", result.images.size,
+            result.images.sumOf { it.bytes }, success = ok, artifactId = artifacts.firstOrNull()?.id,
+            artifactName = artifacts.firstOrNull()?.name, effectUnknown = effectUnknown, artifacts = artifacts, failureCode = code,
+            mediaTraceLabel = MediaRunTrace.label(call.name, result.copy(content = receipt.toString(), artifacts = artifacts)),
+        ))
+        return AgentRuntimeWire.RunResult(
+            request.runId, ok, receipt.toString(),
+            error = if (ok) null else directMediaErrorMessage(command, code, taskId, effectUnknown),
+            operation = request.operation, failureCode = code,
+        )
+    }
+
+    private fun directMediaErrorMessage(command: Command, code: String?, taskId: String?, effectUnknown: Boolean): String = when {
+        taskId != null -> "媒体任务未能确认完成。请查询原任务，不要重新提交。任务 ID：$taskId"
+        effectUnknown || code == "request_id_conflict" -> "媒体请求结果未确认；请先核对原请求，不要重新提交。"
+        code == "media_task_not_found_in_current_subject" -> "当前会话中没有这个媒体任务；没有重新提交生成请求。"
+        command.operation in queryOperations -> "媒体任务查询未完成；没有重新提交生成请求。"
+        code == "cloud_credentials_missing" -> "此媒体能力未配置服务商凭据，未提交请求。"
+        code in setOf("cloud_operation_disabled", "cloud_tools_disabled") -> "此媒体能力已停用，未提交请求。"
+        code == "DIRECT_MEDIA_SUBJECT_UNAVAILABLE" -> "媒体请求所属会话不可用，未提交请求。"
+        code == "direct_video_model_changed" -> "视频模型配置已变更，未提交请求。"
+        code in setOf("music_model_not_configured", "music_model_not_selected") -> "默认音乐模型不可用或已变更，未提交请求。"
+        code == "DIRECT_SPEECH_ROUTE_CHANGED" -> "配音服务已变更，未提交请求。"
+        code?.startsWith("SPEECH_") == true -> "配音未完成，请检查所选服务与音色。"
+        code == "image_model_not_found" -> "指定的图片模型不可用，未提交请求。"
+        else -> "媒体操作未完成。"
     }
 
     /** One gate decision, at most one dispatch, no model, retry loop, or automatic follow-up call. */

@@ -62,6 +62,21 @@ class Plugin2PageBridgePolicyTest {
         assertTrue(Plugin2PageRequestSequence().accept(first))
     }
 
+    @Test fun bridgePolicyAcceptsScreenshotMediaClipboardNotificationAndResultMethods() {
+        for (method in listOf(
+            "media.pickImage",
+            "media.readLatestScreenshot",
+            "screen.capture",
+            "clipboard.read",
+            "clipboard.write",
+            "notifications.notify",
+            "workspace.readBinary",
+            "ui.setResult",
+        )) {
+            assertNotNull("Expected bridge method allowed: $method", Plugin2PageRequest.parse(envelope(1, method = method)))
+        }
+    }
+
     private fun envelope(sequence: Int, method: String = "preferences.get", params: Any = JSONObject().put("key", "account")) =
         JSONObject().put("id", "req_${sequence}_12345").put("method", method).put("params", params).toString()
 }

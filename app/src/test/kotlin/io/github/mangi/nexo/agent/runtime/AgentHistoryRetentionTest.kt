@@ -14,6 +14,8 @@ import io.github.mangi.nexo.agent.model.AgentContextSnapshot
 import io.github.mangi.nexo.agent.model.AgentConversationCodec
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.data.db.NexoDatabase
+import io.github.mangi.nexo.storage.DatabaseRegistry
+import io.github.mangi.nexo.storage.NexoRunDatabase
 import io.github.mangi.nexo.application.conversation.AgentConversationStore
 import io.github.mangi.nexo.ui.model.AgentChatUiState
 import io.github.mangi.nexo.ui.model.UserMessageUi
@@ -40,13 +42,11 @@ class AgentHistoryRetentionTest {
 
     @Before fun setup() {
         context = RuntimeEnvironment.getApplication()
-        NexoDatabase.closeForTests()
-        context.deleteDatabase("nexo.db")
+        DatabaseRegistry.deleteAllForTests(context)
     }
 
     @After fun cleanup() {
-        NexoDatabase.closeForTests()
-        context.deleteDatabase("nexo.db")
+        DatabaseRegistry.deleteAllForTests(context)
     }
 
     @Test fun fullHistoryAndLargeMessageSurviveDatabaseReopen() {
@@ -77,7 +77,7 @@ class AgentHistoryRetentionTest {
         }
     }
 
-    @Test fun largeTranscriptAndSnapshotSurviveOutboxAndArchiveAndCheckpoint() {
+    @Test fun largeTranscriptAndSnapshotSurviveOutboxAndArchiveAndCheckpoint() = runBlocking {
         val transcript = listOf(AgentModelClient.ConversationMessage("assistant", "普通工具结果😀".repeat(300_000)))
         val snapshot = AgentContextSnapshot(operationId = "large-run", messages = transcript)
         val request = AgentRuntimeWire.RunRequest("large-run", "请求", config, emptyList(),
@@ -89,7 +89,7 @@ class AgentHistoryRetentionTest {
         val completed = AgentRuntimeWire.CompletedRun(request.handoff!!, result, 1L)
         AgentRuntimeResultStore.add(context, completed)
         AgentRunArchiveStore.add(context, AgentRunArchiveStore.ArchivedRun(completed.handoff, emptyList(), result, 1L))
-        NexoDatabase.closeForTests()
+        DatabaseRegistry.closeAllForTests(context)
         assertEquals(transcript, AgentRunCheckpointStore.list(context).single().transcript)
         assertEquals(snapshot, AgentRunCheckpointStore.list(context).single().contextSnapshot)
         assertEquals(result, AgentRuntimeResultStore.list(context).single().result)
@@ -102,18 +102,18 @@ class AgentHistoryRetentionTest {
         assertTrue(AgentRunCheckpointStore.list(context).isEmpty())
         assertEquals(result, AgentRunArchiveStore.list(context).single().result)
         AgentRunArchiveStore.remove(context, request.runId)
-        NexoDatabase.get(context).openHelper.readableDatabase.query("SELECT COUNT(*) FROM agent_text_chunks").use {
+        NexoRunDatabase.get(context).openHelper.readableDatabase.query("SELECT COUNT(*) FROM agent_text_chunks").use {
             assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0))
         }
     }
 
-    @Test fun missingChunkFailsInsteadOfReturningEmptyHistory() {
+    @Test fun missingChunkFailsInsteadOfReturningEmptyHistory(): Unit = runBlocking {
         val transcript = listOf(AgentModelClient.ConversationMessage("assistant", "事实".repeat(80_000)))
         val run = AgentRuntimeWire.CompletedRun(AgentRuntimeWire.EntryHandoff("broken", "test", "c"),
             AgentRuntimeWire.RunResult("broken", true, "完成", transcript = transcript), System.currentTimeMillis())
         AgentRuntimeResultStore.add(context, run)
-        NexoDatabase.get(context).openHelper.writableDatabase.execSQL("DELETE FROM agent_text_chunks WHERE chunk_index = 1")
-        assertThrows(IllegalStateException::class.java) { AgentRuntimeResultStore.list(context) }
+        NexoRunDatabase.get(context).openHelper.writableDatabase.execSQL("DELETE FROM agent_text_chunks WHERE chunk_index = 1")
+        assertThrows(IllegalStateException::class.java) { runBlocking { AgentRuntimeResultStore.list(context) } }
         assertThrows(Exception::class.java) { AgentConversationCodec.decodeTranscript("[invalid]") }
     }
 

@@ -9,11 +9,25 @@ internal enum class VirtualDisplayMoveResult { MOVED, UNAVAILABLE, UNCONFIRMED }
 /** A relaunch is never proof of a move. Use the same exact task identity on both backends. */
 internal object VirtualDisplayTaskMove {
     data class Result(val result: VirtualDisplayMoveResult, val taskId: Int = -1)
-    internal data class Task(val id: Int, val displayId: Int, val packageName: String)
+    internal data class Task(
+        val id: Int,
+        val displayId: Int,
+        val packageName: String,
+        val visible: Boolean = true,
+        val focused: Boolean = false,
+    )
 
-    internal fun find(tasks: List<Task>, displayId: Int, packageName: String): Task? =
-        tasks.singleOrNull { displayId > 0 && packageName.isNotBlank() && it.id > 0 &&
-            it.displayId == displayId && it.packageName == packageName }
+    internal fun find(tasks: List<Task>, displayId: Int, packageName: String): Task? {
+        if (displayId <= 0 || packageName.isBlank()) return null
+        val onDisplay = tasks.filter { it.id > 0 && it.displayId == displayId }
+        if (onDisplay.isEmpty()) return null
+        val matchingPackage = onDisplay.filter { it.packageName == packageName }
+        val pool = matchingPackage.ifEmpty { onDisplay }
+        return pool.firstOrNull { it.focused && it.visible }
+            ?: pool.firstOrNull { it.focused }
+            ?: pool.firstOrNull { it.visible }
+            ?: pool.first()
+    }
 
     internal fun verified(task: Task, after: List<Task>): Boolean = after.any {
         it.id == task.id && it.displayId == Display.DEFAULT_DISPLAY && it.packageName == task.packageName
@@ -29,6 +43,8 @@ internal object VirtualDisplayTaskMove {
             methods.firstOrNull { it.name == "getTasks" && it.parameterCount == count }
         } ?: return unavailable
         val display = runCatching { TaskInfo::class.java.getField("displayId") }.getOrNull() ?: return unavailable
+        val visibleField = runCatching { TaskInfo::class.java.getField("isVisible") }.getOrNull()
+        val focusedField = runCatching { TaskInfo::class.java.getField("isFocused") }.getOrNull()
         fun read(): List<Task> {
             val tasks = when (getTasks.parameterCount) {
                 4 -> getTasks.invoke(service, 50, false, false, Display.INVALID_DISPLAY)
@@ -36,7 +52,13 @@ internal object VirtualDisplayTaskMove {
                 else -> getTasks.invoke(service, 50)
             } as? List<*> ?: return emptyList()
             return tasks.filterIsInstance<TaskInfo>().map { info ->
-                Task(info.taskId, display.getInt(info), (info.topActivity ?: info.baseActivity)?.packageName.orEmpty())
+                Task(
+                    id = info.taskId,
+                    displayId = display.getInt(info),
+                    packageName = (info.topActivity ?: info.baseActivity)?.packageName.orEmpty(),
+                    visible = runCatching { visibleField?.getBoolean(info) }.getOrNull() ?: true,
+                    focused = runCatching { focusedField?.getBoolean(info) }.getOrNull() ?: false,
+                )
             }
         }
         val target = runCatching { find(read(), displayId, packageName) }.getOrNull() ?: return unavailable

@@ -12,6 +12,7 @@ import io.github.mangi.nexo.core.HookRegistrar
 import io.github.mangi.nexo.core.HookSupport
 import io.github.mangi.nexo.core.ModuleConfig
 import io.github.mangi.nexo.core.ModuleLogger
+import io.github.zhh_lgtm.nexo.kernel.api.HookModuleId
 
 /**
  * 在 system_server 为 Nexo 自身的后台虚拟屏授予受信任显示标志与任务迁移权限。
@@ -32,10 +33,20 @@ internal object VirtualDisplaySystemHooks {
         classLoader: ClassLoader,
     ): HookInstallation {
         val hooks = HookRegistrar(module, rootLogger, "VirtualDisplay")
-        return hooks.install {
+        val installation = hooks.install {
             installDisplayManagerHooks(hooks, classLoader)
             installTaskMoveHooks(hooks, classLoader)
         }
+        hooks.reportTelemetry(
+            moduleId = HookModuleId.VIRTUAL_DISPLAY_UNLOCK,
+            installIncompatible = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
+            incompatibleDetail = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                "虚拟屏系统解限需要 Android 14+ (API 34+)"
+            } else {
+                ""
+            },
+        )
+        return installation
     }
 
     private fun installDisplayManagerHooks(hooks: HookRegistrar, classLoader: ClassLoader) {
@@ -61,7 +72,8 @@ internal object VirtualDisplaySystemHooks {
             return
         }
 
-        hooks.intercept(
+        hooks.interceptGuarded(
+            moduleId = HookModuleId.VIRTUAL_DISPLAY_UNLOCK,
             id = "system.virtual-display-create",
             executable = createMethod,
             description = "DisplayManagerService\$BinderService.createVirtualDisplay",
@@ -69,7 +81,7 @@ internal object VirtualDisplaySystemHooks {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
                 !Prefs.isEnabled(Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED)
             ) {
-                return@intercept chain.proceed()
+                return@interceptGuarded chain.proceed()
             }
             val args = chain.args.toMutableList()
             val config = args.getOrNull(0) as? VirtualDisplayConfig
@@ -78,7 +90,7 @@ internal object VirtualDisplaySystemHooks {
                 upgradeVirtualDisplayConfig(config)
             } else {
                 null
-            } ?: return@intercept chain.proceed()
+            } ?: return@interceptGuarded chain.proceed()
             args[0] = upgraded
             activeNexoDisplayCreation.set(true)
             try {
@@ -97,7 +109,8 @@ internal object VirtualDisplaySystemHooks {
         }.firstOrNull()
 
         if (checkPermMethod != null) {
-            hooks.intercept(
+            hooks.interceptGuarded(
+                moduleId = HookModuleId.VIRTUAL_DISPLAY_UNLOCK,
                 id = "system.virtual-display-permission",
                 executable = checkPermMethod,
                 description = "DisplayManagerService.checkCallingPermission",
@@ -140,7 +153,8 @@ internal object VirtualDisplaySystemHooks {
             Int::class.javaPrimitiveType!!,
         ) ?: return
 
-        hooks.intercept(
+        hooks.interceptGuarded(
+            moduleId = HookModuleId.VIRTUAL_DISPLAY_UNLOCK,
             id = "system.virtual-display-move-task",
             executable = moveMethod,
             description = "ActivityTaskManagerService.moveRootTaskToDisplay",
@@ -153,7 +167,7 @@ internal object VirtualDisplaySystemHooks {
                     ?.any { it == ModuleConfig.NEXO_PACKAGE } == true
             }.getOrDefault(false)
             if (!isNexoCaller) {
-                return@intercept chain.proceed()
+                return@interceptGuarded chain.proceed()
             }
             val token = Binder.clearCallingIdentity()
             try {

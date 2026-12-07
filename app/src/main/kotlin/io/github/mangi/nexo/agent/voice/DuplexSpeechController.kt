@@ -52,19 +52,44 @@ internal class DuplexSpeechController(
     private var foregroundClaimed = false
     @Volatile var active = false
         private set
+    @Volatile var muted = false
+        private set
     val userSpeaking get() = synchronized(lock) { capture != null || recognizing }
+
+    fun setMuted(muted: Boolean) {
+        synchronized(lock) {
+            if (this.muted == muted) return
+            this.muted = muted
+            if (muted) {
+                capture?.cancel()
+                capture = null
+                recognizing = false
+                interrupted = false
+                preroll.drain()
+            }
+        }
+        if (active) {
+            onCaptureStatus(!muted)
+        }
+    }
 
     fun start() {
         if (active) return
         val token = ++generation
         active = true
+        muted = false
         interrupted = false
         try {
-            lease = SpeechAudioLease(context, duplexGroup = audioGroup) { stop() }.also { it.acquire(false) }
+            lease = SpeechAudioLease(
+                context = context,
+                duplexGroup = audioGroup,
+                interruptOnBecomingNoisy = false,
+                voiceCommunication = true,
+            ) { stop() }.also { it.acquire(playback = false, requestFocus = true) }
             foregroundClaimed = true
             foreground(true)
             val frames: (ByteArray) -> Unit = { frame -> synchronized(lock) {
-                if (active && token == generation) { val current = capture; if (current == null) preroll.add(frame) else current.offer(frame) }
+                if (active && !muted && token == generation) { val current = capture; if (current == null) preroll.add(frame) else current.offer(frame) }
             } }
             val ended = { scope.launch(Dispatchers.Main.immediate) { if (token == generation) endUtterance() }; Unit }
             val failure: (String) -> Unit = { message -> scope.launch(Dispatchers.Main.immediate) {
@@ -75,15 +100,15 @@ internal class DuplexSpeechController(
                 onFailure = failure, playbackActive = playbackActive, onPcm = frames, continuousSilenceMs = endpointSilenceMs)
             monitor = created
             created.start({ status ->
-                if (token == generation) onCaptureStatus(status.canHearUser)
+                if (token == generation) onCaptureStatus(status.canHearUser && !muted)
                 if (token == generation && !status.canHearUser) { stop(); onUnavailable(status.reason ?: "设备无法开启回声消除") }
-            }, {}, { if (active && token == generation) beginUtterance() })
+            }, {}, { if (active && !muted && token == generation) beginUtterance() })
         } catch (failure: Throwable) { stop(); onUnavailable(failure.message ?: "双工语音启动失败") }
     }
 
     private fun beginUtterance() {
         synchronized(lock) {
-            if (!active || recognizing || capture != null) return
+            if (!active || muted || recognizing || capture != null) return
             interrupted = false; recognizing = true
             lateinit var segment: DuplexUtteranceCapture
             segment = DuplexUtteranceCapture { scope.launch(Dispatchers.Main.immediate) { synchronized(lock) { if (capture === segment) capture = null } } }
@@ -96,7 +121,7 @@ internal class DuplexSpeechController(
     private fun endUtterance() = synchronized(lock) { capture?.finish(); capture = null }
 
     fun transcript(preview: String) {
-        if (!active || interrupted || preview.isBlank() || !recognizing) return
+        if (!active || muted || interrupted || preview.isBlank() || !recognizing) return
         interrupted = true
         val token = generation
         scope.launch(Dispatchers.Main.immediate) { if (active && token == generation && playbackActive()) onInterrupted() }
@@ -108,7 +133,7 @@ internal class DuplexSpeechController(
 
     fun stop() {
         if (!active && monitor == null && lease == null) return
-        generation++; active = false
+        generation++; active = false; muted = false
         onCaptureStatus(false)
         synchronized(lock) { capture?.cancel(); capture = null; recognizing = false; interrupted = false; preroll.drain() }
         val old = monitor; monitor = null

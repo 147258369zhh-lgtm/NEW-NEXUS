@@ -36,6 +36,6 @@ internal class RuntimeModelTaskHarness(
         } as RuntimeRunRegistry.Admission.Accepted
         accepted.run.prepared(request)
         val cancellation = caller.register { session.controller.cancel() }
-        try { return executor.execute(session, request).result } finally { cancellation.close() }
+        try { return kotlinx.coroutines.runBlocking { executor.execute(session, request).result } } finally { cancellation.close() }
     }
 }

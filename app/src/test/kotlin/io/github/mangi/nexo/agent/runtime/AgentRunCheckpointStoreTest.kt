@@ -3,6 +3,7 @@ package io.github.mangi.nexo.agent.runtime
 import android.content.Context
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.data.db.NexoDatabase
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -22,11 +23,11 @@ class AgentRunCheckpointStoreTest {
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
         NexoDatabase.closeForTests()
-        context.deleteDatabase("nexo.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
     }
 
     @Test
-    fun searchSuggestionsNeverReachCheckpointEvenThroughDirectAppend() {
+    fun searchSuggestionsNeverReachCheckpointEvenThroughDirectAppend() = runBlocking {
         val request = request("search-transient")
         val recorder = AgentRunCheckpointRecorder.create(context, request)!!
         val event = AgentEvent.SearchSuggestions(1, 0, "<div>短期搜索建议</div>")
@@ -39,7 +40,7 @@ class AgentRunCheckpointStoreTest {
     }
 
     @Test
-    fun recorderCoalescesTextAndPreservesVisibleToolTrace() {
+    fun recorderCoalescesTextAndPreservesVisibleToolTrace() = runBlocking {
         var nowNanos = 0L
         val request = request("run-1")
         val recorder = AgentRunCheckpointRecorder.create(
@@ -81,6 +82,7 @@ class AgentRunCheckpointStoreTest {
             )
         )
 
+        recorder.flush()
         val restored = AgentRunCheckpointStore.list(context).single()
         val delta = restored.events.filterIsInstance<AgentEvent.AssistantBlockDelta>().single()
         assertEquals("你好", delta.delta)
@@ -107,7 +109,7 @@ class AgentRunCheckpointStoreTest {
     }
 
     @Test
-    fun checkpointsRemainVisibleToAReplacementUiInTheSameProcess() {
+    fun checkpointsRemainVisibleToAReplacementUiInTheSameProcess() = runBlocking {
         val request = request("run-2")
         assertTrue(
             AgentRunCheckpointStore.start(
@@ -130,7 +132,7 @@ class AgentRunCheckpointStoreTest {
     }
 
     @Test
-    fun discardRemovesCheckpointWithoutFlushingBufferedText() {
+    fun discardRemovesCheckpointWithoutFlushingBufferedText() = runBlocking {
         val recorder = AgentRunCheckpointRecorder.create(
             context = context,
             request = request("run-discard"),

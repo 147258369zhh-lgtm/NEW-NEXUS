@@ -298,7 +298,7 @@ class BudgetCsvSummaryChatTest {
         }
     }
 
-    private fun liveChat(csv: String, rows: Int, total: String, expectedGroups: Map<String, String>,
+    private suspend fun liveChat(csv: String, rows: Int, total: String, expectedGroups: Map<String, String>,
         evidence: File, training: Boolean = false, skillId: String? = null, installedBody: String? = null,
         change: String = "", expectGroupCount: Boolean = false): String {
         val workspace = File(TerminalRuntime.userWorkspacePath).canonicalFile
@@ -361,7 +361,7 @@ class BudgetCsvSummaryChatTest {
 
     private val jsonFence = Regex("(?ims)^[ \\t]*\u0060{3}(?:json)?[ \\t]*\\R(.*?)^[ \\t]*\u0060{3}[ \\t]*$")
 
-    private fun checkChatReceipt(csv: String, rows: Int, total: String, groups: Map<String, String>) {
+    private suspend fun checkChatReceipt(csv: String, rows: Int, total: String, groups: Map<String, String>) {
         val file = File.createTempFile("budget-summary-", ".csv", File(TerminalRuntime.userWorkspacePath))
         val received = AtomicReference<JSONObject>()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)

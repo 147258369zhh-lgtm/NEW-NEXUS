@@ -5,6 +5,7 @@ import io.github.mangi.nexo.agent.runtime.AgentRuntimeClient
 import io.github.mangi.nexo.core.AndroidAgentLogger
 import io.github.mangi.nexo.core.safeLogType
 import io.github.mangi.nexo.fork.diagnostics.RuntimeDebugTrace
+import io.github.mangi.nexo.fork.jobs.NexoJobKernel
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +33,9 @@ internal object AgentTaskBackgroundExecutor {
                         cancelRemoteA2ATask(appContext, agentId, remoteTaskId)
                     },
                     resultStore = AgentTaskResultStore(appContext),
+                    jobKernel = NexoJobKernel.forContext(appContext) { agentId, remoteTaskId ->
+                        cancelRemoteA2ATask(appContext, agentId, remoteTaskId)
+                    },
                 )
                 coroutineScope {
                     coordinator.resumeWaiting(runId, continuationInput.trim()) {

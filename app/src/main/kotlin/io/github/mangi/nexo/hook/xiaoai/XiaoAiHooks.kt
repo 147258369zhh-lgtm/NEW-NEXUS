@@ -16,6 +16,7 @@ import io.github.mangi.nexo.core.ModuleLogger
 import io.github.mangi.nexo.core.safeLogType
 import io.github.libxposed.api.XposedInterface.HookHandle
 import io.github.libxposed.api.XposedModule
+import io.github.zhh_lgtm.nexo.kernel.api.HookModuleId
 import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CopyOnWriteArrayList
@@ -86,7 +87,7 @@ internal object XiaoAiHooks {
         classLoader: ClassLoader,
     ): HookInstallation {
         val hooks = HookRegistrar(module, rootLogger, "XiaoAi")
-        return hooks.install {
+        val installation = hooks.install {
             hookApplicationBootstrap(
                 hooks = this,
                 module = module,
@@ -94,6 +95,14 @@ internal object XiaoAiHooks {
                 classLoader = classLoader,
             )
         }
+        if (installation.report.installedCount == 0) {
+            hooks.reportTelemetry(
+                moduleId = HookModuleId.XIAOAI_TAKEOVER,
+                installIncompatible = true,
+                incompatibleDetail = "未找到超级小爱 Application 版本门禁入口",
+            )
+        }
+        return installation
     }
 
     private fun hookApplicationBootstrap(
@@ -112,7 +121,8 @@ internal object XiaoAiHooks {
             )
             return
         }
-        hooks.intercept(
+        hooks.interceptGuarded(
+            moduleId = HookModuleId.XIAOAI_TAKEOVER,
             id = "xiaoai.bootstrap",
             executable = onCreate,
             description = "XiaoAi VAApplication.onCreate",
@@ -124,8 +134,15 @@ internal object XiaoAiHooks {
                     module = module,
                     rootLogger = rootLogger,
                     classLoader = classLoader,
+                    context = context,
                 )
             } else {
+                hooks.reportTelemetry(
+                    moduleId = HookModuleId.XIAOAI_TAKEOVER,
+                    context = context,
+                    installIncompatible = true,
+                    incompatibleDetail = "超级小爱版本 $versionCode 不在适配范围 (需要 $SUPPORTED_VERSION_CODE)",
+                )
                 hooks.logger.warnThrottled("xiaoai_unsupported_version") {
                     "超级小爱版本不在静态适配范围，保持原生行为: versionCode=$versionCode"
                 }
@@ -138,6 +155,7 @@ internal object XiaoAiHooks {
         module: XposedModule,
         rootLogger: ModuleLogger,
         classLoader: ClassLoader,
+        context: Context? = null,
     ) {
         if (!businessHooksInstalled.compareAndSet(false, true)) return
         val hooks = HookRegistrar(module, rootLogger, "XiaoAi")
@@ -151,6 +169,7 @@ internal object XiaoAiHooks {
             schedulePendingResultDrains(logger, classLoader)
         }
         deferredHookHandles += installation.handles
+        hooks.reportTelemetry(moduleId = HookModuleId.XIAOAI_TAKEOVER, context = context)
         rootLogger.scoped("XiaoAi").info(installation.report.summary())
     }
 
@@ -190,7 +209,8 @@ internal object XiaoAiHooks {
             )
             return
         }
-        hooks.intercept(
+        hooks.interceptGuarded(
+            moduleId = HookModuleId.XIAOAI_TAKEOVER,
             id = "xiaoai.query-info",
             executable = method,
             description = "XiaoAi OperationManager.setQueryInfo",
@@ -246,7 +266,8 @@ internal object XiaoAiHooks {
             )
             return
         }
-        hooks.intercept(
+        hooks.interceptGuarded(
+            moduleId = HookModuleId.XIAOAI_TAKEOVER,
             id = "xiaoai.asr-final",
             executable = method,
             description = "XiaoAi final ASR result",
@@ -302,7 +323,8 @@ internal object XiaoAiHooks {
             )
             return
         }
-        hooks.intercept(
+        hooks.interceptGuarded(
+            moduleId = HookModuleId.XIAOAI_TAKEOVER,
             id = "xiaoai.card-sink",
             executable = method,
             description = "XiaoAi FloatManager.addCard",
@@ -335,7 +357,8 @@ internal object XiaoAiHooks {
             )
             return
         }
-        hooks.intercept(
+        hooks.interceptGuarded(
+            moduleId = HookModuleId.XIAOAI_TAKEOVER,
             id = "xiaoai.outbound",
             executable = method,
             description = "XiaoAi MiSpeechEngine.C0",
@@ -380,7 +403,8 @@ internal object XiaoAiHooks {
             return
         }
         methods.forEachIndexed { index, method ->
-            hooks.intercept(
+            hooks.interceptGuarded(
+                moduleId = HookModuleId.XIAOAI_TAKEOVER,
                 id = "xiaoai.agent-action.$index",
                 executable = method,
                 description = "XiaoAi ${method.name}(Agent.Action)",
@@ -409,7 +433,8 @@ internal object XiaoAiHooks {
             )
             return
         }
-        hooks.intercept(
+        hooks.interceptGuarded(
+            moduleId = HookModuleId.XIAOAI_TAKEOVER,
             id = "xiaoai.session-clear",
             executable = method,
             description = "XiaoAi MiSpeechEngine session clear",
@@ -626,6 +651,7 @@ internal object XiaoAiHooks {
         val handler = Handler(Looper.getMainLooper())
         longArrayOf(1_000L, 5_000L, 15_000L).forEach { delay ->
             handler.postDelayed({
+                if (!Prefs.isHookModuleEnabled(HookModuleId.XIAOAI_TAKEOVER)) return@postDelayed
                 val context = AgentAppContext.resolve() ?: return@postDelayed
                 try {
                     executor.execute {

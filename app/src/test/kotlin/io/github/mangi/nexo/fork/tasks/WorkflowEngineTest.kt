@@ -212,6 +212,59 @@ class WorkflowEngineTest {
         assertEquals(0, calls)
     }
 
+    @Test fun deterministicAuthRequiredResetsStepStartedAndResumesCleanlyAfterApproval() = runBlocking {
+        var persisted = WorkflowCheckpoint()
+        val deterministicCalls = mutableListOf<String>()
+        val agentCalls = mutableListOf<String>()
+        var approved = false
+        val engine = WorkflowEngine(
+            state = { ready },
+            agent = { s, _, _ -> agentCalls += s.id; AgentTaskExecutionResult.Succeeded(s.id, "agent:${s.id}") },
+            notify = { _, _ -> },
+            journal = { _, _ -> },
+            persistCheckpoint = { persisted = it },
+            deterministicExecutor = { s, _, _, _ ->
+                deterministicCalls += s.id
+                if (!approved) {
+                    DeterministicStepOutcome(
+                        result = AgentTaskExecutionResult.AuthRequired("等待插件审批", approvalId = "apr-wf-001"),
+                        elapsedMs = 1L,
+                        approvalId = "apr-wf-001",
+                    )
+                } else {
+                    DeterministicStepOutcome(
+                        result = AgentTaskExecutionResult.Succeeded("plugin-ok", "插件步骤已完成"),
+                        elapsedMs = 1L,
+                    )
+                }
+            },
+        )
+        val spec = AutomationSpec(
+            listOf(
+                WorkflowStep("plugin_step", WorkflowStepKind.PLUGIN2, "插件操作", pluginId = "dev.p", cliAction = "run"),
+                step("after"),
+            ),
+        )
+
+        val paused = engine.run(spec, "input", "task-run-1")
+        assertTrue(paused is AgentTaskExecutionResult.AuthRequired)
+        assertEquals("apr-wf-001", (paused as AgentTaskExecutionResult.AuthRequired).approvalId)
+        assertFalse("AuthRequired must reset stepStarted to avoid WORKFLOW_STEP_UNCONFIRMED", persisted.stepStarted)
+        assertEquals("apr-wf-001", persisted.pendingApprovalId)
+        assertEquals(0, persisted.nextStepIndex)
+        assertEquals(listOf("plugin_step"), deterministicCalls)
+
+        // After user approves the pending item, resuming from persisted checkpoint must run cleanly.
+        approved = true
+        val resumed = engine.run(spec, "input", "task-run-1", persisted)
+        assertTrue("Expected Succeeded on resume, got $resumed", resumed is AgentTaskExecutionResult.Succeeded)
+        assertEquals(listOf("plugin_step", "plugin_step"), deterministicCalls)
+        assertEquals(listOf("after"), agentCalls)
+        assertFalse(persisted.stepStarted)
+        assertNull(persisted.pendingApprovalId)
+        assertEquals(2, persisted.nextStepIndex)
+    }
+
     @Test fun durableWaitReturnsBeforeDeadlineAndResumesFromPersistedDeadline() = runBlocking {
         var now = 1_000L
         var persisted = WorkflowCheckpoint()

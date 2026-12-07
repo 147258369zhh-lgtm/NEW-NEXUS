@@ -19,7 +19,7 @@ object OrderedModelFallback {
 
     data class Attempt(val previousRound: Int, val index: Int, val count: Int, val failureKind: ModelFailureKind)
 
-    fun <Config, Requirements, Response, Failure : Exception> run(
+    inline fun <Config, Requirements, Response, Failure : Exception> run(
         primary: Config,
         trackedFailureType: Class<Failure>,
         progress: Progress,
@@ -32,14 +32,11 @@ object OrderedModelFallback {
         constrainAlternate: (Config) -> Config,
         complete: (Config, orderedFallback: Boolean) -> Response,
     ): Response {
-        fun canRetry(failure: Failure) = eligibleRun() && progress.canRestart &&
-            !hasTranscript(failure) && canTryNext(failure.cause)
-
         val initialFailure = try {
             return complete(primary, false)
         } catch (failure: Exception) {
             val tracked = trackedFailureType.takeIf { it.isInstance(failure) }?.cast(failure) ?: throw failure
-            if (!canRetry(tracked)) throw tracked
+            if (!(eligibleRun() && progress.canRestart && !hasTranscript(tracked) && canTryNext(tracked.cause))) throw tracked
             tracked
         }
         // Preparing requirements and reading the stored configuration have distinct failure handling.
@@ -54,7 +51,7 @@ object OrderedModelFallback {
         }
         var lastFailure = initialFailure
         for ((index, alternate) in alternates.withIndex()) {
-            if (!canRetry(lastFailure)) throw lastFailure
+            if (!(eligibleRun() && progress.canRestart && !hasTranscript(lastFailure) && canTryNext(lastFailure.cause))) throw lastFailure
             onFallback(Attempt(progress.lastRound, index + 1, alternates.size, classify(lastFailure.cause)))
             val config = constrainAlternate(alternate)
             try {

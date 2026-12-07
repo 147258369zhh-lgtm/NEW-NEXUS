@@ -93,6 +93,61 @@ internal object Plugin2ControlProvider : NexoControlProvider {
                 ))
             },
         ),
+        NexoControlRegistration(
+            info = NexoControlCapabilityInfo(
+                id = "plugins.reload",
+                title = "热重载本地开发插件",
+                category = "插件",
+                summary = "按 plugin_id 从 dev/ 目录重新校验并热重载插件",
+                danger = NexoControlDanger.CONFIRM,
+                parameters = pluginIdSchema(includeOptionalPagePath = false),
+                canRead = false,
+            ),
+            execute = { context, params ->
+                JSONObject(Plugin2AgentTool.execute(
+                    context,
+                    JSONObject().put("action", "reload").put("plugin_id", params.optString("plugin_id").trim()),
+                ))
+            },
+        ),
+        NexoControlRegistration(
+            info = NexoControlCapabilityInfo(
+                id = "plugins.inspect",
+                title = "离屏检查插件页面",
+                category = "插件",
+                summary = "采集插件页面 DOM、控制台错误与布局指标，并向 ArtifactBus 注册 PLUGIN_PAGE 句柄",
+                danger = NexoControlDanger.SAFE,
+                parameters = pluginIdSchema(includeOptionalPagePath = true),
+                canRead = false,
+            ),
+            execute = { context, params ->
+                JSONObject(Plugin2AgentTool.execute(
+                    context,
+                    JSONObject()
+                        .put("action", "inspect")
+                        .put("plugin_id", params.optString("plugin_id").trim())
+                        .put("page_path", params.optString("page_path").trim())
+                        .put("read_image", params.optBoolean("read_image", false)),
+                ))
+            },
+        ),
+        NexoControlRegistration(
+            info = NexoControlCapabilityInfo(
+                id = "plugins.audit",
+                title = "静态安全审计插件代码",
+                category = "插件",
+                summary = "扫描插件未声明外部域名、敏感路径访问、动态执行与宿主逃逸特征",
+                danger = NexoControlDanger.SAFE,
+                parameters = pluginIdSchema(includeOptionalPagePath = false),
+                canRead = false,
+            ),
+            execute = { context, params ->
+                JSONObject(Plugin2AgentTool.execute(
+                    context,
+                    JSONObject().put("action", "audit").put("plugin_id", params.optString("plugin_id").trim()),
+                ))
+            },
+        ),
     )
 
     internal fun listPlugins(context: Context): JSONObject {

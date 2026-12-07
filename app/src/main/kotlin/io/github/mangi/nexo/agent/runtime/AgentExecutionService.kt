@@ -9,6 +9,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -29,10 +30,14 @@ internal open class AgentExecutionService : Service() {
     private val owner = ownerSequence.incrementAndGet()
     private var foregroundActive = false
     @Volatile private var startRejected = false
+    private val petPrefListener: () -> Unit = {
+        mainHandler.post { if (instance === this && foregroundActive) refreshNotification() }
+    }
 
     override fun onCreate() {
         super.onCreate()
         instance = this
+        PetNotificationPreferences.addListener(petPrefListener)
         leases.attachOwner(owner)
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
@@ -51,10 +56,12 @@ internal open class AgentExecutionService : Service() {
                 startForeground(NOTIFICATION_ID, notification())
             }
             foregroundActive = true
+            startRejected = false
         } catch (failure: RuntimeException) {
             startRejected = true
             AndroidAgentLogger.warn("Execution service foreground failed: type=${failure.safeLogType()}")
             stopTasks(startFailed = true)
+            mainHandler.post { if (instance === this && !foregroundActive) refreshNotification() }
         }
     }
 
@@ -68,6 +75,7 @@ internal open class AgentExecutionService : Service() {
                 refreshNotification()
             }
             else -> {
+                startRejected = false
                 ensureForeground()
                 refreshNotification()
             }
@@ -78,6 +86,9 @@ internal open class AgentExecutionService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        foregroundActive = false
+        startRejected = false
+        PetNotificationPreferences.removeListener(petPrefListener)
         if (instance === this) instance = null
         // 销毁时同样收回本服务拥有的任务。回收在独立有界工作线程上完成，不阻塞 Main。
         stopQueue.close(leases.drainOwner(owner))
@@ -112,14 +123,29 @@ internal open class AgentExecutionService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val taskCount = if (activeRunCount > 0) activeRunCount else leases.count()
+        val detailText = executionText(this, status, taskCount)
+        val showPet = PetNotificationPreferences.isEnabled()
+        val petMood = NexoNotificationPetBadge.moodForOverlayStatus(status)
         val builder = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(getString(R.string.execution_title))
-            .setContentText(executionText(this, status, taskCount))
+            .setContentText(detailText)
+            .setColor(BRAND_ACCENT_COLOR)
+            .setUsesChronometer(true)
+            .setShowWhen(true)
+            .setWhen(runStartedAtMs)
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .addAction(Notification.Action.Builder(null, getString(R.string.execution_stop), stop).build())
+        if (showPet) {
+            builder.setLargeIcon(Icon.createWithBitmap(NexoNotificationPetBadge.renderLargeBadge(this, petMood)))
+        }
+        val currentStep = progressCurrent
+        val totalSteps = progressTotal
+        if (totalSteps > 0 && (status == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA)) {
+            builder.setProgress(totalSteps, currentStep.coerceIn(0, totalSteps), false)
+        }
         quietGuiControl?.let { control ->
             val intent = Intent(this, io.github.mangi.nexo.agent.runtime.AgentExecutionService::class.java)
                 .setAction(if (control.resume) ACTION_GUI_RESUME else ACTION_GUI_PAUSE)
@@ -130,11 +156,26 @@ internal open class AgentExecutionService : Service() {
         }
         // 只有允许显示进度的 Agent run 才申请提升为 Live Update；终端会话、Linux 启动等长驻任务不属于"正在进行、需要持续关注"的活动。
         if (status != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+            val progressStyle = Notification.ProgressStyle().apply {
+                if (totalSteps > 0) {
+                    setProgressSegments(listOf(Notification.ProgressStyle.Segment(totalSteps)))
+                    setProgress(currentStep.coerceIn(0, totalSteps))
+                } else {
+                    setProgressIndeterminate(true)
+                }
+                if (showPet) {
+                    setProgressTrackerIcon(
+                        Icon.createWithBitmap(NexoNotificationPetBadge.renderTrackerBadge(this@AgentExecutionService, petMood)),
+                    )
+                }
+            }
             builder
-                .setStyle(Notification.ProgressStyle().setProgressIndeterminate(true))
+                .setStyle(progressStyle)
                 .setShortCriticalText(status.shortText())
             // 请求方法从 API 36.1 才公开；标准 extra 也可供支持该协议的 API 36 系统读取。
             builder.extras.putBoolean("android.requestPromotedOngoing", true)
+        } else {
+            builder.setStyle(Notification.BigTextStyle().bigText(detailText))
         }
         return builder.build()
     }
@@ -154,6 +195,7 @@ internal open class AgentExecutionService : Service() {
         private const val ACTION_GUI_PAUSE = "nexo.execution.QUIET_GUI_PAUSE"
         private const val ACTION_GUI_RESUME = "nexo.execution.QUIET_GUI_RESUME"
         private const val ACTION_STOP = "io.github.mangi.nexo.action.STOP_USER_EXECUTION"
+        private const val BRAND_ACCENT_COLOR = 0xFF3482FF.toInt()
         private val leases = ExecutionLeaseRegistry()
         private val ownerSequence = AtomicLong()
         private val mainHandler = Handler(Looper.getMainLooper())
@@ -162,6 +204,9 @@ internal open class AgentExecutionService : Service() {
         private var activeRunCount = 0
         private var quietGuiControl: RunProgressPresentation.GuiAction? = null
         private var publishedPresentation: RunProgressPresentation.NotificationKey? = null
+        private var progressCurrent = 0
+        private var progressTotal = 0
+        private var runStartedAtMs = System.currentTimeMillis()
 
         internal fun hasVisibleControlNotification(): Boolean {
             val service = instance?.takeIf { it.foregroundActive } ?: return false
@@ -171,17 +216,29 @@ internal open class AgentExecutionService : Service() {
         }
 
         /** null 表示没有可展示的进度，任务和前台租约仍可能在运行。只在通知呈现变化时刷新。 */
-        fun updateRunStatus(context: Context, status: AgentOverlayStatus?, activeRunCount: Int,
+        fun updateRunStatus(
+            context: Context,
+            status: AgentOverlayStatus?,
+            activeRunCount: Int,
             quietGuiControl: RunProgressPresentation.GuiAction? = null,
+            progressCurrent: Int = 0,
+            progressTotal: Int = 0,
         ) {
             mainHandler.post {
+                val hadStatus = runStatus != null
                 runStatus = status
+                if (!hadStatus && status != null) {
+                    runStartedAtMs = System.currentTimeMillis()
+                }
                 this.activeRunCount = activeRunCount
                 val count = if (activeRunCount > 0) activeRunCount else leases.count()
                 this.quietGuiControl = quietGuiControl
+                val progressChanged = this.progressCurrent != progressCurrent || this.progressTotal != progressTotal
+                this.progressCurrent = progressCurrent.coerceAtLeast(0)
+                this.progressTotal = progressTotal.coerceAtLeast(0)
                 val presentation = RunProgressPresentation.NotificationKey(executionText(context, status, count),
                     status?.let { current -> instance?.run { current.shortText() } }.orEmpty(), status != null, quietGuiControl)
-                if (presentation == publishedPresentation) return@post
+                if (presentation == publishedPresentation && !progressChanged) return@post
                 publishedPresentation = presentation
                 instance?.takeIf { it.foregroundActive }?.refreshNotification()
             }
@@ -203,7 +260,11 @@ internal open class AgentExecutionService : Service() {
             allowBoundFallback: Boolean = false,
             onStop: () -> Unit,
         ): Boolean {
-            if (instance?.startRejected == true) return false
+            // Reset any prior transient background FGS rejection before re-attempting so a single
+            // Android 12+ background denial never permanently latches the singleton.
+            instance?.let { current ->
+                if (current.startRejected) current.startRejected = false
+            }
             if (!leases.acquire(id, allowBoundFallback, onStop)) return true
             return try {
                 context.applicationContext.startForegroundService(Intent(context, io.github.mangi.nexo.agent.runtime.AgentExecutionService::class.java))

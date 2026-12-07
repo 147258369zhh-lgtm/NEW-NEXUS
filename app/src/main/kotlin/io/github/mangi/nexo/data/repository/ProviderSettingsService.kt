@@ -88,7 +88,6 @@ internal class ProviderSettingsService(
     internal fun shouldDiscover(before: ProviderSetting?, after: ProviderSetting): Boolean =
         after.isEnabled && after.authMode == ProviderAuthModes.API_KEY && after.apiKey.isNotBlank() &&
             (after !is GeminiProviderSetting || after.geminiEndpointMode == GeminiEndpointMode.AI_STUDIO) &&
-            !io.github.mangi.nexo.agent.packages.PackageAiRegistry.isPackageProvider(after.id) &&
             (before == null || !RemoteModelCatalog(emptyList(), before, null).matches(after))
 
     companion object {

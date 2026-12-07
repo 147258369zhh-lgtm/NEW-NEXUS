@@ -5,6 +5,7 @@ import io.github.mangi.nexo.agent.model.AgentFileToolCatalog
 import io.github.mangi.nexo.agent.model.AgentCloudToolCatalog
 import io.github.mangi.nexo.agent.model.AgentPhoneToolCatalog
 import io.github.mangi.nexo.agent.model.AgentTerminalToolCatalog
+import io.github.zhh_lgtm.nexo.kernel.api.SubagentLifecycleMode
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -36,8 +37,14 @@ internal data class SubagentProfile(
     val modelRequirements: SubagentModelRequirements = SubagentModelRequirements(),
     val defaultContextWindow: Int? = null,
     val defaultMaxToolCalls: Int? = null,
+    val lifecycleMode: SubagentLifecycleMode = SubagentLifecycleMode.STANDING_SPECIALIST,
     private val requestedToolScopes: List<Set<String>> = emptyList(),
 ) {
+    val isEphemeral: Boolean
+        get() = lifecycleMode == SubagentLifecycleMode.EPHEMERAL
+
+    val isStandingSpecialist: Boolean
+        get() = lifecycleMode == SubagentLifecycleMode.STANDING_SPECIALIST
     fun buildSystemPrompt(): String =
         "$SUBAGENT_ROLE_PREFIX\n\n$roleInstruction"
 
@@ -369,6 +376,7 @@ internal data class SubagentProfile(
                 allowWriteFilesAndTerminal = true,
                 builtin = false,
                 explicitTools = setOf("*"),
+                lifecycleMode = SubagentLifecycleMode.EPHEMERAL,
             ).withRequestedTools(customTools?.let { cleanTools })
         }
     }

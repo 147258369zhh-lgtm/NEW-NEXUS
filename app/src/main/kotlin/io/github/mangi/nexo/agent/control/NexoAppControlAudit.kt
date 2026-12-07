@@ -54,8 +54,8 @@ internal class NexoAppControlAuditStore(context: Context) {
             .put("errorCode", errorCode)
             .put("durationMs", durationMs.coerceAtLeast(0L))
             .put("undone", false)
-        before?.let { entry.put("before", redactSnapshot(capabilityId, it)) }
-        after?.let { entry.put("after", redactSnapshot(capabilityId, it)) }
+        before?.let { entry.put("before", redactObject(it, depth = 0)) }
+        after?.let { entry.put("after", redactObject(it, depth = 0)) }
         before?.let { entry.put("beforeHash", SettingsControlSnapshots.hash(it)) }
         after?.let { entry.put("afterHash", SettingsControlSnapshots.hash(it)) }
         entry.put("rollbackSafe", before != null && after != null &&
@@ -83,7 +83,7 @@ internal class NexoAppControlAuditStore(context: Context) {
         entry.put("phase", phase).put("success", phase in setOf("APPLIED", "NO_CHANGE"))
             .put("durationMs", durationMs.coerceAtLeast(0)).put("errorCode", errorCode)
             .put("completedAt", System.currentTimeMillis())
-        after?.let { entry.put("after", redactSnapshot(entry.optString("capabilityId"), it)).put("afterHash", SettingsControlSnapshots.hash(it)) }
+        after?.let { entry.put("after", redactObject(it, depth = 0)).put("afterHash", SettingsControlSnapshots.hash(it)) }
         entry.put("rollbackSafe", entry.optJSONObject("before")?.let { before ->
             entry.optString("beforeHash") == SettingsControlSnapshots.hash(before) && after != null &&
                 SettingsControlSnapshots.equal(after, entry.getJSONObject("after"))
@@ -144,23 +144,6 @@ internal class NexoAppControlAuditStore(context: Context) {
         }
     }
 
-    // Package settings have larger, schema-bounded name lists. A truncated list cannot be
-    // rollback evidence; preserve only these validated public identifiers in this snapshot.
-    private fun redactSnapshot(capabilityId: String, snapshot: JSONObject): JSONObject {
-        val redacted = redactObject(snapshot, depth = 0)
-        if (capabilityId == "settings.packages.configure") {
-            for ((key, limit) in PACKAGE_PUBLIC_LIST_LIMITS) {
-                val list = snapshot.optJSONArray(key) ?: continue
-                if (list.length() !in (MAX_ARRAY_ITEMS + 1)..limit) continue
-                val existing = (0 until list.length()).map { list.opt(it) }
-                if (existing.all { it is String && PACKAGE_PERMISSION_NAME.matches(it) }) {
-                    redacted.put(key, JSONArray(existing))
-                }
-            }
-        }
-        return redacted
-    }
-
     private fun redactObject(source: JSONObject, depth: Int): JSONObject {
         if (depth >= MAX_DEPTH) return JSONObject().put("truncated", true)
         return JSONObject().also { target ->
@@ -201,8 +184,6 @@ internal class NexoAppControlAuditStore(context: Context) {
         const val DEFAULT_LIMIT = 50
         const val MAX_DEPTH = 4
         const val MAX_ARRAY_ITEMS = 20
-        val PACKAGE_PUBLIC_LIST_LIMITS = mapOf("allowed_tools" to 128, "enabled_extensions" to 32)
-        val PACKAGE_PERMISSION_NAME = Regex("[A-Za-z0-9_][A-Za-z0-9_.-]{0,95}")
         const val MAX_STRING_LENGTH = 500
         const val MAX_KEY_LENGTH = 128
         const val REDACTED = "[REDACTED]"

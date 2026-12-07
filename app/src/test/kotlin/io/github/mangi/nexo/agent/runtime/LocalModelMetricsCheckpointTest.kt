@@ -27,7 +27,7 @@ class LocalModelMetricsCheckpointTest {
     @Before fun setUp() {
         AgentMetricsDatabase.closeForTests()
         LocalModelMetricsDatabase.closeForTests()
-        context.deleteDatabase(LocalModelMetricsDatabase.NAME)
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         runBlocking { LocalModelMetricsStore.clear(context) }
         agentDatabase = Room.inMemoryDatabaseBuilder(context, AgentMetricsDatabase::class.java)
             .allowMainThreadQueries().build()
@@ -37,7 +37,7 @@ class LocalModelMetricsCheckpointTest {
         agentDatabase.close()
         AgentMetricsDatabase.closeForTests()
         LocalModelMetricsDatabase.closeForTests()
-        context.deleteDatabase(LocalModelMetricsDatabase.NAME)
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
     }
 
     @Test fun localMetricSampleIdentityUsesTheEntireRunAndRequestKeys() {

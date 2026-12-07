@@ -13,7 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -53,7 +53,7 @@ internal fun rememberLocalSpeechVoiceContent(
 ): @Composable () -> Unit {
     val context = LocalContext.current.applicationContext
     val records by rememberLocalModelRecords()
-    val runtimeStates by LocalSpeechRuntime.states.collectAsState()
+    val runtimeStates by LocalSpeechRuntime.states.collectAsStateWithLifecycle()
     val settings = store.settings
     val record = records.firstOrNull { it.id == settings.localTtsModelId }
     val family = SpeechLocalVoiceCatalog.family(record)
@@ -270,7 +270,7 @@ internal fun LocalSpeechPreviewSection(store: SpeechSettingsStore, previewText: 
     val context = LocalContext.current.applicationContext
     val records by rememberLocalModelRecords()
     val record = records.firstOrNull { it.id == store.settings.localTtsModelId }
-    val playback by store.playback.state.collectAsState()
+    val playback by store.playback.state.collectAsStateWithLifecycle()
     val playing = playback.messageId != null
 
     Column {

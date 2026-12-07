@@ -75,7 +75,7 @@ internal object LinuxPrivilegedCapabilitiesProbe {
     suspend fun probe(
         backend: LinuxExecutionBackend,
         rootfs: File,
-        distribution: LinuxDistribution = LinuxDistribution.DEBIAN,
+        distribution: LinuxDistribution = LinuxDistribution.UBUNTU,
     ): LinuxPrivilegedCapabilityReport {
         if (backend == LinuxExecutionBackend.PROOT) {
             return LinuxPrivilegedCapabilityReport(
@@ -148,6 +148,7 @@ internal object LinuxPrivilegedCapabilitiesProbe {
             distribution.terminalEnvironment,
             rootfs.absolutePath,
             identity = "root",
+            linuxBackend = backend,
         )
         val output = result.output
         val tmpfsOk = output.lineSequence().any { it.trim() == "NEXO_TMPFS_OK=1" }

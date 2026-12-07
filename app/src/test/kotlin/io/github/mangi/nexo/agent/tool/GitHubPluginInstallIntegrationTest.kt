@@ -13,6 +13,7 @@ import java.security.MessageDigest
 import java.util.Base64
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.runBlocking
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -50,12 +51,12 @@ class GitHubPluginInstallIntegrationTest {
         org.robolectric.util.ReflectionHelpers.setStaticField(
             io.github.mangi.nexo.agent.plugin2.Plugin2RuntimeManager::class.java, "instance", null)
         NexoDatabase.closeForTests()
-        context.deleteDatabase("nexo.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         project = Plugin2Scaffold.create(temporaryFolder.newFolder(), PLUGIN_ID, "GitHub Style", "style-mod")
     }
 
     @Test
-    fun preparedStyleModInstallsFromPinnedCommitAndRetryReusesInstallDirectory() {
+    fun preparedStyleModInstallsFromPinnedCommitAndRetryReusesInstallDirectory(): Unit = runBlocking {
         val manifest = JSONObject(File(project, "plugin.json").readText())
         val version = manifest.getString("version")
         val radius = manifest.getJSONObject("contributes").getJSONObject("styleTokens")
@@ -87,7 +88,7 @@ class GitHubPluginInstallIntegrationTest {
             // A style override is privileged and must remain inactive until an explicit user decision.
             assertFalse(record.approved)
             assertNull(store.activeStyleTokens())
-            kotlinx.coroutines.runBlocking { store.recordPrivilegedApproval(record, granted = true) }
+            store.recordPrivilegedApproval(record, granted = true)
             assertEquals(radius, store.activeStyleTokens()?.chatInputRadius)
             assertArrayEquals(File(project, PANEL).readBytes(), File(record.installDir, PANEL).readBytes())
 
@@ -104,17 +105,17 @@ class GitHubPluginInstallIntegrationTest {
     }
 
     @Test
-    fun archiveMissingReferencedPanelCannotPrepareOrInstall() {
+    fun archiveMissingReferencedPanelCannotPrepareOrInstall(): Unit = runBlocking {
         localTools(omitFromZip = PANEL).use { assertPreparationRejected(it) }
     }
 
     @Test
-    fun committedPanelWithoutRootCannotPrepareOrInstall() {
+    fun committedPanelWithoutRootCannotPrepareOrInstall(): Unit = runBlocking {
         File(project, PANEL).writeText("""{"v":1,"state":{}}""")
         localTools().use { assertPreparationRejected(it) }
     }
 
-    private fun assertPreparationRejected(tools: AgentLocalTools) {
+    private suspend fun assertPreparationRejected(tools: AgentLocalTools) {
         val inspection = inspect(tools)
         assertTrue(inspection.toString(), inspection.getBoolean("ok"))
         val items = inspection.getJSONArray("plugin_manifests")
@@ -132,7 +133,7 @@ class GitHubPluginInstallIntegrationTest {
         assertNull(Plugin2Store(context).findRecord(PLUGIN_ID))
     }
 
-    private fun inspect(tools: AgentLocalTools): JSONObject {
+    private suspend fun inspect(tools: AgentLocalTools): JSONObject {
         val args = JSONObject().put("repository", REPOSITORY).put("ref", COMMIT_SHA)
             .put("path", PROJECT_PATH).put("preparePlugin", true)
         val result = call(tools, "inspect", "skills_inspect_github", args)
@@ -143,7 +144,7 @@ class GitHubPluginInstallIntegrationTest {
         return result
     }
 
-    private fun call(tools: AgentLocalTools, id: String, name: String, args: JSONObject): JSONObject =
+    private suspend fun call(tools: AgentLocalTools, id: String, name: String, args: JSONObject): JSONObject =
         JSONObject(tools.execute(AgentModelClient.ToolCall(id, name, args.toString())).content)
 
     private fun localTools(omitFromZip: String? = null): AgentLocalTools {

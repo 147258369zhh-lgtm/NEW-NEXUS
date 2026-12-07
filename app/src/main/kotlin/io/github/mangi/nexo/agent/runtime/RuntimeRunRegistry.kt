@@ -3,9 +3,11 @@ package io.github.mangi.nexo.agent.runtime
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.agent.overlay.AgentOverlayState
 import io.github.zhh_lgtm.nexo.run.RunAdmissionRegistry
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CompletableDeferred
 
 /** 请求摄取前占位；同一会话直到终态提交完成都只有一个写入者。 */
 internal class RuntimeRunRegistry(private val capacity: Int = MAX_ACTIVE_RUNS) {
@@ -32,7 +34,8 @@ internal class RuntimeRunRegistry(private val capacity: Int = MAX_ACTIVE_RUNS) {
         var hasExecutedForegroundTool: Boolean = false
         var completedContext: CompletedContext? = null
         internal var predecessors: List<Run> = emptyList()
-        private val terminal = CountDownLatch(1)
+        private val terminalFuture = CompletableFuture<Unit>()
+        private val terminalDeferred = CompletableDeferred<Unit>()
         private val executionClaimed = AtomicBoolean(false)
 
         // Either the worker or a preflight failure owns the only terminal commit. Cancelling
@@ -65,7 +68,7 @@ internal class RuntimeRunRegistry(private val capacity: Int = MAX_ACTIVE_RUNS) {
             val worker = Thread.currentThread()
             val cancellation = session.controller.register(worker::interrupt)
             try {
-                predecessors.forEach { previous -> previous.terminal.await() }
+                predecessors.forEach { previous -> previous.terminalFuture.get() }
             } catch (_: InterruptedException) {
                 worker.interrupt()
                 throw AgentRunCancelledException()
@@ -76,10 +79,35 @@ internal class RuntimeRunRegistry(private val capacity: Int = MAX_ACTIVE_RUNS) {
             session.controller.throwIfCancelled()
         }
 
-        internal fun finished() = terminal.countDown()
+        /** 协程版前任排空等待，零阻塞线程。 */
+        suspend fun awaitPredecessorsSuspend() {
+            if (predecessors.isEmpty()) return
+            val currentJob = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+            val cancellation = session.controller.register { currentJob?.cancel() }
+            try {
+                predecessors.forEach { previous -> previous.terminalDeferred.await() }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                if (session.controller.isCancelled) throw AgentRunCancelledException()
+                throw cancelled
+            } finally {
+                cancellation.close()
+                predecessors = emptyList()
+            }
+            session.controller.throwIfCancelled()
+        }
+
+        internal fun finished() {
+            terminalFuture.complete(Unit)
+            terminalDeferred.complete(Unit)
+        }
 
         /** Signalled after durable terminal/outbox handling, not when a screen stops observing. */
-        internal fun awaitFinished(timeoutMs: Long): Boolean = terminal.await(timeoutMs, TimeUnit.MILLISECONDS)
+        internal fun awaitFinished(timeoutMs: Long): Boolean = try {
+            terminalFuture.get(timeoutMs.coerceAtLeast(0L), TimeUnit.MILLISECONDS)
+            true
+        } catch (_: TimeoutException) {
+            false
+        }
 
         fun releaseIncoming() {
             if (!ingested.compareAndSet(false, true)) return

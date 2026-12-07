@@ -136,7 +136,7 @@ class CommunityCatalogRepositoryTest {
     @Test
     fun importedProviderDoesNotReplaceCurrentSelection() = runBlocking {
         NexoDatabase.closeForTests()
-        context.deleteDatabase("nexo.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         SettingsDataStore.init(context)
         ProviderRepository.init(context, testProviderApiKeyCipher())
         SettingsDataStore.setSelection(null, null)

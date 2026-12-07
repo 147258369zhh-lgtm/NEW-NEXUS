@@ -55,6 +55,26 @@ class OpenAiResponsesClientTest {
     }
 
     @Test
+    fun developerMessageIsEmittedAsDeveloperRoleInInputAndNotDuplicatedInInstructions() {
+        val messages = JSONArray()
+            .put(JSONObject().put("role", "system").put("content", "sys-rule"))
+            .put(JSONObject().put("role", "developer").put("content", "dev-rule"))
+            .put(JSONObject().put("role", "user").put("content", "question"))
+        val instructions = OpenAiRequestMessages.responsesInstructions(messages)
+        assertEquals("sys-rule", instructions)
+        val body = OpenAiResponsesRequest.build(
+            OpenAiResponsesRequestOptions(model = "fixture-model", instructions = instructions),
+            messages,
+            JSONArray(),
+        )
+        val input = body.getJSONArray("input")
+        assertEquals(2, input.length())
+        assertEquals("developer", input.getJSONObject(0).getString("role"))
+        assertEquals("dev-rule", input.getJSONObject(0).getString("content"))
+        assertEquals("user", input.getJSONObject(1).getString("role"))
+    }
+
+    @Test
     fun jsonAndSseHaveTheSameFinalOutputAndCompletionEvents() {
         val terminal = """{"status":"completed","output":[{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"Answer"}]}],"usage":{"input_tokens":7,"output_tokens":3}}"""
         val event = """{"type":"response.completed","response":$terminal}"""

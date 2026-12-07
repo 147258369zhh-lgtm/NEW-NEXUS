@@ -55,18 +55,19 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -156,17 +157,17 @@ fun AITypingIndicator(modifier: Modifier = Modifier) {
 }
 
 /**
- * 只有正在执行的状态才持有无限动画。历史思考和工具条目保持静态，避免长会话里
- * 每个已完成节点都持续产生帧时钟与状态更新。
+ * 只有正在执行的状态才持有无限动画。返回 [State] 并在绘制/图层阶段读取，
+ * 帧间不触发思考块或压缩提示重组；历史条目保持静态。
  */
 @Composable
-internal fun rememberActivePulse(
+internal fun rememberActivePulseState(
     active: Boolean,
     label: String,
-): Float {
-    if (!active || !rememberIsForegroundAnimationActive()) return 1f
+): State<Float>? {
+    if (!active || !rememberIsForegroundAnimationActive()) return null
     val transition = rememberInfiniteTransition(label = label)
-    val alpha by transition.animateFloat(
+    return transition.animateFloat(
         initialValue = 0.58f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -175,7 +176,6 @@ internal fun rememberActivePulse(
         ),
         label = "${label}_alpha",
     )
-    return alpha
 }
 
 @Composable
@@ -227,6 +227,10 @@ internal fun ChatMessageItem(
                 showMessageActions = showMessageActions && allowMessageChanges,
                 showCharacterIdentity = identity == null,
                 previewLines = identity?.previewLines,
+                compactSpeechByDefault = identity?.compactSpeechByDefault == true,
+                speechDigest = identity?.speechDigest,
+                roleBadge = identity?.roleBadge,
+                isSummary = identity?.isSummary == true,
                 messageActionsEnabled = messageActionsEnabled,
                 onDelete = { onDeleteMessage(message.id) },
                 onRegenerate = { onRegenerateMessage(message.id) },
@@ -334,8 +338,12 @@ private fun UserMessageBubble(
     val visiblePrompt = remember(message.content) {
         AgentFileReferencePromptCodec.parse(message.content)
     }
+    val rawAppearance = io.github.mangi.nexo.ui.app.LocalAppearanceSettings.current
+    val appearance = remember(rawAppearance) { rawAppearance.normalized() }
+    val streamMetrics = remember(appearance, assistantOverlay) { resolveChatStreamMetrics(appearance, assistantOverlay) }
     val messageBodyStyle = io.github.mangi.nexo.ui.markdown.messageBodyTextStyle()
-    val overlayBubbleColor = if (MiuixTheme.colorScheme.background.luminance() < 0.5f) {
+    val isDarkBg = MiuixTheme.colorScheme.background.luminance() < 0.5f
+    val overlayBubbleColor = if (isDarkBg) {
         Color(0xFF37393D)
     } else {
         Color(0xFFE5E7EA)
@@ -345,8 +353,8 @@ private fun UserMessageBubble(
         modifier = modifier
             .fillMaxWidth()
             .padding(
-                horizontal = if (assistantOverlay) 16.dp else if (io.github.mangi.nexo.ui.app.LocalNexoPresentationProfile.current.id in setOf("omni", "aurora")) 16.dp else 20.dp,
-                vertical = if (assistantOverlay) 4.dp else 8.dp,
+                horizontal = if (assistantOverlay) 16.dp else if (io.github.mangi.nexo.ui.app.LocalNexoPresentationProfile.current.id in CompactMessageProfileIds) 16.dp else 20.dp,
+                vertical = streamMetrics.itemVerticalPadding,
             ),
         horizontalAlignment = Alignment.End,
     ) {
@@ -419,29 +427,13 @@ private fun UserMessageBubble(
         ) {
             val tokens = LocalNexoDesignTokens.current
             val p2Style = io.github.mangi.nexo.ui.screens.plugin2.LocalPlugin2UiStyle.current
-            val glass = tokens.skin.isGlass
-            val clear = glass && tokens.glassStyle == AppearanceGlassStyle.CLEAR
-            val dark = MiuixTheme.colorScheme.background.luminance() < 0.5f
-            val bubbleShape = remember(isEditing) {
-                NexoSmoothShape(
-                    topStart = 20.dp,
-                    topEnd = 20.dp,
-                    bottomEnd = if (isEditing) 20.dp else 7.dp,
-                    bottomStart = 20.dp,
-                )
-            }
-            val opacityMul = io.github.mangi.nexo.ui.app.LocalAppearanceSettings.current.normalized().glassOpacityMultiplier
-            val borderMul = tokens.borderIntensity
-            val scaledBubbleShape = remember(bubbleShape, tokens.cornerRadiusScale, p2Style?.bubbleRadius) {
-                val p2Rad = p2Style?.bubbleRadius
-                if (p2Rad != null) {
-                    smoothShape(p2Rad.dp)
-                } else if (kotlin.math.abs(tokens.cornerRadiusScale - 1f) < 0.01f) {
-                    bubbleShape
-                } else {
-                    smoothShape(20.dp.scaledNexoCorner(tokens.cornerRadiusScale))
-                }
-            }
+            val opacityMul = appearance.glassOpacityMultiplier
+            val scaledBubbleShape = rememberUserBubbleShape(
+                bubbleStyle = streamMetrics.bubbleStyle,
+                isEditing = isEditing,
+                cornerRadiusScale = tokens.cornerRadiusScale,
+                pluginBubbleRadius = p2Style?.bubbleRadius,
+            )
             val customBubbleBg = io.github.mangi.nexo.ui.screens.plugin2.parsePlugin2Color(
                 p2Style?.bubbleUserColor,
                 MiuixTheme.colorScheme.primary,
@@ -451,52 +443,13 @@ private fun UserMessageBubble(
             Column(
                 modifier = Modifier
                     .widthIn(max = 320.dp)
-                    .then(
-                        if (assistantOverlay) {
-                            Modifier
-                                .clip(smoothShape(14.dp.scaledNexoCorner(tokens.cornerRadiusScale)))
-                                .background(overlayBubbleColor)
-                        } else if (customBubbleBg != null) {
-                            Modifier
-                                .clip(scaledBubbleShape)
-                                .background(customBubbleBg, scaledBubbleShape)
-                        } else if (glass) {
-                            val bubbleBrush = if (dark) {
-                                androidx.compose.ui.graphics.Brush.linearGradient(
-                                    listOf(
-                                        Color(0xFF202227).copy(alpha = ((if (clear) 0.40f else 0.64f) * opacityMul).coerceIn(0.08f, 0.94f)),
-                                        MiuixTheme.colorScheme.primary.copy(alpha = ((if (clear) 0.16f else 0.22f) * opacityMul).coerceIn(0.06f, 0.45f)),
-                                    ),
-                                )
-                            } else {
-                                androidx.compose.ui.graphics.Brush.linearGradient(
-                                    listOf(
-                                        Color.White.copy(alpha = ((if (clear) 0.54f else 0.76f) * opacityMul).coerceIn(0.10f, 0.96f)),
-                                        Color(0xFFF6F6F9).copy(alpha = ((if (clear) 0.40f else 0.66f) * opacityMul).coerceIn(0.08f, 0.94f)),
-                                    ),
-                                )
-                            }
-                            val bubbleRim = if (dark) {
-                                Color.White.copy(alpha = ((if (clear) 0.22f else 0.14f) * borderMul).coerceIn(0f, 0.7f))
-                            } else {
-                                Color.White.copy(alpha = ((if (clear) 0.78f else 0.68f) * borderMul).coerceIn(0f, 1f))
-                            }
-                            Modifier
-                                .clip(scaledBubbleShape)
-                                .background(bubbleBrush, scaledBubbleShape)
-                                .then(if (borderMul > 0.02f) Modifier.border(0.6.dp, bubbleRim, scaledBubbleShape) else Modifier)
-                        } else {
-                            val classicAlpha = if (opacityMul >= 0.99f) 1f else opacityMul.coerceIn(0.24f, 1f)
-                            val classicRim = if (dark) {
-                                Color.White.copy(alpha = (0.08f * borderMul).coerceIn(0f, 0.4f))
-                            } else {
-                                Color(0xFF0F172A).copy(alpha = (0.06f * borderMul).coerceIn(0f, 0.3f))
-                            }
-                            Modifier
-                                .clip(scaledBubbleShape)
-                                .background(MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = classicAlpha), scaledBubbleShape)
-                                .then(if (borderMul > 0.02f) Modifier.border(0.5.dp, classicRim, scaledBubbleShape) else Modifier)
-                        }
+                    .chatUserBubbleSurface(
+                        metrics = streamMetrics,
+                        shape = scaledBubbleShape,
+                        assistantOverlay = assistantOverlay,
+                        overlayBubbleColor = overlayBubbleColor,
+                        customBubbleBg = customBubbleBg,
+                        opacityMul = opacityMul,
                     )
                     .then(
                         if (isEditing) {
@@ -510,27 +463,20 @@ private fun UserMessageBubble(
                         }
                     )
                     .padding(
-                        horizontal = if (assistantOverlay) 12.dp else 16.dp,
-                        vertical = if (assistantOverlay) 8.dp else 12.dp,
+                        horizontal = streamMetrics.bubbleHorizontalPadding,
+                        vertical = streamMetrics.bubbleVerticalPadding,
                     ),
             ) {
                 var selectedImagePreview by remember(message.images) { mutableStateOf<String?>(null) }
                 if (message.images.isNotEmpty()) {
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(bottom = 8.dp)
-                    ) {
-                        message.images.forEach { dataUrl ->
-                            NexoAttachmentContent(
-                                source = NexoAttachmentSource(dataUrl, stringResource(R.string.chat_image_attachment),
-                                    dataUrl.substringAfter("data:", "image/jpeg").substringBefore(';').takeIf { it.startsWith("image/") } ?: "image/jpeg"),
-                                modifier = Modifier.fillMaxWidth(),
-                                onOpenImage = { selectedImagePreview = dataUrl },
-                            )
-                        }
-                    }
+                    val imgLabel = stringResource(R.string.chat_image_attachment)
+                    val imgLabels = remember(message.images.size, imgLabel) { List(message.images.size) { imgLabel } }
+                    NexoImageGrid(
+                        uris = message.images,
+                        labels = imgLabels,
+                        onOpenImage = { index -> selectedImagePreview = message.images.getOrNull(index) },
+                        modifier = Modifier.padding(bottom = if (visiblePrompt.request.isNotBlank() || visiblePrompt.references.isNotEmpty()) 8.dp else 0.dp),
+                    )
                 }
                 selectedImagePreview?.let { uri ->
                     NexoImagePreview(uri, stringResource(R.string.chat_image_attachment), true,
@@ -545,9 +491,12 @@ private fun UserMessageBubble(
                     )
                 }
                 if (visiblePrompt.request.isNotBlank()) {
+                    val renderedRequest = remember(visiblePrompt.request, isDarkBg) {
+                        invocationReferenceText(visiblePrompt.request, isDarkBg)
+                    }
                     SelectionContainer {
                         Text(
-                            text = invocationReferenceText(visiblePrompt.request, MiuixTheme.colorScheme.background.luminance() < .5f),
+                            text = renderedRequest,
                             style = messageBodyStyle,
                             color = MiuixTheme.colorScheme.onSurface,
                         )
@@ -635,7 +584,8 @@ private fun ContextCompactionMarker(
     message: SystemNoticeMessageUi,
     modifier: Modifier = Modifier,
 ) {
-    val pulseAlpha = rememberActivePulse(active = message.running, label = "compaction_pulse")
+    val themeTokens = io.github.mangi.nexo.ui.app.LocalNexoThemeTokens.current
+    val pulseAlphaState = rememberActivePulseState(active = message.running, label = "compaction_pulse")
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -645,10 +595,10 @@ private fun ContextCompactionMarker(
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(percent = 50))
-                .background(MiuixTheme.colorScheme.surface)
+                .background(if (themeTokens.isGlass) themeTokens.surface.overlay else themeTokens.surface.nestedWell)
                 .border(
-                    0.5.dp,
-                    MiuixTheme.colorScheme.outline.copy(alpha = 0.5f),
+                    themeTokens.border.hairlineWidth,
+                    themeTokens.border.hairlineColor,
                     RoundedCornerShape(percent = 50),
                 )
                 .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -659,7 +609,7 @@ private fun ContextCompactionMarker(
                 contentDescription = null,
                 modifier = Modifier
                     .size(12.dp)
-                    .graphicsLayer(alpha = if (message.running) pulseAlpha else 1f),
+                    .graphicsLayer { alpha = if (message.running) pulseAlphaState?.value ?: 1f else 1f },
                 tint = if (message.running) {
                     MiuixTheme.colorScheme.primary
                 } else {
@@ -697,6 +647,10 @@ private fun AgentMessageBlock(
     onSelectCandidate: (Int) -> Unit = {},
     showCharacterIdentity: Boolean = true,
     previewLines: Int? = null,
+    compactSpeechByDefault: Boolean = false,
+    speechDigest: MeetingSpeechDigest? = null,
+    roleBadge: String? = null,
+    isSummary: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     @Suppress("DEPRECATION")
@@ -722,8 +676,9 @@ private fun AgentMessageBlock(
         ?.snapshot?.completedDocumentFor(message.content)
     val revealComplete = streamingRevealComplete && !message.isStreaming &&
         (streamingState == null || completedDocument != null)
-    LaunchedEffect(retainedStreamingState, revealComplete, message.content) {
-        retainedStreamingState?.revealedContent = message.content.takeIf { revealComplete }
+    val completedRevealedContent = message.content.takeIf { revealComplete }
+    LaunchedEffect(retainedStreamingState, completedRevealedContent) {
+        retainedStreamingState?.revealedContent = completedRevealedContent
     }
     LaunchedEffect(copied) {
         if (copied) {
@@ -734,135 +689,102 @@ private fun AgentMessageBlock(
 
     val character = LocalRoleplayChat.current.takeIf { showCharacterIdentity && !assistantOverlay }
     var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
-    val collapsedPreview = previewLines != null && !expanded && !message.isStreaming
+    val useCompactSpeechCard = !message.isStreaming &&
+        (previewLines != null || (compactSpeechByDefault && speechDigest != null))
     val artifactContext = androidx.compose.ui.platform.LocalContext.current
     val artifactAccess = remember(artifactContext) { io.github.mangi.nexo.data.repository.NexoArtifactAccess(artifactContext) }
     val artifactActionScope = androidx.compose.runtime.rememberCoroutineScope()
     var imagePreview by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     val isGreeting = character != null && message.id.startsWith(GreetingMessagePrefix)
-    val messageTypography = io.github.mangi.nexo.ui.app.LocalAppearanceSettings.current.messageTypography
+    val rawAppearance = io.github.mangi.nexo.ui.app.LocalAppearanceSettings.current
+    val appearance = remember(rawAppearance) { rawAppearance.normalized() }
+    val streamMetrics = remember(appearance, assistantOverlay) { resolveChatStreamMetrics(appearance, assistantOverlay) }
+    val messageTypography = appearance.messageTypography
     val messageBodyStyle = io.github.mangi.nexo.ui.markdown.messageBodyTextStyle()
+    val richBlockKind = remember(message.renderMarkdown, message.content, message.isStreaming) {
+        if (message.renderMarkdown && !message.isStreaming) classifyRichCodeBlock(null, message.content) else null
+    }
+    val compactInlineStyle = if (useCompactSpeechCard && message.renderMarkdown && completedDocument == null && richBlockKind == null) {
+        io.github.mangi.nexo.ui.markdown.rememberMarkdownStyle(MarkdownTone.Answer).inline
+    } else null
+    var prewarmedDocument by remember(message.id, message.content, compactInlineStyle) {
+        mutableStateOf(compactInlineStyle?.let { io.github.mangi.nexo.ui.markdown.staticMarkdownDocumentCache.get(message.content, it) })
+    }
+    LaunchedEffect(message.id, message.content, compactInlineStyle) {
+        val style = compactInlineStyle ?: return@LaunchedEffect
+        if (prewarmedDocument != null || message.content.isBlank()) return@LaunchedEffect
+        prewarmedDocument = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            io.github.mangi.nexo.ui.markdown.staticMarkdownDocumentCache.get(message.content, style)
+                ?: io.github.mangi.nexo.ui.markdown.staticMarkdownDocumentCache.parse(message.content, style)
+        }
+    }
+    val fullBody: @Composable () -> Unit = {
+        when {
+            !messageTypography.renderMarkdown && message.content.isNotBlank() -> {
+                SelectionContainer { Text(text = message.content, style = messageBodyStyle, color = MiuixTheme.colorScheme.onSurface) }
+            }
+            message.contentParts.isNotEmpty() && !message.isStreaming && (streamingState == null || revealComplete) -> {
+                SelectionContainer {
+                    NexoContentPartList(
+                        parts = message.contentParts,
+                        resolveArtifact = NexoArtifactUriResolver { null },
+                        onOpenFile = { artifact -> artifactActionScope.launch {
+                            runCatching { artifactAccess.launch(artifact.value) }.onFailure {
+                                android.widget.Toast.makeText(artifactContext, "文件暂不可打开", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        } },
+                        onOpenImage = { uri, label, artId -> imagePreview = Triple(uri, label, artId) },
+                    )
+                }
+            }
+            message.content.isBlank() && message.isStreaming -> AITypingIndicator(Modifier.padding(top = 4.dp))
+            streamingState != null && !revealComplete -> StreamingMarkdown(
+                state = streamingState, content = message.content, isStreaming = message.isStreaming,
+                tone = MarkdownTone.Answer, onRevealCompleteChange = { streamingRevealComplete = it }, modifier = Modifier.fillMaxWidth(),
+            )
+            richBlockKind != null -> {
+                ChatRichBlockCard(
+                    kind = richBlockKind,
+                    code = message.content,
+                    language = null,
+                )
+            }
+            message.renderMarkdown -> SelectionContainer {
+                StaticMarkdown(content = message.content, tone = MarkdownTone.Answer, parsed = completedDocument ?: prewarmedDocument, modifier = Modifier.fillMaxWidth())
+            }
+            message.content.isNotBlank() -> SelectionContainer {
+                Text(text = message.content, style = messageBodyStyle, color = MiuixTheme.colorScheme.onSurface)
+            }
+        }
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(
                 horizontal = if (assistantOverlay) 16.dp else 20.dp,
-                vertical = 8.dp,
+                vertical = streamMetrics.itemVerticalPadding,
             ),
     ) {
         if (character != null) {
             CharacterReplyHeader(character = character, isGreeting = isGreeting)
         }
-        when {
-            !messageTypography.renderMarkdown && message.content.isNotBlank() -> {
-                SelectionContainer { Text(text = message.content, style = messageBodyStyle,
-                    color = MiuixTheme.colorScheme.onSurface) }
-            }
-            message.contentParts.isNotEmpty() && !message.isStreaming && !collapsedPreview &&
-                (streamingState == null || revealComplete) -> {
-                SelectionContainer {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    message.contentParts.forEach { part ->
-                        NexoContentPartRenderer(
-                            part = part,
-                            resolveArtifact = NexoArtifactUriResolver { null },
-                            onOpenFile = { artifact -> artifactActionScope.launch {
-                                runCatching { artifactAccess.launch(artifact.value) }.onFailure {
-                                    android.widget.Toast.makeText(artifactContext, "文件暂不可打开", android.widget.Toast.LENGTH_SHORT).show()
-                                }
-                            } },
-                            onOpenImage = { uri, label -> imagePreview = Triple(uri, label, partArtifactId(part).orEmpty()) },
-                        )
-                    }
-                }
-                }
-            }
-            collapsedPreview -> {
-                if (previewLines > 0) {
-                    SelectionContainer {
-                    Text(
-                        text = message.content,
-                        style = MiuixTheme.textStyles.body1,
-                        color = MiuixTheme.colorScheme.onSurface,
-                        maxLines = previewLines,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    }
-                }
-            }
-            message.content.isBlank() && message.isStreaming -> {
-                AITypingIndicator(
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-            }
-            streamingState != null && !revealComplete -> {
-                StreamingMarkdown(
-                    state = streamingState,
-                    content = message.content,
-                    isStreaming = message.isStreaming,
-                    tone = MarkdownTone.Answer,
-                    onRevealCompleteChange = { streamingRevealComplete = it },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            message.renderMarkdown && io.github.mangi.nexo.ui.screens.artwork.NexoWebArtworkStore.accepts(null, message.content) -> {
-                NexoContentPartRenderer(
-                    part = io.github.zhh_lgtm.nexo.kernel.api.MarkdownPart("${message.id}:web", message.content),
-                    resolveArtifact = NexoArtifactUriResolver { null },
-                )
-            }
-            message.renderMarkdown -> {
-                SelectionContainer {
-                    StaticMarkdown(
-                        content = message.content,
-                        tone = MarkdownTone.Answer,
-                        parsed = completedDocument,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-            message.content.isNotBlank() -> {
-                SelectionContainer {
-                    Text(
-                        text = message.content,
-                        style = MiuixTheme.textStyles.body1,
-                        color = MiuixTheme.colorScheme.onSurface,
-                    )
-                }
-            }
-        }
-
-        if (previewLines != null && !message.isStreaming) {
+        if (useCompactSpeechCard) {
             val summaryActions = LocalMeetingSummaryActions.current
-            FlowRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                TextButton(
-                    text = stringResource(if (expanded) R.string.conversation_message_collapse else R.string.conversation_message_expand),
-                    onClick = { expanded = !expanded },
-                    modifier = Modifier.heightIn(min = 38.dp),
-                )
-                if (summaryActions != null && message.content.isNotBlank()) {
-                    NexoCompactAction(
-                        text = "存入记事本",
-                        icon = androidx.compose.material.icons.Icons.AutoMirrored.Rounded.Notes,
-                        onClick = { summaryActions.onSaveToNotebook(message.id, message.content) },
-                    )
-                    summaryActions.onExtractTask?.let { extract ->
-                        NexoCompactAction(
-                            text = "提取为自动任务",
-                            icon = Icons.Rounded.AddTask,
-                            onClick = { extract(message.id, message.content) },
-                        )
-                    }
-                }
+            MeetingCompactSpeechCard(
+                digest = speechDigest,
+                roleBadge = roleBadge,
+                isSummary = isSummary || previewLines != null,
+                previewLines = previewLines,
+                rawContent = message.content,
+                expanded = expanded,
+                onToggleExpanded = { expanded = !expanded },
+                onSaveToNotebook = summaryActions?.let { actions -> { actions.onSaveToNotebook(message.id, message.content) } },
+                onExtractTask = summaryActions?.onExtractTask?.let { extract -> { extract(message.id, message.content) } },
+                expandedContent = fullBody,
+            )
+        } else {
+            Box(modifier = Modifier.fillMaxWidth().chatAgentReplyContainer(streamMetrics, assistantOverlay)) {
+                fullBody()
             }
         }
 
@@ -883,62 +805,20 @@ private fun AgentMessageBlock(
             enter = fadeIn(tween(160)) + expandVertically(tween(160)),
             exit = fadeOut(tween(120)) + shrinkVertically(tween(120)),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    // 抵消按钮的居中留白，与工作过程标题图标共用左侧中心线。
-                    .offset(x = -AnswerActionCenterOffset)
-                    .padding(top = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AnswerActionButton(
-                    icon = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                    contentDescription = stringResource(
-                        if (copied) R.string.copy_copied else R.string.copy_answer,
-                    ),
-                    onClick = {
-                        @Suppress("DEPRECATION")
-                        clipboardManager.setText(AnnotatedString(message.content))
-                        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                        copied = true
-                    },
-                    tint = if (copied) MiuixTheme.colorScheme.primary else null,
-                )
-                if (allowSpeech) SpeechReadAloudButton(message.id, message.content)
-                io.github.mangi.nexo.ui.screens.capability.ConversationPluginMessageButton(message.id, message.content)
-                if (showMessageActions) {
-                    onFork?.let { fork ->
-                        TooltipBox(text = stringResource(R.string.branch_create), enabled = messageActionsEnabled) {
-                            AnswerActionButton(icon = Icons.AutoMirrored.Rounded.CallSplit, contentDescription = stringResource(R.string.branch_create),
-                                onClick = fork, enabled = messageActionsEnabled)
-                        }
-                    }
-                    if (message.characterEditable) {
-                        AnswerActionButton(
-                            icon = Icons.Rounded.Edit,
-                            contentDescription = stringResource(R.string.chat_edit_character_reply),
-                            onClick = onEdit,
-                            enabled = messageActionsEnabled,
-                        )
-                    }
-                    TooltipBox(text = stringResource(R.string.ui_regenerate_2e1905), enabled = messageActionsEnabled) {
-                        AnswerActionButton(
-                            icon = Icons.Rounded.Refresh,
-                            contentDescription = stringResource(R.string.ui_regenerate_reply_84a7d9),
-                            onClick = onRegenerate,
-                            enabled = messageActionsEnabled,
-                        )
-                    }
-                    TooltipBox(text = stringResource(R.string.ui_delete_3755f5), enabled = messageActionsEnabled) {
-                        AnswerActionButton(
-                            icon = Icons.Rounded.Delete,
-                            contentDescription = stringResource(R.string.ui_delete_this_conversation_3f351b),
-                            onClick = onDelete,
-                            enabled = messageActionsEnabled,
-                        )
-                    }
-                    if (message.characterEditable && message.candidateCount > 1) {
-                        Spacer(Modifier.weight(1f))
+            ChatReplyActionBar(
+                message = message,
+                copied = copied,
+                onCopied = { copied = true },
+                allowSpeech = allowSpeech,
+                showMessageActions = showMessageActions,
+                messageActionsEnabled = messageActionsEnabled,
+                onRegenerate = onRegenerate,
+                onFork = onFork,
+                onEdit = onEdit,
+                onDelete = onDelete,
+                showReplyMetrics = streamMetrics.showReplyMetrics,
+                trailingSlot = if (showMessageActions && message.characterEditable && message.candidateCount > 1) {
+                    {
                         CandidateSwitcher(
                             selected = message.selectedCandidate,
                             count = message.candidateCount,
@@ -946,10 +826,9 @@ private fun AgentMessageBlock(
                             onSelect = onSelectCandidate,
                         )
                     }
-                }
-            }
+                } else null,
+            )
         }
-        if (!message.isStreaming && revealComplete) io.github.mangi.nexo.ui.screens.capability.DshReplyNotes(message.id)
     }
 }
 
@@ -961,7 +840,9 @@ internal data class MeetingSummaryActions(
     val onExtractTask: ((messageId: String, content: String) -> Unit)? = null,
 )
 
-internal val LocalMeetingSummaryActions = staticCompositionLocalOf<MeetingSummaryActions?> { null }
+private val CompactMessageProfileIds = setOf("omni", "aurora")
+
+internal val LocalMeetingSummaryActions = compositionLocalOf<MeetingSummaryActions?> { null }
 
 /**
  * 角色回复的署名行：小头像加角色名，开场白额外标注“故事开始”。
@@ -1009,8 +890,7 @@ private val ChatCardCorner = 12.dp
 private const val ChatCardOutlineAlpha = 0.5f
 
 /** 回答操作按钮的触控尺寸；行整体左移半个尺寸减去图标半宽，使图标落在工作过程图标的中心线上。 */
-internal val AnswerActionSize = 36.dp
-private val AnswerActionCenterOffset = 11.dp
+internal val AnswerActionSize = 30.dp
 
 /** 回答下方的轻量操作：图标显式着色，因此禁用态需要自己换成禁用色，否则看起来仍可点。 */
 @Composable
@@ -1025,16 +905,16 @@ internal fun AnswerActionButton(
         onClick = onClick,
         enabled = enabled,
         minWidth = AnswerActionSize,
-        minHeight = AnswerActionSize,
+        minHeight = 34.dp,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(15.5.dp),
             tint = when {
                 !enabled -> MiuixTheme.colorScheme.disabledOnSurface
                 tint != null -> tint
-                else -> MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.75f)
+                else -> MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.78f)
             },
         )
     }
@@ -1107,7 +987,7 @@ internal fun ThinkingRow(
     // 自动模式下高度上限覆盖到收起动画结束，退出过程不会先撑开再收拢。
     val tailWindow = manualExpanded == null
 
-    val pulseAlpha = rememberActivePulse(
+    val pulseAlphaState = rememberActivePulseState(
         active = message.isStreaming,
         label = "thinking_pulse",
     )
@@ -1119,15 +999,7 @@ internal fun ThinkingRow(
         modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp, vertical = 4.dp)
-            .squircleSurface(
-                color = MiuixTheme.colorScheme.surface,
-                cornerRadius = ChatCardCorner,
-            )
-            .squircleBorder(
-                width = 0.5.dp,
-                color = MiuixTheme.colorScheme.outline.copy(alpha = ChatCardOutlineAlpha),
-                cornerRadius = ChatCardCorner,
-            )
+            .nexoGlassSurface(cornerRadius = ChatCardCorner, elevated = false, shadowElevation = 1.dp)
     }
 
     Column(modifier = containerModifier) {
@@ -1154,7 +1026,7 @@ internal fun ThinkingRow(
                     contentDescription = null,
                     modifier = Modifier
                         .size(15.dp)
-                        .graphicsLayer(alpha = if (message.isStreaming) pulseAlpha else 1f),
+                        .graphicsLayer { alpha = if (message.isStreaming) pulseAlphaState?.value ?: 1f else 1f },
                     tint = if (message.isStreaming) {
                         MiuixTheme.colorScheme.primary
                     } else {
@@ -1239,14 +1111,6 @@ internal fun ThinkingRow(
     }
 }
 
-private fun partArtifactId(part: io.github.zhh_lgtm.nexo.kernel.api.ContentPart): String? = when (part) {
-    is io.github.zhh_lgtm.nexo.kernel.api.ImagePart -> part.artifactId.value
-    is io.github.zhh_lgtm.nexo.kernel.api.AudioPart -> part.artifactId.value
-    is io.github.zhh_lgtm.nexo.kernel.api.VideoPart -> part.artifactId.value
-    is io.github.zhh_lgtm.nexo.kernel.api.FilePart -> part.artifactId.value
-    else -> null
-}
-
 /**
  * 进行中的思考只露出最近几行：内容按底部对齐超出部分向上裁掉，顶部渐隐提示还有更早内容。
  * 高度封顶后增量不再推高工作过程卡片，列表也不必随每次思考快照重新跟底。
@@ -1264,25 +1128,30 @@ private fun ThinkingTailWindow(
     val maxHeight = with(LocalDensity.current) {
         (THINKING_TAIL_WINDOW_LINES * THINKING_LINE_HEIGHT_SP).sp.toDp()
     }
-    Box(
-        modifier = modifier
+    val tailFadeMod = remember(maxHeight) {
+        Modifier
             .heightIn(max = maxHeight)
             .clipToBounds()
             // 离屏合成只覆盖这块有界区域，用于让渐隐遮罩作用在文字 alpha 上。
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                if (size.height >= maxHeight.toPx() - 1f) {
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            0.35f to Color.Black,
-                        ),
-                        blendMode = BlendMode.DstIn,
-                    )
+            .drawWithCache {
+                val thresholdPx = maxHeight.toPx() - 1f
+                val fadeBrush = Brush.verticalGradient(
+                    0f to Color.Transparent,
+                    0.35f to Color.Black,
+                )
+                onDrawWithContent {
+                    drawContent()
+                    if (size.height >= thresholdPx) {
+                        drawRect(
+                            brush = fadeBrush,
+                            blendMode = BlendMode.DstIn,
+                        )
+                    }
                 }
-            },
-    ) {
+            }
+    }
+    Box(modifier = modifier.then(tailFadeMod)) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1307,12 +1176,7 @@ private fun RunTraceRow(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp, vertical = 4.dp)
-            .squircleSurface(color = MiuixTheme.colorScheme.surface, cornerRadius = ChatCardCorner)
-            .squircleBorder(
-                width = 0.5.dp,
-                color = MiuixTheme.colorScheme.outline.copy(alpha = ChatCardOutlineAlpha),
-                cornerRadius = ChatCardCorner,
-            )
+            .nexoGlassSurface(cornerRadius = ChatCardCorner, elevated = false, shadowElevation = 1.dp)
             .clickable(onClick = onClick)
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1358,13 +1222,7 @@ private fun ToolSummaryInline(
         message.tools.forEach { tool ->
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MiuixTheme.colorScheme.surface)
-                    .border(
-                        0.5.dp,
-                        MiuixTheme.colorScheme.outline.copy(alpha = 0.5f),
-                        RoundedCornerShape(10.dp),
-                    )
+                    .nexoGlassSurface(cornerRadius = 10.dp, elevated = false, shadowElevation = 0.dp)
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1404,13 +1262,7 @@ private fun SuggestionChipsRow(
         message.prompts.forEach { prompt ->
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MiuixTheme.colorScheme.surface)
-                    .border(
-                        0.5.dp,
-                        MiuixTheme.colorScheme.outline.copy(alpha = 0.55f),
-                        RoundedCornerShape(10.dp),
-                    )
+                    .nexoGlassSurface(cornerRadius = 12.dp, elevated = false, shadowElevation = 1.dp)
                     .clickable { onSuggestionClick(prompt) }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically

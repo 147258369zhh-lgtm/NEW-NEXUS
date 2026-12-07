@@ -73,7 +73,7 @@ class McpServersLoadStateTest {
         assertEquals(listOf(4, 4), rows.map { it.toolCount })
         assertEquals(listOf(true, true), rows.map { it.toolsExpired })
         assertEquals("server-command", rows.first().endpointLabel)
-        assertEquals("Debian · PRoot", rows.first().stdioExecutionLabel)
+        assertEquals("Ubuntu 24.04 · PRoot · 温会话", rows.first().stdioExecutionLabel)
     }
 
     private fun server() = McpServerSetting(

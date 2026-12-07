@@ -9,7 +9,13 @@ import io.github.mangi.nexo.data.model.ReasoningEffort
 import kotlinx.serialization.Serializable
 
 @Serializable
-@Entity(tableName = "conversations")
+@Entity(
+    tableName = "conversations",
+    indices = [
+        Index(value = ["updated_at", "id"]),
+        Index(value = ["is_pinned", "updated_at"]),
+    ],
+)
 internal data class ConversationEntity(
     @PrimaryKey val id: String,
     val title: String,
@@ -113,6 +119,7 @@ internal data class ConversationStateEntity(
     indices = [
         Index("conversation_id"),
         Index(value = ["conversation_id", "sort_index"], unique = true),
+        Index(value = ["conversation_id", "type", "sort_index"]),
     ],
 )
 internal data class ConversationMessageEntity(
@@ -140,6 +147,9 @@ internal data class ConversationMessageEntity(
     @ColumnInfo(name = "prompt_optimized_content") val promptOptimizedContent: String? = null,
     @ColumnInfo(name = "prompt_optimization_attempted", defaultValue = "0") val promptOptimizationAttempted: Boolean = false,
     @ColumnInfo(name = "prompt_optimization_pending_run_id") val promptOptimizationPendingRunId: String? = null,
+    @ColumnInfo(name = "duration_ms") val durationMs: Long? = null,
+    @ColumnInfo(name = "first_text_ms") val firstTextMs: Long? = null,
+    @ColumnInfo(name = "model_name") val modelName: String? = null,
 )
 
 internal data class StoryConversationRow(

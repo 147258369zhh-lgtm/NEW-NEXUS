@@ -1,16 +1,27 @@
 package io.github.mangi.nexo.agent.control
 
 import android.content.Context
+import io.github.mangi.nexo.agent.runtime.AgentRunCancelledException
+import io.github.mangi.nexo.agent.runtime.AgentRunPauseException
 import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
 import io.github.zhh_lgtm.nexo.application.api.SettingsActorKind
 import io.github.zhh_lgtm.nexo.kernel.api.RunSource
-import kotlinx.coroutines.runBlocking
+import io.github.zhh_lgtm.nexo.kernel.api.RunSuspendedForApprovalException
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 
 internal object NexoAppControlTool {
-    fun execute(context: Context, args: JSONObject): String = try {
-        runBlocking(RuntimeInvocationScope.coroutineContext()) { executeSuspend(context, args) }
+    suspend fun execute(context: Context, args: JSONObject): String = try {
+        executeSuspend(context, args)
+    } catch (suspended: RunSuspendedForApprovalException) {
+        throw suspended
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (cancelled: AgentRunCancelledException) {
+        throw cancelled
+    } catch (paused: AgentRunPauseException) {
+        throw paused
     } catch (error: NexoControlException) {
         errorJson(error.code, error.message)
     } catch (error: org.json.JSONException) {
@@ -21,7 +32,7 @@ internal object NexoAppControlTool {
         errorJson("CAPABILITY_FAILED", error.message ?: error.javaClass.simpleName)
     }
 
-    private suspend fun executeSuspend(context: Context, args: JSONObject): String {
+    suspend fun executeSuspend(context: Context, args: JSONObject): String {
         val action = args.optString("action").trim().lowercase()
         val identity = RuntimeInvocationScope.controller?.executionIdentity
         val actor = if (identity?.source in setOf(RunSource.A2A_INBOUND, RunSource.A2A_OUTBOUND))

@@ -1,10 +1,14 @@
 package io.github.mangi.nexo.fork.tasks
 
-import androidx.sqlite.db.SupportSQLiteDatabase
-import androidx.sqlite.db.SupportSQLiteOpenHelper
-import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
+import android.app.Application
+import io.github.mangi.nexo.storage.DatabaseRegistry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -12,119 +16,63 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [36], application = Application::class)
 class AgentTaskDatabaseMigrationTest {
-    @Test
-    fun migration3To4AddsDeadlineAndDecisionAndPreservesReviewableRows() {
-        val context = RuntimeEnvironment.getApplication()
-        val name = "migration-3-4-test.db"
-        context.deleteDatabase(name)
-        val callback = object : SupportSQLiteOpenHelper.Callback(3) {
-            override fun onCreate(db: SupportSQLiteDatabase) {
-                db.execSQL("CREATE TABLE agent_task_runs (id TEXT NOT NULL PRIMARY KEY, state TEXT NOT NULL, error_code TEXT, updated_at INTEGER NOT NULL)")
-                db.execSQL("INSERT INTO agent_task_runs(id,state,error_code,updated_at) VALUES ('waiting','WAITING_REMOTE',NULL,1000)")
-                db.execSQL("INSERT INTO agent_task_runs(id,state,error_code,updated_at) VALUES ('unknown','FAILED','A2A_DISPATCH_UNKNOWN',2000)")
-            }
+    private val context get() = RuntimeEnvironment.getApplication()
 
-            override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
-        }
-        val helper = FrameworkSQLiteOpenHelperFactory().create(
-            SupportSQLiteOpenHelper.Configuration.builder(context)
-                .name(name)
-                .callback(callback)
-                .build(),
-        )
-        try {
-            val db = helper.writableDatabase
-            AgentTaskDatabase.MIGRATION_3_4.migrate(db)
-            db.query("SELECT id,state,a2a_deadline_at,a2a_review_decision FROM agent_task_runs ORDER BY id").use { cursor ->
-                assertTrue(cursor.moveToFirst())
-                assertEquals("unknown", cursor.getString(0))
-                assertEquals("A2A_REVIEW", cursor.getString(1))
-                assertEquals(86_402_000L, cursor.getLong(2))
-                assertEquals("", cursor.getString(3) ?: "")
-                assertTrue(cursor.moveToNext())
-                assertEquals("waiting", cursor.getString(0))
-                assertEquals("WAITING_REMOTE", cursor.getString(1))
-                assertEquals(86_401_000L, cursor.getLong(2))
-                assertTrue(cursor.isNull(3))
-            }
-        } finally {
-            helper.close()
-            context.deleteDatabase(name)
-        }
+    @Before
+    fun setUp() {
+        DatabaseRegistry.deleteAllForTests(context)
+    }
+
+    @After
+    fun tearDown() {
+        DatabaseRegistry.deleteAllForTests(context)
     }
 
     @Test
-    fun migration4To5AddsEmptyWorkflowCheckpointWithoutChangingRuns() {
-        val context = RuntimeEnvironment.getApplication()
-        val name = "migration-4-5-test.db"
-        context.deleteDatabase(name)
-        val callback = object : SupportSQLiteOpenHelper.Callback(4) {
-            override fun onCreate(db: SupportSQLiteDatabase) {
-                db.execSQL("CREATE TABLE agent_task_runs (id TEXT NOT NULL PRIMARY KEY, state TEXT NOT NULL, updated_at INTEGER NOT NULL)")
-                db.execSQL("INSERT INTO agent_task_runs(id,state,updated_at) VALUES ('queued','QUEUED',1000)")
-            }
+    fun automationV1SchemaIncludesA2ARunColumnsWorkflowCheckpointCalendarAndTriggers() = runBlocking(Dispatchers.IO) {
+        val db = AgentTaskDatabase.get(context)
+        assertEquals(DatabaseRegistry.AUTOMATION_DB_VERSION, db.openHelper.readableDatabase.version)
 
-            override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
-        }
-        val helper = FrameworkSQLiteOpenHelperFactory().create(
-            SupportSQLiteOpenHelper.Configuration.builder(context)
-                .name(name)
-                .callback(callback)
-                .build(),
+        val repo = AgentTaskRepository(db.agentTaskDao(), clock = { 1000L })
+        val created = repo.create(
+            AgentTaskDraft(
+                title = "日历检查",
+                runKind = AgentTaskRunKind.CHAT,
+                targetId = "default",
+                promptTemplate = "汇总待办",
+                schedule = AgentScheduleRule(AgentScheduleKind.DAILY, 1000L, localHour = 9, localMinute = 0),
+                missedRunPolicy = MissedRunPolicy.RUN_ONCE,
+            ),
         )
-        try {
-            val db = helper.writableDatabase
-            AgentTaskDatabase.MIGRATION_4_5.migrate(db)
-            db.query("SELECT id,state,workflow_checkpoint_json FROM agent_task_runs").use { cursor ->
-                assertTrue(cursor.moveToFirst())
-                assertEquals("queued", cursor.getString(0))
-                assertEquals("QUEUED", cursor.getString(1))
-                assertEquals("{}", cursor.getString(2))
-            }
-        } finally {
-            helper.close()
-            context.deleteDatabase(name)
-        }
-    }
-
-    @Test
-    fun migration5To6PreservesSchedulesAndInitializesCalendarAndEventOccurrence() {
-        val context = RuntimeEnvironment.getApplication()
-        val name = "migration-5-6-test.db"
-        context.deleteDatabase(name)
-        val callback = object : SupportSQLiteOpenHelper.Callback(5) {
-            override fun onCreate(db: SupportSQLiteDatabase) {
-                db.execSQL("CREATE TABLE agent_task_schedules (id TEXT NOT NULL PRIMARY KEY, kind TEXT NOT NULL, next_run_at INTEGER)")
-                db.execSQL("CREATE TABLE automation_triggers (id TEXT NOT NULL PRIMARY KEY, cursor TEXT NOT NULL, lastFiredAt INTEGER NOT NULL)")
-                db.execSQL("INSERT INTO agent_task_schedules VALUES ('daily','DAILY',12345)")
-                db.execSQL("INSERT INTO automation_triggers VALUES ('event','old-cursor',6543)")
-            }
-
-            override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
-        }
-        val helper = FrameworkSQLiteOpenHelperFactory().create(
-            SupportSQLiteOpenHelper.Configuration.builder(context).name(name).callback(callback).build(),
+        val runId = requireNotNull(repo.runNow(created.definitionId))
+        db.triggerDao().save(
+            AutomationTriggerEntity(
+                id = "trg-1",
+                definitionId = created.definitionId,
+                type = "APP_START",
+                source = "app",
+                extension = "",
+                cooldownSeconds = 60,
+                enabled = true,
+                cursor = "c1",
+                lastFiredAt = 0L,
+                detail = "",
+            ),
         )
-        try {
-            val db = helper.writableDatabase
-            AgentTaskDatabase.MIGRATION_5_6.migrate(db)
-            db.query("SELECT kind,next_run_at,calendar_json FROM agent_task_schedules WHERE id='daily'").use { cursor ->
-                assertTrue(cursor.moveToFirst())
-                assertEquals("DAILY", cursor.getString(0))
-                assertEquals(12345L, cursor.getLong(1))
-                assertEquals(AgentScheduleCalendar(), AgentScheduleCalendar.fromJson(cursor.getString(2)))
-            }
-            db.query("SELECT cursor,lastFiredAt,matchedAt FROM automation_triggers WHERE id='event'").use { cursor ->
-                assertTrue(cursor.moveToFirst())
-                assertEquals("old-cursor", cursor.getString(0))
-                assertEquals(6543L, cursor.getLong(1))
-                assertTrue(cursor.isNull(2))
-            }
-        } finally {
-            helper.close()
-            context.deleteDatabase(name)
-        }
+
+        DatabaseRegistry.closeAllForTests(context)
+        val reopened = AgentTaskDatabase.get(context)
+        val schedule = requireNotNull(reopened.agentTaskDao().schedule(created.scheduleId))
+        assertEquals(AgentScheduleCalendar(), AgentScheduleCalendar.fromJson(schedule.calendarJson))
+        val run = requireNotNull(reopened.agentTaskDao().run(runId))
+        assertEquals("{}", run.workflowCheckpointJson)
+        assertNull(run.a2aDeadlineAt)
+        assertNull(run.a2aReviewDecision)
+        val trigger = reopened.triggerDao().all().single()
+        assertEquals("c1", trigger.cursor)
+        assertNull(trigger.matchedAt)
+        assertTrue(reopened.agentTaskDao().definitionsNow().isNotEmpty())
     }
 }

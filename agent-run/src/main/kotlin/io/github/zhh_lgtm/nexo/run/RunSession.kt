@@ -32,6 +32,7 @@ class RunSession<Event : Any, Result : Any, Transcript : Any, ContextSnapshot : 
 
     private val lock = ReentrantLock()
     private var state = State.RUNNING
+    @Volatile private var stateSnapshot = State.RUNNING
     private var latestTranscript = initialTranscript
     private var latestContext: ContextSnapshot? = null
     private val replayEvents = mutableListOf<Event>()
@@ -46,10 +47,19 @@ class RunSession<Event : Any, Result : Any, Transcript : Any, ContextSnapshot : 
     @Volatile var terminalResult: Result? = null
         private set
 
+    @Volatile var isTerminalFlag: Boolean = false
+        private set
+
     val transcript: Transcript get() = lock.withLock { latestTranscript }
     val contextSnapshot: ContextSnapshot? get() = lock.withLock { latestContext }
-    val isTerminal: Boolean get() = lock.withLock { state == State.TERMINAL }
-    val isCommitting: Boolean get() = lock.withLock { state == State.COMMITTING }
+    val isTerminal: Boolean get() = isTerminalFlag
+    val isCommitting: Boolean get() = stateSnapshot == State.COMMITTING
+
+    private fun setStateLocked(next: State) {
+        state = next
+        stateSnapshot = next
+        if (next == State.TERMINAL) isTerminalFlag = true
+    }
 
     fun updateTranscript(transcript: Transcript) = lock.withLock {
         if (state == State.RUNNING) {
@@ -131,19 +141,72 @@ class RunSession<Event : Any, Result : Any, Transcript : Any, ContextSnapshot : 
         lock.withLock {
             if (state != State.RUNNING) return false
             require(resultRunId(result) == runId) { "Result runId does not match the active session" }
-            state = State.COMMITTING
+            setStateLocked(State.COMMITTING)
         }
         val ledgerFailure = runCatching { recordTerminal(result) }.exceptionOrNull()
         val published = if (ledgerFailure == null) result else terminalRecordFailure(result, ledgerFailure)
         val persistFailure = runCatching { persistResult(published) }.exceptionOrNull()
         lock.withLock {
-            state = State.TERMINAL
+            setStateLocked(State.TERMINAL)
             terminalResult = published
             finish(published)
         }
         stopObserving()
         publishTerminal(published)
         persistFailure?.let { throw it }
+        return true
+    }
+
+    /** Coroutine-native completion supporting suspend outbox/checkpoint persistence outside the lock. */
+    suspend fun completeSuspend(
+        result: Result,
+        persistResult: suspend (Result) -> Unit,
+        finish: (Result) -> Unit,
+        stopObserving: () -> Unit,
+    ): Boolean {
+        lock.withLock {
+            if (state != State.RUNNING) return false
+            require(resultRunId(result) == runId) { "Result runId does not match the active session" }
+            setStateLocked(State.COMMITTING)
+        }
+        val ledgerFailure = runCatching { recordTerminal(result) }.exceptionOrNull()
+        val published = if (ledgerFailure == null) result else terminalRecordFailure(result, ledgerFailure)
+        val persistFailure = runCatching { persistResult(published) }.exceptionOrNull()
+        lock.withLock {
+            setStateLocked(State.TERMINAL)
+            terminalResult = published
+            finish(published)
+        }
+        stopObserving()
+        publishTerminal(published)
+        persistFailure?.let { throw it }
+        return true
+    }
+
+    /**
+     * Suspends the active in-memory session cleanly for durable `WAITING_FOR_APPROVAL` without
+     * recording a terminal failure in the ledger. Subscribers receive the suspended result and
+     * the execution coroutine exits with zero threads held.
+     */
+    suspend fun suspendForApproval(
+        suspendedResult: Result,
+        recordSuspension: (Transcript, ContextSnapshot?) -> Unit,
+        beforePublish: suspend (Result) -> Unit,
+        stopObserving: () -> Unit,
+    ): Boolean {
+        val snapshot = lock.withLock {
+            if (state != State.RUNNING) return false
+            setStateLocked(State.COMMITTING)
+            latestTranscript to latestContext
+        }
+        recordSuspension(snapshot.first, snapshot.second)
+        runCatching { beforePublish(suspendedResult) }
+        lock.withLock {
+            setStateLocked(State.TERMINAL)
+            terminalResult = suspendedResult
+        }
+        stopObserving()
+        publishTerminal(suspendedResult)
         return true
     }
 
@@ -154,7 +217,7 @@ class RunSession<Event : Any, Result : Any, Transcript : Any, ContextSnapshot : 
     ): Boolean {
         val result = lock.withLock {
             if (state != State.RUNNING) return false
-            state = State.TERMINAL
+            setStateLocked(State.TERMINAL)
             createResult(latestTranscript, latestContext)
         }
         stop()

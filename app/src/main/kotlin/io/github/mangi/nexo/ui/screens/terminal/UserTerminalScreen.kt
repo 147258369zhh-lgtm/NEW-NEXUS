@@ -28,7 +28,7 @@ import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +58,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.mangi.nexo.R
 import io.github.mangi.nexo.agent.terminal.isLinux
+import io.github.mangi.nexo.ui.app.LocalNexoThemeTokens
 import io.github.mangi.nexo.ui.app.TerminalBlockUi
 import io.github.mangi.nexo.ui.app.UserTerminalStore
 import io.github.mangi.nexo.ui.components.NexoMonospace
@@ -91,7 +92,7 @@ internal fun UserTerminalScreen(
     onOpenEnvironment: () -> Unit,
     onOpenConsole: (() -> Unit)? = null,
 ) {
-    val state by store.uiState.collectAsState()
+    val state by store.uiState.collectAsStateWithLifecycle()
     var input by remember { mutableStateOf("") }
     var showTasks by remember { mutableStateOf(false) }
     var showSessions by remember { mutableStateOf(false) }
@@ -219,10 +220,11 @@ private fun BlockList(
             listState.scrollToItem(blocks.lastIndex)
         }
     }
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 12.dp),
+        contentPadding = PaddingValues(start = pageHorizontal, end = pageHorizontal, top = 4.dp, bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         items(items = blocks, key = { it.id }) { block ->
@@ -413,11 +415,12 @@ private fun InputPanel(
     onStop: () -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
+    val tokens = LocalNexoThemeTokens.current
     val canSend = input.isNotBlank()
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp),
+            .padding(start = tokens.spacing.pageHorizontal, end = tokens.spacing.pageHorizontal, top = 6.dp, bottom = 10.dp),
     ) {
         if (cwd.isNotEmpty()) {
             Text(
@@ -468,7 +471,7 @@ private fun InputPanel(
                         tint = when {
                             stopMode -> colors.error
                             canSend -> colors.onPrimary
-                            else -> colors.onSurfaceVariantSummary.copy(alpha = 0.5f)
+                            else -> tokens.onSurfaceMuted
                         },
                     )
                 }

@@ -30,9 +30,18 @@ import io.github.zhh_lgtm.nexo.kernel.api.TextPart
 import io.github.zhh_lgtm.nexo.kernel.api.VideoPart
 
 internal class AgentRunMessageProjector(
-    private val nowElapsedRealtime: () -> Long = { SystemClock.elapsedRealtime() },
+    private val nowElapsedRealtime: () -> Long = {
+        try {
+            SystemClock.elapsedRealtime()
+        } catch (_: RuntimeException) {
+            System.nanoTime() / 1_000_000L
+        }
+    },
 ) {
     private val thinkingStartedAt = mutableMapOf<String, Long>()
+    private val runStartedAt = mutableMapOf<String, Long>()
+    private val roundStartedAt = mutableMapOf<String, Long>()
+    private val blockFirstTextAt = mutableMapOf<String, Long>()
 
     data class ReplayProjection(val messages: List<AgentChatMessageUi>, val updateTimestamp: Boolean)
 
@@ -98,7 +107,6 @@ internal class AgentRunMessageProjector(
         event: AgentEvent,
         messages: List<AgentChatMessageUi>,
     ): List<AgentChatMessageUi> = when (event) {
-        is AgentEvent.PluginUiFrame -> messages
         is AgentEvent.AccessibilityWaiting -> {
             val id = "assistant-$runId-accessibility-${event.outage}"
             val notice = SystemNoticeMessageUi(
@@ -151,12 +159,25 @@ internal class AgentRunMessageProjector(
             appendArtifacts("artifact-$runId-${event.round}-model", event.artifacts, withThinking)
         }
         is AgentEvent.RunFinished -> finalizeText(runId, finalizeThinking(runId, finishAccessibilityWaiting(runId, messages)))
+        is AgentEvent.RunStarted -> {
+            runStartedAt.putIfAbsent(runId, nowElapsedRealtime())
+            messages
+        }
+        is AgentEvent.RoundStarted -> {
+            val now = nowElapsedRealtime()
+            runStartedAt.putIfAbsent(runId, now)
+            roundStartedAt.putIfAbsent("$runId:${event.round}", now)
+            messages
+        }
+        is AgentEvent.ProviderRequestStarted -> {
+            val now = nowElapsedRealtime()
+            runStartedAt.putIfAbsent(runId, now)
+            roundStartedAt["$runId:${event.round}"] = now
+            messages
+        }
         is AgentEvent.UserSupplementReceived,
-        is AgentEvent.RunStarted,
-        is AgentEvent.ProviderRequestStarted,
         is AgentEvent.ProviderResponseStarted,
         is AgentEvent.ToolImagesAttached,
-        is AgentEvent.RoundStarted,
         -> messages
     }
 
@@ -276,6 +297,10 @@ internal class AgentRunMessageProjector(
         if (delta.isEmpty()) return messages
 
         val assistantId = assistantMessageId(runId, round, index)
+        val now = nowElapsedRealtime()
+        runStartedAt.putIfAbsent(runId, now)
+        roundStartedAt.putIfAbsent("$runId:$round", now)
+        blockFirstTextAt.putIfAbsent(assistantId, now)
         return appendVisibleDelta(runId, round, index, AgentEvent.AssistantBlockKind.TEXT, messages,
             newMessage = { AgentMessageUi(assistantId, delta, isStreaming = true, renderMarkdown = false) },
         ) { message ->
@@ -423,12 +448,7 @@ internal class AgentRunMessageProjector(
     ): List<AgentChatMessageUi> =
         messages.map { message ->
             if (message is AgentMessageUi && isAssistantMessageForRun(message.id, runId)) {
-                message.copy(
-                    content = message.content.trimEnd(),
-                    contentParts = message.contentParts.withBody(message.id, message.content.trimEnd()),
-                    isStreaming = false,
-                    renderMarkdown = true,
-                )
+                message.finalizeWithTiming(runId, message.content)
             } else {
                 message
             }
@@ -443,12 +463,7 @@ internal class AgentRunMessageProjector(
         // 换行节点变成一段固定间距，在正文与后续工具卡片之间形成莫名的空行。
         return messages.map { message ->
             if (message is AgentMessageUi && isAssistantMessageForRound(message.id, runId, round)) {
-                message.copy(
-                    content = message.content.trimEnd(),
-                    contentParts = message.contentParts.withBody(message.id, message.content.trimEnd()),
-                    isStreaming = false,
-                    renderMarkdown = true,
-                )
+                message.finalizeWithTiming(runId, message.content)
             } else {
                 message
             }
@@ -465,13 +480,7 @@ internal class AgentRunMessageProjector(
         val assistantId = assistantMessageId(runId, round, index)
         return messages.map { message ->
             if (message is AgentMessageUi && message.id == assistantId) {
-                message.copy(
-                    content = replacementContent?.trimEnd() ?: message.content.trimEnd(),
-                    contentParts = message.contentParts.withBody(
-                        message.id, replacementContent?.trimEnd() ?: message.content.trimEnd()),
-                    isStreaming = false,
-                    renderMarkdown = true,
-                )
+                message.finalizeWithTiming(runId, replacementContent ?: message.content)
             } else {
                 message
             }
@@ -670,6 +679,33 @@ internal class AgentRunMessageProjector(
 
     fun clearRun(runId: String) {
         thinkingStartedAt.keys.removeAll { it.startsWith("$runId-thinking-") }
+        runStartedAt.remove(runId)
+        roundStartedAt.keys.removeAll { it.startsWith("$runId:") }
+        blockFirstTextAt.keys.removeAll { isAssistantMessageForRun(it, runId) }
+    }
+
+    private fun AgentMessageUi.finalizeWithTiming(runId: String, body: String): AgentMessageUi {
+        val trimmed = body.trimEnd()
+        val (computedDuration, computedFirstText) = if (durationMs != null) {
+            durationMs to firstTextMs
+        } else {
+            val round = id.assistantRound(runId)
+            val started = round?.let { roundStartedAt["$runId:$it"] } ?: runStartedAt[runId] ?: blockFirstTextAt[id]
+            val now = nowElapsedRealtime()
+            val dur = started?.let { (now - it).takeIf { elapsed -> elapsed > 0L } }
+            val ttft = if (started != null && dur != null) {
+                blockFirstTextAt[id]?.let { first -> (first - started).takeIf { offset -> offset in 1L until dur } }
+            } else null
+            dur to ttft
+        }
+        return copy(
+            content = trimmed,
+            contentParts = contentParts.withBody(id, trimmed),
+            isStreaming = false,
+            renderMarkdown = true,
+            durationMs = computedDuration,
+            firstTextMs = computedFirstText,
+        )
     }
 
     private fun ThinkingMessageUi.finished(authoritativeContent: String? = null): ThinkingMessageUi =
@@ -710,11 +746,7 @@ internal class AgentRunMessageProjector(
                     message.isStreaming &&
                     isAssistantMessageForRound(message.id, runId, round) &&
                     message.id != activeAssistantId ->
-                    message.copy(
-                        content = message.content.trimEnd(),
-                        isStreaming = false,
-                        renderMarkdown = true,
-                    )
+                    message.finalizeWithTiming(runId, message.content)
 
                 message is ThinkingMessageUi &&
                     message.isStreaming &&

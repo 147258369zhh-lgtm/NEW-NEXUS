@@ -13,7 +13,7 @@ import kotlinx.serialization.json.JsonPrimitive
  */
 internal object Plugin2Scaffold {
     val TEMPLATES = setOf(
-        "mini-app", "tool-only",
+        "mini-app", "live-space", "tool-only", "python-tool", "node-tool",
         "ui-app", "tool-card", "style-mod", "provider-gateway", "hybrid",
     )
 
@@ -121,7 +121,10 @@ internal object Plugin2Scaffold {
             val publisher = id.substringBefore('.').ifBlank { "nexo" }
             when (template) {
                 "mini-app" -> writeMiniApp(id, publisher, title)
+                "live-space" -> writeLiveSpace(id, publisher, title)
                 "tool-only" -> writeToolOnly(id, publisher, title)
+                "python-tool" -> writePythonTool(id, publisher, title)
+                "node-tool" -> writeNodeTool(id, publisher, title)
                 "style-mod" -> writeStyleMod(id, publisher, title)
                 "provider-gateway" -> writeProviderGateway(id, publisher, title)
                 else -> writeUiAppOrHybrid(id, publisher, title, includeAll = template == "hybrid")
@@ -147,8 +150,7 @@ internal object Plugin2Scaffold {
               "miniApp": {
                 "entry": "pages/index.html",
                 "displayMode": "immersive",
-                "themeColor": "#0F172A",
-                "accentColor": "#3B82F6",
+                "accentColor": "#2563EB",
                 "category": "效率工具",
                 "spaFallback": true,
                 "schemaVersion": 1,
@@ -167,11 +169,12 @@ internal object Plugin2Scaffold {
               <meta charset="utf-8" />
               <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
               <title>$title</title>
+              <link rel="stylesheet" href="/__nexo/theme.css" />
               <link rel="stylesheet" href="app.css" />
               <script src="/__nexo/nexo.js"></script>
             </head>
             <body>
-              <main id="app"></main>
+              <main id="app" class="app-shell"></main>
               <script src="app.js"></script>
             </body>
             </html>
@@ -180,25 +183,34 @@ internal object Plugin2Scaffold {
         put(
             "pages/app.css",
             """
-            * { box-sizing: border-box; }
-            body {
-              margin: 0;
-              min-height: 100vh;
-              background: #0F172A;
-              color: #F8FAFC;
-              font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-              padding: 52px 16px 24px;
-            }
-            .surface {
+            .app-shell {
               max-width: 720px;
               margin: 0 auto;
-              padding: 20px;
-              border-radius: 18px;
-              background: #1E293B;
-              border: 1px solid rgba(148, 163, 184, 0.16);
+              min-height: 100vh;
+              padding: calc(16px + var(--nexo-safe-top, 48px)) 16px calc(24px + var(--nexo-safe-bottom, 16px));
+              display: flex;
+              flex-direction: column;
+              gap: 14px;
             }
-            h1 { margin: 0 0 8px; font-size: 22px; }
-            p { margin: 0; color: #94A3B8; line-height: 1.5; }
+            .hero-panel {
+              padding: 20px;
+              border-radius: var(--nexo-radius, 18px);
+              background: var(--nexo-surface);
+              border: var(--nexo-hairline, 0.5px) solid var(--nexo-border);
+              box-shadow: var(--nexo-shadow);
+            }
+            .hero-badge {
+              display: inline-block;
+              padding: 3px 10px;
+              border-radius: 999px;
+              font-size: 11px;
+              font-weight: 600;
+              background: color-mix(in srgb, var(--nexo-accent, #2563eb) 14%, transparent);
+              color: var(--nexo-accent, var(--nexo-primary));
+              margin-bottom: 10px;
+            }
+            h1 { margin: 0 0 8px; font-size: 21px; font-weight: 700; letter-spacing: -0.015em; }
+            p { margin: 0; color: var(--nexo-muted); font-size: 14px; line-height: 1.55; }
             """.trimIndent(),
         )
         put(
@@ -208,12 +220,152 @@ internal object Plugin2Scaffold {
               var root = document.getElementById('app');
               async function boot() {
                 var info = await nexo.app.info();
-                root.innerHTML = '<section class="surface">' +
+                root.innerHTML = '<section class="hero-panel nexo-glass">' +
+                  '<span class="hero-badge">Schema v' + info.schemaVersion + '</span>' +
                   '<h1>' + info.name + '</h1>' +
-                  '<p>空白独立 Mini App 已就绪（Schema v' + info.schemaVersion + '）。请按具体业务设计界面并使用 nexo.db / nexo.storage / nexo.models。</p>' +
+                  '<p>空白独立 Mini App 已就绪，自动跟随宿主亮暗与玻璃主题。请按业务需求构建界面并接入 nexo.db / nexo.storage / nexo.media / nexo.models。</p>' +
                   '</section>';
               }
               boot();
+            })();
+            """.trimIndent(),
+        )
+    }
+
+    private fun MutableMap<String, String>.writeLiveSpace(id: String, publisher: String, title: String) {
+        put(
+            "plugin.json",
+            """
+            {
+              "manifestVersion": 1,
+              "id": "$id",
+              "appType": "mini_app",
+              "name": { "zh-CN": "$title", "default": "$title" },
+              "version": "1.0.0",
+              "publisher": "$publisher",
+              "repository": "https://github.com/$publisher/${id.substringAfter('.')}",
+              "description": { "zh-CN": "$title —— 常驻后端与定时刷新活体微应用" },
+              "license": "MIT",
+              "icon": "apps",
+              "engines": { "pluginApi": "^1.0.0" },
+              "runtime": { "type": "python", "entry": "backend/main.py", "resident": true },
+              "requires": { "linuxProfiles": ["python"] },
+              "watchers": [
+                {
+                  "id": "refresh",
+                  "handler": "watchers.refresh",
+                  "intervalMinutes": 30,
+                  "event": "schedule",
+                  "emitProposal": true,
+                  "title": "$title 刷新"
+                }
+              ],
+              "miniApp": {
+                "entry": "pages/index.html",
+                "displayMode": "immersive",
+                "accentColor": "#2563EB",
+                "category": "活体微应用",
+                "spaFallback": true,
+                "schemaVersion": 1,
+                "permissions": ["storage", "files.private", "notify"]
+              },
+              "contributes": {}
+            }
+            """.trimIndent(),
+        )
+        put(
+            "backend/main.py",
+            """
+            import json
+            import sys
+            import time
+
+            def handle_ping(_args):
+                return {"ok": True, "ts": int(time.time() * 1000)}
+
+            def handle_refresh(_args):
+                return {
+                    "ok": True,
+                    "changed": False,
+                    "summary": "$title 待实现刷新逻辑",
+                    "updatedAt": int(time.time() * 1000),
+                }
+
+            HANDLERS = {
+                "plugin.ping": handle_ping,
+                "watchers.refresh": handle_refresh,
+            }
+
+            def main():
+                for line in sys.stdin:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    req = json.loads(line)
+                    rpc_id = req.get("id")
+                    method = req.get("method")
+                    params = req.get("params") or {}
+                    handler_name = "plugin.ping" if method == "plugin.ping" else params.get("handler")
+                    fn = HANDLERS.get(handler_name)
+                    if fn is None:
+                        print(json.dumps({"jsonrpc": "2.0", "id": rpc_id, "error": {"message": "HANDLER_NOT_FOUND"}}), flush=True)
+                        continue
+                    try:
+                        out = fn(params.get("args") or {})
+                        print(json.dumps({"jsonrpc": "2.0", "id": rpc_id, "result": out}, ensure_ascii=False), flush=True)
+                    except Exception as exc:
+                        print(json.dumps({"jsonrpc": "2.0", "id": rpc_id, "error": {"message": str(exc)}}, ensure_ascii=False), flush=True)
+
+            if __name__ == "__main__":
+                main()
+            """.trimIndent(),
+        )
+        put(
+            "pages/index.html",
+            """
+            <!doctype html>
+            <html lang="zh-CN">
+            <head>
+              <meta charset="utf-8" />
+              <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+              <title>$title</title>
+              <link rel="stylesheet" href="/__nexo/theme.css" />
+              <link rel="stylesheet" href="app.css" />
+              <script src="/__nexo/nexo.js"></script>
+            </head>
+            <body>
+              <main id="app" class="app-shell"></main>
+              <script src="app.js"></script>
+            </body>
+            </html>
+            """.trimIndent(),
+        )
+        put(
+            "pages/app.css",
+            """
+            .app-shell {
+              max-width: 720px;
+              margin: 0 auto;
+              min-height: 100vh;
+              padding: calc(16px + var(--nexo-safe-top, 48px)) 16px calc(24px + var(--nexo-safe-bottom, 16px));
+            }
+            .live-panel {
+              padding: 20px;
+              border-radius: var(--nexo-radius, 18px);
+              background: var(--nexo-surface);
+              border: var(--nexo-hairline, 0.5px) solid var(--nexo-border);
+              box-shadow: var(--nexo-shadow);
+            }
+            h1 { margin: 0 0 8px; font-size: 21px; font-weight: 700; }
+            p { margin: 0; color: var(--nexo-muted); font-size: 14px; }
+            """.trimIndent(),
+        )
+        put(
+            "pages/app.js",
+            """
+            (async function () {
+              var info = await nexo.app.info();
+              document.getElementById('app').innerHTML = '<section class="live-panel nexo-glass"><h1>' + info.name + '</h1><p id="status">常驻 Live Space 已就绪，自动适配宿主亮暗主题</p></section>';
             })();
             """.trimIndent(),
         )
@@ -276,6 +428,163 @@ internal object Plugin2Scaffold {
                 };
               }
             };
+            """.trimIndent(),
+        )
+    }
+
+    private fun MutableMap<String, String>.writePythonTool(id: String, publisher: String, title: String) {
+        put(
+            "plugin.json",
+            """
+            {
+              "manifestVersion": 1,
+              "id": "$id",
+              "appType": "tool",
+              "name": { "zh-CN": "$title", "default": "$title" },
+              "version": "1.0.0",
+              "publisher": "$publisher",
+              "repository": "https://github.com/$publisher/${id.substringAfter('.')}",
+              "description": { "zh-CN": "$title —— Ubuntu Python 3 JSON-RPC 工具插件" },
+              "license": "MIT",
+              "icon": "build",
+              "engines": { "pluginApi": "^1.0.0" },
+              "runtime": { "type": "python", "entry": "backend/main.py" },
+              "contributes": {
+                "tools": [
+                  {
+                    "id": "execute",
+                    "title": { "zh-CN": "$title" },
+                    "description": { "zh-CN": "在受控 Ubuntu Python 环境中执行 $title 并返回 JSON 结果。" },
+                    "inputSchema": "schemas/execute.input.json",
+                    "handler": "tools.execute"
+                  }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        put(
+            "schemas/execute.input.json",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "input": { "type": "string", "description": "待处理输入参数" }
+              },
+              "required": ["input"]
+            }
+            """.trimIndent(),
+        )
+        put(
+            "backend/main.py",
+            """
+            import json
+            import sys
+
+            def handle_execute(args):
+                raw = str((args or {}).get("input", "")).strip()
+                if not raw:
+                    raise ValueError("INPUT_REQUIRED")
+                return {"ok": True, "text": f"Python 待实现真实处理逻辑：{raw}"}
+
+            HANDLERS = {"tools.execute": handle_execute}
+
+            def main():
+                for line in sys.stdin:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    req = json.loads(line)
+                    rpc_id = req.get("id")
+                    params = req.get("params") or {}
+                    fn = HANDLERS.get(params.get("handler"))
+                    if fn is None:
+                        print(json.dumps({"jsonrpc": "2.0", "id": rpc_id, "error": {"message": "HANDLER_NOT_FOUND"}}), flush=True)
+                        continue
+                    try:
+                        out = fn(params.get("args") or {})
+                        print(json.dumps({"jsonrpc": "2.0", "id": rpc_id, "result": out}, ensure_ascii=False), flush=True)
+                    except Exception as exc:
+                        print(json.dumps({"jsonrpc": "2.0", "id": rpc_id, "error": {"message": str(exc)}}, ensure_ascii=False), flush=True)
+
+            if __name__ == "__main__":
+                main()
+            """.trimIndent(),
+        )
+    }
+
+    private fun MutableMap<String, String>.writeNodeTool(id: String, publisher: String, title: String) {
+        put(
+            "plugin.json",
+            """
+            {
+              "manifestVersion": 1,
+              "id": "$id",
+              "appType": "tool",
+              "name": { "zh-CN": "$title", "default": "$title" },
+              "version": "1.0.0",
+              "publisher": "$publisher",
+              "repository": "https://github.com/$publisher/${id.substringAfter('.')}",
+              "description": { "zh-CN": "$title —— Ubuntu Node.js JSON-RPC 工具插件" },
+              "license": "MIT",
+              "icon": "build",
+              "engines": { "pluginApi": "^1.0.0" },
+              "runtime": { "type": "node", "entry": "backend/main.js" },
+              "contributes": {
+                "tools": [
+                  {
+                    "id": "execute",
+                    "title": { "zh-CN": "$title" },
+                    "description": { "zh-CN": "在受控 Ubuntu Node.js 环境中执行 $title 并返回 JSON 结果。" },
+                    "inputSchema": "schemas/execute.input.json",
+                    "handler": "tools.execute"
+                  }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        put(
+            "schemas/execute.input.json",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "input": { "type": "string", "description": "待处理输入参数" }
+              },
+              "required": ["input"]
+            }
+            """.trimIndent(),
+        )
+        put(
+            "backend/main.js",
+            """
+            'use strict';
+            const readline = require('readline');
+            const handlers = {
+              'tools.execute': async (args) => {
+                const raw = String((args && args.input) || '').trim();
+                if (!raw) throw new Error('INPUT_REQUIRED');
+                return { ok: true, text: 'Node.js 待实现真实处理逻辑：' + raw };
+              }
+            };
+            readline.createInterface({ input: process.stdin }).on('line', async (line) => {
+              const trimmed = line.trim();
+              if (!trimmed) return;
+              const req = JSON.parse(trimmed);
+              const params = req.params || {};
+              const fn = handlers[params.handler];
+              if (!fn) {
+                process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, error: { message: 'HANDLER_NOT_FOUND' } }) + '\n');
+                return;
+              }
+              try {
+                const result = await fn(params.args || {});
+                process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result }) + '\n');
+              } catch (err) {
+                process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, error: { message: String(err && err.message || err) } }) + '\n');
+              }
+            });
             """.trimIndent(),
         )
     }
@@ -358,23 +667,24 @@ internal object Plugin2Scaffold {
             """
             const handlers = {
               'tools.quickAction': async (args, host) => {
-                const raw = await host.fs.read('data://records.json');
-                const items = JSON.parse(raw || '[]');
-                items.unshift({ text: String(args.note || ''), at: new Date().toLocaleTimeString() });
-                await host.fs.write('data://records.json', JSON.stringify(items.slice(0, 50)));
+                const input = String((args && args.note) || '').trim();
+                const prev = await host.storage.get('items');
+                const items = JSON.parse(prev || '[]');
+                items.unshift({ text: input, at: new Date().toLocaleTimeString() });
+                await host.storage.set('items', JSON.stringify(items.slice(0, 50)));
                 return {
-                  text: '已保存：' + args.note,
+                  text: '已处理：' + input,
                   _nexo_ui: {
                     title: '$title',
-                    subtitle: '已记录 ' + items.length + ' 条',
-                    metrics: [{ label: '最新记录', value: String(args.note || '').slice(0, 20) }],
-                    actions: [{ label: '查看全部', handler: 'ui.summary', payload: {} }]
+                    subtitle: '共 ' + items.length + ' 项',
+                    metrics: [{ label: '最新条目', value: input.slice(0, 20) }],
+                    actions: [{ label: '查看概览', handler: 'ui.summary', payload: {} }]
                   }
                 };
               },
               'ui.summary': async (args, host) => {
-                const raw = await host.fs.read('data://records.json');
-                const items = JSON.parse(raw || '[]');
+                const prev = await host.storage.get('items');
+                const items = JSON.parse(prev || '[]');
                 return { count: items.length, items: items.slice(0, 10) };
               }
             };
@@ -386,44 +696,54 @@ internal object Plugin2Scaffold {
             <html lang="zh-CN">
             <head>
               <meta charset="utf-8" />
-              <meta name="viewport" content="width=device-width,initial-scale=1" />
+              <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+              <title>$title</title>
               <link rel="stylesheet" href="/__nexo/theme.css" />
-              <link rel="stylesheet" href="/__nexo/ui.css" />
               <script src="/__nexo/nexo.js"></script>
-              <script src="/__nexo/nexo-ui.js"></script>
+              <style>
+                .shell { max-width: 720px; margin: 0 auto; padding: calc(16px + var(--nexo-safe-top, 0px)) 16px calc(24px + var(--nexo-safe-bottom, 0px)); display: flex; flex-direction: column; gap: 14px; }
+                .panel { background: var(--nexo-surface); border: var(--nexo-hairline, 0.5px) solid var(--nexo-border); border-radius: var(--nexo-radius, 18px); box-shadow: var(--nexo-shadow); padding: 18px; }
+                .panel h1 { margin: 0 0 6px; font-size: 18px; font-weight: 700; }
+                .panel p { margin: 0; font-size: 13px; color: var(--nexo-muted); }
+                .bar { display: flex; gap: 8px; margin-top: 14px; }
+                .bar input { flex: 1; background: var(--nexo-surface-2); color: var(--nexo-text); border: var(--nexo-hairline, 0.5px) solid var(--nexo-border); border-radius: var(--nexo-radius-sm, 12px); padding: 10px 12px; font-size: 14px; outline: none; }
+                .bar button { border: none; border-radius: var(--nexo-radius-sm, 12px); background: var(--nexo-accent, var(--nexo-primary)); color: var(--nexo-primary-fg); padding: 10px 16px; font-size: 14px; font-weight: 600; cursor: pointer; }
+                .entry { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 11px 0; border-bottom: var(--nexo-hairline, 0.5px) solid var(--nexo-border); font-size: 14px; }
+                .entry:last-child { border-bottom: none; padding-bottom: 0; }
+                .stamp { font-size: 11px; color: var(--nexo-muted); }
+              </style>
             </head>
             <body>
-              <div class="nexo-page">
-                <div class="nexo-card">
-                  <div class="nexo-title" id="heading">$title</div>
-                  <div class="nexo-muted">持久化在 data://records.json · 跟随宿主亮暗主题</div>
-                  <div class="nexo-row" style="margin-top:12px">
-                    <input class="nexo-input" id="noteInput" placeholder="输入一条新记录…" />
-                    <button class="nexo-btn" id="saveBtn">保存</button>
+              <main class="shell">
+                <section class="panel nexo-glass">
+                  <h1 id="heading">$title</h1>
+                  <p>已接入独立存储与亮暗自适应主题，请按具体业务替换界面逻辑。</p>
+                  <div class="bar">
+                    <input id="itemInput" placeholder="输入内容…" />
+                    <button id="submitBtn">添加</button>
                   </div>
-                </div>
-                <div class="nexo-card" id="listBox">
-                  <div class="nexo-muted">加载中…</div>
-                </div>
-              </div>
+                </section>
+                <section class="panel nexo-glass" id="listBox"><p>加载中…</p></section>
+              </main>
               <script>
                 async function refresh() {
                   const prefs = await nexo.preferences.all();
-                  if (prefs.greetingPrefix) document.getElementById('heading').textContent = prefs.greetingPrefix;
-                  const raw = await nexo.fs.read('data://records.json');
-                  const items = JSON.parse(raw.content || '[]');
+                  if (prefs && prefs.greetingPrefix) document.getElementById('heading').textContent = prefs.greetingPrefix;
+                  const raw = await nexo.storage.get('items');
+                  const items = JSON.parse(raw || '[]');
                   const box = document.getElementById('listBox');
-                  box.innerHTML = items.length ? items.map(i => `<div class="nexo-list-row"><b>${'$'}{i.text}</b><span class="nexo-badge">${'$'}{i.at || ''}</span></div>`).join('') : '<div class="nexo-muted">暂无记录</div>';
+                  box.innerHTML = items.length ? items.map(i => '<div class="entry"><span>' + String(i.text || '') + '</span><span class="stamp">' + String(i.at || '') + '</span></div>').join('') : '<p>暂无数据</p>';
                 }
-                document.getElementById('saveBtn').onclick = async () => {
-                  const el = document.getElementById('noteInput');
-                  if (!el.value.trim()) return;
-                  const raw = await nexo.fs.read('data://records.json');
-                  const items = JSON.parse(raw.content || '[]');
-                  items.unshift({ text: el.value.trim(), at: new Date().toLocaleTimeString() });
-                  await nexo.fs.write('data://records.json', JSON.stringify(items));
+                document.getElementById('submitBtn').onclick = async () => {
+                  const el = document.getElementById('itemInput');
+                  const value = el.value.trim();
+                  if (!value) return;
+                  const raw = await nexo.storage.get('items');
+                  const items = JSON.parse(raw || '[]');
+                  items.unshift({ text: value, at: new Date().toLocaleTimeString() });
+                  await nexo.storage.set('items', JSON.stringify(items.slice(0, 50)));
                   el.value = '';
-                  await nexo.toast('已保存到插件私有目录');
+                  await nexo.toast('已保存');
                   refresh();
                 };
                 refresh();

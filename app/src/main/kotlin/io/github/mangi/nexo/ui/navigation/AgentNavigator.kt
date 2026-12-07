@@ -7,9 +7,14 @@ class AgentNavigator(
     val backStack: NavBackStack,
 ) {
     fun push(route: AppRoute) {
-        if (route !in backStack) {
-            backStack.add(route)
+        val existingIndex = backStack.indexOf(route)
+        if (existingIndex >= 0) {
+            while (backStack.lastIndex > existingIndex) {
+                backStack.removeLastOrNull()
+            }
+            return
         }
+        backStack.add(route)
     }
 
     fun replace(route: AppRoute) {

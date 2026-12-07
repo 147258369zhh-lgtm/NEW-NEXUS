@@ -14,15 +14,16 @@ import com.google.ai.edge.litertlm.ModelType
 
 /** Hosts all LiteRT-LM embedding JNI and model metadata calls in a private same-UID process. */
 class EmbeddingHostService : Service() {
+    private val engineLock = Any()
+    private val requestLock = Any()
     private val requestLedger = EmbeddingRequestLedger()
-    private var engine: EmbeddingEngine? = null
+    @Volatile private var engine: EmbeddingEngine? = null
     private val host = object : IEmbeddingHost.Stub() {
         private fun checkCaller() = check(Binder.getCallingUid() == applicationInfo.uid) { "EMBEDDING_HOST_CALLER_DENIED" }
 
         override fun pid(): Int { checkCaller(); return Process.myPid() }
         override fun processName(): String { checkCaller(); return android.app.Application.getProcessName() }
 
-        @Synchronized
         override fun initialize(modelPath: String, cachePath: String, backend: String, cpuThreads: Int): Int {
             checkCaller()
             check(modelPath.isNotBlank() && cachePath.isNotBlank()) { "EMBEDDING_MODEL_PATH_REQUIRED" }
@@ -38,15 +39,20 @@ class EmbeddingHostService : Service() {
                 require(info.modelType == ModelType.EMBEDDING) { "所选 LiteRT-LM 文件不是向量模型" }
                 (info as? ModelInfo.Embedding)?.dimension()
             } finally { info.close() }
-            val created = EmbeddingEngine(EmbeddingEngineConfig(modelPath = modelPath, backend = backendConfig, cacheDir = cachePath))
-            return try {
-                created.initialize()
-                engine?.close()
-                engine = created
-                modelDimension ?: 0
-            } catch (failure: Throwable) {
-                runCatching { created.close() }
-                throw failure
+            return synchronized(engineLock) {
+                // Close any existing engine BEFORE allocating the replacement to avoid 2x peak RAM and JNI UAF.
+                val previous = engine
+                engine = null
+                runCatching { previous?.close() }
+                val created = EmbeddingEngine(EmbeddingEngineConfig(modelPath = modelPath, backend = backendConfig, cacheDir = cachePath))
+                try {
+                    created.initialize()
+                    engine = created
+                    modelDimension ?: 0
+                } catch (failure: Throwable) {
+                    runCatching { created.close() }
+                    throw failure
+                }
             }
         }
 
@@ -66,8 +72,10 @@ class EmbeddingHostService : Service() {
                 check(prior == EmbeddingRequestAdmission.NEW) { "EMBEDDING_REQUEST_NO_REPLAY" }
             }
             return try {
-                val result = requireNotNull(engine) { "EMBEDDING_ENGINE_NOT_INITIALIZED" }
-                    .computeEmbedding(listOf(InputData.Text(text)), EmbeddingOptions(normalize = true)).embedding
+                val result = synchronized(engineLock) {
+                    requireNotNull(engine) { "EMBEDDING_ENGINE_NOT_INITIALIZED" }
+                        .computeEmbedding(listOf(InputData.Text(text)), EmbeddingOptions(normalize = true)).embedding
+                }
                 check(result.isNotEmpty() && result.size <= MAX_VECTOR_DIMENSION && result.all(Float::isFinite)) {
                     "EMBEDDING_RESULT_INVALID"
                 }
@@ -78,19 +86,23 @@ class EmbeddingHostService : Service() {
             }.also { synchronized(requestLock) { requestLedger.finish(requestId, EmbeddingRequestOutcome.SUCCESS) } }
         }
 
-        @Synchronized
         override fun closeEngine() {
             checkCaller()
-            engine?.close()
-            engine = null
+            synchronized(engineLock) {
+                val current = engine
+                engine = null
+                runCatching { current?.close() }
+            }
         }
     }
-    private val requestLock = Any()
 
     override fun onBind(intent: Intent) = host.asBinder()
     override fun onDestroy() {
-        runCatching { engine?.close() }
-        engine = null
+        synchronized(engineLock) {
+            val current = engine
+            engine = null
+            runCatching { current?.close() }
+        }
         super.onDestroy()
     }
 

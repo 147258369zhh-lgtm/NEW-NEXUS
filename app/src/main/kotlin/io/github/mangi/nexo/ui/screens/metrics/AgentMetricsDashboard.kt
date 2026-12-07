@@ -49,6 +49,7 @@ import io.github.mangi.nexo.ui.components.NexoIconTile
 import io.github.mangi.nexo.ui.components.NexoMotion
 import io.github.mangi.nexo.ui.components.NexoSegmentedTabs
 import io.github.mangi.nexo.ui.components.nexoCardSurface
+import io.github.zhh_lgtm.nexo.ui.foundation.NexoHairlineDivider
 import top.yukonga.miuix.kmp.basic.*
 import io.github.mangi.nexo.ui.components.NexoSettingsCard as Card
 import top.yukonga.miuix.kmp.squircle.squircleSurface
@@ -57,6 +58,163 @@ import java.time.LocalDate
 import java.time.format.TextStyle
 import java.text.DateFormat
 import java.util.Date
+
+@Composable
+internal fun AgentModelCostHeroCard(
+    records: List<MetricRun>,
+    models: List<MetricModel>,
+    metrics: List<AgentRunMetrics>,
+    costAvailable: Boolean,
+) {
+    val colors = MiuixTheme.colorScheme
+    fun total(field: (AgentRunMetrics) -> Long?) = metricKnownSum(metrics, field)
+    fun number(value: Long?) = value?.let(::compactMetric) ?: "—"
+    val totalTokens = total { it.reportedTotalTokens() }
+    val inputTokens = total(::metricReportedInput)
+    val outputTokens = total { it.billableOutputTokens ?: it.outputTokens }
+    val readTokens = total { it.cacheReadTokens ?: it.cachedTokens }
+    val writeTokens = total { it.cacheWriteTokens }
+    val cacheRate = metricCacheHitRate(metrics)?.let { "%.1f%%".format(it) } ?: "—"
+    val metricsByRecord = models.groupBy { it.recordId }
+    val timedUsage = records.mapNotNull { run ->
+        if (run.durationMs <= 0) null else metricKnownSum(metricsByRecord[run.recordId]?.map { it.metrics } ?: listOf(run.metrics)) {
+            it.billableOutputTokens ?: it.outputTokens
+        }?.let { it to run.durationMs }
+    }
+    val runSpeed = if (timedUsage.isEmpty()) "—" else "%.1f tok/s".format(timedUsage.sumOf { it.first } * 1000.0 / timedUsage.sumOf { it.second })
+    val priceCoverage = models.count { it.price != null }
+    val referenceCoverage = models.count { it.price?.revision?.startsWith("models.dev:") == true }
+    val money = if (costAvailable) CnyMetricCostText(models) ?: "费用未知" else "暂不可用"
+    val distinctModels = models.map { it.providerId to it.modelId }.distinct().size
+
+    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                HeroSubMetricCell(
+                    label = "预估费用",
+                    value = money,
+                    detail = "单价 $priceCoverage/${models.size} · 参考 $referenceCoverage",
+                    accent = metricAccent(2),
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
+                HeroSubMetricCell(
+                    label = "模型与请求",
+                    value = "$distinctModels 模型 · ${metrics.sumOf { it.requestAttempts }} 请求",
+                    detail = "吞吐 $runSpeed · 压缩 ${metrics.sumOf { it.completedCompactions }} 次",
+                    accent = metricAccent(3),
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
+            }
+
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                HeroSubMetricCell(
+                    label = "总 Token",
+                    value = number(totalTokens),
+                    detail = "入 ${number(inputTokens)} · 出 ${number(outputTokens)}",
+                    accent = metricAccent(0),
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
+                HeroSubMetricCell(
+                    label = "缓存命中",
+                    value = cacheRate,
+                    detail = "读 ${number(readTokens)} · 写 ${number(writeTokens)}",
+                    accent = metricAccent(1),
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
+            }
+
+            Text(
+                "用量完整 ${metrics.count { it.usageComplete }}/${metrics.size}",
+                style = MiuixTheme.textStyles.footnote2.copy(fontFeatureSettings = "tnum"),
+                color = colors.onSurfaceVariantSummary,
+                modifier = Modifier.padding(horizontal = 2.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun HeroSubMetricCell(
+    label: String,
+    value: String,
+    detail: String,
+    accent: Color,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MiuixTheme.colorScheme
+    Column(
+        modifier = modifier
+            .background(colors.surfaceContainerHigh.copy(alpha = 0.48f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.size(6.dp).background(accent, CircleShape))
+            Text(label, style = MiuixTheme.textStyles.footnote2, color = colors.onSurfaceVariantSummary, maxLines = 1)
+        }
+        Text(
+            value,
+            style = MiuixTheme.textStyles.body1.copy(
+                fontSize = if (value.length > 12) 15.sp else 18.sp,
+                lineHeight = 23.sp,
+                fontFeatureSettings = "tnum",
+            ),
+            fontWeight = FontWeight.Bold,
+            color = colors.onSurface,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        )
+        Text(
+            detail,
+            style = MiuixTheme.textStyles.footnote2.copy(fontFeatureSettings = "tnum"),
+            color = colors.onSurfaceVariantSummary,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+internal fun AgentTaskRunSummaryDeck(
+    records: List<MetricRun>,
+    metrics: List<AgentRunMetrics>,
+    approvalMetrics: List<AgentRunMetrics>? = records.map { it.metrics },
+) {
+    val success = records.count { it.status == AgentMetricStatus.SUCCEEDED }
+    val failure = records.count { it.status == AgentMetricStatus.FAILED }
+    val active = records.count { it.status == AgentMetricStatus.RUNNING }
+    val approvals = approvalMetrics?.sumOf { it.approvalRequests }
+    val duration = records.mapNotNull { it.durationMs.takeIf { d -> d > 0 } }
+    val avgDuration = if (duration.isEmpty()) "—" else formatMilliseconds(duration.sum() / duration.size)
+
+    MetricStatGrid(listOf(
+        MetricStat("运行与结果", "${records.size} 次", "$success 成功 · $failure 失败 · $active 进行中", Icons.Rounded.Timer),
+        MetricStat("平均耗时", avgDuration, "${metrics.sumOf { it.requestAttempts }} 请求 · ${metrics.sumOf { it.retries }} 重试", Icons.Rounded.Replay),
+        MetricStat("工具执行", "${metrics.sumOf { it.toolCalls }} 次", "失败 ${metrics.sumOf { it.failedTools }} · 未结算 ${metrics.sumOf { it.unresolvedTools }}", Icons.Rounded.Bolt),
+        MetricStat("审批请求", approvals?.toString() ?: "—", if (approvals == null) "当前筛选不可归属" else "整次运行计数", Icons.Rounded.Tune),
+    ))
+    MonitoringBreakdown("运行状态", listOf(
+        Triple("成功", success, Color(0xFF18C895)), Triple("失败", failure, Color(0xFFF45C76)),
+        Triple("运行中", active, Color(0xFF338BFF)),
+        Triple("取消", records.count { it.status == AgentMetricStatus.CANCELLED }, Color(0xFFFFA044)),
+        Triple("中断", records.count { it.status == AgentMetricStatus.INTERRUPTED }, Color(0xFF9A76EE)),
+    ), "执行成功与用户目标是否达成分别看待")
+    MonitoringBreakdown("工具结果", listOf(
+        Triple("成功", metrics.sumOf { it.succeededTools }, Color(0xFF18C895)),
+        Triple("失败", metrics.sumOf { it.failedTools }, Color(0xFFF45C76)),
+        Triple("未结算", metrics.sumOf { it.unresolvedTools }, Color(0xFFFFA044)),
+    ), "仅已结算结果参与工具成功率")
+    if (approvalMetrics != null) MonitoringBreakdown("审批结果", listOf(
+        Triple("通过", approvalMetrics.sumOf { it.approvalsApproved }, Color(0xFF18C895)),
+        Triple("拒绝", approvalMetrics.sumOf { it.approvalsRejected }, Color(0xFFF45C76)),
+        Triple("超时", approvalMetrics.sumOf { it.approvalsTimedOut }, Color(0xFFFFA044)),
+        Triple("取消", approvalMetrics.sumOf { it.approvalsCancelled }, Color(0xFF9A76EE)),
+        Triple("记录失败", approvalMetrics.sumOf { it.approvalsFailed }, Color(0xFFEC6E97)),
+        Triple("待处理", (approvalMetrics.sumOf { it.approvalRequests } - approvalMetrics.sumOf {
+            it.approvalsApproved + it.approvalsRejected + it.approvalsTimedOut + it.approvalsCancelled + it.approvalsFailed
+        }).coerceAtLeast(0), Color(0xFF338BFF)),
+    ), "请求、通过、拒绝与等待保留各自含义")
+}
 
 @Composable
 internal fun AgentUnifiedOverviewDeck(
@@ -89,20 +247,8 @@ internal fun AgentUnifiedOverviewDeck(
         MetricStat(
             if (requests.isEmpty()) "运行吞吐" else "请求吞吐",
             if (requests.isEmpty()) runSpeed else speed,
-            "输出效率估算",
+            "请求 ${metrics.sumOf { it.requestAttempts }} · 重试 ${metrics.sumOf { it.retries }}",
             Icons.Rounded.Speed,
-        ),
-        MetricStat(
-            "请求与重试",
-            metrics.sumOf { it.requestAttempts }.toString(),
-            "重试 ${metrics.sumOf { it.retries }} 次",
-            Icons.Rounded.Replay,
-        ),
-        MetricStat(
-            "工具执行",
-            metrics.sumOf { it.toolCalls }.toString(),
-            "未结算 ${metrics.sumOf { it.unresolvedTools }} 项",
-            Icons.Rounded.Bolt,
         ),
         MetricStat(
             "审批请求",
@@ -278,12 +424,26 @@ private fun MetricTile(stat: MetricStat, accent: Color, modifier: Modifier) {
                     Text(stat.label, style = MiuixTheme.textStyles.footnote1, color = colors.onSurfaceVariantSummary,
                         maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
-                Text(stat.value, style = MiuixTheme.textStyles.body1.copy(fontSize = if (stat.value.length > 10) 17.sp else 20.sp, lineHeight = 25.sp), fontWeight = FontWeight.SemiBold,
-                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Text(
+                    stat.value,
+                    style = MiuixTheme.textStyles.body1.copy(
+                        fontSize = if (stat.value.length > 10) 17.sp else 20.sp,
+                        lineHeight = 25.sp,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
             }
-            Text(stat.detail, style = MiuixTheme.textStyles.footnote2, color = colors.onSurfaceVariantSummary,
-                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 4.dp))
+            Text(
+                stat.detail,
+                style = MiuixTheme.textStyles.footnote2.copy(fontFeatureSettings = "tnum"),
+                color = colors.onSurfaceVariantSummary,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 4.dp),
+            )
         }
     }
 }
@@ -445,7 +605,7 @@ internal fun AgentRunMetricsCard(
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(metricStatusLabel(record.status), style = MiuixTheme.textStyles.footnote1, color = statusColor, fontWeight = FontWeight.Medium)
-                    Text(CnyMetricCostText(models) ?: "费用未知", style = MiuixTheme.textStyles.footnote2, color = colors.onSurfaceVariantSummary)
+                    Text(costLabel.ifBlank { CnyMetricCostText(models) ?: "费用未知" }, style = MiuixTheme.textStyles.footnote2, color = colors.onSurfaceVariantSummary)
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -473,8 +633,20 @@ private fun RunMetricCell(label: String, value: String, modifier: Modifier = Mod
         modifier.background(MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = .48f), RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(value, style = MiuixTheme.textStyles.footnote1, fontWeight = FontWeight.SemiBold, maxLines = 1)
-        Text(label, style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 1)
+        Text(
+            value,
+            style = MiuixTheme.textStyles.footnote1.copy(fontFeatureSettings = "tnum"),
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        )
+        Text(
+            label,
+            style = MiuixTheme.textStyles.footnote2,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        )
     }
 }
 

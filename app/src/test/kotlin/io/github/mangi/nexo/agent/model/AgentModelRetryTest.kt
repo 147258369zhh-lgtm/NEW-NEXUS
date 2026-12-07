@@ -137,18 +137,20 @@ class AgentModelRetryTest {
         controller: AgentRunController = AgentRunController(),
         onProviderEvent: (Int, ProviderEvent) -> Unit = { _, _ -> },
         purpose: ProviderRequestPurpose = ProviderRequestPurpose.CHAT,
-    ) = retry.complete(
-        initialRound = 1,
-        request = ProviderRequest(
-            AgentModelClient.ModelConfig(baseUrl = "https://example.invalid", apiKey = "test-key", model = "test-model", systemPrompt = ""),
-            JSONArray(), JSONArray(), purpose = purpose,
-        ),
-        provider = provider,
-        controller = controller,
-        onEvent = {},
-        onProviderEvent = onProviderEvent,
-        discardAttemptReasoning = {},
-    )
+    ) = kotlinx.coroutines.runBlocking {
+        retry.complete(
+            initialRound = 1,
+            request = ProviderRequest(
+                AgentModelClient.ModelConfig(baseUrl = "https://example.invalid", apiKey = "test-key", model = "test-model", systemPrompt = ""),
+                JSONArray(), JSONArray(), purpose = purpose,
+            ),
+            provider = provider,
+            controller = controller,
+            onEvent = {},
+            onProviderEvent = onProviderEvent,
+            discardAttemptReasoning = {},
+        )
+    }
 
     private fun response() = ProviderResponse(JSONObject().put("content", "完成").put("finish_reason", "stop"))
 

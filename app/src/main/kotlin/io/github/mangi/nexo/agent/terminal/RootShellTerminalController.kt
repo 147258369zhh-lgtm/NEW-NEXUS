@@ -13,6 +13,7 @@ import kotlin.concurrent.thread
 import org.json.JSONArray
 import org.json.JSONObject
 import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
+import io.github.mangi.nexo.data.repository.AgentRuntimeLimitsStore
 
 internal class RootShellTerminalController(
     private val logger: AgentLogger,
@@ -23,7 +24,7 @@ internal class RootShellTerminalController(
     private val backgroundJobs: BackgroundTerminalJobs? = null,
     private val linuxSharedMountsProvider: () -> List<SharedFolderMount> = { emptyList() },
     selectedLinuxEnvironmentProvider: () -> TerminalEnvironment = {
-        TerminalEnvironment.ALPINE
+        TerminalEnvironment.UBUNTU
     },
     private val rootAvailable: () -> Boolean = { TerminalRuntime.rootAvailable },
     executionContext: TerminalExecutionContext? = null,
@@ -31,7 +32,10 @@ internal class RootShellTerminalController(
 ) : AutoCloseable {
     private companion object {
         const val USER_STORAGE = "/storage/emulated/0"
-        const val MAX_TIMEOUT_SECONDS = 600
+        val MAX_TIMEOUT_SECONDS: Int
+            get() = AgentRuntimeLimitsStore.current().terminalMaxTimeoutSeconds
+        val DEFAULT_TIMEOUT_MS: Int
+            get() = AgentRuntimeLimitsStore.current().terminalDefaultTimeoutSeconds * 1_000
         const val MAX_OUTPUT_CHARS = 16_000
         const val MAX_COMMAND_OUTPUT_BYTES = 256 * 1024
     }
@@ -69,7 +73,7 @@ internal class RootShellTerminalController(
         "exec" -> execInTerminal(
             command = args.requiredText("command"),
             cwd = args.optString("cwd").ifBlank { null },
-            timeoutMs = args.optInt("timeout_ms", 30_000),
+            timeoutMs = args.optInt("timeout_ms", DEFAULT_TIMEOUT_MS),
             identity = args.optString("identity"),
             environment = args.optString("environment", "android"),
             mergeStderr = args.optBoolean("merge_stderr", false),
@@ -173,8 +177,12 @@ internal class RootShellTerminalController(
             process.errorStream.use { input -> stderr.readFrom(input) }
         }
         session.waiterThread = thread(name = "agent-terminal-session-waiter-$id", isDaemon = true) {
-            runCatching { process.waitFor() }
-            processSupervisor.retireExitedProcess(process)
+            try {
+                runCatching { process.waitFor() }
+            } finally {
+                processSupervisor.fixupWorkspaceOwnershipForProcess(process)
+                processSupervisor.retireExitedProcess(process)
+            }
         }
         if (!processSupervisor.transferActiveProcess(process) {
                 synchronized(sessions) { sessions[id] = session }
@@ -391,20 +399,28 @@ internal class RootShellTerminalController(
 
         val remainingProcesses = processSupervisor.takeRemainingProcesses()
         remainingProcesses.forEach { process ->
-            processSupervisor.terminateAndReap(process)
-            processSupervisor.unregisterProcess(process)
+            try {
+                processSupervisor.terminateAndReap(process)
+            } finally {
+                processSupervisor.fixupWorkspaceOwnershipForProcess(process)
+                processSupervisor.unregisterProcess(process)
+            }
         }
     }
 
     private fun closeSession(id: String): Boolean {
         val session = synchronized(sessions) { sessions.remove(id) } ?: return false
         session.closed = true
-        runCatching { session.process.outputStream.close() }
-        processSupervisor.terminateAndReap(session.process)
-        runCatching { session.stdoutThread.join(500) }
-        runCatching { session.stderrThread.join(500) }
-        runCatching { session.waiterThread.join(500) }
-        processSupervisor.unregisterProcess(session.process)
+        try {
+            runCatching { session.process.outputStream.close() }
+            processSupervisor.terminateAndReap(session.process)
+            runCatching { session.stdoutThread.join(500) }
+            runCatching { session.stderrThread.join(500) }
+            runCatching { session.waiterThread.join(500) }
+        } finally {
+            processSupervisor.fixupWorkspaceOwnershipForProcess(session.process)
+            processSupervisor.unregisterProcess(session.process)
+        }
         return true
     }
 
@@ -672,6 +688,7 @@ internal class RootShellTerminalController(
                         linuxSharedMounts = mounts,
                         maxOutputBytes = outputLimit,
                         rootLifetime = rootLifetime,
+                        linuxBackend = if (environment.isLinux) executionContext.linuxBackend else null,
                     )
                 }
             }
@@ -715,7 +732,7 @@ internal class RootShellTerminalController(
         rootfsPath: String? = rootfsPathFor(environment),
     ): String? = when {
         environment.isLinux && linuxMemoryPressure() -> errorJson("LINUX_MEMORY_PRESSURE", "当前内存紧张，本次未启动 Linux 操作，请稍后继续")
-        environment.isLinux && identity != "root" && LinuxEnvironmentPaths.backendOf(rootfsPath) != LinuxExecutionBackend.PROOT ->
+        environment.isLinux && identity != "root" && executionContext.linuxBackend != LinuxExecutionBackend.PROOT ->
             errorJson("LINUX_ENVIRONMENT_REQUIRES_ROOT", "Linux 工具环境仅支持 root identity")
         environment.isLinux && !LinuxEnvironmentPaths.rootfsReady(rootfsPath) ->
             errorJson(
@@ -723,7 +740,7 @@ internal class RootShellTerminalController(
                 "Linux 工具环境尚未安装，请先在设置中完成环境配置",
             )
         identity == "root" && !rootAvailable() -> errorJson("ROOT_REQUIRED", "Root 授权不可用")
-        environment.isLinux && LinuxEnvironmentPaths.backendOf(rootfsPath) == LinuxExecutionBackend.PROOT && identity == "root" ->
+        environment.isLinux && executionContext.linuxBackend == LinuxExecutionBackend.PROOT && identity == "root" ->
             errorJson("INVALID_IDENTITY", "免 Root Linux 使用普通应用身份，请使用 identity=user")
         else -> null
     }
@@ -761,7 +778,7 @@ internal class RootShellTerminalController(
             raw == "~" -> USER_STORAGE
             raw.startsWith("~/") -> USER_STORAGE + "/" + raw.removePrefix("~/")
             raw.startsWith("/") -> raw
-            else -> "${TerminalRuntime.ROOT_WORKSPACE_PATH}/$raw"
+            else -> "${androidWorkspace()}/$raw"
         }
         // Root 可见的链接未必对 App UID 可见，交给目标 Shell 按真实命名空间解析。
         return effective
@@ -781,6 +798,7 @@ internal class RootShellTerminalController(
             linuxRootfsPath = rootfsPath,
             linuxSharedMounts = sharedMountsFor(environment),
             rootLifetime = rootLifetime,
+            linuxBackend = if (environment.isLinux) executionContext.linuxBackend else null,
         )
 
     /** 共享挂载只在 Linux 会话建立时解析；Android 环境不涉及。 */
@@ -836,6 +854,7 @@ internal class RootShellTerminalController(
             linuxSharedMounts = sharedMountsFor(environment),
             maxOutputBytes = maxOutputBytes,
             rootLifetime = rootLifetime,
+            linuxBackend = if (environment.isLinux) executionContext.linuxBackend else null,
         )
 
     private fun String.truncateForJson(): String =

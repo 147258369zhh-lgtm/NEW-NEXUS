@@ -285,6 +285,16 @@ internal class WorkspaceFileStore(
         FileProvider.getUriForFile(appContext, "${appContext.packageName}.files", target)
     }
 
+    suspend fun resolveLocalFile(path: String): File? = withContext(Dispatchers.IO) {
+        runCatching {
+            val backend = backendFor(root)
+            val source = resolve(backend, path)
+            val stat = backend.stat(source)
+            if (stat.kind != FileToolKind.FILE) return@runCatching null
+            File(source).takeIf { it.isFile && it.canRead() }
+        }.getOrNull()
+    }
+
     fun mimeType(path: String): String =
         MimeTypeMap.getSingleton().getMimeTypeFromExtension(File(path).extension.lowercase())
             ?: "application/octet-stream"

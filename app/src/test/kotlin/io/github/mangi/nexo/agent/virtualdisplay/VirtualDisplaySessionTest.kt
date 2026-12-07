@@ -1,12 +1,17 @@
 package io.github.mangi.nexo.agent.virtualdisplay
 
 import android.app.Application
+import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
+import io.github.zhh_lgtm.nexo.kernel.api.VirtualDisplayInterventionReason
+import io.github.zhh_lgtm.nexo.kernel.api.VirtualDisplayState
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -668,6 +673,83 @@ class VirtualDisplaySessionTest {
             assertFalse(VirtualDisplayController.isHealthProbeCurrentLocked(probe, session("old-session")))
         } finally {
             generation.set(previous)
+        }
+    }
+
+    @Test fun releaseLeaseSynchronizesStateMachineToIdleAndClaimLeaseRehydratesIt() {
+        val controller = VirtualDisplaySessionController()
+        val state = snapshots(controller)
+        try {
+            state.value = session("sync-session").copy(ownerRunId = "run-sync", userControlling = false)
+            val lease = controller.claimLease("run-sync")!!
+            assertTrue(
+                controller.requestIntervention(
+                    reason = VirtualDisplayInterventionReason.CAPTCHA,
+                    prompt = "完成验证码",
+                    lease = lease,
+                    ownerRunId = "run-sync",
+                ),
+            )
+            assertTrue(controller.machineState.value is VirtualDisplayState.NeedsIntervention)
+
+            assertTrue(controller.releaseLease(lease))
+            assertEquals(VirtualDisplayState.Idle, controller.machineState.value)
+            assertEquals(VirtualDisplayState.Idle, state.value.machineState)
+            assertNull(state.value.interventionReason)
+            assertFalse(state.value.expandedForUser)
+            assertFalse(state.value.userControlling)
+
+            val reclaimed = controller.claimLease("run-next")!!
+            assertEquals("run-next", reclaimed.ownerRunId)
+            assertTrue(controller.machineState.value is VirtualDisplayState.RunningBackground)
+        } finally {
+            state.value = VirtualDisplaySnapshot.Inactive
+            controller.shutdownExecutors()
+        }
+    }
+
+    @Test fun requestRecoveryAlwaysClearsRecoveryInFlightOnEarlyReturnAndException() {
+        val baseApp = RuntimeEnvironment.getApplication()
+
+        // Path A: exception thrown after recoveryInFlight = true MUST clear recoveryInFlight in finally.
+        val controllerErr = VirtualDisplaySessionController()
+        val stateErr = snapshots(controllerErr)
+        try {
+            stateErr.value = session("rec-err").copy(ownerRunId = "run-err", userControlling = false)
+            val probe = VirtualDisplayHealthProbe("rec-err", 4, 0L)
+            val throwingContext = object : ContextWrapper(baseApp) {
+                override fun getApplicationContext(): Context {
+                    throw IllegalStateException("simulated recovery boom")
+                }
+            }
+            assertThrows(IllegalStateException::class.java) {
+                controllerErr.requestRecoveryForTest(throwingContext, { false }, "DISPLAY_OR_BRIDGE_LOST", probe)
+            }
+            assertFalse(controllerErr.isRecoveryInFlightForTest())
+            assertEquals(VirtualDisplayLifecycle.FAILED, stateErr.value.lifecycle)
+            assertEquals("RESTORE_FAILED", stateErr.value.failureReason)
+        } finally {
+            stateErr.value = VirtualDisplaySnapshot.Inactive
+            controllerErr.shutdownExecutors()
+        }
+
+        // Path B: early return (owner/disposed changed mid-recovery) MUST clear recoveryInFlight in finally.
+        val controllerEarly = VirtualDisplaySessionController()
+        val stateEarly = snapshots(controllerEarly)
+        try {
+            stateEarly.value = session("rec-early").copy(ownerRunId = "run-early", userControlling = false)
+            val probe = VirtualDisplayHealthProbe("rec-early", 4, 0L)
+            val disposingContext = object : ContextWrapper(baseApp) {
+                override fun getApplicationContext(): Context {
+                    controllerEarly.shutdownExecutors()
+                    return baseApp
+                }
+            }
+            controllerEarly.requestRecoveryForTest(disposingContext, { false }, "DISPLAY_OR_BRIDGE_LOST", probe)
+            assertFalse(controllerEarly.isRecoveryInFlightForTest())
+        } finally {
+            stateEarly.value = VirtualDisplaySnapshot.Inactive
+            controllerEarly.shutdownExecutors()
         }
     }
 }

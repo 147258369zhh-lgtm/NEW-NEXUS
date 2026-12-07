@@ -1,5 +1,6 @@
 package io.github.zhh_lgtm.nexo.ui.foundation
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -50,7 +51,56 @@ fun NexoTheme(
             livePreviewOverride = null
         }
     }
-    val activeAppearance = (livePreviewOverride ?: appearance).normalized()
+    val activeAppearance = remember(livePreviewOverride, appearance) {
+        (livePreviewOverride ?: appearance).normalized()
+    }
+    val previewSetter: (AppearanceSettings?) -> Unit = remember {
+        { next -> livePreviewOverride = next?.normalized() }
+    }
+    NexoThemeCore(
+        activeAppearance = activeAppearance,
+        applyInterfaceScale = applyInterfaceScale,
+        resolveFontFamily = resolveFontFamily,
+        previewSetter = previewSetter,
+        onResolvedDarkModeChange = onResolvedDarkModeChange,
+        preserveOuterPlatformDensity = false,
+        content = content,
+    )
+}
+
+/**
+ * Pure local theme scope derived directly from [appearance] using the exact same color, typography,
+ * and token resolution as [NexoTheme], without mutating Activity system bars or global preview state.
+ */
+@Composable
+fun NexoLocalThemePreview(
+    appearance: AppearanceSettings,
+    resolveFontFamily: (AppearanceFontFamily) -> FontFamily,
+    applyInterfaceScale: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    val activeAppearance = remember(appearance) { appearance.normalized() }
+    NexoThemeCore(
+        activeAppearance = activeAppearance,
+        applyInterfaceScale = applyInterfaceScale,
+        resolveFontFamily = resolveFontFamily,
+        previewSetter = LocalAppearanceLivePreviewSetter.current,
+        onResolvedDarkModeChange = null,
+        preserveOuterPlatformDensity = true,
+        content = content,
+    )
+}
+
+@Composable
+private fun NexoThemeCore(
+    activeAppearance: AppearanceSettings,
+    applyInterfaceScale: Boolean,
+    resolveFontFamily: (AppearanceFontFamily) -> FontFamily,
+    previewSetter: ((AppearanceSettings?) -> Unit)?,
+    onResolvedDarkModeChange: ((Boolean) -> Unit)?,
+    preserveOuterPlatformDensity: Boolean,
+    content: @Composable () -> Unit,
+) {
     val systemDark = isSystemInDarkTheme()
     val isDark = when (activeAppearance.themeMode) {
         AppearanceThemeMode.SYSTEM -> systemDark
@@ -78,14 +128,21 @@ fun NexoTheme(
     } else {
         null
     }
-    val customSeedColor = if (activeAppearance.customAccentEnabled) {
-        Color.hsl(
-            hue = activeAppearance.customAccentHue.coerceIn(0f, 360f),
-            saturation = activeAppearance.customAccentSaturation.coerceIn(0.15f, 1f),
-            lightness = activeAppearance.customAccentLightness.coerceIn(0.25f, 0.80f),
-        )
-    } else {
-        null
+    val customSeedColor = remember(
+        activeAppearance.customAccentEnabled,
+        activeAppearance.customAccentHue,
+        activeAppearance.customAccentSaturation,
+        activeAppearance.customAccentLightness,
+    ) {
+        if (activeAppearance.customAccentEnabled) {
+            Color.hsl(
+                hue = activeAppearance.customAccentHue.coerceIn(0f, 360f),
+                saturation = activeAppearance.customAccentSaturation.coerceIn(0.15f, 1f),
+                lightness = activeAppearance.customAccentLightness.coerceIn(0.25f, 0.80f),
+            )
+        } else {
+            null
+        }
     }
     val keyColor = when {
         customSeedColor != null -> customSeedColor
@@ -103,12 +160,25 @@ fun NexoTheme(
         )
     }
 
-    LaunchedEffect(isDark) { onResolvedDarkModeChange(isDark) }
+    if (onResolvedDarkModeChange != null) {
+        LaunchedEffect(isDark) { onResolvedDarkModeChange(isDark) }
+    }
 
     MiuixTheme(controller = controller) {
         val baseColors = MiuixTheme.colorScheme
         val pureBlack = activeAppearance.pureBlackEnabled && isDark
-        val themedColors = run {
+        val neutralColors = remember(
+            baseColors,
+            pureBlack,
+            isDark,
+            activeAppearance.canvasTintPreset,
+            activeAppearance.secondaryHueShift,
+            activeAppearance.customAccentEnabled,
+            activeAppearance.customAccentHue,
+            activeAppearance.skin,
+            activeAppearance.glassStyle,
+            activeAppearance.glassOpacityMultiplier,
+        ) {
             val palette = if (pureBlack) {
                 baseColors.copy(
                     background = Color.Black,
@@ -118,14 +188,14 @@ fun NexoTheme(
                 baseColors
             }
             val canvasBgLight = when (activeAppearance.canvasTintPreset) {
-                AppearanceCanvasTint.DEFAULT -> Color(0xFFF2F3F6)
+                AppearanceCanvasTint.DEFAULT -> Color(0xFFF5F6F8)
                 AppearanceCanvasTint.WARM_PORCELAIN -> Color(0xFFF5F2ED)
                 AppearanceCanvasTint.COOL_MIST -> Color(0xFFEEF3F8)
                 AppearanceCanvasTint.EYE_CARE_CREAM -> Color(0xFFF6F1E3)
                 AppearanceCanvasTint.DEEP_SLATE -> Color(0xFFE9ECF2)
             }
             val canvasBgDark = when (activeAppearance.canvasTintPreset) {
-                AppearanceCanvasTint.DEFAULT -> Color(0xFF0D0F14)
+                AppearanceCanvasTint.DEFAULT -> Color(0xFF0F1115)
                 AppearanceCanvasTint.WARM_PORCELAIN -> Color(0xFF141210)
                 AppearanceCanvasTint.COOL_MIST -> Color(0xFF0A1018)
                 AppearanceCanvasTint.EYE_CARE_CREAM -> Color(0xFF13120E)
@@ -138,55 +208,71 @@ fun NexoTheme(
             } else {
                 null
             }
-            val skinPalette = when (activeAppearance.skin) {
+            val canonicalSkin = canonicalAppearanceSkin(activeAppearance.skin)
+            val summaryColor = if (isDark) Color(0xFFA8B0BE) else Color(0xFF5B6270)
+            val actionsColor = if (isDark) Color(0xFF9AA3B2) else Color(0xFF5A6373)
+            val skinPalette = when (canonicalSkin) {
                 AppearanceSkin.CLASSIC -> if (isDark) {
                     val classicDarkBg = if (pureBlack) Color.Black else canvasBgDark
                     palette.copy(
                         background = classicDarkBg,
                         surface = classicDarkBg,
-                        surfaceContainer = Color(0xFF171921),
-                        surfaceContainerHigh = Color(0xFF1F222C),
-                        surfaceContainerHighest = Color(0xFF282C38),
-                        secondaryContainer = Color(0xFF222632),
+                        surfaceContainer = Color(0xFF1A1D24),
+                        surfaceContainerHigh = Color(0xFF222630),
+                        surfaceContainerHighest = Color(0xFF2B303D),
+                        secondaryContainer = Color(0xFF242833),
                         secondary = secondaryCustom ?: palette.secondary,
+                        onBackgroundVariant = summaryColor,
+                        onSurfaceVariantSummary = summaryColor,
+                        onSurfaceVariantActions = actionsColor,
                     )
                 } else {
+                    val classicLightBg = canvasBgLight
                     palette.copy(
-                        // 温润丝绸暖瓷灰底衬托纯净微浮雕白卡，层次清晰雅致。
-                        background = canvasBgLight,
+                        // 清爽 ColorOS 16 冷浅灰底 (#F5F6F8) 衬托纯白无框卡片 (#FFFFFF)，层次纯净通透。
+                        background = classicLightBg,
                         surface = Color.White,
                         surfaceContainer = Color.White,
                         surfaceContainerHigh = Color(0xFFF8F9FB),
-                        surfaceContainerHighest = Color(0xFFE7E9EF),
-                        secondaryContainer = Color(0xFFE6E8F0),
+                        surfaceContainerHighest = Color(0xFFEBECEF),
+                        secondaryContainer = Color(0xFFECEEF3),
                         secondary = secondaryCustom ?: palette.secondary,
+                        onBackgroundVariant = summaryColor,
+                        onSurfaceVariantSummary = summaryColor,
+                        onSurfaceVariantActions = actionsColor,
                     )
                 }
-                AppearanceSkin.OMNI, AppearanceSkin.AURORA -> palette
-                AppearanceSkin.FROST_GLASS, AppearanceSkin.LIQUID_GLASS -> {
+                else -> {
                     val clear = activeAppearance.glassStyle == AppearanceGlassStyle.CLEAR
                     val opMul = activeAppearance.glassOpacityMultiplier
+                    val alphaShift = 0f
                     if (isDark) {
                         val darkBase = if (pureBlack) palette.background else canvasBgDark
                         palette.copy(
                             background = darkBase,
                             surface = darkBase,
-                            surfaceContainer = Color(0xFF171920).copy(alpha = ((if (clear) 0.44f else 0.68f) * opMul).coerceIn(0.12f, 0.94f)),
-                            surfaceContainerHigh = Color(0xFF20232C).copy(alpha = ((if (clear) 0.52f else 0.74f) * opMul).coerceIn(0.16f, 0.96f)),
-                            surfaceContainerHighest = Color(0xFF282C37).copy(alpha = ((if (clear) 0.60f else 0.80f) * opMul).coerceIn(0.20f, 0.96f)),
-                            secondaryContainer = Color(0xFF22252F).copy(alpha = ((if (clear) 0.46f else 0.66f) * opMul).coerceIn(0.14f, 0.94f)),
+                            surfaceContainer = Color(0xFF171920).copy(alpha = (((if (clear) 0.44f else 0.68f) * opMul) + alphaShift).coerceIn(0.12f, 0.94f)),
+                            surfaceContainerHigh = Color(0xFF20232C).copy(alpha = (((if (clear) 0.52f else 0.74f) * opMul) + alphaShift).coerceIn(0.16f, 0.96f)),
+                            surfaceContainerHighest = Color(0xFF282C37).copy(alpha = (((if (clear) 0.60f else 0.80f) * opMul) + alphaShift).coerceIn(0.20f, 0.96f)),
+                            secondaryContainer = Color(0xFF22252F).copy(alpha = (((if (clear) 0.46f else 0.66f) * opMul) + alphaShift).coerceIn(0.14f, 0.94f)),
                             secondary = secondaryCustom ?: palette.secondary,
+                            onBackgroundVariant = summaryColor,
+                            onSurfaceVariantSummary = summaryColor,
+                            onSurfaceVariantActions = actionsColor,
                         )
                     } else {
                         val lightBase = if (activeAppearance.canvasTintPreset != AppearanceCanvasTint.DEFAULT) canvasBgLight else if (clear) Color(0xFFF5F6F8) else Color(0xFFF2F3F6)
                         palette.copy(
                             background = lightBase,
                             surface = lightBase,
-                            surfaceContainer = Color.White.copy(alpha = ((if (clear) 0.48f else 0.72f) * opMul).coerceIn(0.14f, 0.96f)),
-                            surfaceContainerHigh = Color(0xFFFAFAFC).copy(alpha = ((if (clear) 0.60f else 0.80f) * opMul).coerceIn(0.18f, 0.96f)),
-                            surfaceContainerHighest = Color(0xFFEEEFF3).copy(alpha = ((if (clear) 0.66f else 0.82f) * opMul).coerceIn(0.20f, 0.96f)),
-                            secondaryContainer = Color(0xFFEAECEF).copy(alpha = ((if (clear) 0.54f else 0.74f) * opMul).coerceIn(0.16f, 0.94f)),
+                            surfaceContainer = Color.White.copy(alpha = (((if (clear) 0.48f else 0.72f) * opMul) + alphaShift).coerceIn(0.14f, 0.96f)),
+                            surfaceContainerHigh = Color(0xFFFAFAFC).copy(alpha = (((if (clear) 0.60f else 0.80f) * opMul) + alphaShift).coerceIn(0.18f, 0.96f)),
+                            surfaceContainerHighest = Color(0xFFEEEFF3).copy(alpha = (((if (clear) 0.66f else 0.82f) * opMul) + alphaShift).coerceIn(0.20f, 0.96f)),
+                            secondaryContainer = Color(0xFFEAECEF).copy(alpha = (((if (clear) 0.54f else 0.74f) * opMul) + alphaShift).coerceIn(0.16f, 0.94f)),
                             secondary = secondaryCustom ?: palette.secondary,
+                            onBackgroundVariant = summaryColor,
+                            onSurfaceVariantSummary = summaryColor,
+                            onSurfaceVariantActions = actionsColor,
                         )
                     }
                 }
@@ -204,6 +290,13 @@ fun NexoTheme(
                     disabledSecondaryVariant = controlSurface.copy(alpha = 0.68f),
                 )
             }
+        }
+        val themedColors = remember(neutralColors, activeAppearance.surfaceContrastDelta, isDark, pureBlack) {
+            neutralColors.copy(
+                background = adjustCanvasSurfaceForContrast(
+                    neutralColors.background, isDark, activeAppearance.surfaceContrastDelta, pureBlack,
+                ),
+            )
         }
         val baseTextStyles = MiuixTheme.textStyles
         val themedTextStyles = remember(
@@ -226,140 +319,111 @@ fun NexoTheme(
                 .withWeightForSkin(activeAppearance.skin, activeAppearance.fontWeightOffset)
         }
         MiuixTheme(colors = themedColors, textStyles = themedTextStyles) {
-            val designTokens = remember(
+            val shadowsActive = activeAppearance.surfaceShadowEnabled &&
+                activeAppearance.performanceMode != AppearancePerformanceMode.ULTRA_SMOOTH
+            val themeTokens = remember(
                 activeAppearance.skin,
                 activeAppearance.glassStyle,
                 activeAppearance.glassOpacityMultiplier,
                 activeAppearance.glassBlurMultiplier,
                 activeAppearance.glassBorderIntensity,
-                activeAppearance.atmosphereIntensity,
+                activeAppearance.glassRefractionEnabled,
                 activeAppearance.cornerRadiusScale,
                 activeAppearance.cardSpacingScale,
                 activeAppearance.cardHorizontalMarginDp,
-                activeAppearance.surfaceShadowEnabled,
-                activeAppearance.performanceMode,
+                activeAppearance.rowVerticalPaddingDp,
+                activeAppearance.dividerThicknessDp,
+                activeAppearance.dividerAlphaScale,
+                activeAppearance.surfaceContrastDelta,
+                shadowsActive,
+                pureBlack,
                 isDark,
                 themedColors.primary,
-                themedColors.surface,
-                themedColors.surfaceContainer,
+                themedColors.background,
+                neutralColors.background,
                 themedColors.onSurface,
                 themedColors.onSurfaceVariantSummary,
-                themedColors.outline,
             ) {
-                val accent = themedColors.primary
-                val shadowsActive = activeAppearance.surfaceShadowEnabled &&
-                    activeAppearance.performanceMode != AppearancePerformanceMode.ULTRA_SMOOTH
-                val radiusScale = activeAppearance.cornerRadiusScale
-                val spacingScale = activeAppearance.cardSpacingScale
-                val horizontalMargin = activeAppearance.cardHorizontalMarginDp.dp
-                val rawTokens = when (activeAppearance.skin) {
-                    AppearanceSkin.CLASSIC -> classicDesignTokens(
-                        surface = themedColors.surface,
-                        surfaceElevated = themedColors.surfaceContainer,
-                        onSurface = themedColors.onSurface,
-                        onSurfaceVariant = themedColors.onSurfaceVariantSummary,
-                        accent = accent,
-                        glassTint = themedColors.surface.copy(alpha = (0.72f * activeAppearance.glassOpacityMultiplier).coerceIn(0.25f, 0.98f)),
-                        glassBorder = themedColors.outline.copy(alpha = (0.36f * activeAppearance.glassBorderIntensity).coerceIn(0f, 0.85f)),
-                    )
-                    AppearanceSkin.OMNI -> omniDesignTokens(
-                        surface = themedColors.surface,
-                        surfaceElevated = themedColors.surfaceContainer,
-                        onSurface = themedColors.onSurface,
-                        onSurfaceVariant = themedColors.onSurfaceVariantSummary,
-                        accent = accent,
-                        glassTint = accent.copy(alpha = 0.10f),
-                        glassBorder = accent.copy(alpha = 0.24f),
-                    )
-                    AppearanceSkin.AURORA -> auroraDesignTokens(
-                        surface = themedColors.surface,
-                        surfaceElevated = themedColors.surfaceContainerHigh,
-                        onSurface = themedColors.onSurface,
-                        onSurfaceVariant = themedColors.onSurfaceVariantSummary,
-                        accent = accent,
-                        glassTint = themedColors.surfaceContainer.copy(alpha = 0.82f),
-                        glassBorder = themedColors.outline.copy(alpha = 0.30f),
-                    )
-                    AppearanceSkin.FROST_GLASS, AppearanceSkin.LIQUID_GLASS -> {
-                        val clear = activeAppearance.glassStyle == AppearanceGlassStyle.CLEAR
-                        glassDesignTokens(
-                            skin = activeAppearance.skin,
-                            surface = themedColors.surface,
-                            surfaceElevated = themedColors.surfaceContainer,
-                            onSurface = themedColors.onSurface,
-                            onSurfaceVariant = themedColors.onSurfaceVariantSummary,
-                            accent = accent,
-                            glassTint = if (isDark) {
-                                if (clear) Color(0xFF151820) else Color(0xFF181B23)
-                            } else {
-                                Color(0xFFFCFCFE)
-                            },
-                            glassBorder = Color.White.copy(
-                                alpha = if (isDark) {
-                                    if (clear) 0.22f else 0.15f
-                                } else {
-                                    if (clear) 0.84f else 0.72f
-                                },
-                            ),
-                            glassStyle = activeAppearance.glassStyle,
-                            isDark = isDark,
-                        ).let { tokens ->
-                            tokens.copy(
-                                glassAlpha = (tokens.glassAlpha * activeAppearance.glassOpacityMultiplier).coerceIn(0.03f, 0.94f),
-                                blurRadius = (tokens.blurRadius.value * activeAppearance.glassBlurMultiplier).coerceIn(0f, 38f).dp,
-                                specularRimAlpha = (tokens.specularRimAlpha * activeAppearance.glassBorderIntensity).coerceIn(0f, 1f),
-                            )
-                        }
-                    }
-                }
-                rawTokens.copy(
-                    cornerSmall = (rawTokens.cornerSmall.value * radiusScale).dp,
-                    cornerMedium = (rawTokens.cornerMedium.value * radiusScale).dp,
-                    cornerLarge = (rawTokens.cornerLarge.value * radiusScale).dp,
-                    floatingCorner = (rawTokens.floatingCorner.value * radiusScale).dp,
-                    contentSpacing = (rawTokens.contentSpacing.value * spacingScale).dp,
-                    sectionSpacing = (rawTokens.sectionSpacing.value * spacingScale).dp,
-                    settingsHorizontalInset = horizontalMargin,
-                    pageHorizontalInset = horizontalMargin,
+                resolveNexoThemeTokens(
+                    skin = activeAppearance.skin,
+                    isDark = isDark,
+                    glassStyle = activeAppearance.glassStyle,
+                    pureBlack = pureBlack,
+                    accent = themedColors.primary,
+                    onSurface = themedColors.onSurface,
+                    onSurfaceMuted = themedColors.onSurfaceVariantSummary,
+                    canvasOverride = themedColors.background,
+                    referenceCanvas = neutralColors.background,
+                    cornerRadiusScale = activeAppearance.cornerRadiusScale,
+                    spacingScale = activeAppearance.cardSpacingScale,
+                    pageHorizontalMargin = activeAppearance.cardHorizontalMarginDp.dp,
+                    rowVerticalPadding = activeAppearance.rowVerticalPaddingDp.dp,
+                    glassOpacityMultiplier = activeAppearance.glassOpacityMultiplier,
+                    glassBlurMultiplier = activeAppearance.glassBlurMultiplier,
                     borderIntensity = activeAppearance.glassBorderIntensity,
+                    refractionEnabled = activeAppearance.glassRefractionEnabled,
+                    surfaceShadowEnabled = shadowsActive,
+                    dividerThickness = activeAppearance.dividerThicknessDp.dp,
+                    dividerAlphaScale = activeAppearance.dividerAlphaScale,
+                    surfaceContrastDelta = activeAppearance.surfaceContrastDelta,
+                )
+            }
+            val designTokens = remember(
+                themeTokens,
+                activeAppearance.atmosphereIntensity,
+                activeAppearance.glassBorderIntensity,
+                activeAppearance.cornerRadiusScale,
+                shadowsActive,
+            ) {
+                themeTokens.toDesignTokens(
                     atmosphereIntensity = activeAppearance.atmosphereIntensity,
-                    cornerRadiusScale = radiusScale,
+                    borderIntensity = activeAppearance.glassBorderIntensity,
+                    cornerRadiusScale = activeAppearance.cornerRadiusScale,
                     surfaceShadowEnabled = shadowsActive,
                 )
             }
-            val platformDensity = LocalDensity.current
-            val appDensity = remember(platformDensity, activeAppearance.interfaceScale, applyInterfaceScale) {
+            val currentDensity = LocalDensity.current
+            val platformDensity = if (preserveOuterPlatformDensity) {
+                LocalPlatformDensity.current ?: currentDensity
+            } else {
+                currentDensity
+            }
+            val appDensity = remember(currentDensity, activeAppearance.interfaceScale, applyInterfaceScale) {
                 if (applyInterfaceScale) {
                     Density(
-                        density = platformDensity.density * activeAppearance.interfaceScale,
-                        fontScale = platformDensity.fontScale,
+                        density = currentDensity.density * activeAppearance.interfaceScale,
+                        fontScale = currentDensity.fontScale,
                     )
                 } else {
-                    platformDensity
+                    currentDensity
                 }
             }
-            val presentationProfile = remember(activeAppearance.skin) {
-                PresentationProfileResolver.forSkin(activeAppearance.skin.persistedValue)
+            val presentationProfile = remember(themeTokens.skin) {
+                PresentationProfileResolver.forSkin(themeTokens.skin.persistedValue)
             }
             val effectiveBlurEnabled = activeAppearance.blurEnabled &&
                 activeAppearance.performanceMode != AppearancePerformanceMode.ULTRA_SMOOTH &&
                 activeAppearance.glassBlurMultiplier > 0.05f
-            val previewSetter: (AppearanceSettings?) -> Unit = remember {
-                { next -> livePreviewOverride = next?.normalized() }
-            }
             CompositionLocalProvider(
                 LocalSquircleEnabled provides false,
                 LocalContentColor provides themedColors.onBackground,
                 LocalAppearanceSettings provides activeAppearance,
                 LocalAppearanceLivePreviewSetter provides previewSetter,
                 LocalNexoDesignTokens provides designTokens,
+                LocalNexoThemeTokens provides themeTokens,
                 LocalBlurEnabled provides effectiveBlurEnabled,
                 LocalTopBarBlurStyle provides activeAppearance.topBarBlurStyle,
                 LocalPlatformDensity provides platformDensity,
                 LocalDensity provides appDensity,
                 LocalNexoPresentationProfile provides presentationProfile,
-                content = content,
-            )
+            ) {
+                val unifiedIndication = rememberNexoPressIndication(
+                    cornerRadiusDp = themeTokens.radius.innerFor(themeTokens.radius.card, 4.dp).value.coerceIn(10f, 20f),
+                    rowInsetHorizontalDp = 4f,
+                    rowInsetVerticalDp = 2f,
+                )
+                CompositionLocalProvider(LocalIndication provides unifiedIndication, content = content)
+            }
         }
     }
 }
@@ -443,7 +507,7 @@ private fun FontWeight.shifted(offset: Int): FontWeight =
     FontWeight((this.weight + offset).coerceIn(300, 800))
 
 private fun TextStyles.withWeightForSkin(skin: AppearanceSkin, weightOffset: Int): TextStyles {
-    val skinAdjusted = if (skin == AppearanceSkin.AURORA || skin.isGlass) {
+    val skinAdjusted = if (skin.isGlass) {
         copy(
             main = main.copy(fontWeight = FontWeight.Medium),
             paragraph = paragraph.copy(fontWeight = FontWeight.Normal),

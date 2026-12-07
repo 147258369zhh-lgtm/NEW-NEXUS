@@ -19,7 +19,16 @@ internal object PromptAssemblyAuditStore {
 
     fun record(operationId: String, scope: PromptRunScope, request: ProviderRequest, resolved: ResolvedPromptInjection) = synchronized(lock) {
         val messages = (0 until request.messages.length()).mapNotNull { request.messages.optJSONObject(it) }
-        val allText = messages.map { it.optString("content") }
+        val allText = messages.map { msg ->
+            val raw = msg.opt("content")
+            when (raw) {
+                is String -> raw
+                is JSONArray -> (0 until raw.length()).joinToString("\n") { idx ->
+                    raw.optJSONObject(idx)?.optString("text").orEmpty()
+                }
+                else -> raw?.toString().orEmpty()
+            }
+        }
         val fragments = resolved.fragments.map { fragment ->
             val index = allText.indexOfFirst { fragment.content.isNotBlank() && it.contains(fragment.content) }
             val status = if (fragment.status == "已注入" && index < 0) "请求投影或压缩后省略/缩短" else fragment.status

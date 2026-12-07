@@ -131,7 +131,7 @@ class FileToolIntegrationTest {
             linuxRootfsPathProvider = { rootfsReads++; rootfs },
         )
         try {
-            environment = TerminalEnvironment.ALPINE
+            environment = TerminalEnvironment.ANDROID
             rootfs = "/a-different-rootfs"
             assertEquals(TerminalEnvironment.DEBIAN, controller.executionContext.linuxEnvironment)
             assertEquals(selectedRootfs, controller.executionContext.linuxRootfsPath)

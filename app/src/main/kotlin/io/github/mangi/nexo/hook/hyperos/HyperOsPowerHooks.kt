@@ -9,7 +9,9 @@ import io.github.mangi.nexo.core.HookInstallation
 import io.github.mangi.nexo.core.HookRegistrar
 import io.github.mangi.nexo.core.HookSupport
 import io.github.mangi.nexo.core.ModuleLogger
+import io.github.mangi.nexo.hook.HookCircuitGuards
 import io.github.mangi.nexo.hook.system.AssistantManager
+import io.github.zhh_lgtm.nexo.kernel.api.HookModuleId
 
 internal object HyperOsPowerHooks {
     fun install(module: XposedModule, logger: ModuleLogger, loader: ClassLoader): HookInstallation {
@@ -33,14 +35,20 @@ internal object HyperOsPowerHooks {
                     missing(id, "ShortCutActionsUtils.triggerFunction/${signature.size}", "HyperOS: 快捷动作分发签名 ${signature.size} 不匹配")
                     continue
                 }
-                intercept(id, method, "ShortCutActionsUtils.triggerFunction/${signature.size}") { chain ->
+                hooks.interceptGuarded(
+                    moduleId = HookModuleId.XIAOAI_TAKEOVER,
+                    id = id,
+                    executable = method,
+                    description = "ShortCutActionsUtils.triggerFunction/${signature.size}",
+                    guard = HookCircuitGuards.hyperOsPowerKey,
+                ) { chain ->
                     // 同时匹配功能与来源，不能把关机菜单、SOS 或其他快捷动作改成助理。
                     if (!HyperOsPowerPolicy.isAssistantShortcut(chain.getArg(0) as? String, chain.getArg(1) as? String)) {
-                        return@intercept chain.proceed()
+                        return@interceptGuarded chain.proceed()
                     }
                     val target = Prefs.powerAssistantTarget()
                     val context = contextField.get(chain.getThisObject()) as? Context
-                    if (target == PowerAssistantTarget.OEM || context == null) return@intercept chain.proceed()
+                    if (target == PowerAssistantTarget.OEM || context == null) return@interceptGuarded chain.proceed()
                     if (AssistantManager.showAssistantSession(context, target, hooks.logger, "HyperOsPower", logFailures = true)) {
                         true
                     } else chain.proceed()

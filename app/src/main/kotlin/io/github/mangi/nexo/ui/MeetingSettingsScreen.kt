@@ -1,28 +1,27 @@
 package io.github.mangi.nexo.ui
 
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.R
+import io.github.mangi.nexo.agent.subagent.SubagentProfile
+import io.github.mangi.nexo.agent.subagent.SubagentProfileCatalog
+import io.github.mangi.nexo.data.model.SubagentSettings
+import io.github.mangi.nexo.data.repository.RuntimeConfigRepository
 import io.github.mangi.nexo.fork.meeting.MeetingSettingsStore
 import io.github.mangi.nexo.ui.components.MiuixScaffoldPage
 import io.github.mangi.nexo.ui.components.NexoSettingsGroup
 import io.github.mangi.nexo.ui.components.NexoSettingsSectionTitle
 import io.github.mangi.nexo.ui.components.NexoSettingsTabs
-import top.yukonga.miuix.kmp.basic.Text
 import io.github.mangi.nexo.ui.components.NexoSettingsDropdownPreference as OverlayDropdownPreference
 import io.github.mangi.nexo.ui.components.NexoSettingsSwitchPreference as SwitchPreference
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private val meetingParallelPresets = listOf(1, 2, 3, 4, 5, 6, 7, 8)
 private val meetingSummaryLinePresets = listOf(1, 2, 4, 6, 0)
@@ -34,7 +33,14 @@ private val meetingTimeBudgetPresets = listOf(5, 10, 20, 40, 60)
 internal fun MeetingSettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val store = remember(context.applicationContext) { MeetingSettingsStore.get(context.applicationContext) }
-    val settings by store.settings.collectAsState()
+    val settings by store.settings.collectAsStateWithLifecycle()
+    val subagentSettings by remember { RuntimeConfigRepository.subagentSettingsFlow() }
+        .collectAsStateWithLifecycle(initialValue = SubagentSettings())
+    val hostProfiles = remember { SubagentProfileCatalog.listAll() }
+    val effectiveHostId = settings.defaultHostProfileId?.takeIf(String::isNotBlank)
+        ?: subagentSettings.defaultMeetingHostProfile.takeIf(String::isNotBlank)
+        ?: SubagentProfile.TYPE_MEETING_HOST
+    val selectedHostIndex = hostProfiles.indexOfFirst { it.name == effectiveHostId }.takeIf { it >= 0 } ?: 0
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val routingListState = rememberLazyListState()
     val contextListState = rememberLazyListState()
@@ -77,9 +83,20 @@ internal fun MeetingSettingsScreen(onBack: () -> Unit) {
             item(key = "meeting_routing") {
                 NexoSettingsSectionTitle(stringResource(R.string.meeting_settings_group_routing))
                 NexoSettingsGroup {
+                    if (hostProfiles.isNotEmpty()) {
+                        OverlayDropdownPreference(
+                            title = "全局默认会议主 Agent",
+                            items = hostProfiles.map { it.displayName },
+                            selectedIndex = selectedHostIndex,
+                            onSelectedIndexChange = { index ->
+                                hostProfiles.getOrNull(index)?.let { profile ->
+                                    store.update { it.copy(defaultHostProfileId = profile.name) }
+                                }
+                            },
+                        )
+                    }
                     SwitchPreference(
                         title = stringResource(R.string.meeting_settings_auto_dispatch),
-                        summary = stringResource(R.string.meeting_settings_auto_dispatch_summary),
                         checked = settings.autoDispatchWithoutMention,
                         onCheckedChange = { enabled ->
                             store.update { it.copy(autoDispatchWithoutMention = enabled) }
@@ -87,7 +104,6 @@ internal fun MeetingSettingsScreen(onBack: () -> Unit) {
                     )
                     OverlayDropdownPreference(
                         title = stringResource(R.string.meeting_settings_max_parallel),
-                        summary = stringResource(R.string.meeting_settings_max_parallel_summary),
                         items = parallelLabels,
                         selectedIndex = meetingParallelPresets.indexOf(settings.maxParallelParticipants)
                             .coerceAtLeast(0),
@@ -99,7 +115,6 @@ internal fun MeetingSettingsScreen(onBack: () -> Unit) {
                     )
                     SwitchPreference(
                         title = stringResource(R.string.meeting_settings_fallback_all_agents),
-                        summary = stringResource(R.string.meeting_settings_fallback_all_agents_summary),
                         checked = settings.fallbackToAllAgents,
                         onCheckedChange = { enabled ->
                             store.update { it.copy(fallbackToAllAgents = enabled) }
@@ -107,7 +122,6 @@ internal fun MeetingSettingsScreen(onBack: () -> Unit) {
                     )
                     SwitchPreference(
                         title = stringResource(R.string.meeting_settings_candidate_routing),
-                        summary = stringResource(R.string.meeting_settings_candidate_routing_summary),
                         checked = settings.candidateRoutingEnabled,
                         onCheckedChange = { enabled ->
                             store.update { it.copy(candidateRoutingEnabled = enabled) }
@@ -115,7 +129,6 @@ internal fun MeetingSettingsScreen(onBack: () -> Unit) {
                     )
                     OverlayDropdownPreference(
                         title = "阶段流程成员执行预算",
-                        summary = "新一轮会议读取此上限；与创建时固化的用途预算取较小值，达到即保留成果并结束。",
                         items = meetingCallBudgetPresets.map { "$it 次成员执行" },
                         selectedIndex = meetingCallBudgetPresets.indexOf(settings.workflowMaxCalls).coerceAtLeast(0),
                         onSelectedIndexChange = { index -> meetingCallBudgetPresets.getOrNull(index)?.let { count ->
@@ -124,7 +137,6 @@ internal fun MeetingSettingsScreen(onBack: () -> Unit) {
                     )
                     OverlayDropdownPreference(
                         title = "阶段流程总时限",
-                        summary = "独立于单次请求超时；限制整个会议轮次，不自动重放已执行任务。",
                         items = meetingTimeBudgetPresets.map { "$it 分钟" },
                         selectedIndex = meetingTimeBudgetPresets.indexOf(settings.workflowMaxMinutes).coerceAtLeast(0),
                         onSelectedIndexChange = { index -> meetingTimeBudgetPresets.getOrNull(index)?.let { minutes ->
@@ -141,7 +153,6 @@ internal fun MeetingSettingsScreen(onBack: () -> Unit) {
                 NexoSettingsGroup {
                     SwitchPreference(
                         title = stringResource(R.string.meeting_settings_auto_compaction),
-                        summary = stringResource(R.string.meeting_settings_auto_compaction_summary),
                         checked = settings.meetingAutoCompactionEnabled,
                         onCheckedChange = { enabled ->
                             store.update { it.copy(meetingAutoCompactionEnabled = enabled) }
@@ -149,7 +160,6 @@ internal fun MeetingSettingsScreen(onBack: () -> Unit) {
                     )
                     OverlayDropdownPreference(
                         title = stringResource(R.string.meeting_settings_timeout),
-                        summary = stringResource(R.string.meeting_settings_timeout_summary),
                         items = timeoutLabels,
                         selectedIndex = meetingTimeoutMinutePresets.indexOfFirst { minutes ->
                             minutes * 60 == settings.requestTimeoutSeconds
@@ -170,7 +180,6 @@ internal fun MeetingSettingsScreen(onBack: () -> Unit) {
                 NexoSettingsGroup {
                     SwitchPreference(
                         title = stringResource(R.string.meeting_settings_auto_follow),
-                        summary = stringResource(R.string.meeting_settings_auto_follow_summary),
                         checked = settings.autoFollowMessages,
                         onCheckedChange = { enabled ->
                             store.update { it.copy(autoFollowMessages = enabled) }
@@ -178,7 +187,6 @@ internal fun MeetingSettingsScreen(onBack: () -> Unit) {
                     )
                     SwitchPreference(
                         title = stringResource(R.string.meeting_settings_auto_summarize),
-                        summary = stringResource(R.string.meeting_settings_auto_summarize_summary),
                         checked = settings.autoSummarizeResults,
                         onCheckedChange = { enabled ->
                             store.update { it.copy(autoSummarizeResults = enabled) }
@@ -198,15 +206,6 @@ internal fun MeetingSettingsScreen(onBack: () -> Unit) {
                     )
                 }
             }
-        }
-
-        item(key = "meeting_behavior_note") {
-            Text(
-                text = stringResource(R.string.meeting_settings_note),
-                style = MiuixTheme.textStyles.footnote2,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            )
         }
     }
 }

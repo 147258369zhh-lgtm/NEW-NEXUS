@@ -50,7 +50,7 @@
     <string name="linux_toolbox_profile_go_summary">构建与运行 Go 程序。</string>
     <string name="linux_toolbox_profile_frida">Frida</string>
     <string name="linux_toolbox_frida_unverified">未检测到可用客户端</string>
-    <string name="linux_toolbox_profile_playwright">Playwright</string>
+    <string name="linux_toolbox_profile_playwright">Playwright 浏览器</string>
     <string name="linux_toolbox_profile_rust">Rust 开发</string>
     <string name="linux_toolbox_profile_rust_summary">使用 Rust 工具链与 Cargo 构建程序。</string>
     <string name="linux_toolbox_profile_java">Java 开发</string>
@@ -99,4 +99,7 @@
     <string name="linux_toolbox_profile_database_clients">数据库客户端</string>
     <string name="linux_toolbox_profile_file_sync">文件同步</string>
     <string name="linux_toolbox_profile_vector_graphics">SVG 矢量转换</string>
+    <string name="linux_toolbox_profile_ai_web_service">AI 与 Web 服务</string>
+    <string name="linux_toolbox_profile_doc_convert">文档格式互转</string>
+    <string name="linux_toolbox_profile_cloud_git_sync">云同步与 Git 效率</string>
 </resources>

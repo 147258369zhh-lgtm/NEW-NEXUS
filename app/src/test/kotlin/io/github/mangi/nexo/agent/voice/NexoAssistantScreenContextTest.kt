@@ -10,6 +10,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -69,5 +70,29 @@ class NexoAssistantScreenContextTest {
         assertTrue(NexoAssistContentReader.isPassword(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD))
         assertTrue(NexoAssistContentReader.isPassword(InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD))
         assertFalse(NexoAssistContentReader.isPassword(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS))
+    }
+
+    @Test
+    fun snapshotResolvesPersistedBridgeContextEvenWhenStaticRamIsEmpty() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val capture = NexoAssistantScreenContexts.begin(
+            0,
+            listOf(ComponentName("bridge.app", "BridgeActivity")),
+            context,
+        )
+        try {
+            // Simulate main process having empty static RAM while :voice already wrote to disk.
+            NexoAssistantScreenContexts::class.java.getDeclaredField("current").apply {
+                isAccessible = true
+                set(NexoAssistantScreenContexts, null)
+            }
+            assertNull(NexoAssistantScreenContexts.find(capture.id))
+
+            val snapshot = NexoAssistantScreenContexts.snapshot(context, capture.id, capture.readyMessenger)
+            assertTrue(snapshot.text.contains("bridge.app"))
+            assertFalse(AssistantScreenContextBridge.entryDir(context, capture.id).exists())
+        } finally {
+            capture.close()
+        }
     }
 }

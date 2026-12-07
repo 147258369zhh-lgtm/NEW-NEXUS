@@ -23,7 +23,7 @@ class NexoLayeredMemoryWorkspaceTest {
         val context = RuntimeEnvironment.getApplication()
         AgentMemoryRepository.resetForTests(context)
         LearningDatabase.closeForTests()
-        context.deleteDatabase("nexo_learning.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         context.getSharedPreferences("nexo_memory_automation", 0).edit().clear().commit()
         SettingsDataStore.init(context)
         try {

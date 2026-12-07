@@ -3,6 +3,7 @@ package io.github.mangi.nexo.agent.runtime
 import android.content.Context
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.data.db.NexoDatabase
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,11 +25,11 @@ class AgentRunCheckpointReplayPolicyTest {
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
         NexoDatabase.closeForTests()
-        context.deleteDatabase("nexo.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
     }
 
     @Test
-    fun restoredCheckpointClassifiesEachUnknownToolByReplayPolicy() {
+    fun restoredCheckpointClassifiesEachUnknownToolByReplayPolicy() = runBlocking {
         val runId = "run-replay-policy"
         assertTrue(AgentRunCheckpointStore.start(context, request(runId), ownerInstanceId = "old-process"))
         AgentRunCheckpointStore.saveTranscript(

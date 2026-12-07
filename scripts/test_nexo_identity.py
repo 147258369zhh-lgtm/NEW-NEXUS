@@ -3,7 +3,17 @@
 import unittest
 import xml.etree.ElementTree as ET
 
-from verify_nexo_identity import A, APP, NS, ROOT, check_apk, check_display_text, check_manifest
+from verify_nexo_identity import (
+    A,
+    APP,
+    NS,
+    ROOT,
+    check_apk,
+    check_display_text,
+    check_manifest,
+    check_outgoing_const,
+    check_source,
+)
 
 
 class NexoIdentityGateTest(unittest.TestCase):
@@ -44,7 +54,7 @@ class NexoIdentityGateTest(unittest.TestCase):
             check_manifest(self.root)
 
     def test_sandbox_must_be_private_and_isolated(self):
-        service = self.component('agent.packages.PackageSandboxService')
+        service = self.component('agent.plugin2.Plugin2SandboxService')
         for attr, value in [('isolatedProcess', 'false'), ('process', ''), ('exported', 'true')]:
             with self.subTest(attr=attr):
                 original = service.get(A + attr)
@@ -86,6 +96,18 @@ class NexoIdentityGateTest(unittest.TestCase):
         self.root.set('package', 'io.github.zhh_lgtm.nexus')
         with self.assertRaisesRegex(ValueError, 'APK package'):
             check_apk(self.root, name, labels)
+
+    def test_source_identity_check_passes(self):
+        check_source(ROOT)
+
+    def test_outgoing_const_matcher_handles_typed_internal_and_rejects_legacy(self):
+        check_outgoing_const('    const val SUFFIX: String = ".nexo-backup"\n', 'SUFFIX', '.nexo-backup', 'sample.kt')
+        check_outgoing_const('internal const val SWITCH_BACKUP_FORMAT: String = "nexo-switch-backup"\n',
+                             'SWITCH_BACKUP_FORMAT', 'nexo-switch-backup', 'sample.kt')
+        check_outgoing_const('    private const val FORMAT = "nexo-backup"\n', 'FORMAT', 'nexo-backup', 'sample.kt')
+        with self.assertRaisesRegex(ValueError, 'outgoing FORMAT must be nexo-switch-backup'):
+            check_outgoing_const('internal const val FORMAT: String = "eta-backup"\n',
+                                 'FORMAT', 'nexo-switch-backup', 'sample.kt')
 
 
 if __name__ == '__main__':

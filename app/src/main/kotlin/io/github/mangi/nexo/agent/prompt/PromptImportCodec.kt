@@ -157,27 +157,19 @@ internal object PromptImportCodec {
                 require(block.title.length <= PromptInjectionStore.MAX_BLOCK_TITLE_CHARS)
                 require(block.content.length <= MAX_BLOCK_CHARS)
                 blocks.put(
-                    JSONObject()
-                        .put("id", block.id)
-                        .put("title", block.title)
-                        .put("content", block.content)
-                        .put("enabled", block.enabled)
-                        .put("position", block.position.wireValue)
+                    JSONObject().put("id", block.id).put("title", block.title).put("content", block.content)
+                        .put("enabled", block.enabled).put("position", block.position.wireValue)
                         .put("stages", JSONArray(block.stages.map { it.wireValue }.sorted()))
-                        .put("order", block.order),
+                        .put("order", block.order)
+                        .apply { if (block.position == PromptBlockPosition.HISTORY_DEPTH || block.depth != PromptBlock.DEFAULT_DEPTH) put("depth", block.depth) },
                 )
             }
             templates.put(
-                JSONObject()
-                    .put("id", template.id)
-                    .put("name", template.name)
-                    .put("description", template.description)
-                    .put("enabled", template.enabled)
-                    .put("blocks", blocks)
-                    .put("created_at", template.createdAt)
-                    .put("updated_at", template.updatedAt)
-                    .put("source", template.source)
-                    .put("source_version", template.sourceVersion),
+                JSONObject().put("id", template.id).put("name", template.name)
+                    .put("description", template.description).put("enabled", template.enabled)
+                    .put("blocks", blocks).put("created_at", template.createdAt)
+                    .put("updated_at", template.updatedAt).put("source", template.source)
+                    .put("source_version", template.sourceVersion).put("raw_mode", template.rawMode),
             )
         }
         val bindings = JSONArray()
@@ -207,13 +199,14 @@ internal object PromptImportCodec {
         if (template.description.isNotBlank()) {
             append("> ").append(singleLine(template.description)).append('\n')
         }
-        append("<!-- nexo-template enabled:").append(template.enabled).append(" -->\n")
+        append("<!-- nexo-template enabled:").append(template.enabled).append(" raw_mode:").append(template.rawMode).append(" -->\n")
         template.blocks.sortedWith(PromptTemplate.BLOCK_ORDER).forEachIndexed { index, block ->
             append('\n')
             append("<!-- nexo-block enabled:").append(block.enabled)
                 .append(" position:").append(block.position.wireValue)
                 .append(" stages:").append(block.stages.joinToString(",") { it.wireValue }.ifBlank { "all" })
                 .append(" order:").append(block.order.takeIf { it != 0 } ?: index)
+                .apply { if (block.position == PromptBlockPosition.HISTORY_DEPTH) append(" depth:").append(block.depth) }
                 .append(" -->\n")
             append("## ").append(singleLine(block.title.ifBlank { "Block ${index + 1}" })).append('\n')
             append(block.content.trimEnd()).append('\n')
@@ -225,6 +218,7 @@ internal object PromptImportCodec {
         append("Template: ").append(singleLine(template.name)).append('\n')
         append("Description: ").append(singleLine(template.description)).append('\n')
         append("Enabled: ").append(template.enabled).append('\n')
+        append("RawMode: ").append(template.rawMode).append('\n')
         template.blocks.sortedWith(PromptTemplate.BLOCK_ORDER).forEachIndexed { index, block ->
             append('\n')
             append("[Block ").append(index + 1).append(']')
@@ -232,6 +226,7 @@ internal object PromptImportCodec {
                 .append(" position=").append(block.position.wireValue)
                 .append(" stages=").append(block.stages.joinToString(",") { it.wireValue }.ifBlank { "all" })
                 .append(" order=").append(block.order.takeIf { it != 0 } ?: index)
+                .apply { if (block.position == PromptBlockPosition.HISTORY_DEPTH) append(" depth=").append(block.depth) }
                 .append('\n')
             append("Title: ").append(singleLine(block.title)).append('\n')
             append("---\n")
@@ -402,27 +397,24 @@ internal object PromptImportCodec {
                 }
                 PromptBlock(
                     id = block.stringOrNull("id").orEmpty().ifBlank { UUID.randomUUID().toString() },
-                    title = title,
-                    content = content,
-                    enabled = block.optBoolean("enabled", true),
+                    title = title, content = content, enabled = block.optBoolean("enabled", true),
                     position = PromptBlockPosition.fromWire(block.stringOrNull("position")),
                     stages = block.optJSONArray("stages")?.let { values ->
                         (0 until values.length()).map { PromptStage.fromWire(values.optString(it)) }
                             .filter { it != PromptStage.AUTO }.toSet()
                     }.orEmpty(),
                     order = block.optInt("order", 0),
+                    depth = block.optInt("depth", PromptBlock.DEFAULT_DEPTH).coerceIn(0, PromptBlock.MAX_DEPTH),
                 )
             }
             PromptTemplate(
                 id = template.stringOrNull("id").orEmpty().ifBlank { UUID.randomUUID().toString() },
-                name = name,
-                description = description,
-                enabled = template.optBoolean("enabled", true),
-                blocks = blocks,
-                createdAt = template.longOr("created_at", System.currentTimeMillis()),
+                name = name, description = description, enabled = template.optBoolean("enabled", true),
+                blocks = blocks, createdAt = template.longOr("created_at", System.currentTimeMillis()),
                 updatedAt = template.longOr("updated_at", System.currentTimeMillis()),
                 source = template.stringOrNull("source").orEmpty(),
                 sourceVersion = template.optInt("source_version", 1),
+                rawMode = template.optBoolean("raw_mode", false),
             )
         }
         val duplicateIds = parsedTemplates.groupingBy(PromptTemplate::id)
@@ -752,7 +744,8 @@ internal object PromptImportCodec {
                     if (role == "system" || role == "developer") {
                         val content = messageText(item)
                         if (!content.isNullOrBlank()) {
-                            newBlock(role.replaceFirstChar { it.uppercase() }, content, true, PromptBlockPosition.SYSTEM_PREFIX, order, notices)?.let(blocks::add)
+                            val pos = if (role == "developer") PromptBlockPosition.DEVELOPER else PromptBlockPosition.SYSTEM_PREFIX
+                            newBlock(role.replaceFirstChar { it.uppercase() }, content, true, pos, order, notices)?.let(blocks::add)
                             order += 10
                         }
                     } else {
@@ -1073,10 +1066,11 @@ internal object PromptImportCodec {
             val role = message.stringOrNull("role").orEmpty().lowercase()
             val content = messageText(message)
             if ((role == "system" || role == "developer") && !content.isNullOrBlank()) {
-                newBlock(role.replaceFirstChar { it.uppercase() }, content, true, PromptBlockPosition.SYSTEM_PREFIX, order, notices)?.let(blocks::add)
+                val pos = if (role == "developer") PromptBlockPosition.DEVELOPER else PromptBlockPosition.SYSTEM_PREFIX
+                newBlock(role.replaceFirstChar { it.uppercase() }, content, true, pos, order, notices)?.let(blocks::add)
                 notices += PromptImportNotice(
                     PromptImportNoticeKind.MAPPING,
-                    "messages[" + index + "]（" + role + "）已映射为系统前置块。",
+                    "messages[" + index + "]（" + role + "）已映射为" + pos.label + "块。",
                 )
                 order += 10
             } else {
@@ -1172,34 +1166,32 @@ internal object PromptImportCodec {
             ?: "Markdown 提示词"
         val description = lines.firstOrNull { it.startsWith("> ") }
             ?.removePrefix("> ")?.trim().orEmpty()
-        val templateEnabled = roundTripAttributes(templateAttributes).boolean("enabled", true)
+        val templateAttrs = roundTripAttributes(templateAttributes)
+        val templateEnabled = templateAttrs.boolean("enabled", true)
+        val templateRawMode = templateAttrs.boolean("raw_mode", false)
         val blocks = matches.flatMapIndexed { index, match ->
             val attributes = roundTripAttributes(match.groupValues[1])
             val bodyLines = match.groupValues[2].trim('\n').lines()
             val titleIndex = bodyLines.indexOfFirst { it.startsWith("## ") }
             val title = if (titleIndex >= 0) bodyLines[titleIndex].removePrefix("## ").trim() else ""
             val content = if (titleIndex >= 0) bodyLines.drop(titleIndex + 1).joinToString("\n").trim() else bodyLines.joinToString("\n").trim()
+            val depth = attributes["depth"]?.toIntOrNull()?.coerceIn(0, PromptBlock.MAX_DEPTH) ?: PromptBlock.DEFAULT_DEPTH
             newBlocks(
-                title = title,
-                content = content,
-                enabled = attributes.boolean("enabled", true),
+                title = title, content = content, enabled = attributes.boolean("enabled", true),
                 position = PromptBlockPosition.fromWire(attributes["position"]),
-                order = attributes["order"]?.toIntOrNull() ?: index * 10,
-                notices = notices,
-            ).map { it.copy(stages = roundTripStages(attributes["stages"])) }
+                order = attributes["order"]?.toIntOrNull() ?: index * 10, notices = notices,
+            ).map { it.copy(stages = roundTripStages(attributes["stages"]), depth = depth) }
         }
         if (blocks.isEmpty()) return null
         enforceBlocks(blocks)
         notices += PromptImportNotice(
             PromptImportNoticeKind.MAPPING,
-            "已识别 Nexo Markdown 往返标记，恢复模板说明、块顺序、插入位置与启用状态。",
+            "已识别 Nexo Markdown 往返标记，恢复模板说明、原生模式、块顺序、插入位置与启用状态。",
         )
         return PromptTemplate(
             name = displayName(name, baseName, "Markdown 提示词"),
             description = description.take(PromptInjectionStore.MAX_DESCRIPTION_CHARS),
-            enabled = templateEnabled,
-            blocks = blocks,
-            source = "markdown-roundtrip",
+            enabled = templateEnabled, blocks = blocks, source = "markdown-roundtrip", rawMode = templateRawMode,
         )
     }
 
@@ -1217,6 +1209,7 @@ internal object PromptImportCodec {
         var name = baseName.orEmpty()
         var description = ""
         var templateEnabled = true
+        var templateRawMode = false
         lines.take(starts.first()).forEach { line ->
             when {
                 line.startsWith("Template:", ignoreCase = true) || line.startsWith("名称:") ->
@@ -1225,6 +1218,8 @@ internal object PromptImportCodec {
                     description = line.substringAfter(':').trim()
                 line.startsWith("Enabled:", ignoreCase = true) || line.startsWith("状态:") ->
                     templateEnabled = line.substringAfter(':').trim().toBooleanLenient()
+                line.startsWith("RawMode:", ignoreCase = true) || line.startsWith("Raw-Mode:", ignoreCase = true) ->
+                    templateRawMode = line.substringAfter(':').trim().toBooleanLenient()
             }
         }
         val blocks = starts.flatMapIndexed { index, start ->
@@ -1240,27 +1235,23 @@ internal object PromptImportCodec {
                 segment.dropWhile { it.startsWith("Title:", true) || it.startsWith("标题:") }
                     .joinToString("\n").trim()
             }
+            val depth = attributes["depth"]?.toIntOrNull()?.coerceIn(0, PromptBlock.MAX_DEPTH) ?: PromptBlock.DEFAULT_DEPTH
             newBlocks(
-                title = title,
-                content = content,
-                enabled = attributes.boolean("enabled", true),
+                title = title, content = content, enabled = attributes.boolean("enabled", true),
                 position = PromptBlockPosition.fromWire(attributes["position"]),
-                order = attributes["order"]?.toIntOrNull() ?: index * 10,
-                notices = notices,
-            ).map { it.copy(stages = roundTripStages(attributes["stages"])) }
+                order = attributes["order"]?.toIntOrNull() ?: index * 10, notices = notices,
+            ).map { it.copy(stages = roundTripStages(attributes["stages"]), depth = depth) }
         }
         if (blocks.isEmpty()) return null
         enforceBlocks(blocks)
         notices += PromptImportNotice(
             PromptImportNoticeKind.MAPPING,
-            "已识别 Nexo TXT 往返标记，恢复模板说明、块顺序、插入位置与启用状态。",
+            "已识别 Nexo TXT 往返标记，恢复模板说明、原生模式、块顺序、插入位置与启用状态。",
         )
         return PromptTemplate(
             name = displayName(name, baseName, "纯文本提示词"),
             description = description.take(PromptInjectionStore.MAX_DESCRIPTION_CHARS),
-            enabled = templateEnabled,
-            blocks = blocks,
-            source = "text-roundtrip",
+            enabled = templateEnabled, blocks = blocks, source = "text-roundtrip", rawMode = templateRawMode,
         )
     }
 

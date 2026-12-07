@@ -9,6 +9,7 @@ import io.github.zhh_lgtm.nexo.memory.TaskMemoryItem
 import io.github.zhh_lgtm.nexo.memory.TaskMemorySelector
 import android.app.Application
 import androidx.room.Room
+import androidx.room.withTransaction
 import io.github.zhh_lgtm.nexo.memory.AgentMemoryScope
 import io.github.mangi.nexo.fork.learning.LearningDatabase
 import kotlinx.coroutines.*
@@ -84,7 +85,7 @@ class MemoryAutomationTest {
     @Test fun humanCommandsCorrectForgetAndRecallWithoutCrossingConversationOrMeetingBoundaries() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         LearningDatabase.closeForTests()
-        context.deleteDatabase("nexo_learning.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         io.github.mangi.nexo.data.datastore.SettingsDataStore.init(context)
         io.github.mangi.nexo.data.datastore.SettingsDataStore.setMemoryEnabled(true)
         io.github.mangi.nexo.data.repository.AgentMemoryRepository.resetForTests(context)
@@ -557,8 +558,182 @@ class MemoryAutomationTest {
             "改用 Java 编写 Android 模块", "conversation:auto-2",
             autoActivateWhenUnconflicted = true,
         ))
-        assertEquals("butler_approved", conflicted.status)
+        assertEquals("conflict", conflicted.status)
         assertTrue(conflicted.conflictIds.isNotBlank())
+    }
+
+    @Test fun naturalPersonalFactsRouteToGlobalWithoutBroadPhraseAndParseNewLayers() {
+        val chatScopes = listOf("global", "conversation:chat-1")
+        assertEquals(
+            "global",
+            MemoryAutomaticExtractor.resolveAutomaticScope(
+                "global",
+                chatScopes,
+                "我主力机是一加 13，写 Android 偏好 Kotlin 和 Compose",
+                layer = "core",
+                domain = "user",
+            ),
+        )
+        assertEquals(
+            "conversation:chat-1",
+            MemoryAutomaticExtractor.resolveAutomaticScope(
+                "global",
+                chatScopes,
+                "这次先把按钮改成深蓝色",
+                layer = "long_term",
+                domain = "user",
+            ),
+        )
+        assertEquals(
+            "conversation:chat-1",
+            MemoryAutomaticExtractor.resolveAutomaticScope(
+                "global",
+                chatScopes,
+                "待办：下午核对构建产物",
+                layer = "working",
+                domain = "task",
+            ),
+        )
+        val source = "今天出差抵达上海虹桥。遇到 Gradle OOM 先调整 jvmargs。临时先把日志级别调成 debug。"
+        val raw = JSONObject().put(
+            "decisions",
+            JSONArray()
+                .put(JSONObject().put("action", "ADD").put("scope", "global").put("layer", "episodic")
+                    .put("domain", "event").put("tier", "l3_event").put("kind", "fact").put("topic", "上海出差")
+                    .put("content", "用户今天出差抵达上海虹桥").put("evidence", "今天出差抵达上海虹桥"))
+                .put(JSONObject().put("action", "ADD").put("scope", "global").put("layer", "experience")
+                    .put("domain", "experience").put("kind", "procedure").put("topic", "Gradle OOM 排查")
+                    .put("content", "遇到 Gradle OOM 先调整 jvmargs 再重试编译").put("evidence", "遇到 Gradle OOM 先调整 jvmargs"))
+                .put(JSONObject().put("action", "ADD").put("scope", "current").put("layer", "working")
+                    .put("kind", "fact").put("topic", "调试日志").put("content", "临时把日志级别调成 debug")
+                    .put("evidence", "临时先把日志级别调成 debug")),
+        ).toString()
+        val parsed = MemoryAutomaticExtractor.parseDecisions(raw, source)
+        assertEquals(listOf("episodic", "experience", "working"), parsed.map { it.item.layer })
+    }
+
+    @Test fun sedimentReviewEvidenceLengthAlignsWithFourCharExtractorMinimum() {
+        val decision = io.github.mangi.nexo.fork.learning.SedimentReviewPolicy.reviewMemory(
+            topic = "用户称呼",
+            content = "用户偏好被称呼为小明同学",
+            evidence = "我叫小明",
+            source = "conversation:c1/message:1",
+        )
+        assertTrue("Expected 4-char verbatim evidence to pass SedimentReviewPolicy: ${decision.summary}", decision.approved)
+    }
+
+    @Test fun projectMemoriesNeverSilentlyDropAndTargetedUpdateHonorsTargetIdAndExperience() = runBlocking {
+        val scopeKeys = listOf("global", "conversation:chat-1")
+        val projDecision = MemoryExtractionDecision(
+            action = MemoryExtractionAction.ADD,
+            item = ExtractedMemory(
+                target = "memory", scope = "project", layer = "project", kind = "fact",
+                topic = "Nexo 构建约定", content = "Nexo 项目发布前必须跑 checkNexoArchitecture",
+                evidence = "发布前必须跑 checkNexoArchitecture",
+            ),
+            domain = "project",
+        )
+        val inferred = requireNotNull(
+            MemoryExtractionApplier.resolveDecisionTarget(
+                projDecision,
+                scopeKeys,
+                knownProjects = mapOf("proj-nexo" to "Nexo"),
+            ),
+        )
+        assertEquals("project:proj-nexo", inferred.scope.key)
+        assertEquals("project", inferred.layer)
+
+        val fallback = requireNotNull(
+            MemoryExtractionApplier.resolveDecisionTarget(projDecision, scopeKeys, knownProjects = emptyMap()),
+        )
+        assertEquals("conversation:chat-1", fallback.scope.key)
+        assertEquals("project", fallback.layer)
+        assertEquals("project", fallback.domain)
+
+        val settings = MemoryAutomationSettings(capturePreferences = true, captureDecisions = true, captureProcedures = true)
+        val initial = requireNotNull(
+            db.withTransaction {
+                MemoryExtractionApplier.applyDecisionInTx(
+                    db = db, repo = repository, decision = projDecision, settings = settings,
+                    scopeKeys = scopeKeys, knownProjects = emptyMap(), jobSource = "conversation:chat-1/msg:1",
+                    jobCreatedAt = now, contextText = projDecision.item.evidence, now = now,
+                )
+            },
+        )
+        assertEquals("active", initial.status)
+        assertEquals("project", initial.layer)
+
+        now += 1_000L
+        val updateDecision = MemoryExtractionDecision(
+            action = MemoryExtractionAction.UPDATE,
+            targetId = initial.id,
+            item = ExtractedMemory(
+                target = "memory", scope = "project", layer = "project", kind = "fact",
+                topic = "Nexo 构建约定", content = "Nexo 项目发布前必须跑 checkNexoArchitecture 和单元测试",
+                evidence = "改成发布前必须跑 checkNexoArchitecture 和单元测试", correction = true,
+            ),
+            domain = "project",
+        )
+        val updated = requireNotNull(
+            db.withTransaction {
+                MemoryExtractionApplier.applyDecisionInTx(
+                    db = db, repo = repository, decision = updateDecision, settings = settings,
+                    scopeKeys = scopeKeys, knownProjects = emptyMap(), jobSource = "conversation:chat-1/msg:2",
+                    jobCreatedAt = now, contextText = updateDecision.item.evidence, now = now,
+                )
+            },
+        )
+        assertEquals("active", updated.status)
+        assertEquals(initial.id, updated.supersedes)
+        assertEquals("superseded", db.memoryDao().entry(initial.id)?.status)
+
+        now += 1_000L
+        val expDecision = MemoryExtractionDecision(
+            action = MemoryExtractionAction.ADD,
+            item = ExtractedMemory(
+                target = "memory", scope = "global", layer = "experience", kind = "procedure",
+                topic = "Gradle 内存溢出排查", content = "遇到 Gradle OOM 时先执行增大 org.gradle.jvmargs 并重试构建",
+                evidence = "遇到 Gradle OOM 时先执行增大 jvmargs",
+            ),
+            domain = "experience",
+        )
+        val savedExp = requireNotNull(
+            db.withTransaction {
+                MemoryExtractionApplier.applyDecisionInTx(
+                    db = db, repo = repository, decision = expDecision, settings = settings,
+                    scopeKeys = scopeKeys, knownProjects = emptyMap(), jobSource = "conversation:chat-1/msg:3",
+                    jobCreatedAt = now, contextText = expDecision.item.evidence, now = now,
+                )
+            },
+        )
+        assertEquals("active", savedExp.status)
+        assertEquals("experience", savedExp.layer)
+
+        db.memoryDao().incrementAccessNow(listOf(savedExp.id), now + 500L)
+        val refreshed = requireNotNull(db.memoryDao().entry(savedExp.id))
+        assertEquals(1, refreshed.accessCount)
+        assertEquals(now + 500L, refreshed.lastAccessedAt)
+    }
+
+    @Test fun automaticCaptureCoalescesConsecutiveTurnsInSameConversation() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        LearningDatabase.closeForTests()
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
+        io.github.mangi.nexo.data.datastore.SettingsDataStore.init(context)
+        io.github.mangi.nexo.data.datastore.SettingsDataStore.setMemoryEnabled(true)
+        io.github.mangi.nexo.data.repository.AgentMemoryRepository.resetForTests(context)
+        context.getSharedPreferences("nexo_memory_automation", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+        try {
+            val access = SubjectMemory.access(conversationId = "coalesce-chat")
+            MemoryAutomationCapture.capture(context, "run-1", "${access.owner.key}/message:1", "我平时开发主要用 Kotlin 和 Compose", access.readable)
+            MemoryAutomationCapture.capture(context, "run-2", "${access.owner.key}/message:2", "主力手机是一加 13，系统是 ColorOS", access.readable)
+            val jobs = LearningDatabase.get(context).memoryDao().jobs()
+            assertEquals("Consecutive turns should coalesce into 1 queued job", 1, jobs.size)
+            assertTrue(jobs.single().text.contains("Kotlin"))
+            assertTrue(jobs.single().text.contains("一加 13"))
+        } finally {
+            LearningDatabase.closeForTests()
+        }
     }
 
     private suspend fun confirmed(

@@ -8,6 +8,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import io.github.mangi.nexo.data.repository.*
 import io.github.zhh_lgtm.nexo.application.api.SettingsActorKind
+import io.github.zhh_lgtm.nexo.kernel.api.BackupModuleId
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
@@ -31,6 +32,7 @@ class BackupSettingsControlTest {
     private val options = NexoBackupOptions(NexoBackupFormat.JSON, setOf(NexoBackupContent.MEMORY))
 
     @Before fun setup() {
+        io.github.mangi.nexo.data.datastore.SettingsDataStore.init(context)
         manager = runCatching { WorkManager.getInstance(context) }.getOrElse {
             WorkManager.initialize(context, Configuration.Builder().build())
             WorkManager.getInstance(context)
@@ -101,6 +103,20 @@ class BackupSettingsControlTest {
         assertEquals("自动备份设置已更改，请核对后重试", failure?.message)
         assertEquals(newer, AutoBackupStore.read(context))
         assertFalse(AutoBackupPassword.configured(context))
+    }
+
+    @Test fun selectedModulesRoundTripThroughSettingsControlPlaneAndRollback() = runBlocking {
+        val before = AutoBackupStore.read(context)
+        val subset = setOf(BackupModuleId.CONVERSATIONS_AND_BRANCHES, BackupModuleId.WORKSPACE_FILES)
+        val updated = before.copy(options = before.options.copy(format = NexoBackupFormat.FULL, selectedModules = subset))
+        AutoBackupSettingsRepository.save(context, updated)
+        val readBack = plane.readJson("settings.backup.automatic", SettingsActorKind.LOCAL_AGENT)
+        val wireIds = (0 until readBack.getJSONArray("selectedModules").length())
+            .map { readBack.getJSONArray("selectedModules").getString(it) }.toSet()
+        assertEquals(subset.map { it.wireId }.toSet(), wireIds)
+        val entryId = plane.audit().last { it.optString("operation") == "execute" }.getString("id")
+        plane.rollbackJson(entryId, SettingsActorKind.LOCAL_USER)
+        assertEquals(before, AutoBackupStore.read(context))
     }
 
     @Test fun disabledBackupDoesNotReadUnavailablePassword() = runBlocking {

@@ -21,7 +21,7 @@ class TaskDependencyPipelineTest {
 
     @Before fun setup() {
         AgentTaskDatabase.closeForTests()
-        context.deleteDatabase("nexo_task.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         db = AgentTaskDatabase.get(context)
     }
 

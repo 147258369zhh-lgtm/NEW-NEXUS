@@ -128,6 +128,49 @@ class AnthropicMessagesClientTest {
         assertFalse(events.any { it is ProviderEvent.Completed })
     }
 
+    @Test
+    fun requestBuilderGuaranteesLeadingUserRoleWhenHistoryStartsWithAssistant() {
+        val messages = JSONArray()
+            .put(JSONObject().put("role", "system").put("content", "System rule"))
+            .put(JSONObject().put("role", "assistant").put("content", "Compacted summary"))
+            .put(JSONObject().put("role", "user").put("content", "Next question"))
+        val body = AnthropicMessagesRequest.build(
+            options = AnthropicMessagesRequestOptions("claude-opus-5-5"),
+            messages = messages,
+            tools = JSONArray(),
+        )
+        val builtMessages = body.getJSONArray("messages")
+        assertTrue(builtMessages.length() >= 3)
+        assertEquals("user", builtMessages.getJSONObject(0).getString("role"))
+        assertEquals("assistant", builtMessages.getJSONObject(1).getString("role"))
+        assertEquals("user", builtMessages.getJSONObject(2).getString("role"))
+    }
+
+    @Test
+    fun developerMapsToSystemAndTrailingPrefillNeverReceivesCacheControl() {
+        val messages = JSONArray()
+            .put(JSONObject().put("role", "system").put("content", "System rule"))
+            .put(JSONObject().put("role", "developer").put("content", "Developer rule"))
+            .put(JSONObject().put("role", "user").put("content", "Question"))
+            .put(JSONObject().put("role", "assistant").put("content", "Prefill start").put("_nexo_prompt_injection", true))
+        val body = AnthropicMessagesRequest.build(
+            options = AnthropicMessagesRequestOptions("claude-opus-5-5"),
+            messages = messages,
+            tools = JSONArray(),
+        )
+        val systemText = body.getJSONArray("system").getJSONObject(0).getString("text")
+        assertTrue(systemText.contains("System rule"))
+        assertTrue(systemText.contains("Developer rule"))
+        val builtMessages = body.getJSONArray("messages")
+        assertEquals(2, builtMessages.length())
+        val userTurn = builtMessages.getJSONObject(0)
+        val prefillTurn = builtMessages.getJSONObject(1)
+        assertEquals("assistant", prefillTurn.getString("role"))
+        assertFalse(prefillTurn.has("_nexo_prefill_message"))
+        assertFalse(prefillTurn.getJSONArray("content").getJSONObject(0).has("cache_control"))
+        assertTrue(userTurn.getJSONArray("content").getJSONObject(0).has("cache_control"))
+    }
+
     private fun call(
         client: OkHttpClient,
         configure: (JSONObject) -> Unit = {},

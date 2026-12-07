@@ -4,18 +4,17 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.MutableContextWrapper
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
-import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
@@ -24,18 +23,14 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import io.github.mangi.nexo.agent.accessibility.MainThreadCallGate
-import io.github.mangi.nexo.agent.media.encodeAgentScreenPng
 import io.github.mangi.nexo.agent.tool.requiredText
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.Locale
-import java.util.UUID
 import java.util.concurrent.CompletableFuture
-import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -43,112 +38,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
-import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
-import org.json.JSONTokener
 
-data class BrowserSessionSnapshot(
-    val available: Boolean = false,
-    val url: String = "",
-    val displayUrl: String = "",
-    val host: String = "",
-    val title: String = "",
-    val isLoading: Boolean = false,
-    val isPageVisible: Boolean = false,
-    val hasCommittedPage: Boolean = false,
-    val progress: Int = 0,
-    val canGoBack: Boolean = false,
-    val canGoForward: Boolean = false,
-    val error: String? = null,
-    val isUserControlling: Boolean = false,
-    val lastAgentRunId: String? = null,
-    val lastAgentToolCallId: String? = null,
-    val desktopMode: Boolean = false,
-)
-
-data class BrowserImage(
-    val dataUrl: String,
-    val mimeType: String,
-    val bytes: Int,
-    val width: Int,
-    val height: Int,
-)
-
-data class BrowserToolResult(
-    val content: String,
-    val images: List<BrowserImage> = emptyList(),
-)
-
-data class BrowserConsoleEntry(
-    val level: String,
-    val message: String,
-    val source: String,
-    val line: Int,
-)
-
-data class BrowserLocalPreviewFile(
-    val mimeType: String,
-    val bytes: ByteArray,
-)
-
-typealias BrowserLocalPreviewResolver = (requestedPath: String) -> BrowserLocalPreviewFile?
-
-object BrowserLocalPreviewPolicy {
-    const val PREVIEW_ORIGIN = "https://workspace.preview.nexo.local"
-    const val PREVIEW_HOST = "workspace.preview.nexo.local"
-
-    /** Validates a preview path and splits it into (baseDir, entryFileName) without allowing '..' traversal. */
-    fun splitBaseAndEntry(rawPath: String): Pair<String, String>? {
-        val clean = rawPath.trim().replace('\\', '/')
-        if (clean.isEmpty() || clean.any(Char::isISOControl)) return null
-        val isAbsolute = clean.startsWith("/")
-        val segments = clean.split('/').filter { it.isNotEmpty() && it != "." }
-        if (segments.isEmpty() || segments.any { it == ".." }) return null
-        val fileName = segments.last()
-        val dirSegments = segments.dropLast(1)
-        val baseDir = when {
-            isAbsolute && dirSegments.isEmpty() -> "/"
-            isAbsolute -> "/" + dirSegments.joinToString("/")
-            else -> dirSegments.joinToString("/")
-        }
-        return baseDir to fileName
-    }
-
-    /** Extracts a safe relative path under [expectedToken] for workspace.preview.nexo.local requests. */
-    fun resolveRequestTarget(url: String, expectedToken: String, baseDir: String): String? {
-        if (expectedToken.isEmpty()) return null
-        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return null
-        if (!uri.scheme.equals("https", ignoreCase = true) ||
-            !uri.host.equals(PREVIEW_HOST, ignoreCase = true)
-        ) return null
-        val rawPath = uri.encodedPath ?: return null
-        if (rawPath.contains("%2e", ignoreCase = true) || rawPath.contains("%5c", ignoreCase = true)) return null
-        val segments = (uri.path ?: return null).trimStart('/').split('/')
-        if (segments.size < 2 || segments[0] != expectedToken) return null
-        val relSegments = segments.drop(1).filter { it.isNotEmpty() && it != "." }
-        if (relSegments.isEmpty() || relSegments.any { it == ".." || '\\' in it || it.any(Char::isISOControl) }) {
-            return null
-        }
-        val rel = relSegments.joinToString("/")
-        return when {
-            baseDir.isEmpty() -> rel
-            baseDir == "/" -> "/$rel"
-            else -> "$baseDir/$rel"
-        }
-    }
-}
-
-/**
- * 同一会话内由 Agent 与用户共享的浏览器页面。
- *
- * WebView 可以离屏工作，也可以临时挂到 App 的浏览器页面供用户接管。
- */
-// 共享 WebView 必须跨工具调用存活；Activity 容器只在浏览器页面可见时持有，并在 dispose 时解绑。
+/** 同一会话内由 Agent 与用户共享的多标签浏览器会话，支持每标签并发锁、离屏多标签运行与一键前台接管。 */
 @SuppressLint("StaticFieldLeak")
 class AgentBrowserSession(
     private val onIdle: () -> Unit = {},
@@ -157,107 +53,57 @@ class AgentBrowserSession(
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val operationLock = ReentrantLock()
+    private val registryLock = ReentrantLock()
+    private val tabLocks = ConcurrentHashMap<String, ReentrantLock>().apply { put(FIRST_TAB_ID, operationLock) }
     private val interrupted = AtomicBoolean(false)
     private val operationEpoch = AtomicLong(0L)
-    private val navigationGeneration = AtomicLong(0L)
-
+    private val tabManager = BrowserTabManager()
+    private val fileTransferBridge = BrowserFileTransferBridge()
+    private val blobDownloadBridge = BrowserBlobDownloadBridge(fileTransferBridge) {
+        appContext?.let { File(it.filesDir, "browser-downloads") }
+    }
     private val mutableSnapshots = MutableStateFlow(BrowserSessionSnapshot())
     val snapshots: StateFlow<BrowserSessionSnapshot> = mutableSnapshots.asStateFlow()
 
-    @Volatile
-    private var appContext: Context? = null
-
-    @Volatile
-    private var contextWrapper: MutableContextWrapper? = null
-
-    @Volatile
-    private var webView: WebView? = null
-
-    @Volatile
-    private var attachedContainer: ViewGroup? = null
-
+    @Volatile private var appContext: Context? = null
+    @Volatile private var workspaceRootDir: File? = null
+    @Volatile private var webView: WebView? = null
+    @Volatile private var currentUrl: String = ""
+    @Volatile private var lastSyncedWebView: WebView? = null
+    @Volatile private var lastSyncedUrl: String = ""
     private var interactionHost: BrowserUserInteractionHost? = null
     private var hostForeground = false
-    private var popupParent: WebView? = null
     private var userHandoffGeneration = 0L
 
-    @Volatile
-    private var currentLoadWaiter: LoadWaiter? = null
-
-    @Volatile
-    private var currentUrl: String = ""
-
-    @Volatile
-    private var currentHost: String = ""
-
-    @Volatile
-    private var currentTitle: String = ""
-
-    @Volatile
-    private var currentError: String? = null
-
-    @Volatile
-    private var currentHttpStatus: Int? = null
-
-    @Volatile
-    private var currentProgress: Int = 0
-
-    @Volatile
-    private var currentLoading: Boolean = false
-
-    @Volatile
-    private var currentPageVisible: Boolean = false
-
-    @Volatile
-    private var committedMainFrameUrl: String = ""
-
-    @Volatile
-    private var userControlActive: Boolean = false
-
-    @Volatile
-    private var desktopModeEnabled: Boolean = false
-
-    @Volatile
-    private var defaultUserAgent: String = ""
-
-    @Volatile
-    private var activeActionIsUserInitiated: Boolean = false
-
-    @Volatile
-    private var activeOperationEpoch: Long = 0L
-
-    @Volatile
-    private var lastAgentToolCallId: String? = null
-
-    @Volatile
-    private var lastAgentRunId: String? = null
-
-    @Volatile
-    private var activeAgentRunId: String? = null
-
-    @Volatile
-    private var closed = false
-
-    private val consoleLock = Any()
-    private val consoleEntries = ArrayDeque<BrowserConsoleEntry>()
-
-    @Volatile
-    private var activeLocalPreviewResolver: BrowserLocalPreviewResolver? = null
-
-    @Volatile
-    private var activePreviewToken: String = ""
-
-    @Volatile
-    private var activePreviewBaseDir: String = ""
+    @Volatile private var userControlActive: Boolean = false
+    @Volatile private var agentTakeoverPending: Boolean = false
+    @Volatile private var desktopModeEnabled: Boolean = false
+    @Volatile private var defaultUserAgent: String = ""
+    @Volatile private var activeActionIsUserInitiated: Boolean = false
+    @Volatile private var activeOperationEpoch: Long = 0L
+    @Volatile private var lastAgentToolCallId: String? = null
+    @Volatile private var lastAgentRunId: String? = null
+    @Volatile private var activeAgentRunId: String? = null
+    @Volatile private var closed = false
 
     fun initialize(context: Context) {
-        if (appContext == null) {
-            synchronized(this) {
-                if (appContext == null) appContext = context.applicationContext
-            }
-        }
+        if (appContext == null) synchronized(this) { if (appContext == null) appContext = context.applicationContext }
     }
 
+    internal fun lockForTab(tabId: String): ReentrantLock = tabLocks.computeIfAbsent(tabId) { ReentrantLock() }
+
+    fun setDownloadRootDir(dir: File) = fileTransferBridge.setDownloadRootDir(dir)
+    fun setWorkspaceRootDir(dir: File) { workspaceRootDir = dir.canonicalFile }
+    fun setAllowedUploadRoots(roots: List<File>) = fileTransferBridge.setAllowedUploadRoots(roots)
+    fun setUploadUriProvider(provider: ((File) -> Uri?)?) = fileTransferBridge.setUploadUriProvider(provider)
+    fun setOnDownloadCompletedListener(listener: ((BrowserDownloadRecord) -> Unit)?) = fileTransferBridge.setOnDownloadCompletedListener(listener)
+    fun setUserDownloadListener(listener: ((BrowserDownloadRecord) -> Unit)?) = fileTransferBridge.setUserDownloadListener(listener)
+    fun ensureDefaultDownloadDir(context: Context) {
+        if (fileTransferBridge.getDownloadRootDir() == null) fileTransferBridge.setDownloadRootDir(File(context.applicationContext.filesDir, "browser-downloads"))
+    }
+    fun getDownloads(limit: Int = 50): List<BrowserDownloadRecord> = fileTransferBridge.snapshotDownloads(limit)
+    fun getCookieSummary(url: String? = null): BrowserCookieSummary = BrowserCookieIsolation.extractCookieSummary(url ?: tabManager.activeTab().url)
+    fun withActiveWebViewOnMain(block: (WebView?) -> Unit) = runOnMain { block(tabManager.activeTab().webView) }
     fun execute(
         context: Context,
         args: JSONObject,
@@ -266,1417 +112,886 @@ class AgentBrowserSession(
         checkCancellation: () -> Unit = {},
         localPreviewResolver: BrowserLocalPreviewResolver? = null,
     ): BrowserToolResult {
-        val result = executeInternal(
-            context = context,
-            args = args,
-            userInitiated = false,
-            agentRunId = runId,
-            checkCancellation = checkCancellation,
-            localPreviewResolver = localPreviewResolver,
-        )
-        val succeeded = runCatching { JSONObject(result.content).optBoolean("ok", false) }
-            .getOrDefault(false)
-        if (succeeded && toolCallId.isNotBlank()) {
-            runCatching {
-                callOnMain {
-                    lastAgentRunId = runId.takeIf(String::isNotBlank)
-                    lastAgentToolCallId = toolCallId
-                    publishSnapshotOnMain()
-                }
-            }
+        if (!args.optString("action").trim().equals("open_for_user", ignoreCase = true)) agentTakeoverPending = false
+        val result = executeInternal(context, args, false, runId, checkCancellation, localPreviewResolver)
+        if (runCatching { JSONObject(result.content).optBoolean("ok", false) }.getOrDefault(false) && toolCallId.isNotBlank()) {
+            runCatching { callOnMain { lastAgentRunId = runId.takeIf(String::isNotBlank); lastAgentToolCallId = toolCallId; publishSnapshotOnMain() } }
         }
         return result
     }
 
-    fun navigateFromUser(context: Context, url: String): BrowserToolResult {
-        val target = url.trim().let { value ->
-            if (value.isNotBlank() && "://" !in value) "https://$value" else value
-        }
-        return executeInternal(
-            context = context,
-            args = JSONObject().put("action", "navigate").put("url", target),
-            userInitiated = true,
-        )
-    }
-
-    fun goBackFromUser(): BrowserToolResult =
-        executeFromExistingContext("go_back", userInitiated = true)
-
-    fun goForwardFromUser(): BrowserToolResult =
-        executeFromExistingContext("go_forward", userInitiated = true)
-
-    fun reloadFromUser(): BrowserToolResult =
-        executeFromExistingContext("reload", userInitiated = true)
-
-    /** 停止必须能越过串行操作锁，才能立刻唤醒正在等待导航的工具调用。 */
-    fun stopFromUser(): BrowserToolResult {
-        interruptCurrentAction(force = true)
-        return toolResult(baseEnvelope("stop", ok = true, status = "ok"))
-    }
-
-    fun setDesktopModeFromUser(enabled: Boolean): BrowserToolResult = operationLock.withLock {
-        if (closed) return@withLock errorResult("desktop_mode", "BROWSER_SESSION_CLOSED", "浏览器会话已关闭")
-        callOnMain {
-            desktopModeEnabled = enabled
-            webView?.let { view ->
-                if (defaultUserAgent.isBlank()) {
-                    defaultUserAgent = view.settings.userAgentString.orEmpty()
-                }
-                view.settings.userAgentString = if (enabled) {
-                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
-                } else {
-                    defaultUserAgent
-                }
-                if (currentUrl.isNotBlank()) view.reload()
+    fun loadUrlFromUser(context: Context, url: String): BrowserToolResult {
+        initialize(context)
+        if (closed) return errorResult("navigate", "BROWSER_SESSION_CLOSED", "浏览器会话已关闭")
+        if (isDataClearing()) return errorResult("navigate", "BROWSER_DATA_CLEARING", "正在清除浏览器数据，请稍后再试", "blocked")
+        val validated = BrowserUrlValidator.validateNavigationUrl(BrowserCookieIsolation.normalizeBareAddress(url))
+            .getOrElse { return failureResult("navigate", it) }
+        val tab = callOnMain(timeoutMs = WEBVIEW_START_TIMEOUT_MS) {
+            syncMirrorFromReflection()
+            tabManager.activeTab().also { active ->
+                BrowserNavigationPolicy.prepareUserLoadOnMain(
+                    active, ensureWebViewOnMain(active), validated, active.tabId == tabManager.activeTabId,
+                    ::syncMirrorToActiveTab, ::publishSnapshotOnMain,
+                )
             }
+        }
+        return toolResult(baseEnvelope("navigate", true, "ok", tab))
+    }
+
+    fun navigateFromUser(context: Context, url: String): BrowserToolResult = loadUrlFromUser(context, url)
+
+    fun createTab(context: Context, url: String? = null): BrowserToolResult {
+        val args = JSONObject().put("action", "tab_new")
+        url?.trim()?.takeIf(String::isNotBlank)?.let { args.put("url", BrowserCookieIsolation.normalizeBareAddress(it)) }
+        return executeInternal(context, args, userInitiated = true)
+    }
+
+    fun switchTab(tabId: String): BrowserToolResult = executeUserTabAction("tab_switch", tabId)
+    fun closeTab(tabId: String): BrowserToolResult = executeUserTabAction("tab_close", tabId)
+    fun goBackFromUser(): BrowserToolResult = dispatchUserHistoryOrReload("go_back", -1)
+    fun goForwardFromUser(): BrowserToolResult = dispatchUserHistoryOrReload("go_forward", 1)
+    fun reloadFromUser(): BrowserToolResult = dispatchUserHistoryOrReload("reload", 0)
+    fun stopLoadingFromUser(): BrowserToolResult {
+        if (closed) return errorResult("stop", "BROWSER_SESSION_CLOSED", "浏览器会话已关闭")
+        val tab = callOnMain { syncMirrorFromReflection(); tabManager.activeTab().also { BrowserNavigationPolicy.stopUserLoadingOnMain(it, ::publishSnapshotOnMain) } }
+        return toolResult(baseEnvelope("stop", true, "ok", tab))
+    }
+    fun stopFromUser(): BrowserToolResult { interruptCurrentAction(force = true); return toolResult(baseEnvelope("stop", true, "ok")) }
+
+    fun setDesktopModeFromUser(enabled: Boolean): BrowserToolResult = withAllTabLocks {
+        if (closed) return@withAllTabLocks errorResult("desktop_mode", "BROWSER_SESSION_CLOSED", "浏览器会话已关闭")
+        callOnMain {
+            syncMirrorFromReflection(); desktopModeEnabled = enabled
+            tabManager.allTabs().forEach { tab ->
+                tab.desktopModeOverride = enabled
+                tab.webView?.let { v ->
+                    if (defaultUserAgent.isBlank()) defaultUserAgent = BrowserTabManager.stripWebViewUaToken(v.settings.userAgentString.orEmpty())
+                    v.settings.userAgentString = if (enabled) BrowserTabManager.DESKTOP_USER_AGENT else defaultUserAgent
+                }
+            }
+            tabManager.activeTab().let { if (it.url.isNotBlank()) it.webView?.reload() }
             publishSnapshotOnMain()
         }
-        toolResult(baseEnvelope("desktop_mode", ok = true, status = "ok").put("desktop_mode", desktopModeEnabled))
+        toolResult(baseEnvelope("desktop_mode", true, "ok").put("desktop_mode", desktopModeEnabled))
     }
 
     fun resetFromUser(): BrowserToolResult {
-        val context = appContext
-            ?: return errorResult("reset", "BROWSER_NOT_INITIALIZED", "浏览器尚未初始化")
+        val context = appContext ?: return errorResult("reset", "BROWSER_NOT_INITIALIZED", "浏览器尚未初始化")
         return try {
-            operationLock.withLock {
-                if (closed) return@withLock errorResult("reset", "BROWSER_SESSION_CLOSED", "浏览器会话已关闭")
+            withAllTabLocks {
+                if (closed) return@withAllTabLocks errorResult("reset", "BROWSER_SESSION_CLOSED", "浏览器会话已关闭")
                 interrupted.set(true)
-                currentLoadWaiter?.complete(LoadOutcome(false, "CANCELLED", "操作已取消"))
-                callOnMain {
-                    destroyWebViewOnMain()
-                    clearSessionStateOnMain()
+                tabManager.allTabs().forEach { t ->
+                    t.interrupted.set(true)
+                    t.currentLoadWaiter?.complete(BrowserLoadOutcome(false, "CANCELLED", "操作已取消"))
                 }
-                initialize(context)
-                toolResult(baseEnvelope("reset", ok = true, status = "ok"))
+                callOnMain { resetAllTabsOnMain() }; initialize(context)
+                toolResult(baseEnvelope("reset", true, "ok"))
             }
-        } finally {
-            onIdle()
-        }
+        } finally { onIdle() }
     }
 
     fun interruptAgentAction(runId: String? = null) {
         if (userControlActive) return
-        if (!runId.isNullOrBlank() && activeAgentRunId != runId) return
-        interruptCurrentAction(force = false)
-    }
-
-    private fun interruptCurrentAction(force: Boolean) {
-        if (!force && activeActionIsUserInitiated) return
-        interrupted.set(true)
-        operationEpoch.incrementAndGet()
-        activeOperationEpoch = 0L
-        navigationGeneration.incrementAndGet()
-        currentLoadWaiter?.complete(LoadOutcome(false, "CANCELLED", "操作已取消"))
-        mainHandler.post {
-            runCatching { webView?.stopLoading() }
-            currentLoading = false
-            currentPageVisible = committedMainFrameUrl.isNotBlank()
-            publishSnapshotOnMain()
+        val sessionMatches = runId.isNullOrBlank() || activeAgentRunId == runId
+        val matchingTabs = tabManager.allTabs().filter { !it.activeActionIsUserInitiated && (runId.isNullOrBlank() || it.activeAgentRunId == runId) }
+        if (!sessionMatches && matchingTabs.isEmpty()) return
+        if (sessionMatches) { interruptCurrentAction(force = false); return }
+        matchingTabs.forEach { tab ->
+            tab.interrupted.set(true); tab.activeOperationEpoch = 0L; tab.navigationGeneration.incrementAndGet()
+            tab.currentLoadWaiter?.complete(BrowserLoadOutcome(false, "CANCELLED", "操作已取消"))
+            mainHandler.post { runCatching { tab.webView?.stopLoading() }; tab.isLoading = false; tab.isPageVisible = tab.committedMainFrameUrl.isNotBlank(); publishSnapshotOnMain() }
         }
     }
+
+    private fun markInterruptedState(force: Boolean) {
+        interrupted.set(true); operationEpoch.incrementAndGet(); activeOperationEpoch = 0L
+        tabManager.allTabs().filter { force || !it.activeActionIsUserInitiated }.forEach { tab ->
+            tab.interrupted.set(true); tab.activeOperationEpoch = 0L; tab.navigationGeneration.incrementAndGet()
+            tab.currentLoadWaiter?.complete(BrowserLoadOutcome(false, "CANCELLED", "操作已取消"))
+        }
+    }
+
+    private fun stopInterruptedTabsOnMain(force: Boolean) {
+        syncMirrorFromReflection()
+        tabManager.allTabs().filter { force || !it.activeActionIsUserInitiated }.forEach { tab ->
+            runCatching { tab.webView?.stopLoading() }; tab.isLoading = false; tab.isPageVisible = tab.committedMainFrameUrl.isNotBlank()
+        }
+        publishSnapshotOnMain()
+    }
+
+    private fun interruptCurrentAction(force: Boolean) { if (force || !activeActionIsUserInitiated) { markInterruptedState(force); runOnMain { stopInterruptedTabsOnMain(force) } } }
+    private fun interruptCurrentActionOnMain(force: Boolean) { if (force || !activeActionIsUserInitiated) { markInterruptedState(force); stopInterruptedTabsOnMain(force) } }
 
     fun attachTo(container: ViewGroup, hostContext: Context) {
         if (closed) return
         initialize(hostContext)
-        val wasAlreadyControlling = userControlActive
-        userControlActive = true
-        if (!wasAlreadyControlling) interruptCurrentAction(force = true)
+        val wasControlling = userControlActive; userControlActive = true
         runOnMain {
-            if (attachedContainer != null && attachedContainer !== container) cancelPageRequestsOnMain()
-            attachedContainer?.takeIf { it !== container }?.removeAllViews()
-            attachedContainer = container
-            contextWrapper?.baseContext = hostContext
-            webView?.let { attachWebViewOnMain(it, container) }
-            publishSnapshotOnMain()
+            if (!wasControlling) interruptCurrentActionOnMain(force = true)
+            syncMirrorFromReflection()
+            if (tabManager.attachedContainer != null && tabManager.attachedContainer !== container) cancelPageRequestsOnMain()
+            tabManager.attachContainer(container, hostContext); publishSnapshotOnMain()
         }
     }
 
-    fun detachFrom(container: ViewGroup) {
-        runOnMain {
-            if (attachedContainer === container) {
-                cancelPageRequestsOnMain()
-                webView?.onPause()
-                val wasControlling = userControlActive
-                userControlActive = false
-                if (wasControlling) interruptCurrentAction(force = true)
-                webView?.takeIf { it.parent === container }?.let(container::removeView)
-                attachedContainer = null
-                appContext?.let { contextWrapper?.baseContext = it }
-                publishSnapshotOnMain()
-                onIdle()
-            }
+    fun detachFrom(container: ViewGroup) = runOnMain {
+        syncMirrorFromReflection()
+        if (tabManager.attachedContainer === container) {
+            cancelPageRequestsOnMain()
+            val wasControlling = userControlActive; userControlActive = false; agentTakeoverPending = false
+            if (wasControlling) interruptCurrentActionOnMain(force = true)
+            tabManager.detachContainer(container, appContext); publishSnapshotOnMain(); onIdle()
         }
     }
 
     fun bindInteractionHost(host: BrowserUserInteractionHost) = runOnMain {
-        if (interactionHost !== host) interactionHost?.cancelPageRequests()
-        interactionHost = host
+        if (interactionHost !== host) interactionHost?.cancelPageRequests(); interactionHost = host
     }
 
     fun setHostForeground(host: BrowserUserInteractionHost, foreground: Boolean) = runOnMain {
         if (interactionHost !== host) return@runOnMain
-        hostForeground = foreground
-        if (foreground) webView?.onResume() else {
-            interactionHost?.cancelMediaPermission()
-            webView?.onPause()
-            CookieManager.getInstance().flush()
-        }
+        syncMirrorFromReflection(); hostForeground = foreground
+        val view = tabManager.activeTab().webView
+        if (foreground) view?.onResume() else { interactionHost?.cancelMediaPermission(); view?.onPause(); CookieManager.getInstance().flush() }
     }
 
     fun unbindInteractionHost(host: BrowserUserInteractionHost) = runOnMain {
         if (interactionHost !== host) return@runOnMain
-        cancelPageRequestsOnMain()
-        interactionHost = null
-        hostForeground = false
+        cancelPageRequestsOnMain(); interactionHost = null; hostForeground = false
     }
 
-    private fun canShowUserPrompt(): Boolean =
-        userControlActive && hostForeground && interactionHost != null && attachedContainer != null && !isDataClearing()
-
-    private fun cancelPageRequestsOnMain() {
-        interactionHost?.cancelPageRequests()
-        if (popupParent != null) closePopupOnMain()
-    }
-
-    private fun closePopupOnMain() {
-        val parent = popupParent ?: return
-        val child = webView ?: return
-        popupParent = null
-        webView = parent
-        interactionHost?.cancelPageRequests()
-        (child.parent as? ViewGroup)?.removeView(child)
-        child.destroy()
-        attachedContainer?.let { attachWebViewOnMain(parent, it) }
-        currentUrl = parent.url.orEmpty()
-        currentHost = hostOf(currentUrl)
-        currentTitle = parent.title.orEmpty()
-        currentProgress = parent.progress
-        currentLoading = currentProgress < 100
-        currentPageVisible = !currentLoading && currentUrl.isNotBlank()
-        committedMainFrameUrl = if (currentPageVisible) currentUrl else ""
-        currentHttpStatus = null
-        currentError = null
-        publishSnapshotOnMain()
-    }
-
-    /** 主线程只尝试回收空闲页面，不等待正在执行的导航或脚本。 */
     internal fun releaseIdlePage(dispose: Boolean = false): Boolean {
         check(Looper.myLooper() == Looper.getMainLooper())
-        if (userControlActive || !operationLock.tryLock()) return false
-        return try {
-            if (dispose) closed = true
-            destroyWebViewOnMain()
-            clearSessionStateOnMain()
-            true
-        } finally {
-            operationLock.unlock()
+        if (userControlActive) return false
+        val acquired = tryLockAllOnMain() ?: return false
+        return try { if (dispose) closed = true; resetAllTabsOnMain(); true } finally { acquired.asReversed().forEach(ReentrantLock::unlock) }
+    }
+
+    fun capturePreview(): BrowserImage? {
+        if (Looper.myLooper() == Looper.getMainLooper()) return null
+        val tab = tabManager.activeTab()
+        val view = tab.webView ?: webView ?: return null
+        if (tab.url.ifBlank { currentUrl }.isBlank()) return null
+        return runCatching { captureViewport(view, preview = true) }.getOrNull()
+    }
+
+    private fun dispatchUserHistoryOrReload(action: String, delta: Int): BrowserToolResult {
+        if (closed) return errorResult(action, "BROWSER_SESSION_CLOSED", "浏览器会话已关闭")
+        if (isDataClearing()) return errorResult(action, "BROWSER_DATA_CLEARING", "正在清除浏览器数据，请稍后再试", "blocked")
+        return callOnMain {
+            syncMirrorFromReflection()
+            val tab = tabManager.activeTab()
+            val failure = BrowserNavigationPolicy.dispatchUserHistoryOrReloadOnMain(tab, delta, ::closePopupOnMain, ::publishSnapshotOnMain)
+            if (failure != null) errorResult(action, failure.first, failure.second, tab = tab)
+            else toolResult(baseEnvelope(action, true, "ok", tab))
         }
     }
 
-    /**
-     * 聊天页工具卡片的实时预览截图。
-     *
-     * 只在主线程绘制当前视口，不占用串行操作锁、不中断 Agent 或用户操作；
-     * 页面不存在或绘制失败时返回 null，由调用方显示占位。
-     */
-    fun capturePreview(): BrowserImage? {
-        if (Looper.myLooper() == Looper.getMainLooper()) return null
-        val view = webView ?: return null
-        if (currentUrl.isBlank()) return null
-        return runCatching {
-            captureViewport(view, preview = true)
-        }.getOrNull()
-    }
-
-    private fun executeFromExistingContext(action: String, userInitiated: Boolean): BrowserToolResult {
-        val context = appContext
-            ?: return errorResult(action, "BROWSER_NOT_INITIALIZED", "浏览器尚未初始化")
-        return executeInternal(
-            context = context,
-            args = JSONObject().put("action", action),
-            userInitiated = userInitiated,
-        )
+    private fun executeUserTabAction(action: String, tabId: String): BrowserToolResult {
+        if (Looper.myLooper() == Looper.getMainLooper()) return errorResult(action, "MAIN_THREAD_CALL", "浏览器操作不能阻塞主线程")
+        val args = JSONObject().put("action", action).put("tab_id", tabId)
+        return registryLock.withLock {
+            if (closed) return@withLock errorResult(action, "BROWSER_SESSION_CLOSED", "浏览器会话已关闭")
+            runCatching { if (action == "tab_switch") tabSwitch(args) else tabCloseLocked(args) }.getOrElse { failureResult(action, it) }
+        }
     }
 
     private fun executeInternal(
-        context: Context,
-        args: JSONObject,
-        userInitiated: Boolean,
-        agentRunId: String? = null,
-        checkCancellation: () -> Unit = {},
-        localPreviewResolver: BrowserLocalPreviewResolver? = null,
+        context: Context, args: JSONObject, userInitiated: Boolean, agentRunId: String? = null,
+        checkCancellation: () -> Unit = {}, localPreviewResolver: BrowserLocalPreviewResolver? = null,
     ): BrowserToolResult {
         initialize(context)
         val action = args.optString("action").trim().lowercase(Locale.ROOT)
-        if (action !in SUPPORTED_ACTIONS) {
-            return errorResult(action.ifBlank { "unknown" }, "INVALID_ACTION", "浏览器 action 无效或缺失")
-        }
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            return errorResult(action, "MAIN_THREAD_CALL", "浏览器操作不能阻塞主线程")
-        }
+        if (action !in BrowserSessionActionHelper.SUPPORTED_ACTIONS) return errorResult(action.ifBlank { "unknown" }, "INVALID_ACTION", "浏览器 action 无效或缺失")
+        if (Looper.myLooper() == Looper.getMainLooper()) return errorResult(action, "MAIN_THREAD_CALL", "浏览器操作不能阻塞主线程")
         checkCancellation()
         if (isDataClearing()) return errorResult(action, "BROWSER_DATA_CLEARING", "正在清除浏览器数据，请稍后再试", "blocked")
-        // 等待另一动作时也响应本 run 的取消，不能获得锁后清掉已经到达的取消信号。
-        while (!operationLock.tryLock(100L, TimeUnit.MILLISECONDS)) checkCancellation()
+
+        // Tab-registry actions coordinate via lightweight registryLock without blocking unrelated tabs.
+        if (action in BrowserSessionActionHelper.REGISTRY_ACTIONS) {
+            return executeRegistryAction(action, args, userInitiated, agentRunId, checkCancellation)
+        }
+        val explicitTabId = args.optString("tab_id").trim().takeIf(String::isNotEmpty)
+        val targetTab = explicitTabId?.let { id ->
+            tabManager.getTab(id) ?: return errorResult(action, "TAB_NOT_FOUND", "找不到标签页：$id")
+        } ?: tabManager.activeTab()
+        val tabLock = lockForTab(targetTab.tabId)
+        while (!tabLock.tryLock(100L, TimeUnit.MILLISECONDS)) checkCancellation()
         return try {
             checkCancellation()
             if (closed) return errorResult(action, "BROWSER_SESSION_CLOSED", "浏览器会话已关闭")
             if (isDataClearing()) return errorResult(action, "BROWSER_DATA_CLEARING", "正在清除浏览器数据，请稍后再试", "blocked")
             if (!userInitiated && userControlActive) {
-                return errorResult(
-                    action = action,
-                    code = "USER_CONTROL_ACTIVE",
-                    message = "用户正在接管浏览器，请等待用户离开浏览器页面后再继续",
-                    status = "blocked",
-                )
+                return errorResult(action, "USER_CONTROL_ACTIVE", "用户正在接管浏览器，请等待用户离开浏览器页面后再继续", "blocked")
             }
-            interrupted.set(false)
-            val epoch = operationEpoch.incrementAndGet()
-            activeOperationEpoch = epoch
-            activeActionIsUserInitiated = userInitiated
-            activeAgentRunId = agentRunId.takeUnless { userInitiated }
-            try {
+            runWithTabEpoch(targetTab, userInitiated, agentRunId, checkCancellation) {
+                callOnMain { syncMirrorFromReflection(); targetTab.error = null; publishSnapshotOnMain() }
+                runCatching { BrowserSessionActionHelper.dispatch(actionHost, action, args, targetTab, localPreviewResolver) }.getOrElse { failureResult(action, it, targetTab) }
+            }
+        } finally { tabLock.unlock(); onIdle() }
+    }
+
+    private fun executeRegistryAction(
+        action: String, args: JSONObject, userInitiated: Boolean, agentRunId: String?, checkCancellation: () -> Unit,
+    ): BrowserToolResult {
+        if (action == "tab_list") {
+            if (closed) return errorResult(action, "BROWSER_SESSION_CLOSED", "浏览器会话已关闭")
+            if (!userInitiated && userControlActive) return errorResult(action, "USER_CONTROL_ACTIVE", "用户正在接管浏览器，请等待用户离开浏览器页面后再继续", "blocked")
+            return toolResult(baseEnvelope(action, true, "ok").put("tab_count", tabManager.tabCount()).put("max_tabs", tabManager.maxTabs).put("tabs", tabManager.summariesJson()))
+        }
+        if (action == "tab_new") {
+            val initialUrl = args.optString("url").trim()
+            if (initialUrl.isNotEmpty()) {
+                BrowserUrlValidator.validateNavigationUrl(initialUrl).onFailure { return failureResult(action, it) }
+            }
+            while (!registryLock.tryLock(100L, TimeUnit.MILLISECONDS)) checkCancellation()
+            val created: BrowserTabState = try {
                 checkCancellation()
-                callOnMain {
-                    currentError = null
-                    publishSnapshotOnMain()
+                if (closed) return errorResult(action, "BROWSER_SESSION_CLOSED", "浏览器会话已关闭")
+                if (isDataClearing()) return errorResult(action, "BROWSER_DATA_CLEARING", "正在清除浏览器数据，请稍后再试", "blocked")
+                if (!userInitiated && userControlActive) return errorResult(action, "USER_CONTROL_ACTIVE", "用户正在接管浏览器，请等待用户离开浏览器页面后再继续", "blocked")
+                val previous = tabManager.activeTab()
+                val next = tabManager.createTab(switchTo = true).getOrElse {
+                    return errorResult(action, "TAB_LIMIT_REACHED", it.message ?: "标签页数量已达上限")
                 }
+                callOnMain { tabManager.swapVisibleTab(previous, next, appContext); syncMirrorToActiveTab(); publishSnapshotOnMain() }
+                next
+            } finally { registryLock.unlock() }
+            if (initialUrl.isEmpty()) {
+                onIdle()
+                return toolResult(baseEnvelope("tab_new", true, "ok", created).put("tab_id", created.tabId).put("tab_count", tabManager.tabCount()).put("tabs", tabManager.summariesJson()))
+            }
+            val newLock = lockForTab(created.tabId)
+            while (!newLock.tryLock(100L, TimeUnit.MILLISECONDS)) checkCancellation()
+            return try {
+                runWithTabEpoch(created, userInitiated, agentRunId, checkCancellation) {
+                    val loaded = runCatching { loadUrlAndAwait("tab_new", initialUrl, args, created) }.getOrElse { return@runWithTabEpoch failureResult(action, it, created) }
+                    toolResult(JSONObject(loaded.content).put("tab_id", created.tabId).put("tab_count", tabManager.tabCount()).put("tabs", tabManager.summariesJson()))
+                }
+            } finally { newLock.unlock(); onIdle() }
+        }
+        while (!registryLock.tryLock(100L, TimeUnit.MILLISECONDS)) checkCancellation()
+        return try {
+            checkCancellation()
+            if (closed) return errorResult(action, "BROWSER_SESSION_CLOSED", "浏览器会话已关闭")
+            if (isDataClearing()) return errorResult(action, "BROWSER_DATA_CLEARING", "正在清除浏览器数据，请稍后再试", "blocked")
+            if (!userInitiated && userControlActive) return errorResult(action, "USER_CONTROL_ACTIVE", "用户正在接管浏览器，请等待用户离开浏览器页面后再继续", "blocked")
+            val active = tabManager.activeTab()
+            runWithTabEpoch(active, userInitiated, agentRunId, checkCancellation) {
                 runCatching {
                     when (action) {
-                        "navigate" -> navigate(args)
-                        "preview_file" -> previewFile(args, localPreviewResolver)
-                        "open_for_user" -> openForUser()
-                        "get_readable" -> readPage(args, readable = true)
-                        "get_text" -> readPage(args, readable = false)
-                        "find_elements" -> findElements(args)
-                        "click" -> click(args)
-                        "type" -> type(args)
-                        "scroll" -> scroll(args)
-                        "screenshot" -> screenshot(args)
-                        "get_page_info" -> pageInfo()
-                        "get_console" -> consoleLogs()
-                        "go_back" -> historyNavigation(action, backwards = true)
-                        "go_forward" -> historyNavigation(action, backwards = false)
-                        "reload" -> reload()
-                        "wait_for_selector" -> waitForSelector(args)
-                        else -> throw BrowserFailure("INVALID_ACTION", "浏览器 action 无效")
+                        "tab_switch" -> tabSwitch(args)
+                        "tab_close" -> tabCloseLocked(args)
+                        "open_for_user" -> openForUser(active)
+                        else -> throw BrowserSessionFailure("INVALID_ACTION", "浏览器 action 无效")
                     }
-                }.getOrElse { throwable -> failureResult(action, throwable) }
-            } finally {
-                if (activeOperationEpoch == epoch) activeOperationEpoch = 0L
-                activeActionIsUserInitiated = false
-                if (activeAgentRunId == agentRunId) activeAgentRunId = null
+                }.getOrElse { failureResult(action, it, active) }
             }
+        } finally { registryLock.unlock(); onIdle() }
+    }
+
+    private inline fun <T> runWithTabEpoch(
+        tab: BrowserTabState, userInitiated: Boolean, agentRunId: String?, checkCancellation: () -> Unit, block: () -> T,
+    ): T {
+        interrupted.set(false); tab.interrupted.set(false)
+        val epoch = operationEpoch.incrementAndGet()
+        tab.activeOperationEpoch = epoch; tab.activeActionIsUserInitiated = userInitiated
+        tab.activeAgentRunId = agentRunId.takeUnless { userInitiated }
+        if (tab.tabId == tabManager.activeTabId) {
+            activeOperationEpoch = epoch; activeActionIsUserInitiated = userInitiated; activeAgentRunId = tab.activeAgentRunId
+        }
+        return try {
+            checkCancellation()
+            block()
         } finally {
-            operationLock.unlock()
-            onIdle()
+            if (tab.activeOperationEpoch == epoch) tab.activeOperationEpoch = 0L
+            tab.activeActionIsUserInitiated = false
+            if (tab.activeAgentRunId == agentRunId) tab.activeAgentRunId = null
+            if (activeOperationEpoch == epoch) activeOperationEpoch = 0L
+            activeActionIsUserInitiated = false
+            if (activeAgentRunId == agentRunId) activeAgentRunId = null
         }
     }
 
-    private fun navigate(args: JSONObject): BrowserToolResult {
-        val rawUrl = args.optString("url").trim()
-        if (rawUrl.isBlank()) throw BrowserFailure("INVALID_ARGUMENT", "navigate 缺少 url")
-        activePreviewToken = ""
-        activePreviewBaseDir = ""
-        activeLocalPreviewResolver = null
-        return loadUrlAndAwait("navigate", rawUrl, args)
-            .also { /* result built inside */ }
+    private val actionHost = object : BrowserSessionActionHelper.Host {
+        override val appContext: Context? get() = this@AgentBrowserSession.appContext
+        override val workspaceRootDir: File? get() = this@AgentBrowserSession.workspaceRootDir
+        override val defaultUserAgent: String get() = this@AgentBrowserSession.defaultUserAgent
+        override val fileTransferBridge: BrowserFileTransferBridge get() = this@AgentBrowserSession.fileTransferBridge
+        override fun isAttachedActiveTab(tab: BrowserTabState): Boolean = tabManager.attachedContainer != null && tab.tabId == tabManager.activeTabId
+        override fun tabSummariesJson() = tabManager.summariesJson()
+        override fun navigate(args: JSONObject, tab: BrowserTabState) = this@AgentBrowserSession.navigate(args, tab)
+        override fun previewFile(args: JSONObject, resolver: BrowserLocalPreviewResolver?, tab: BrowserTabState) = this@AgentBrowserSession.previewFile(args, resolver, tab)
+        override fun clickOnTab(args: JSONObject, tab: BrowserTabState) = this@AgentBrowserSession.clickOnTab(args, tab)
+        override fun typeOnTab(args: JSONObject, tab: BrowserTabState) = this@AgentBrowserSession.typeOnTab(args, tab)
+        override fun historyOrReload(action: String, delta: Int, tab: BrowserTabState) = this@AgentBrowserSession.historyOrReload(action, delta, tab)
+        override fun dispatchBlobDownload(view: WebView, blobUrl: String, fileName: String, mimeType: String?) = this@AgentBrowserSession.dispatchBlobDownload(view, blobUrl, fileName, mimeType)
+        override fun requirePage(tab: BrowserTabState): WebView = this@AgentBrowserSession.requirePage(tab)
+        override fun ensureWebView(tab: BrowserTabState): WebView = this@AgentBrowserSession.ensureWebView(tab)
+        override fun evaluate(tab: BrowserTabState, view: WebView, script: String): JSONObject = evaluateObject(tab, view, script)
+        override fun captureViewport(view: WebView, preview: Boolean): BrowserImage = this@AgentBrowserSession.captureViewport(view, preview)
+        override fun waitForPostAction(tab: BrowserTabState) = this@AgentBrowserSession.waitForPostAction(tab)
+        override fun throwIfInterrupted(tab: BrowserTabState) = this@AgentBrowserSession.throwIfInterrupted(tab)
+        override fun baseEnvelope(action: String, ok: Boolean, status: String, tab: BrowserTabState): JSONObject = this@AgentBrowserSession.baseEnvelope(action, ok, status, tab)
+        override fun mergeValue(target: JSONObject, value: JSONObject): JSONObject = this@AgentBrowserSession.mergeValue(target, value)
+        override fun toolResult(envelope: JSONObject, images: List<BrowserImage>): BrowserToolResult = this@AgentBrowserSession.toolResult(envelope, images)
+        override fun <T> callOnMain(block: () -> T): T = this@AgentBrowserSession.callOnMain(block = block)
+        override fun bootstrapDevToolsOnMain(tab: BrowserTabState, view: WebView) { this@AgentBrowserSession.callOnMain { view.evaluateJavascript(devToolsBootstrapFor(tab), null) } }
+        override fun publishSnapshotOnMain() = this@AgentBrowserSession.publishSnapshotOnMain()
     }
 
-    private fun previewFile(args: JSONObject, resolver: BrowserLocalPreviewResolver?): BrowserToolResult {
-        if (resolver == null) {
-            throw BrowserFailure("LOCAL_PREVIEW_UNAVAILABLE", "当前环境未开放工作区本地文件预览")
-        }
-        val rawPath = args.optString("path").trim()
-        if (rawPath.isBlank()) throw BrowserFailure("INVALID_ARGUMENT", "preview_file 缺少 path")
-        val split = BrowserLocalPreviewPolicy.splitBaseAndEntry(rawPath)
-            ?: throw BrowserFailure("INVALID_ARGUMENT", "预览路径非法：$rawPath")
-        val entryFile = resolver(rawPath)
-            ?: throw BrowserFailure("PREVIEW_FILE_NOT_FOUND", "找不到或无权预览工作区文件：$rawPath")
-        if (entryFile.bytes.isEmpty()) {
-            throw BrowserFailure("PREVIEW_FILE_EMPTY", "目标预览文件为空：$rawPath")
-        }
-        val token = UUID.randomUUID().toString().replace("-", "")
-        activeLocalPreviewResolver = resolver
-        activePreviewToken = token
-        activePreviewBaseDir = split.first
-        val previewUrl = "${BrowserLocalPreviewPolicy.PREVIEW_ORIGIN}/$token/${split.second}"
-        return loadUrlAndAwait("preview_file", previewUrl, args)
+    private fun navigate(args: JSONObject, tab: BrowserTabState): BrowserToolResult {
+        val validated = BrowserUrlValidator.validateNavigationUrl(args.optString("url")).getOrThrow()
+        tab.apply { activePreviewToken = ""; activePreviewBaseDir = ""; activeLocalPreviewResolver = null }
+        return loadUrlAndAwait("navigate", validated, args, tab)
     }
 
-    private fun loadUrlAndAwait(action: String, targetUrl: String, args: JSONObject): BrowserToolResult {
-        val view = ensureWebView()
-        val epoch = activeOperationEpoch
-        val waiter = LoadWaiter()
-        currentLoadWaiter = waiter
-        val timeout = args.optLong("timeout_ms", NAVIGATION_TIMEOUT_MS)
-            .coerceIn(500L, NAVIGATION_TIMEOUT_MS)
-        val generation = navigationGeneration.incrementAndGet()
-        clearConsoleEntries()
+    private fun previewFile(args: JSONObject, resolver: BrowserLocalPreviewResolver?, tab: BrowserTabState): BrowserToolResult {
+        val previewUrl = fileTransferBridge.preparePreviewUrl(args, resolver, tab)
+        return loadUrlAndAwait("preview_file", previewUrl, args, tab)
+    }
+
+    private fun loadUrlAndAwait(action: String, targetUrl: String, args: JSONObject, tab: BrowserTabState): BrowserToolResult {
+        val view = ensureWebView(tab)
+        val epoch = tab.activeOperationEpoch
+        val waiter = BrowserLoadWaiter().also { tab.currentLoadWaiter = it }
+        val navTimeout = configuredNavigationTimeoutMs; val timeout = args.optLong("timeout_ms", navTimeout).coerceIn(500L, navTimeout)
+        val generation = tab.navigationGeneration.incrementAndGet()
+        tab.devTools.clear()
         callOnMain {
-            requireActiveOperation(epoch)
-            if (navigationGeneration.get() != generation) {
-                throw BrowserFailure("NAVIGATION_SUPERSEDED", "页面导航已被新的操作替代", "cancelled")
-            }
-            currentError = null
-            currentHttpStatus = null
-            currentUrl = targetUrl
-            currentHost = hostOf(targetUrl)
-            currentLoading = true
-            currentPageVisible = false
-            currentProgress = 0
-            publishSnapshotOnMain()
-            view.loadUrl(targetUrl)
+            requireActiveOperation(tab, epoch)
+            if (tab.navigationGeneration.get() != generation) throw BrowserSessionFailure("NAVIGATION_SUPERSEDED", "页面导航已被新的操作替代", "cancelled")
+            tab.markNavigationStarted(targetUrl)
+            if (tab.tabId == tabManager.activeTabId) syncMirrorToActiveTab()
+            publishSnapshotOnMain(); view.loadUrl(targetUrl)
         }
-
         val outcome = try {
             waiter.await(timeout) ?: run {
-                navigationGeneration.incrementAndGet()
+                tab.navigationGeneration.incrementAndGet()
                 callOnMain {
-                    view.stopLoading()
-                    currentLoading = false
-                    currentPageVisible = committedMainFrameUrl.isNotBlank()
-                    currentError = "页面加载超时"
-                    publishSnapshotOnMain()
+                    view.stopLoading(); tab.isLoading = false; tab.isPageVisible = tab.committedMainFrameUrl.isNotBlank()
+                    tab.error = "页面加载超时"; publishSnapshotOnMain()
                 }
-                throw BrowserFailure("NAVIGATION_TIMEOUT", "页面加载超时", status = "timeout")
+                throw BrowserSessionFailure("NAVIGATION_TIMEOUT", "页面加载超时", "timeout")
             }
-        } finally {
-            if (currentLoadWaiter === waiter) currentLoadWaiter = null
-        }
-        if (!outcome.ok) throw BrowserFailure(outcome.code, outcome.message)
-        throwIfInterrupted()
-
-        currentHttpStatus?.takeIf { it >= 400 }?.let { code ->
-            throw BrowserFailure("HTTP_$code", "网页返回 HTTP $code")
-        }
-        return toolResult(
-            baseEnvelope(action, ok = true, status = "ok")
-                .put("redirected", targetUrl != currentUrl)
-        )
+        } finally { if (tab.currentLoadWaiter === waiter) tab.currentLoadWaiter = null }
+        if (!outcome.ok) throw BrowserSessionFailure(outcome.code, outcome.message)
+        throwIfInterrupted(tab)
+        tab.httpStatus?.takeIf { it >= 400 }?.let { throw BrowserSessionFailure("HTTP_$it", "网页返回 HTTP $it") }
+        return toolResult(baseEnvelope(action, true, "ok", tab).put("redirected", targetUrl != tab.url))
     }
 
-    private fun consoleLogs(): BrowserToolResult {
-        requirePage()
-        val entries = snapshotConsoleEntries()
-        val arr = JSONArray()
-        var errorCount = 0
-        entries.forEach { entry ->
-            if (entry.level == "ERROR") errorCount++
-            arr.put(
-                JSONObject()
-                    .put("level", entry.level)
-                    .put("message", entry.message)
-                    .put("source", entry.source)
-                    .put("line", entry.line)
-            )
-        }
-        return toolResult(
-            baseEnvelope("get_console", ok = true, status = "ok")
-                .put("total", entries.size)
-                .put("error_count", errorCount)
-                .put("entries", arr)
-        )
+    private fun tabSwitch(args: JSONObject): BrowserToolResult {
+        val targetId = args.optString("tab_id").trim().ifEmpty { throw BrowserSessionFailure("INVALID_ARGUMENT", "tab_switch 缺少 tab_id") }
+        val (previous, next) = tabManager.switchTab(targetId) ?: throw BrowserSessionFailure("TAB_NOT_FOUND", "找不到标签页：$targetId")
+        callOnMain { tabManager.swapVisibleTab(previous, next, appContext); syncMirrorToActiveTab(); publishSnapshotOnMain() }
+        return toolResult(baseEnvelope("tab_switch", true, "ok", next).put("tab_count", tabManager.tabCount()).put("tabs", tabManager.summariesJson()))
     }
 
-    /** Opens the same registered page without waiting for the user or exposing a second execution route. */
-    private fun openForUser(): BrowserToolResult {
-        val context = appContext ?: throw BrowserFailure("BROWSER_NOT_INITIALIZED", "浏览器尚未初始化")
-        val launch = launchUserWindow
-            ?: throw BrowserFailure("BROWSER_SESSION_NOT_SHARED", "当前浏览器未绑定可接管会话，请从当前对话重新打开浏览器")
-        val epoch = activeOperationEpoch
+    private fun tabCloseLocked(args: JSONObject): BrowserToolResult {
+        val targetId = args.optString("tab_id").trim().ifEmpty { tabManager.activeTabId }
+        val targetLock = lockForTab(targetId)
+        return targetLock.withLock {
+            val previous = tabManager.activeTab()
+            val outcome = callOnMain {
+                syncMirrorFromReflection()
+                val closedOutcome = tabManager.closeTab(targetId) ?: throw BrowserSessionFailure("TAB_NOT_FOUND", "找不到标签页：$targetId")
+                tabManager.swapVisibleTab(previous, closedOutcome.newActiveTab, appContext); syncMirrorToActiveTab(); publishSnapshotOnMain(); closedOutcome
+            }
+            if (targetId != FIRST_TAB_ID) tabLocks.remove(targetId, targetLock)
+            toolResult(baseEnvelope("tab_close", true, "ok", outcome.newActiveTab).put("closed_tab_id", outcome.closedTabId).put("tab_count", outcome.remainingCount).put("tabs", tabManager.summariesJson()))
+        }
+    }
+
+    private fun openForUser(tab: BrowserTabState): BrowserToolResult {
+        val context = appContext ?: throw BrowserSessionFailure("BROWSER_NOT_INITIALIZED", "浏览器尚未初始化")
+        val launch = launchUserWindow ?: throw BrowserSessionFailure("BROWSER_SESSION_NOT_SHARED", "当前浏览器未绑定可接管会话，请从当前对话重新打开浏览器")
+        val epoch = tab.activeOperationEpoch
         callOnMain {
-            requireActiveOperation(epoch)
-            val generation = ++userHandoffGeneration
-            userControlActive = true
-            publishSnapshotOnMain()
-            try {
-                launch(context)
-            } catch (failure: Exception) {
-                userControlActive = attachedContainer != null
-                publishSnapshotOnMain()
-                throw BrowserFailure("BROWSER_USER_HANDOFF_FAILED", "未能打开浏览器接管页面，请让用户从当前对话打开浏览器")
+            requireActiveOperation(tab, epoch)
+            val generation = ++userHandoffGeneration; userControlActive = true; agentTakeoverPending = true; publishSnapshotOnMain()
+            try { launch(context) } catch (_: Exception) {
+                userControlActive = tabManager.attachedContainer != null; agentTakeoverPending = false; publishSnapshotOnMain()
+                throw BrowserSessionFailure("BROWSER_USER_HANDOFF_FAILED", "未能打开浏览器接管页面，请让用户从当前对话打开浏览器")
             }
-            // Android may silently block a background Activity start. Do not strand the session in takeover.
             mainHandler.postDelayed({
-                if (userHandoffGeneration == generation && attachedContainer == null && userControlActive) {
-                    userControlActive = false
-                    publishSnapshotOnMain()
-                    onIdle()
+                if (userHandoffGeneration == generation && tabManager.attachedContainer == null && userControlActive) {
+                    userControlActive = false; publishSnapshotOnMain(); onIdle()
                 }
             }, 15_000L)
         }
-        return toolResult(baseEnvelope("open_for_user", ok = true, status = "waiting_for_user")
-            .put("requires_user_action", true)
-            .put("next_tool", "request_user_input")
-            .put("message", "已请求打开当前会话浏览器。请立即调用 request_user_input，告知用户完成登录、授权或从浏览器菜单扫描二维码后返回对话并确认。用户接管期间不得继续操作网页；收到用户确认后再读取页面状态，禁止索要密码、验证码或登录Cookie。若系统未打开页面，请让用户从当前对话打开浏览器。"))
-    }
-
-    private fun readPage(args: JSONObject, readable: Boolean): BrowserToolResult {
-        val view = requirePage()
-        val offset = args.optInt("offset", 0).coerceIn(0, 200_000)
-        val maxChars = args.optInt("max_chars", DEFAULT_TEXT_CHARS)
-            .coerceIn(256, MAX_TEXT_CHARS)
-        val selector = if (readable) null else validatedSelector(args, required = false)
-        val value = evaluateObject(
-            view,
-            if (readable) {
-                BrowserDomScripts.readable(offset, maxChars)
-            } else {
-                BrowserDomScripts.text(selector, offset, maxChars)
-            }
-        )
-        val action = if (readable) "get_readable" else "get_text"
         return toolResult(
-            mergeValue(baseEnvelope(action, true, "ok"), value)
-                .put("content_format", if (readable) "markdown" else "text")
+            baseEnvelope("open_for_user", true, "waiting_for_user", tab).put("requires_user_action", true).put("next_tool", "request_user_input")
+                .put("message", "已请求打开当前会话浏览器。请立即调用 request_user_input，告知用户完成登录、授权或从浏览器菜单扫描二维码后返回对话并确认。用户接管期间不得继续操作网页；收到用户确认后再读取页面状态，禁止索要密码、验证码或登录Cookie。若系统未打开页面，请让用户从当前对话打开浏览器。"),
         )
     }
 
-    private fun findElements(args: JSONObject): BrowserToolResult {
-        val view = requirePage()
-        val selector = validatedSelector(args, required = false)
-        val value = evaluateObject(view, BrowserDomScripts.findElements(selector))
-        return toolResult(
-            mergeValue(baseEnvelope("find_elements", true, "ok"), value)
-        )
+    private fun click(args: JSONObject): BrowserToolResult = clickOnTab(args, resolveTargetTab(args))
+
+    private fun clickOnTab(args: JSONObject, tab: BrowserTabState): BrowserToolResult {
+        val target = BrowserDomInspectScripts.parseTarget(args)
+        val trusted = args.optBoolean("trusted", false)
+        val view = requirePage(tab)
+        val value = if (trusted) {
+            val prepared = evaluateObject(tab, view, BrowserDomScripts.click(target.selector, target.x, target.y, ref = target.ref, prepareOnly = true))
+            val cx = prepared.optDouble("click_x", (target.x ?: 0).toDouble()).toFloat()
+            val cy = prepared.optDouble("click_y", (target.y ?: 0).toDouble()).toFloat()
+            val (px, py) = callOnMain { BrowserCaptureHelper.dispatchTrustedClickOnMain(view, cx, cy) }
+            prepared.put("trusted", true).put("touch_px_x", px.toInt()).put("touch_px_y", py.toInt())
+        } else {
+            evaluateObject(tab, view, BrowserDomScripts.click(target.selector, target.x, target.y, ref = target.ref))
+        }
+        waitForPostAction(tab)
+        BrowserSessionActionHelper.drainDevTools(actionHost, tab, view)
+        return toolResult(mergeValue(baseEnvelope("click", true, "ok", tab), value).put("side_effect", "possible"))
     }
 
-    private fun click(args: JSONObject): BrowserToolResult {
-        val target = targetFrom(args)
-        val view = requirePage()
-        val value = evaluateObject(view, BrowserDomScripts.click(target.selector, target.x, target.y))
-        waitForPostAction()
-        return toolResult(
-            mergeValue(baseEnvelope("click", true, "ok"), value)
-                .put("side_effect", "possible")
-        )
-    }
+    private fun type(args: JSONObject): BrowserToolResult = typeOnTab(args, resolveTargetTab(args))
 
-    private fun type(args: JSONObject): BrowserToolResult {
+    private fun typeOnTab(args: JSONObject, tab: BrowserTabState): BrowserToolResult {
         val inputText = args.requiredText("text")
         val submit = args.optBoolean("submit", false)
-        val target = targetFrom(args)
-        val view = requirePage()
-        val value = evaluateObject(
-            view,
-            BrowserDomScripts.type(
-                selector = target.selector,
-                x = target.x,
-                y = target.y,
-                text = inputText,
-                submit = submit,
-            )
-        )
-        waitForPostAction()
-        return toolResult(
-            mergeValue(baseEnvelope("type", true, "ok"), value)
-                .put("side_effect", if (submit) "possible" else "local_input")
-        )
+        val clear = args.optBoolean("clear", true)
+        val target = BrowserDomInspectScripts.parseTarget(args)
+        val view = requirePage(tab)
+        val value = evaluateObject(tab, view, BrowserDomScripts.type(target.selector, target.x, target.y, inputText, submit, ref = target.ref, clear = clear))
+        waitForPostAction(tab)
+        return toolResult(mergeValue(baseEnvelope("type", true, "ok", tab), value).put("side_effect", if (submit) "possible" else "local_input"))
     }
 
-    private fun scroll(args: JSONObject): BrowserToolResult {
-        val view = requirePage()
-        val direction = args.optString("direction", "down").lowercase(Locale.ROOT)
-            .takeIf { it == "up" || it == "down" }
-            ?: throw BrowserFailure("INVALID_ARGUMENT", "direction 仅支持 up 或 down")
-        val amount = args.optInt("amount", 600).coerceIn(1, 5_000)
-        val selector = validatedSelector(args, required = false)
-        val value = evaluateObject(view, BrowserDomScripts.scroll(selector, direction, amount))
-        Thread.sleep(200)
-        return toolResult(mergeValue(baseEnvelope("scroll", true, "ok"), value))
-    }
-
-    private fun screenshot(args: JSONObject): BrowserToolResult {
-        val view = requirePage()
-        val captured = captureViewport(view)
-        val includeImage = args.optBoolean("read_image", true)
-        val envelope = baseEnvelope("screenshot", true, "ok")
-            .put("image_width", captured.width)
-            .put("image_height", captured.height)
-            .put("image_bytes", captured.bytes)
-        val image = captured.takeIf { includeImage }
-        return toolResult(envelope, listOfNotNull(image))
-    }
-
-    private fun pageInfo(): BrowserToolResult {
-        val view = requirePage()
-        val value = evaluateObject(view, BrowserDomScripts.pageInfo())
-        return toolResult(mergeValue(baseEnvelope("get_page_info", true, "ok"), value))
-    }
-
-    private fun historyNavigation(action: String, backwards: Boolean): BrowserToolResult {
-        val view = requirePage()
-        if (backwards && callOnMain {
-            if (webView === view && popupParent != null && !view.canGoBack()) {
-                closePopupOnMain()
-                true
-            } else false
-        }) return toolResult(baseEnvelope(action, true, "ok"))
-        val hasTarget = callOnMain {
-            val history = view.copyBackForwardList()
-            val targetIndex = history.currentIndex + if (backwards) -1 else 1
-            targetIndex in 0 until history.size
+    private fun historyOrReload(action: String, delta: Int, tab: BrowserTabState): BrowserToolResult {
+        val view = requirePage(tab)
+        if (delta < 0 && callOnMain { if (tab.webView === view && tab.popupParent != null && !view.canGoBack()) { closePopupOnMain(tab); true } else false }) {
+            return toolResult(baseEnvelope(action, true, "ok", tab))
         }
-        if (!hasTarget) throw BrowserFailure("HISTORY_UNAVAILABLE", "当前没有可用的浏览记录")
-        val epoch = activeOperationEpoch
-        val generation = navigationGeneration.incrementAndGet()
+        if (delta != 0 && !callOnMain { view.copyBackForwardList().let { (it.currentIndex + delta) in 0 until it.size } }) {
+            throw BrowserSessionFailure("HISTORY_UNAVAILABLE", "当前没有可用的浏览记录")
+        }
+        val epoch = tab.activeOperationEpoch; val generation = tab.navigationGeneration.incrementAndGet()
         callOnMain {
-            requireActiveOperation(epoch)
-            if (navigationGeneration.get() != generation) return@callOnMain
-            currentLoading = true
-            currentPageVisible = false
-            currentProgress = 0
-            publishSnapshotOnMain()
-            if (backwards) view.goBack() else view.goForward()
+            requireActiveOperation(tab, epoch)
+            if (tab.navigationGeneration.get() != generation) return@callOnMain
+            tab.isLoading = true; tab.isPageVisible = false; tab.progress = 0; publishSnapshotOnMain()
+            when { delta < 0 -> view.goBack(); delta > 0 -> view.goForward(); else -> view.reload() }
         }
-        waitForPostAction()
-        return toolResult(baseEnvelope(action, true, "ok"))
+        waitForPostAction(tab)
+        return toolResult(baseEnvelope(action, true, "ok", tab))
     }
 
-    private fun reload(): BrowserToolResult {
-        val view = requirePage()
-        val epoch = activeOperationEpoch
-        val generation = navigationGeneration.incrementAndGet()
-        callOnMain {
-            requireActiveOperation(epoch)
-            if (navigationGeneration.get() != generation) return@callOnMain
-            currentLoading = true
-            currentPageVisible = false
-            currentProgress = 0
-            publishSnapshotOnMain()
-            view.reload()
-        }
-        waitForPostAction()
-        return toolResult(baseEnvelope("reload", true, "ok"))
+    private fun dispatchBlobDownload(view: WebView, blobUrl: String, fileName: String, mimeType: String?) {
+        val reqId = blobDownloadBridge.mintRequest(fileName, mimeType.orEmpty(), blobUrl)
+        val script = BrowserSomScripts.readBlobToBridgeScript(reqId, blobUrl, fileName, mimeType.orEmpty(), BrowserFileTransferBridge.MAX_BLOB_DOWNLOAD_BYTES)
+        runOnMain { runCatching { view.evaluateJavascript(script, null) } }
     }
 
-    private fun waitForSelector(args: JSONObject): BrowserToolResult {
-        val view = requirePage()
-        val selector = validatedSelector(args, required = true)!!
-        val timeout = args.optLong("timeout_ms", 5_000L).coerceIn(500L, 30_000L)
-        val deadline = System.currentTimeMillis() + timeout
-        var state = JSONObject().put("found", false).put("visible", false)
-        while (System.currentTimeMillis() < deadline) {
-            throwIfInterrupted()
-            state = evaluateObject(view, BrowserDomScripts.selectorState(selector))
-            if (state.optBoolean("found")) {
-                return toolResult(
-                    mergeValue(baseEnvelope("wait_for_selector", true, "ok"), state)
-                        .put("selector", selector.take(240))
-                )
-            }
-            Thread.sleep(250L)
-        }
-        return toolResult(
-            mergeValue(baseEnvelope("wait_for_selector", false, "not_found"), state)
-                .put("code", "ELEMENT_NOT_FOUND")
-                .put("message", "等待的网页元素未出现")
-        )
-    }
+    private fun resolveTargetTab(args: JSONObject): BrowserTabState =
+        args.optString("tab_id").trim().takeIf(String::isNotEmpty)?.let { id ->
+            tabManager.getTab(id) ?: throw BrowserSessionFailure("TAB_NOT_FOUND", "找不到标签页：$id")
+        } ?: tabManager.activeTab()
 
-    private fun targetFrom(args: JSONObject): BrowserTarget {
-        val selector = validatedSelector(args, required = false)
-        val hasX = args.has("coordinate_x") && !args.isNull("coordinate_x")
-        val hasY = args.has("coordinate_y") && !args.isNull("coordinate_y")
-        if (hasX != hasY) {
-            throw BrowserFailure("INVALID_ARGUMENT", "coordinate_x 与 coordinate_y 必须同时提供")
-        }
-        if (selector == null && !hasX) {
-            throw BrowserFailure("INVALID_ARGUMENT", "需要 selector 或 coordinate_x/coordinate_y")
-        }
-        val x = if (hasX) coordinateFrom(args, "coordinate_x") else null
-        val y = if (hasY) coordinateFrom(args, "coordinate_y") else null
-        return BrowserTarget(
-            selector = selector,
-            x = x,
-            y = y,
-        )
-    }
-
-    private fun coordinateFrom(args: JSONObject, name: String): Int {
-        val value = (args.opt(name) as? Number)?.toDouble()
-        if (value == null || value != value.toInt().toDouble()) {
-            throw JSONException("$name 必须是整数坐标")
-        }
-        return value.toInt()
-    }
-
-    private fun validatedSelector(args: JSONObject, required: Boolean): String? {
-        val selector = args.optString("selector").trim()
-        if (selector.isBlank()) {
-            if (required) throw BrowserFailure("INVALID_ARGUMENT", "缺少 CSS selector")
-            return null
-        }
-        return selector
-    }
-
-    private fun requirePage(): WebView {
-        val view = ensureWebView()
-        if (!snapshots.value.available || currentUrl.isBlank()) {
-            throw BrowserFailure("NO_PAGE", "当前没有网页，请先调用 navigate")
-        }
-        throwIfInterrupted()
+    private fun requirePage(tab: BrowserTabState): WebView {
+        val view = ensureWebView(tab)
+        if (tab.url.isBlank()) throw BrowserSessionFailure("NO_PAGE", "当前没有网页，请先调用 navigate")
+        throwIfInterrupted(tab)
         return view
     }
 
-    private fun waitForPostAction() {
+    private fun waitForPostAction(tab: BrowserTabState) {
         Thread.sleep(250L)
         val deadline = System.currentTimeMillis() + POST_ACTION_TIMEOUT_MS
-        while (snapshots.value.isLoading && System.currentTimeMillis() < deadline) {
-            throwIfInterrupted()
-            Thread.sleep(100L)
-        }
-        if (snapshots.value.isLoading) {
-            navigationGeneration.incrementAndGet()
-            mainHandler.post { runCatching { webView?.stopLoading() } }
-            throw BrowserFailure("ACTION_TIMEOUT", "网页操作后的页面加载超时", "timeout")
+        while (tab.isLoading && System.currentTimeMillis() < deadline) { throwIfInterrupted(tab); Thread.sleep(100L) }
+        if (tab.isLoading) {
+            tab.navigationGeneration.incrementAndGet(); mainHandler.post { runCatching { tab.webView?.stopLoading() } }
+            throw BrowserSessionFailure("ACTION_TIMEOUT", "网页操作后的页面加载超时", "timeout")
         }
     }
 
-    private fun throwIfInterrupted() {
-        if (isDataClearing() || interrupted.get() || activeOperationEpoch == 0L) {
-            throw BrowserFailure("CANCELLED", "操作已取消", "cancelled")
-        }
+    private fun ensureWebView(tab: BrowserTabState): WebView =
+        tab.webView ?: callOnMain(timeoutMs = WEBVIEW_START_TIMEOUT_MS) { syncMirrorFromReflection(); ensureWebViewOnMain(tab) }
+
+    private fun ensureWebViewOnMain(tab: BrowserTabState): WebView = tab.webView ?: run {
+        BrowserCookieIsolation.requireMainBrowserProcess()
+        val base = appContext ?: error("browser context unavailable")
+        val container = tabManager.attachedContainer
+        val wrapper = MutableContextWrapper(container?.context ?: base)
+        val view = createSessionWebView(wrapper, tab)
+        tab.contextWrapper = wrapper; tab.webView = view
+        if (hostForeground && tab.tabId == tabManager.activeTabId) view.onResume()
+        BrowserTabManager.layoutOffscreen(view, appContext, tab.customViewportWidth, tab.customViewportHeight)
+        if (container != null && tab.tabId == tabManager.activeTabId) BrowserTabManager.attachWebView(view, container)
+        syncMirrorToActiveTab(); publishSnapshotOnMain(); view
     }
 
-    private fun requireActiveOperation(epoch: Long) {
-        if (isDataClearing() || epoch == 0L || activeOperationEpoch != epoch || interrupted.get()) {
-            throw BrowserFailure("CANCELLED", "操作已取消", "cancelled")
-        }
-    }
-
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun ensureWebView(): WebView {
-        webView?.let { return it }
-        return callOnMain(timeoutMs = WEBVIEW_START_TIMEOUT_MS) {
-            webView ?: run {
-                val base = appContext ?: error("browser context unavailable")
-                val wrapper = MutableContextWrapper(attachedContainer?.context ?: base)
-                val view = createSessionWebView(wrapper)
-                contextWrapper = wrapper
-                webView = view
-                if (hostForeground) view.onResume()
-                layoutOffscreenOnMain(view)
-                attachedContainer?.let { attachWebViewOnMain(view, it) }
-                publishSnapshotOnMain()
-                view
-            }
-        }
-    }
-
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun createSessionWebView(context: Context): WebView = WebView(context).apply {
-        setBackgroundColor(Color.WHITE)
-        isLongClickable = true
-        isFocusable = true
-        isFocusableInTouchMode = true
-        setOnLongClickListener { false }
-        settings.javaScriptEnabled = true
-        settings.domStorageEnabled = true
-        settings.allowFileAccess = false
-        settings.allowContentAccess = false
-        settings.javaScriptCanOpenWindowsAutomatically = false
-        settings.setSupportMultipleWindows(true)
-        settings.mediaPlaybackRequiresUserGesture = true
-        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-        settings.safeBrowsingEnabled = true
-        settings.useWideViewPort = true
-        settings.loadWithOverviewMode = true
-        settings.setSupportZoom(true)
-        settings.builtInZoomControls = true
-        settings.displayZoomControls = false
-        if (defaultUserAgent.isBlank()) {
-            defaultUserAgent = settings.userAgentString.orEmpty()
-        }
-        if (desktopModeEnabled) {
-            settings.userAgentString =
-                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
-        }
-        setDownloadListener { url, _, _, _, _ ->
-            if ((userControlActive || hostForeground) && (url.startsWith("https://") || url.startsWith("http://"))) {
-                runCatching {
-                    val viewIntent = android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url))
-                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                    appContext?.startActivity(viewIntent)
+    private fun createSessionWebView(context: Context, tab: BrowserTabState? = null): WebView {
+        runCatching { onBeforeWebViewCreated?.invoke() }
+        return WebView(context).let { view ->
+        val effectiveDesktop = tab?.desktopModeOverride ?: desktopModeEnabled
+        BrowserTabManager.configureWebView(
+            view = view, desktopMode = effectiveDesktop,
+            onDefaultUa = { ua -> if (defaultUserAgent.isBlank()) defaultUserAgent = ua },
+            client = BrowserClient(), chrome = BrowserChrome(view),
+            onDownload = { url, ua, disp, mime, len ->
+                val trimmed = url.trim()
+                if (trimmed.startsWith("blob:", ignoreCase = true)) {
+                    val suggested = fileTransferBridge.extractDispositionFileName(disp) ?: "download"
+                    dispatchBlobDownload(view, trimmed, suggested, mime)
+                } else {
+                    fileTransferBridge.enqueueDownload(
+                        trimmed, ua, disp, mime, len, appContext?.let { File(it.filesDir, "browser-downloads") },
+                        cookieProvider = { target -> runCatching { CookieManager.getInstance().getCookie(target) }.getOrNull() },
+                    )
                 }
-            }
+            },
+        ).also { configured ->
+            tab?.customUserAgent?.takeIf(String::isNotBlank)?.let { configured.settings.userAgentString = it }
+            runCatching { configured.addJavascriptInterface(blobDownloadBridge, BrowserBlobDownloadBridge.JS_BRIDGE_NAME) }
         }
-        webViewClient = BrowserClient()
-        webChromeClient = BrowserChrome(this)
-        CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-    }
-
-    private fun attachWebViewOnMain(view: WebView, container: ViewGroup) {
-        // 前台跟随窗口的硬件加速，不能继承离屏绘制遗留的软件图层。
-        view.setLayerType(View.LAYER_TYPE_NONE, null)
-        view.isLongClickable = true
-        view.isFocusableInTouchMode = true
-        (view.parent as? ViewGroup)?.takeIf { it !== container }?.removeView(view)
-        if (view.parent == null) {
-            container.removeAllViews()
-            container.addView(
-                view,
-                ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                )
-            )
         }
     }
 
-    private fun enablePageTextSelection(view: WebView) {
-        // Restore native copying on prose even when a site's presentation CSS disables selection.
-        // Buttons, inputs and editable widgets retain their normal interaction.
-        view.evaluateJavascript("""
-            (() => {
-              if (!document.head || document.getElementById('nexo-native-selection')) return;
-              const style = document.createElement('style'); style.id = 'nexo-native-selection';
-              style.textContent = 'body,main,div:not([role=button]):not([contenteditable]),p,article,section,blockquote,pre,code,td,th,h1,h2,h3,h4,h5,h6,li,span:not([role=button]) { -webkit-user-select:text !important; user-select:text !important; -webkit-touch-callout:default !important; }';
-              document.head.appendChild(style);
-            })()
-        """.trimIndent(), null)
+    private fun devToolsBootstrapFor(tab: BrowserTabState): String = BrowserDomInspectScripts.devToolsBootstrap(
+        captureBodies = tab.devTools.captureBodiesEnabled,
+        capturePattern = tab.devTools.captureUrlPattern,
+        maxBodyChars = tab.devTools.captureMaxBodyChars,
+    )
+
+    private fun resetAllTabsOnMain() {
+        syncMirrorFromReflection(); cancelPageRequestsOnMain(); tabManager.resetAll()
+        tabLocks.keys.filter { it != FIRST_TAB_ID }.forEach(tabLocks::remove)
+        lastAgentRunId = null; lastAgentToolCallId = null; agentTakeoverPending = false; fileTransferBridge.clearArmedUpload()
+        syncMirrorToActiveTab(); publishSnapshotOnMain()
     }
 
-    private fun layoutOffscreenOnMain(view: WebView) {
-        if (view.width > 0 && view.height > 0) return
-        val metrics = (appContext ?: return).resources.displayMetrics
-        val width = metrics.widthPixels.coerceIn(720, OFFSCREEN_VIEWPORT_MAX_WIDTH)
-        val height = metrics.heightPixels.coerceIn(1_280, OFFSCREEN_VIEWPORT_MAX_HEIGHT)
-        view.measure(
-            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
-        )
-        view.layout(0, 0, width, height)
+    private fun canShowUserPrompt(): Boolean =
+        userControlActive && hostForeground && interactionHost != null && tabManager.attachedContainer != null && !isDataClearing()
+
+    private fun cancelPageRequestsOnMain() {
+        interactionHost?.cancelPageRequests()
+        tabManager.activeTab().let { if (it.popupParent != null) closePopupOnMain(it) }
     }
 
-    private fun destroyWebViewOnMain() {
-        cancelPageRequestsOnMain()
-        val view = webView ?: return
-        (view.parent as? ViewGroup)?.removeView(view)
-        runCatching { view.stopLoading() }
-        runCatching { view.clearHistory() }
-        runCatching { view.clearFormData() }
-        runCatching { view.destroy() }
-        webView = null
-        contextWrapper = null
-    }
-
-    private fun clearSessionStateOnMain() {
-        currentUrl = ""
-        currentHost = ""
-        currentTitle = ""
-        currentError = null
-        currentHttpStatus = null
-        currentProgress = 0
-        currentLoading = false
-        currentPageVisible = false
-        committedMainFrameUrl = ""
-        lastAgentRunId = null
-        lastAgentToolCallId = null
-        activePreviewToken = ""
-        activePreviewBaseDir = ""
-        activeLocalPreviewResolver = null
-        clearConsoleEntries()
-        navigationGeneration.incrementAndGet()
-        publishSnapshotOnMain()
-    }
-
-    private fun recordConsoleEntry(level: String, message: String, source: String, line: Int) {
-        val cleanMsg = message.filterNot(Char::isISOControl).trim().take(400)
-        if (cleanMsg.isEmpty()) return
-        val cleanSource = runCatching {
-            val uri = Uri.parse(source)
-            uri.lastPathSegment ?: uri.host.orEmpty()
-        }.getOrDefault("").take(120)
-        synchronized(consoleLock) {
-            if (consoleEntries.size >= MAX_CONSOLE_ENTRIES) consoleEntries.removeFirst()
-            consoleEntries.addLast(BrowserConsoleEntry(level, cleanMsg, cleanSource, line))
+    private fun closePopupOnMain(tab: BrowserTabState) {
+        if (tabManager.closePopup(tab) { interactionHost?.cancelPageRequests() }) {
+            syncMirrorToActiveTab(); publishSnapshotOnMain()
         }
     }
 
-    private fun clearConsoleEntries() {
-        synchronized(consoleLock) { consoleEntries.clear() }
-    }
-
-    private fun snapshotConsoleEntries(): List<BrowserConsoleEntry> =
-        synchronized(consoleLock) { consoleEntries.toList() }
-
-    private fun evaluateObject(view: WebView, body: String): JSONObject {
-        throwIfInterrupted()
-        val epoch = activeOperationEpoch
+    private fun evaluateObject(tab: BrowserTabState, view: WebView, body: String): JSONObject {
+        throwIfInterrupted(tab)
+        val epoch = tab.activeOperationEpoch
         val future = CompletableFuture<String>()
         mainHandler.post {
-            if (isDataClearing() || webView !== view || interrupted.get() || activeOperationEpoch != epoch || epoch == 0L) {
-                future.completeExceptionally(BrowserFailure("CANCELLED", "操作已取消", "cancelled"))
+            val owns = tabManager.findTabByWebView(view) != null || webView === view
+            if (isDataClearing() || !owns || interrupted.get() || tab.interrupted.get() || tab.activeOperationEpoch != epoch || epoch == 0L) {
+                future.completeExceptionally(BrowserSessionFailure("CANCELLED", "操作已取消", "cancelled"))
             } else {
                 runCatching {
                     view.evaluateJavascript(BrowserDomScripts.wrap(body)) { raw ->
-                        if (!isDataClearing() && !interrupted.get() && activeOperationEpoch == epoch) {
-                            future.complete(raw ?: "null")
-                        } else {
-                            future.completeExceptionally(BrowserFailure("CANCELLED", "操作已取消", "cancelled"))
-                        }
+                        if (!isDataClearing() && !interrupted.get() && !tab.interrupted.get() && tab.activeOperationEpoch == epoch) future.complete(raw ?: "null")
+                        else future.completeExceptionally(BrowserSessionFailure("CANCELLED", "操作已取消", "cancelled"))
                     }
                 }.onFailure(future::completeExceptionally)
             }
         }
-        val raw = try {
-            future.get(JAVASCRIPT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        } catch (_: TimeoutException) {
+        val raw = try { future.get(JAVASCRIPT_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
+        catch (_: TimeoutException) {
             future.cancel(true)
-            if (activeOperationEpoch == epoch) {
-                interrupted.set(true)
-                operationEpoch.incrementAndGet()
-                activeOperationEpoch = 0L
-            }
+            if (tab.activeOperationEpoch == epoch) { tab.interrupted.set(true); tab.activeOperationEpoch = 0L }
             mainHandler.post { runCatching { view.stopLoading() } }
-            throw BrowserFailure("SCRIPT_TIMEOUT", "网页响应超时", "timeout")
-        } catch (error: ExecutionException) {
-            throw error.cause ?: error
-        }
-        throwIfInterrupted()
-        return decodeEvaluation(raw)
+            throw BrowserSessionFailure("SCRIPT_TIMEOUT", "网页响应超时", "timeout")
+        } catch (error: ExecutionException) { throw error.cause ?: error }
+        throwIfInterrupted(tab)
+        return BrowserDomInspectScripts.decodeScriptEnvelope(raw)
+            .getOrElse { throw BrowserSessionFailure("SCRIPT_FAILED", it.message ?: "网页元素操作失败") }
     }
 
-    private fun decodeEvaluation(raw: String): JSONObject {
-        val outer = runCatching { JSONTokener(raw).nextValue() }.getOrNull()
-        val decoded = when (outer) {
-            is String -> outer
-            null, JSONObject.NULL -> throw BrowserFailure("SCRIPT_FAILED", "网页没有返回可读结果")
-            else -> outer.toString()
-        }
-        val envelope = runCatching { JSONObject(decoded) }
-            .getOrElse { throw BrowserFailure("SCRIPT_FAILED", "网页结果格式无效") }
-        if (!envelope.optBoolean("ok", false)) {
-            val code = envelope.optString("error")
-            val message = when {
-                code.contains("TARGET_NOT_FOUND") ||
-                    code.contains("TARGET_NOT_VISIBLE") ||
-                    code.contains("TARGET_OCCLUDED") -> "目标网页元素不可见或被其他内容遮挡"
-                code.contains("TARGET_DISABLED") -> "目标网页元素当前不可操作"
-                code.contains("TARGET_NOT_EDITABLE") -> "目标网页元素不可输入"
-                code.contains("not a valid selector", ignoreCase = true) -> "CSS selector 无效"
-                else -> "网页元素操作失败"
-            }
-            throw BrowserFailure("SCRIPT_FAILED", message)
-        }
-        val value = envelope.opt("value")
-        if (value == null || value === JSONObject.NULL) return JSONObject()
-        if (value is JSONObject) return value
-        if (value is JSONArray) return JSONObject().put("items", value)
-        return JSONObject().put("value", value)
-    }
+    private fun captureViewport(view: WebView, preview: Boolean = false): BrowserImage =
+        BrowserTabManager.encodeViewportBitmap(callOnMain { BrowserTabManager.drawViewportBitmap(view, appContext, preview) }, preview)
 
-    private fun captureViewport(view: WebView, preview: Boolean = false): BrowserImage {
-        val bitmap = callOnMain {
-            layoutOffscreenOnMain(view)
-            val sourceWidth = view.width.coerceAtLeast(1)
-            val sourceHeight = view.height.coerceAtLeast(1)
-            val scale = if (preview) minOf(
-                1f,
-                PREVIEW_MAX_WIDTH.toFloat() / sourceWidth,
-                PREVIEW_MAX_HEIGHT.toFloat() / sourceHeight,
-            ) else 1f
-            val width = (sourceWidth * scale).roundToInt().coerceAtLeast(1)
-            val height = (sourceHeight * scale).roundToInt().coerceAtLeast(1)
-            // Bitmap Canvas 已决定截图采用软件绘制，不能修改共享 WebView 的持久图层类型。
-            val captured = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            try {
-                Canvas(captured).also { canvas ->
-                    if (preview) {
-                        canvas.drawColor(Color.WHITE)
-                        canvas.scale(scale, scale)
-                    }
-                    view.draw(canvas)
-                }
-                captured
-            } catch (failure: Throwable) {
-                captured.recycle()
-                throw failure
-            }
-        }
-        // 主线程仅绘制，模型截图的必要编码留在浏览器执行线程；预览不参与模型输入。
-        return try {
-            if (preview) {
-                val bytes = ByteArrayOutputStream().use { stream ->
-                    check(bitmap.compress(Bitmap.CompressFormat.JPEG, PREVIEW_QUALITY, stream))
-                    stream.toByteArray()
-                }
-                BrowserImage(
-                    dataUrl = "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP),
-                    mimeType = "image/jpeg", bytes = bytes.size,
-                    width = bitmap.width, height = bitmap.height,
-                )
-            } else {
-                val bytes = encodeAgentScreenPng(bitmap)
-                BrowserImage(
-                    dataUrl = "data:image/png;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP),
-                    mimeType = "image/png", bytes = bytes.size,
-                    width = bitmap.width, height = bitmap.height,
-                )
-            }
-        } finally { bitmap.recycle() }
-    }
+    private fun baseEnvelope(action: String, ok: Boolean, status: String, tab: BrowserTabState = tabManager.activeTab()): JSONObject =
+        tabManager.buildEnvelope(action, ok, status, snapshots.value, tab)
 
-    private fun baseEnvelope(action: String, ok: Boolean, status: String): JSONObject {
-        val snapshot = snapshots.value
-        val errors = snapshotConsoleEntries().filter { it.level == "ERROR" }
-        return JSONObject()
-            .put("ok", ok)
-            .put("tool", TOOL_NAME)
-            .put("action", action)
-            .put("status", status)
-            .put("url", currentUrl)
-            .put("display_url", currentUrl)
-            .put("host", snapshot.host)
-            .put("title", snapshot.title)
-            .put("is_loading", snapshot.isLoading)
-            .put("can_go_back", snapshot.canGoBack)
-            .put("can_go_forward", snapshot.canGoForward)
-            .put("console_error_count", errors.size)
-            .also { json ->
-                currentHttpStatus?.let { json.put("http_status", it) }
-                if (errors.isNotEmpty()) {
-                    json.put(
-                        "recent_console_errors",
-                        JSONArray(errors.takeLast(5).map { "[L${it.line}] ${it.message}" }),
-                    )
-                }
-            }
-    }
+    private fun mergeValue(target: JSONObject, value: JSONObject): JSONObject = target.apply { value.keys().forEach { put(it, value.opt(it)) } }
+    private fun toolResult(envelope: JSONObject, images: List<BrowserImage> = emptyList()): BrowserToolResult = BrowserToolResult(BrowserPayloadLimiter.serialize(envelope), images)
 
-    private fun mergeValue(target: JSONObject, value: JSONObject): JSONObject = target.apply {
-        value.keys().forEach { key -> put(key, value.opt(key)) }
-    }
+    private fun failureResult(action: String, throwable: Throwable): BrowserToolResult = failureResult(action, throwable, tabManager.activeTab())
 
-    private fun toolResult(
-        envelope: JSONObject,
-        images: List<BrowserImage> = emptyList(),
-    ): BrowserToolResult = BrowserToolResult(
-        content = BrowserPayloadLimiter.serialize(envelope),
-        images = images,
-    )
-
-    private fun failureResult(action: String, throwable: Throwable): BrowserToolResult {
-        val failure = throwable as? BrowserFailure
+    private fun failureResult(action: String, throwable: Throwable, tab: BrowserTabState): BrowserToolResult {
+        val failure = throwable as? BrowserSessionFailure
         val message = failure?.message ?: if (throwable is JSONException) throwable.message.orEmpty() else "浏览器操作失败"
         if (failure?.code !in setOf("CANCELLED", "USER_CONTROL_ACTIVE")) {
-            runCatching {
-                callOnMain {
-                    currentLoading = false
-                    currentPageVisible = committedMainFrameUrl.isNotBlank()
-                    currentError = message
-                    publishSnapshotOnMain()
-                }
-            }
+            runCatching { callOnMain { tab.apply { isLoading = false; isPageVisible = committedMainFrameUrl.isNotBlank(); error = message }; publishSnapshotOnMain() } }
         }
-        return errorResult(
-            action = action,
-            code = failure?.code ?: if (throwable is JSONException) "INVALID_ARGUMENT" else "BROWSER_ERROR",
-            message = message,
-            status = failure?.status ?: "error",
-        )
+        return errorResult(action, failure?.code ?: if (throwable is JSONException) "INVALID_ARGUMENT" else "BROWSER_ERROR", message, failure?.status ?: "error", tab)
     }
 
-    private fun errorResult(
-        action: String,
-        code: String,
-        message: String,
-        status: String = "error",
-    ): BrowserToolResult = toolResult(
-        baseEnvelope(action, ok = false, status = status)
-            .put("code", code)
-            .put("message", message)
-    )
+    private fun errorResult(action: String, code: String, message: String, status: String = "error", tab: BrowserTabState = tabManager.activeTab()): BrowserToolResult =
+        toolResult(baseEnvelope(action, false, status, tab).put("code", code).put("message", message))
+
+    private fun syncMirrorFromReflection() {
+        val active = tabManager.activeTab()
+        if (webView !== lastSyncedWebView) { active.webView = webView; lastSyncedWebView = webView }
+        if (currentUrl != lastSyncedUrl) { active.url = currentUrl; active.host = hostOf(currentUrl); lastSyncedUrl = currentUrl }
+    }
+
+    private fun syncMirrorToActiveTab() {
+        val active = tabManager.activeTab()
+        webView = active.webView; lastSyncedWebView = active.webView; currentUrl = active.url; lastSyncedUrl = active.url
+    }
 
     private fun publishSnapshotOnMain() {
-        val view = webView
-        val pageAvailable = view != null && currentUrl.isNotBlank()
-        mutableSnapshots.value = BrowserSessionSnapshot(
-            available = pageAvailable,
-            url = if (pageAvailable) currentUrl else "",
-            displayUrl = if (pageAvailable) currentUrl else "",
-            host = if (pageAvailable) currentHost else "",
-            title = safeTitle(currentTitle),
-            isLoading = currentLoading,
-            isPageVisible = currentPageVisible,
-            hasCommittedPage = committedMainFrameUrl.isNotBlank(),
-            progress = currentProgress.coerceIn(0, 100),
-            canGoBack = popupParent != null || runCatching { view?.canGoBack() == true }.getOrDefault(false),
-            canGoForward = runCatching { view?.canGoForward() == true }.getOrDefault(false),
-            error = currentError,
-            isUserControlling = userControlActive,
-            lastAgentRunId = lastAgentRunId,
-            lastAgentToolCallId = lastAgentToolCallId,
-            desktopMode = desktopModeEnabled,
-        )
+        syncMirrorFromReflection()
+        mutableSnapshots.value = tabManager.buildSnapshot(userControlActive, lastAgentRunId, lastAgentToolCallId, desktopModeEnabled, agentTakeoverPending)
     }
 
-    private fun safeTitle(value: String): String =
-        value.filterNot(Char::isISOControl)
-            .replace(Regex("\\s+"), " ")
-            .trim()
-            .take(160)
-
-    private fun hostOf(url: String): String =
-        runCatching { Uri.parse(url).host.orEmpty() }.getOrDefault("")
-
-    private fun isLoopbackOAuthCallback(uri: Uri?): Boolean {
-        uri ?: return false
-        return uri.scheme.equals("http", ignoreCase = true) &&
-            uri.host?.lowercase() in setOf("127.0.0.1", "localhost")
+    private fun throwIfInterrupted(tab: BrowserTabState) {
+        if (isDataClearing() || interrupted.get() || tab.interrupted.get() || tab.activeOperationEpoch == 0L) {
+            throw BrowserSessionFailure("CANCELLED", "操作已取消", "cancelled")
+        }
     }
 
-    private fun setNavigationErrorOnMain(code: String, message: String) {
-        navigationGeneration.incrementAndGet()
-        currentLoading = false
-        currentPageVisible = committedMainFrameUrl.isNotBlank()
-        currentError = message
-        currentLoadWaiter?.complete(LoadOutcome(false, code, message))
-        publishSnapshotOnMain()
+    private fun requireActiveOperation(tab: BrowserTabState, epoch: Long) {
+        if (isDataClearing() || epoch == 0L || tab.activeOperationEpoch != epoch || interrupted.get() || tab.interrupted.get()) {
+            throw BrowserSessionFailure("CANCELLED", "操作已取消", "cancelled")
+        }
+    }
+
+    private fun setNavigationErrorOnMain(tab: BrowserTabState, code: String, message: String) {
+        tab.navigationGeneration.incrementAndGet()
+        tab.isLoading = false; tab.isPageVisible = tab.committedMainFrameUrl.isNotBlank(); tab.error = message
+        tab.currentLoadWaiter?.complete(BrowserLoadOutcome(false, code, message)); publishSnapshotOnMain()
+    }
+
+    private inline fun <T> withAllTabLocks(block: () -> T): T = registryLock.withLock {
+        val ids = (tabLocks.keys + tabManager.allTabs().map { it.tabId } + FIRST_TAB_ID).distinct().sorted()
+        val acquired = mutableListOf<ReentrantLock>()
+        try {
+            ids.forEach { id -> lockForTab(id).also { it.lock(); acquired += it } }
+            block()
+        } finally {
+            acquired.asReversed().forEach(ReentrantLock::unlock)
+        }
+    }
+
+    private fun tryLockAllOnMain(): List<ReentrantLock>? {
+        val acquired = mutableListOf<ReentrantLock>()
+        if (!registryLock.tryLock()) return null
+        acquired += registryLock
+        val ids = (tabLocks.keys + tabManager.allTabs().map { it.tabId } + FIRST_TAB_ID).distinct().sorted()
+        for (id in ids) {
+            val l = lockForTab(id)
+            if (!l.tryLock()) {
+                acquired.asReversed().forEach(ReentrantLock::unlock)
+                return null
+            }
+            acquired += l
+        }
+        return acquired
     }
 
     private fun <T> callOnMain(timeoutMs: Long = JAVASCRIPT_TIMEOUT_MS, block: () -> T): T {
         if (Looper.myLooper() == Looper.getMainLooper()) return block()
-        val future = CompletableFuture<T>()
-        val gate = MainThreadCallGate()
+        val future = CompletableFuture<T>(); val gate = MainThreadCallGate()
         val action = Runnable {
             if (gate.tryStart()) {
-                try { future.complete(block()) }
-                catch (failure: Throwable) { future.completeExceptionally(failure) }
-                finally { gate.finish() }
+                try { future.complete(block()) } catch (failure: Throwable) { future.completeExceptionally(failure) } finally { gate.finish() }
             }
         }
-        if (!mainHandler.post(action)) throw BrowserFailure("MAIN_THREAD_UNAVAILABLE", "浏览器主线程不可用")
-        return try {
-            future.get(timeoutMs, TimeUnit.MILLISECONDS)
-        } catch (_: TimeoutException) {
-            if (gate.cancelIfPending()) {
-                mainHandler.removeCallbacks(action)
-                throw BrowserFailure("MAIN_THREAD_TIMEOUT", "浏览器主线程等待超时，本次操作未执行", "timeout")
-            }
-            throw BrowserFailure("MAIN_THREAD_OUTCOME_UNKNOWN", "浏览器操作已开始但未及时返回；请先重新观察页面，勿重复提交", "timeout")
+        if (!mainHandler.post(action)) throw BrowserSessionFailure("MAIN_THREAD_UNAVAILABLE", "浏览器主线程不可用")
+        return try { future.get(timeoutMs, TimeUnit.MILLISECONDS) }
+        catch (_: TimeoutException) {
+            if (gate.cancelIfPending()) { mainHandler.removeCallbacks(action); throw BrowserSessionFailure("MAIN_THREAD_TIMEOUT", "浏览器主线程等待超时，本次操作未执行", "timeout") }
+            throw BrowserSessionFailure("MAIN_THREAD_OUTCOME_UNKNOWN", "浏览器操作已开始但未及时返回；请先重新观察页面，勿重复提交", "timeout")
         } catch (interrupted: InterruptedException) {
-            if (gate.cancelIfPending()) mainHandler.removeCallbacks(action)
-            Thread.currentThread().interrupt()
-            throw interrupted
-        } catch (error: ExecutionException) {
-            throw error.cause ?: error
-        }
+            if (gate.cancelIfPending()) mainHandler.removeCallbacks(action); Thread.currentThread().interrupt(); throw interrupted
+        } catch (error: ExecutionException) { throw error.cause ?: error }
     }
 
-    private fun runOnMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) block() else mainHandler.post(block)
+    private fun runOnMain(block: () -> Unit) { if (Looper.myLooper() == Looper.getMainLooper()) block() else mainHandler.post(block) }
+    private fun hostOf(url: String): String = BrowserCookieIsolation.extractHost(url)
+    private fun tabForCallback(view: WebView?): BrowserTabState? { syncMirrorFromReflection(); return tabManager.findTabByWebView(view)?.takeIf { it.webView === view } }
+
+    private fun enqueueJsDialogOnMain(
+        tab: BrowserTabState, type: String, url: String?, message: String?, defaultPrompt: String?,
+        result: JsResult?, promptResult: JsPromptResult?,
+    ): Boolean {
+        if (canShowUserPrompt()) return false
+        tab.dialogs.enqueue(
+            type = type, url = url.orEmpty(), message = message.orEmpty(), defaultPrompt = defaultPrompt,
+            result = result, promptResult = promptResult,
+            scheduleAutoDismiss = { delayMs, action ->
+                val task = Runnable { action() }
+                mainHandler.postDelayed(task, delayMs)
+                val cancel: () -> Unit = { mainHandler.removeCallbacks(task) }
+                cancel
+            },
+        )
+        publishSnapshotOnMain()
+        return true
     }
 
     private inner class BrowserClient : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-            if (popupParent != null && webView === view && request.isForMainFrame &&
-                request.url.toString() != "about:blank" && BrowserInteractionPolicy.confirmedQrWebAddress(request.url.toString()) == null) return true
-            if (request.isForMainFrame && isLoopbackOAuthCallback(request.url)) {
-                return false
+            val url = request.url?.toString().orEmpty()
+            val tab = tabForCallback(view)
+            return when (val decision = BrowserNavigationPolicy.decideUrlLoading(url, request.isForMainFrame, canShowUserPrompt(), tab?.popupParent != null)) {
+                BrowserUrlLoadingDecision.Allow ->
+                    if (request.isForMainFrame && BrowserCookieIsolation.isLoopbackOAuthCallback(request.url)) false
+                    else super.shouldOverrideUrlLoading(view, request)
+                BrowserUrlLoadingDecision.Block -> true
+                is BrowserUrlLoadingDecision.LoadFallbackUrl -> { view.loadUrl(decision.url); true }
+                is BrowserUrlLoadingDecision.OpenExternalScheme -> { interactionHost?.openExternalScheme(decision.url); true }
             }
-            return super.shouldOverrideUrlLoading(view, request)
         }
 
         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
             val url = request?.url?.toString() ?: return super.shouldInterceptRequest(view, request)
-            val uri = request.url
-            if (uri?.host.equals(BrowserLocalPreviewPolicy.PREVIEW_HOST, ignoreCase = true)) {
-                if (!request.method.equals("GET", ignoreCase = true)) {
-                    return previewErrorResponse(403, "Forbidden")
-                }
-                val resolvedPath = BrowserLocalPreviewPolicy.resolveRequestTarget(
-                    url = url,
-                    expectedToken = activePreviewToken,
-                    baseDir = activePreviewBaseDir,
-                ) ?: return previewErrorResponse(403, "Forbidden")
-                val file = activeLocalPreviewResolver?.invoke(resolvedPath)
-                    ?: return previewErrorResponse(404, "Not Found")
-                return WebResourceResponse(
-                    file.mimeType,
-                    "utf-8",
-                    200,
-                    "OK",
-                    mapOf(
-                        "Cache-Control" to "no-store",
-                        "X-Content-Type-Options" to "nosniff",
-                        "Content-Security-Policy" to
-                            "default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; object-src 'none'; frame-src 'none';",
-                    ),
-                    ByteArrayInputStream(file.bytes),
-                )
-            }
+            if (BrowserCookieIsolation.isForbiddenMainBrowserUrl(url)) return BrowserLocalPreviewPolicy.errorResponse(403, "Forbidden")
+            val tab = tabManager.findTabByWebView(view) ?: tabManager.activeTab()
+            if (request.url?.host.equals(BrowserLocalPreviewPolicy.PREVIEW_HOST, ignoreCase = true)) return BrowserLocalPreviewPolicy.interceptRequest(request, tab)
+            BrowserAdBlockPolicy.interceptIfBlocked(request)?.let { return it }
+            tab.devTools.recordNetwork(request.method.orEmpty().ifBlank { "GET" }, url, if (request.isForMainFrame) "document" else "subresource", request.isForMainFrame, initiator = "webview")
             return super.shouldInterceptRequest(view, request)
         }
-
-        private fun previewErrorResponse(code: Int, reason: String) = WebResourceResponse(
-            "text/plain", "utf-8", code, reason, emptyMap(), ByteArrayInputStream(ByteArray(0)),
-        )
-
         override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
-            if (webView !== view) return
-            interactionHost?.cancelPageRequests()
-            currentUrl = url.orEmpty()
-            currentHost = hostOf(currentUrl)
-            currentTitle = view.title.orEmpty()
-            currentError = null
-            currentHttpStatus = null
-            currentLoading = true
-            currentPageVisible = false
-            currentProgress = 0
-            publishSnapshotOnMain()
+            val tab = tabForCallback(view) ?: return
+            if (tab.tabId == tabManager.activeTabId) interactionHost?.cancelPageRequests()
+            tab.markNavigationStarted(url.orEmpty(), view.title.orEmpty())
+            runCatching { view.evaluateJavascript(devToolsBootstrapFor(tab), null) }
+            if (tab.tabId == tabManager.activeTabId) { syncMirrorToActiveTab(); publishSnapshotOnMain() }
         }
 
         override fun onPageFinished(view: WebView, url: String?) {
-            if (webView !== view) return
-            currentUrl = url.orEmpty()
-            currentHost = hostOf(currentUrl)
-            committedMainFrameUrl = currentUrl
-            currentPageVisible = true
-            currentTitle = view.title.orEmpty()
-            enablePageTextSelection(view)
-            currentLoading = false
-            currentProgress = 100
+            val tab = tabForCallback(view) ?: return
+            tab.markNavigationFinished(url.orEmpty(), view.title.orEmpty())
+            runCatching { view.evaluateJavascript(BrowserDomInspectScripts.NATIVE_SELECTION_SCRIPT, null) }
+            runCatching { view.evaluateJavascript(devToolsBootstrapFor(tab), null) }
             CookieManager.getInstance().flush()
-            publishSnapshotOnMain()
-            currentLoadWaiter?.complete(LoadOutcome(true, "OK", ""))
+            if (tab.tabId == tabManager.activeTabId) syncMirrorToActiveTab()
+            publishSnapshotOnMain(); tab.currentLoadWaiter?.complete(BrowserLoadOutcome(true, "OK", ""))
         }
 
         override fun onPageCommitVisible(view: WebView, url: String?) {
-            if (webView !== view) return
-            committedMainFrameUrl = url.orEmpty()
-            currentPageVisible = true
-            publishSnapshotOnMain()
+            tabForCallback(view)?.let { it.committedMainFrameUrl = url.orEmpty(); it.isPageVisible = true; publishSnapshotOnMain() }
         }
 
         override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
-            if (webView !== view) return
-            currentUrl = url.orEmpty()
-            currentHost = hostOf(currentUrl)
-            currentTitle = view.title.orEmpty()
-            publishSnapshotOnMain()
+            val tab = tabForCallback(view) ?: return
+            tab.url = url.orEmpty(); tab.host = hostOf(tab.url); tab.title = view.title.orEmpty()
+            if (tab.tabId == tabManager.activeTabId) syncMirrorToActiveTab(); publishSnapshotOnMain()
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-            if (webView !== view) return
-            recordConsoleEntry(
-                level = "ERROR",
-                message = "Resource error ${error.errorCode}: ${error.description}",
-                source = request.url?.toString().orEmpty(),
-                line = 0,
-            )
-            if (!request.isForMainFrame) return
-            setNavigationErrorOnMain("NETWORK_ERROR", "页面加载失败，请检查网络连接")
+            tabForCallback(view)?.let { BrowserNavigationPolicy.handleReceivedErrorOnMain(it, request, error, ::setNavigationErrorOnMain, ::publishSnapshotOnMain) }
         }
 
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
-            handler.cancel()
-            if (webView === view) setNavigationErrorOnMain("SSL_ERROR", "网站安全证书无效，已取消连接")
+            handler.cancel(); tabForCallback(view)?.let { setNavigationErrorOnMain(it, "SSL_ERROR", "网站安全证书无效，已取消连接") }
         }
 
-        override fun onReceivedHttpError(
-            view: WebView,
-            request: WebResourceRequest,
-            errorResponse: WebResourceResponse,
-        ) {
-            if (webView !== view) return
-            if (errorResponse.statusCode >= 400) {
-                recordConsoleEntry(
-                    level = "ERROR",
-                    message = "HTTP ${errorResponse.statusCode}",
-                    source = request.url?.toString().orEmpty(),
-                    line = 0,
-                )
-            }
-            if (!request.isForMainFrame) return
-            currentHttpStatus = errorResponse.statusCode
-            if (errorResponse.statusCode >= 400) {
-                currentError = "网页返回 HTTP ${errorResponse.statusCode}"
+        override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
+            val tab = tabForCallback(view) ?: return
+            tab.devTools.recordWebViewHttpError(request.method.orEmpty().ifBlank { "GET" }, request.url?.toString().orEmpty(), request.isForMainFrame, errorResponse.statusCode)
+            if (request.isForMainFrame) {
+                tab.httpStatus = errorResponse.statusCode
+                if (!userControlActive && tab.currentLoadWaiter != null && errorResponse.statusCode >= 400) tab.error = "网页返回 HTTP ${errorResponse.statusCode}"
             }
             publishSnapshotOnMain()
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-            if (webView !== view) return true
+            val tab = tabForCallback(view) ?: return true
             mainHandler.post {
-                if (webView === view) {
-                    destroyWebViewOnMain()
-                    currentError = "网页渲染进程已退出，请重新打开页面"
-                    currentLoading = false
-                    currentPageVisible = false
-                    committedMainFrameUrl = ""
-                    publishSnapshotOnMain()
+                if (tab.webView === view) {
+                    BrowserTabManager.destroyTabWebViews(tab); tab.error = "网页渲染进程已退出，请重新打开页面"
+                    if (tab.tabId == tabManager.activeTabId) syncMirrorToActiveTab(); publishSnapshotOnMain()
                 }
             }
-            currentLoadWaiter?.complete(LoadOutcome(false, "RENDERER_GONE", "网页渲染进程已退出"))
-            return true
+            tab.currentLoadWaiter?.complete(BrowserLoadOutcome(false, "RENDERER_GONE", "网页渲染进程已退出")); return true
         }
     }
 
     private inner class BrowserChrome(private val owner: WebView) : WebChromeClient() {
         override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-            if (webView !== owner || consoleMessage == null) return false
-            val level = when (consoleMessage.messageLevel()) {
-                ConsoleMessage.MessageLevel.ERROR -> "ERROR"
-                ConsoleMessage.MessageLevel.WARNING -> "WARN"
-                ConsoleMessage.MessageLevel.DEBUG -> "DEBUG"
-                else -> "LOG"
-            }
-            recordConsoleEntry(
-                level = level,
-                message = consoleMessage.message().orEmpty(),
-                source = consoleMessage.sourceId().orEmpty(),
-                line = consoleMessage.lineNumber(),
-            )
+            val tab = tabForCallback(owner) ?: return false
+            if (consoleMessage == null) return false
+            val level = BrowserNavigationPolicy.consoleLevelName(consoleMessage.messageLevel())
+            tab.devTools.recordConsole(level, consoleMessage.message().orEmpty(), consoleMessage.sourceId().orEmpty(), consoleMessage.lineNumber())
+            if (level == "ERROR") publishSnapshotOnMain()
             return super.onConsoleMessage(consoleMessage)
         }
 
-        override fun onShowFileChooser(
-            view: WebView,
-            callback: ValueCallback<Array<Uri>>,
-            params: FileChooserParams,
-        ): Boolean {
-            if (webView !== view || !canShowUserPrompt()) {
-                callback.onReceiveValue(null)
-            } else {
-                interactionHost?.chooseFiles(callback, params)
-            }
+        override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean =
+            tabForCallback(view ?: owner)?.let { enqueueJsDialogOnMain(it, "alert", url, message, null, result, null) } ?: false
+        override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean =
+            tabForCallback(view ?: owner)?.let { enqueueJsDialogOnMain(it, "confirm", url, message, null, result, null) } ?: false
+        override fun onJsPrompt(view: WebView?, url: String?, message: String?, defaultValue: String?, result: JsPromptResult?): Boolean =
+            tabForCallback(view ?: owner)?.let { enqueueJsDialogOnMain(it, "prompt", url, message, defaultValue, null, result) } ?: false
+        override fun onJsBeforeUnload(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean =
+            tabForCallback(view ?: owner)?.let { enqueueJsDialogOnMain(it, "beforeunload", url, message, null, result, null) } ?: false
+
+        override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+            fileTransferBridge.consumeArmedUpload()?.let { callback.onReceiveValue(it); return true }
+            val activeView = tabForCallback(view)?.takeIf { it.tabId == tabManager.activeTabId }?.webView
+            if (activeView !== view || !canShowUserPrompt()) callback.onReceiveValue(null) else interactionHost?.chooseFiles(callback, params)
             return true
         }
 
         override fun onPermissionRequest(request: PermissionRequest) {
-            if (webView !== owner || !canShowUserPrompt() ||
-                !BrowserInteractionPolicy.sameSecureOrigin(currentUrl, request.origin.toString()) ||
+            val tab = tabForCallback(owner)
+            if (tab == null || tab.tabId != tabManager.activeTabId || !canShowUserPrompt() ||
+                !BrowserInteractionPolicy.sameSecureOrigin(tab.url, request.origin.toString()) ||
                 request.resources.any { it != PermissionRequest.RESOURCE_AUDIO_CAPTURE && it != PermissionRequest.RESOURCE_VIDEO_CAPTURE }
-            ) {
-                request.deny()
-                return
-            }
+            ) { request.deny(); return }
             interactionHost?.requestMediaPermission(request) ?: request.deny()
         }
 
-        override fun onPermissionRequestCanceled(request: PermissionRequest) {
-            interactionHost?.cancelMediaPermission(request)
-        }
+        override fun onPermissionRequestCanceled(request: PermissionRequest) { interactionHost?.cancelMediaPermission(request) }
 
-        /** Keep the Chromium opener alive until the visible child closes. */
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
-            if (webView !== view || popupParent != null || !isUserGesture || !canShowUserPrompt()) return false
-            val container = attachedContainer ?: return false
+            val tab = tabForCallback(view) ?: return false
             val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
-            interactionHost?.cancelPageRequests()
-            val popup = createSessionWebView(view.context)
-            popupParent = view
-            webView = popup
-            currentUrl = ""
-            currentTitle = ""
-            currentHost = ""
-            committedMainFrameUrl = ""
-            currentPageVisible = false
-            currentLoading = true
-            currentProgress = 0
-            currentError = null
-            currentHttpStatus = null
-            attachWebViewOnMain(popup, container)
-            publishSnapshotOnMain()
-            transport.webView = popup
-            resultMsg.sendToTarget()
-            return true
+            val sync = { syncMirrorToActiveTab(); publishSnapshotOnMain() }
+            if (canShowUserPrompt()) {
+                return BrowserNavigationPolicy.handleUserCreateWindowOnMain(
+                    tab, view, isDialog, isUserGesture, transport, resultMsg, tabManager, appContext, mainHandler,
+                    { interactionHost?.cancelPageRequests() }, ::createSessionWebView, sync,
+                )
+            }
+            if (userControlActive || closed || isDataClearing() || tabManager.tabCount() >= tabManager.maxTabs) return false
+            return BrowserNavigationPolicy.handleAgentCreateWindowOnMain(view, transport, resultMsg, tabManager, appContext, ::createSessionWebView, sync)
         }
 
         override fun onCloseWindow(window: WebView) {
-            if (window === webView && popupParent != null) mainHandler.post {
-                if (window === webView) closePopupOnMain()
+            val tab = tabForCallback(window) ?: return
+            BrowserNavigationPolicy.handleCloseWindowOnMain(tab, window, tabManager, appContext, mainHandler, ::closePopupOnMain) {
+                syncMirrorToActiveTab(); publishSnapshotOnMain()
             }
         }
 
-        override fun onReceivedTitle(view: WebView, title: String?) {
-            if (webView !== view) return
-            currentTitle = title.orEmpty()
-            publishSnapshotOnMain()
+        override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+            if (view == null || callback == null) { callback?.onCustomViewHidden(); return }
+            val tab = tabForCallback(owner)
+            if (tab == null || tab.tabId != tabManager.activeTabId || !canShowUserPrompt()) { callback.onCustomViewHidden(); return }
+            interactionHost?.showCustomView(view, callback) ?: callback.onCustomViewHidden()
         }
 
-        override fun onProgressChanged(view: WebView, newProgress: Int) {
-            if (webView !== view) return
-            currentProgress = newProgress.coerceIn(0, 100)
-            // 进度回调可能在主页面结束后继续到达，不能反复切换导航的加载状态。
-            publishSnapshotOnMain()
-        }
+        override fun onHideCustomView() { interactionHost?.hideCustomView() }
+
+        override fun onReceivedTitle(view: WebView, title: String?) { tabForCallback(view)?.let { it.title = title.orEmpty(); publishSnapshotOnMain() } }
+        override fun onProgressChanged(view: WebView, newProgress: Int) { tabForCallback(view)?.let { it.progress = newProgress.coerceIn(0, 100); publishSnapshotOnMain() } }
     }
 
-    private data class BrowserTarget(
-        val selector: String?,
-        val x: Int?,
-        val y: Int?,
-    )
-
-    private data class LoadOutcome(
-        val ok: Boolean,
-        val code: String,
-        val message: String,
-    )
-
-    private class LoadWaiter {
-        private val latch = CountDownLatch(1)
-
-        @Volatile
-        private var outcome: LoadOutcome? = null
-
-        fun complete(value: LoadOutcome) {
-            if (outcome != null) return
-            synchronized(this) {
-                if (outcome == null) {
-                    outcome = value
-                    latch.countDown()
-                }
-            }
-        }
-
-        fun await(timeoutMs: Long): LoadOutcome? =
-            if (latch.await(timeoutMs, TimeUnit.MILLISECONDS)) outcome else null
-    }
-
-    private class BrowserFailure(
-        val code: String,
-        override val message: String,
-        val status: String = "error",
-    ) : RuntimeException(message)
-
-    private companion object {
-        private const val TOOL_NAME = "browser_use"
-        private const val DEFAULT_TEXT_CHARS = 8_000
-        private const val MAX_TEXT_CHARS = 12_000
+    companion object {
+        @Volatile var onBeforeWebViewCreated: (() -> Unit)? = null
+        const val MAX_TABS = BrowserTabManager.MAX_TABS
+        const val FIRST_TAB_ID = BrowserTabManager.FIRST_TAB_ID
         private const val NAVIGATION_TIMEOUT_MS = 25_000L
+        @Volatile var configuredNavigationTimeoutMs: Long = NAVIGATION_TIMEOUT_MS
+        fun configureLimits(maxTabs: Int, navigationTimeoutMs: Long, maxDownloadBytes: Long) { BrowserTabManager.configuredMaxTabs = maxTabs.coerceIn(2, BrowserTabManager.MAX_TABS_CEILING); configuredNavigationTimeoutMs = navigationTimeoutMs.coerceIn(10_000L, 120_000L); BrowserFileTransferBridge.configuredMaxDownloadBytes = maxDownloadBytes.coerceIn(8L * 1024L * 1024L, 512L * 1024L * 1024L) }
         private const val JAVASCRIPT_TIMEOUT_MS = 8_000L
         private const val WEBVIEW_START_TIMEOUT_MS = 25_000L
         private const val POST_ACTION_TIMEOUT_MS = 10_000L
-        private const val OFFSCREEN_VIEWPORT_MAX_WIDTH = 1_280
-        private const val OFFSCREEN_VIEWPORT_MAX_HEIGHT = 2_400
-        private const val PREVIEW_MAX_WIDTH = 480
-        private const val PREVIEW_MAX_HEIGHT = 900
-        private const val PREVIEW_QUALITY = 60
-        private const val MAX_CONSOLE_ENTRIES = 50
-        private val SUPPORTED_ACTIONS = setOf(
-            "navigate",
-            "preview_file",
-            "open_for_user",
-            "get_readable",
-            "get_text",
-            "find_elements",
-            "click",
-            "type",
-            "scroll",
-            "screenshot",
-            "get_page_info",
-            "get_console",
-            "go_back",
-            "go_forward",
-            "reload",
-            "wait_for_selector",
-        )
     }
-
 }

@@ -2,6 +2,7 @@ package io.github.mangi.nexo.fork.meeting
 
 import android.app.Application
 import androidx.room.withTransaction
+import io.github.mangi.nexo.storage.DatabaseRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -21,36 +22,42 @@ import org.robolectric.annotation.SQLiteMode
 class MeetingDatabaseMigrationTest {
     private val context = RuntimeEnvironment.getApplication()
 
-    @Before fun reset() { MeetingDatabase.closeForTests(); context.deleteDatabase("nexo_meeting.db") }
-    @After fun close() { MeetingDatabase.closeForTests() }
+    @Before
+    fun reset() {
+        DatabaseRegistry.deleteAllForTests(context)
+    }
 
-    @Test fun versionSixPreservesRoomParticipantsAndMessagesWithoutSettingWorkflow() = runBlocking(Dispatchers.IO) {
+    @After
+    fun close() {
+        DatabaseRegistry.deleteAllForTests(context)
+    }
+
+    @Test
+    fun automationV1PersistsRoomParticipantsAndMessagesWithoutSettingWorkflow() = runBlocking(Dispatchers.IO) {
         val original = MeetingDatabase.get(context)
-        val room = MeetingRoomEntity("r", "Standing meeting", "host", MeetingRoomStatus.IDLE, 10, 20,
+        val room = MeetingRoomEntity(
+            "r", "Standing meeting", "host", MeetingRoomStatus.IDLE, 10, 20,
             archivedAt = 30, pinnedAt = 40, contextWindowOverride = 4096, compactionModelId = "model",
-            compactionProviderId = "provider")
+            compactionProviderId = "provider",
+        )
         val member = MeetingParticipantEntity(room.id, "host", "Host", "summary", isHost = true)
-        val message = MeetingMessageEntity("msg", room.id, 0, MeetingAuthorType.HOST,
-            authorProfile = "host", authorName = "Host", content = "Existing transcript", createdAt = 12)
+        val message = MeetingMessageEntity(
+            "msg", room.id, 0, MeetingAuthorType.HOST,
+            authorProfile = "host", authorName = "Host", content = "Existing transcript", createdAt = 12,
+        )
         original.withTransaction {
             original.meetingDao().insertRoom(room)
             original.meetingDao().insertParticipants(listOf(member))
             original.meetingDao().insertMessage(message)
         }
-        // The then-current table layout differs only by one nullable column added by v7.
-        original.openHelper.writableDatabase.apply {
-            execSQL("ALTER TABLE meeting_rooms DROP COLUMN workflow_snapshot_json")
-            version = 6
-        }
-        MeetingDatabase.closeForTests()
-        val migrated = MeetingDatabase.get(context)
-        val dao = migrated.meetingDao()
-        assertEquals(7, migrated.openHelper.readableDatabase.version)
+
+        DatabaseRegistry.closeAllForTests(context)
+        val reopened = MeetingDatabase.get(context)
+        val dao = reopened.meetingDao()
+        assertEquals(DatabaseRegistry.AUTOMATION_DB_VERSION, reopened.openHelper.readableDatabase.version)
         assertEquals(room, dao.room(room.id))
         assertEquals(listOf(member), dao.participants(room.id))
         assertEquals(listOf(message), dao.messages(room.id))
         assertNull(dao.room(room.id)?.workflowSnapshotJson)
-        MeetingDatabase.closeForTests()
-        assertEquals(listOf(message), MeetingDatabase.get(context).meetingDao().messages(room.id))
     }
 }

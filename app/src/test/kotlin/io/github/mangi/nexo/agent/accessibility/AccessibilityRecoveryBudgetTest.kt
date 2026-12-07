@@ -28,7 +28,7 @@ class AccessibilityRecoveryBudgetTest {
     }
 
     @Test
-    fun attemptsUseBackoffAndStopAfterThreeUntilExplicitReset() {
+    fun attemptsUseBoundedBackoffAndNeverLockPermanently() {
         val budget = AccessibilityRecoveryBudget()
         val base = 1_700_000_000_000L
         assertEquals(0L, budget.acquire(base))
@@ -36,13 +36,14 @@ class AccessibilityRecoveryBudgetTest {
         assertEquals(0L, budget.acquire(base + 5_000))
         assertEquals(20_000L, budget.acquire(base + 5_000))
         assertEquals(0L, budget.acquire(base + 25_000))
-        assertNull(budget.acquire(base + 10_000_000))
+        assertEquals(60_000L, budget.acquire(base + 25_000))
+        assertEquals(0L, budget.acquire(base + 85_000))
         assertTrue(budget.reset())
-        assertEquals(0L, budget.acquire(base + 10_000_001))
+        assertEquals(0L, budget.acquire(base + 85_001))
     }
 
     @Test
-    fun rapidCrashRebindCyclesDoNotResetTheAttemptLimit() {
+    fun rapidCrashRebindCyclesEscalateToBoundedCooldown() {
         val budget = AccessibilityRecoveryBudget()
         val base = 1_700_000_000_000L
         assertEquals(0L, budget.acquire(base))
@@ -50,8 +51,8 @@ class AccessibilityRecoveryBudgetTest {
         assertEquals(0L, budget.acquire(base + 5_000))
         budget.recordConnection(6_000, 7_000, 25_000, false)
         assertEquals(0L, budget.acquire(base + 25_000))
-        budget.recordConnection(26_000, 27_000, 200_000, false)
-        assertNull(budget.acquire(base + 200_000))
+        budget.recordConnection(26_000, 27_000, 30_000, false)
+        assertEquals(55_000L, budget.acquire(base + 30_000))
     }
 
     @Test
@@ -67,26 +68,26 @@ class AccessibilityRecoveryBudgetTest {
         assertEquals(0L, budget.acquire(base + 105_001))
         budget.recordConnection(30_000, 100_000, 125_001, false)
         assertEquals(0L, budget.acquire(base + 125_001))
-        budget.recordConnection(30_000, 100_000, 999_999, false)
-        assertNull(budget.acquire(base + 999_999))
+        budget.recordConnection(30_000, 100_000, 130_001, false)
+        assertEquals(55_000L, budget.acquire(base + 130_001))
     }
 
     @Test
-    fun processRestartPreservesTheAttemptCap() {
+    fun processRestartPreservesTheBackoffTier() {
         val store = Store()
         val beforeRestart = AccessibilityRecoveryBudget(store)
         assertEquals(0L, beforeRestart.acquire(1_000, bootCount = 7))
         assertEquals(0L, beforeRestart.acquire(7_000, bootCount = 7))
         assertEquals(0L, beforeRestart.acquire(30_000, bootCount = 7))
-        assertNull(beforeRestart.acquire(60_000, bootCount = 7))
+        assertEquals(30_000L, beforeRestart.acquire(60_000, bootCount = 7))
 
         val afterRestart = AccessibilityRecoveryBudget(store)
-        assertNull(afterRestart.acquire(60_000, bootCount = 7))
+        assertEquals(30_000L, afterRestart.acquire(60_000, bootCount = 7))
         assertEquals(3, store.value.attempts)
     }
 
     @Test
-    fun rebootChargesTheNextBackoffWithoutResettingTheCap() {
+    fun rebootChargesTheNextBackoffWithoutResettingTheTier() {
         val store = Store()
         val budget = AccessibilityRecoveryBudget(store)
         val base = 1_700_000_000_000L
@@ -96,7 +97,7 @@ class AccessibilityRecoveryBudgetTest {
         assertEquals(0L, AccessibilityRecoveryBudget(store).acquire(6_001, bootCount = 4))
         assertEquals(20_000L, AccessibilityRecoveryBudget(store).acquire(6_001, bootCount = 4))
         assertEquals(0L, AccessibilityRecoveryBudget(store).acquire(26_001, bootCount = 4))
-        assertNull(AccessibilityRecoveryBudget(store).acquire(100_000, bootCount = 4))
+        assertEquals(60_000L, AccessibilityRecoveryBudget(store).acquire(26_001, bootCount = 4))
     }
 
     @Test
@@ -109,15 +110,15 @@ class AccessibilityRecoveryBudgetTest {
     }
 
     @Test
-    fun corruptRecordIsSanitizedInsteadOfOpeningADefaultBudget() {
+    fun corruptRecordChargesConservativeCooldownInsteadOfOpeningImmediateBudget() {
         val store = Store(AccessibilityRecoveryBudgetRecord(attempts = 99, lastAttemptAtEpochMs = -1, lastAttemptBootCount = 7))
-        assertNull(AccessibilityRecoveryBudget(store).acquire(1_000, bootCount = 7))
+        assertEquals(300_000L, AccessibilityRecoveryBudget(store).acquire(1_000, bootCount = 7))
 
         store.value = AccessibilityRecoveryBudgetRecord(attempts = 2, lastAttemptAtEpochMs = 0, lastAttemptBootCount = 7)
-        assertNull(AccessibilityRecoveryBudget(store).acquire(1_000, bootCount = 7))
+        assertEquals(20_000L, AccessibilityRecoveryBudget(store).acquire(1_000, bootCount = 7))
 
         store.value = AccessibilityRecoveryBudgetRecord(attempts = Long.MAX_VALUE.toInt(), lastAttemptAtEpochMs = Long.MAX_VALUE, lastAttemptBootCount = -4)
-        assertNull(AccessibilityRecoveryBudget(store).acquire(1_000, bootCount = 7))
+        assertEquals(300_000L, AccessibilityRecoveryBudget(store).acquire(1_000, bootCount = 7))
     }
 
     @Test
@@ -138,7 +139,7 @@ class AccessibilityRecoveryBudgetTest {
     }
 
     @Test
-    fun persistenceFailureDuringStableResetKeepsTheAttemptCap() {
+    fun persistenceFailureDuringStableResetKeepsTheAttemptTier() {
         val store = Store()
         val budget = AccessibilityRecoveryBudget(store)
         assertEquals(0L, budget.acquire(1_000, bootCount = 7))
@@ -162,7 +163,7 @@ class AccessibilityRecoveryBudgetTest {
     }
 
     @Test
-    fun sharedPreferencesStoreSurvivesANewBudgetInstanceAndCorruptTypesFailClosed() {
+    fun sharedPreferencesStoreSurvivesANewBudgetInstanceAndCorruptTypesChargeMaxCooldown() {
         val context = RuntimeEnvironment.getApplication()
         val prefs = context.getSharedPreferences("nexo_root_accessibility_recovery", Context.MODE_PRIVATE)
         prefs.edit().clear().commit()
@@ -171,24 +172,24 @@ class AccessibilityRecoveryBudgetTest {
             assertEquals(0L, AccessibilityRecoveryBudget(store).acquire(100_000, bootCount = 11))
             assertEquals(0L, AccessibilityRecoveryBudget(store).acquire(105_000, bootCount = 11))
             assertEquals(0L, AccessibilityRecoveryBudget(store).acquire(125_000, bootCount = 11))
-            assertNull(AccessibilityRecoveryBudget(PrefsAccessibilityRecoveryBudgetStore(prefs)).acquire(125_001, bootCount = 11))
+            assertEquals(59_999L, AccessibilityRecoveryBudget(PrefsAccessibilityRecoveryBudgetStore(prefs)).acquire(125_001, bootCount = 11))
 
             prefs.edit().putString(MapAccessibilityRecoveryBudgetStore.KEY_ATTEMPTS, "corrupt").commit()
-            assertNull(AccessibilityRecoveryBudget(PrefsAccessibilityRecoveryBudgetStore(prefs)).acquire(1_000, bootCount = 11))
+            assertEquals(300_000L, AccessibilityRecoveryBudget(PrefsAccessibilityRecoveryBudgetStore(prefs)).acquire(1_000, bootCount = 11))
 
             prefs.edit().clear()
                 .putInt(MapAccessibilityRecoveryBudgetStore.KEY_ATTEMPTS, -1)
                 .putLong(MapAccessibilityRecoveryBudgetStore.KEY_ATTEMPT_AT_EPOCH_MS, 100_000)
                 .putInt(MapAccessibilityRecoveryBudgetStore.KEY_ATTEMPT_BOOT_COUNT, 11)
                 .commit()
-            assertNull(AccessibilityRecoveryBudget(PrefsAccessibilityRecoveryBudgetStore(prefs)).acquire(125_001, bootCount = 11))
+            assertEquals(274_999L, AccessibilityRecoveryBudget(PrefsAccessibilityRecoveryBudgetStore(prefs)).acquire(125_001, bootCount = 11))
 
             prefs.edit().clear()
                 .putLong(MapAccessibilityRecoveryBudgetStore.KEY_ATTEMPTS, Long.MAX_VALUE)
                 .putLong(MapAccessibilityRecoveryBudgetStore.KEY_ATTEMPT_AT_EPOCH_MS, 100_000)
                 .putInt(MapAccessibilityRecoveryBudgetStore.KEY_ATTEMPT_BOOT_COUNT, 11)
                 .commit()
-            assertNull(AccessibilityRecoveryBudget(PrefsAccessibilityRecoveryBudgetStore(prefs)).acquire(125_001, bootCount = 11))
+            assertEquals(274_999L, AccessibilityRecoveryBudget(PrefsAccessibilityRecoveryBudgetStore(prefs)).acquire(125_001, bootCount = 11))
         } finally {
             prefs.edit().clear().commit()
         }

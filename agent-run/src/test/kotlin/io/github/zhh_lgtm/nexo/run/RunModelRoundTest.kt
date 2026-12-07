@@ -60,10 +60,9 @@ class RunModelRoundTest {
         assertEquals(3, attempts)
     }
 
-    @Test fun emittedOutputHostedToolsAndLocalEffectsEachPreventRecovery() {
-        for (boundary in listOf("output", "hosted", "local", "purpose")) {
+    @Test fun emittedOutputHostedToolsAndDisallowedPurposePreventRecovery() {
+        for (boundary in listOf("output", "hosted", "purpose")) {
             val owner = RunModelRound()
-            if (boundary == "local") owner.localEffectStarted()
             var cleanups = 0
             val failure = assertThrows(IllegalStateException::class.java) {
                 owner.complete(
@@ -84,6 +83,32 @@ class RunModelRoundTest {
             assertSame(overflow, failure)
             assertEquals(1, cleanups)
         }
+    }
+
+    @Test fun localEffectInEarlierRoundStillAllowsReactiveOverflowCompaction() {
+        val owner = RunModelRound()
+        owner.localEffectStarted()
+        var prompt = "oversized-after-local-write"
+        var compactions = 0
+        val completion = owner.complete(
+            initialRound = 2,
+            allowsContextRecovery = true,
+            prepare = { prompt },
+            attempt = { _, request, observations ->
+                observations.attemptStarted()
+                if (request == "oversized-after-local-write") throw overflow
+                "recovered-after-write"
+            },
+            isContextOverflow = { it === overflow },
+            discardAttemptReasoning = {},
+            compact = {
+                compactions++
+                prompt = "compacted-after-local-write"
+            },
+            discardTransientObservation = {},
+        )
+        assertEquals("recovered-after-write", completion.response)
+        assertEquals(1, compactions)
     }
 
     @Test fun providerRetryClearsPreviousUsageWithoutClearingOutputEvidence() {

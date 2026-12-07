@@ -27,7 +27,7 @@ class MeetingAutomaticTitleTest {
     @Before fun setUp() {
         context = RuntimeEnvironment.getApplication()
         MeetingDatabase.closeForTests()
-        context.deleteDatabase("nexo_meeting.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
     }
 
     @After fun tearDown() = MeetingDatabase.closeForTests()

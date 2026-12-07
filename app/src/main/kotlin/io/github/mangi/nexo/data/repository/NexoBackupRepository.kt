@@ -103,6 +103,11 @@ internal data class NexoBackupSummary(
     val sourceApplicationId: String? = null,
     val sourceVersionName: String? = null,
     val migrationSchemaVersion: Int? = null,
+    val selectedModules: Set<io.github.zhh_lgtm.nexo.kernel.api.BackupModuleId> = emptySet(),
+    val moduleItemCounts: Map<io.github.zhh_lgtm.nexo.kernel.api.BackupModuleId, Int> = emptyMap(),
+    val moduleBytes: Map<io.github.zhh_lgtm.nexo.kernel.api.BackupModuleId, Long> = emptyMap(),
+    val excludedLinuxBytes: Long = 0L,
+    val excludedLocalModelBytes: Long = 0L,
 )
 
 internal class NexoBackupException(message: String, cause: Throwable? = null) :

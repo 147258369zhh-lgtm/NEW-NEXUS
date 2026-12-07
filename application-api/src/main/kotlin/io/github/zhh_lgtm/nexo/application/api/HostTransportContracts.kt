@@ -15,7 +15,7 @@ data class TransportStatus(
     val lastProbeAt: Long? = null,
 )
 
-/** Transport owns listening and reachability; A2A/DSH/MCP business code stays transport-agnostic. */
+/** Transport owns listening and reachability; A2A/MCP business code stays transport-agnostic. */
 interface HostTransport {
     val id: String
     fun start()
@@ -55,16 +55,4 @@ interface ArtifactLedger {
     fun record(record: ArtifactRecord): ArtifactRecord
     fun updateStatus(id: String, status: ArtifactStatus, now: Long): Boolean
     fun remove(id: String): Boolean
-}
-
-interface DshSlotCatalog {
-    val hostVersion: String
-    fun supportedSlots(): Set<String>
-    fun compatibility(slot: String): DshSlotCompatibility
-}
-
-enum class DshSlotCompatibility {
-    NATIVE,
-    WEBVIEW_FALLBACK,
-    UNSUPPORTED,
 }

@@ -6,5 +6,5 @@ import io.github.mangi.nexo.agent.model.AgentModelClient
 internal interface CapabilityToolProvider : AutoCloseable {
     fun contains(toolName: String): Boolean
 
-    fun execute(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult
+    suspend fun execute(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult
 }

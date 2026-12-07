@@ -70,7 +70,7 @@ internal class AgentContextSession(
         )
     }
 
-    fun compact(
+    suspend fun compact(
         force: Boolean = false,
         final: Boolean = false,
         selection: IntRange? = null,

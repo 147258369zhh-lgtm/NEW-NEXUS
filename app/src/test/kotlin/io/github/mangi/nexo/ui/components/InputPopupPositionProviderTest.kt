@@ -40,4 +40,30 @@ class InputPopupPositionProviderTest {
         assertEquals(24, result.x)
         assertEquals(96, result.y)
     }
+
+    @Test
+    fun composerPopupAnchorState_tracksLatestAnchorTopPx() {
+        val anchorState = ComposerPopupAnchorState()
+        assertEquals(0, anchorState.rawTopPx)
+        assertEquals(0, anchorState.observeTopPx())
+
+        anchorState.update(1_240)
+        assertEquals(1_240, anchorState.rawTopPx)
+        assertEquals(1_240, anchorState.observeTopPx())
+
+        // Simulates IME hiding while popup is mounted: anchor moves downward.
+        anchorState.update(2_080)
+        assertEquals(2_080, anchorState.rawTopPx)
+        assertEquals(2_080, anchorState.observeTopPx())
+
+        val result = InputPopupPositionProvider(anchorState::observeTopPx).calculatePosition(
+            anchorBounds = IntRect(left = 40, top = 2_100, right = 120, bottom = 2_180),
+            windowBounds = IntRect(left = 0, top = 72, right = 1_080, bottom = 2_200),
+            layoutDirection = LayoutDirection.Ltr,
+            popupContentSize = IntSize(width = 300, height = 400),
+            popupMargin = IntRect(left = 0, top = 24, right = 0, bottom = 24),
+            alignment = PopupPositionProvider.Align.TopStart,
+        )
+        assertEquals(1_656, result.y)
+    }
 }

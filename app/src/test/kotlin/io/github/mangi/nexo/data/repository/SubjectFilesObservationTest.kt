@@ -40,16 +40,16 @@ class SubjectFilesObservationTest {
     @Before fun setUp() {
         NexoDatabase.closeForTests()
         MeetingDatabase.closeForTests()
-        context.deleteDatabase("nexo.db")
-        context.deleteDatabase("nexo_meeting.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         File(context.filesDir, "workspace-artifacts.json").delete()
     }
 
     @After fun tearDown() {
         NexoDatabase.closeForTests()
         MeetingDatabase.closeForTests()
-        context.deleteDatabase("nexo.db")
-        context.deleteDatabase("nexo_meeting.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         File(context.filesDir, "workspace-artifacts.json").delete()
     }
 

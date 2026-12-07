@@ -42,7 +42,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.R
-import io.github.mangi.nexo.agent.terminal.AlpineEnvironmentPaths
 import io.github.mangi.nexo.agent.terminal.LinuxDistribution
 import io.github.mangi.nexo.agent.terminal.LinuxEnvironmentPaths
 import io.github.mangi.nexo.agent.terminal.SharedFolderMount
@@ -83,14 +82,18 @@ internal fun SharedFoldersScreen(
     DisposableEffect(Unit) {
         onDispose { shellSupervisor.beginClosing() }
     }
+    @Suppress("DEPRECATION")
     val rootfsPaths = remember(context.applicationContext) {
         listOf(
-            AlpineEnvironmentPaths.rootfsDir(context.applicationContext).absolutePath,
+            LinuxEnvironmentPaths.rootfsDir(
+                context.applicationContext,
+                LinuxDistribution.UBUNTU,
+            ).absolutePath,
             LinuxEnvironmentPaths.rootfsDir(
                 context.applicationContext,
                 LinuxDistribution.DEBIAN,
             ).absolutePath,
-        )
+        ).distinct()
     }
 
     var mounts by remember { mutableStateOf(SharedFolderMounts.current()) }

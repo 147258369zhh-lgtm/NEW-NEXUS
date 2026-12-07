@@ -30,17 +30,17 @@ import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** Bridges cloud calls to the same trusted subject, file admission and output ledger as local tools. */
 internal object AgentCloudTools {
-    fun execute(context: Context, call: AgentModelClient.ToolCall, args: JSONObject,
+    suspend fun execute(context: Context, call: AgentModelClient.ToolCall, args: JSONObject,
         subjectType: String?, subjectId: String?, projectWorkspace: String?,
         pinnedImageModel: ImageModelBinding? = null, directVideo: Boolean = false,
         screenImage: AgentModelClient.ModelImage? = null): AgentModelClient.ToolResult =
-        runBlocking(Dispatchers.IO + RuntimeInvocationScope.coroutineContext()) {
+        withContext(Dispatchers.IO) {
             val controller = RuntimeInvocationScope.controller ?: throw CloudApiException("run_context_required")
             val identity = controller.executionIdentity ?: throw CloudApiException("run_identity_required")
             controller.throwIfStopped()
@@ -49,13 +49,13 @@ internal object AgentCloudTools {
             val screenOcrRequested = call.name == "cloud_document" && operation == "ocr" &&
                 args.optString("input_source") == "current_screen"
             if (screenImage != null && !screenOcrRequested) {
-                return@runBlocking failed("screen_ocr_scope_invalid", "当前观察截图只允许用于当前屏幕 OCR")
+                return@withContext failed("screen_ocr_scope_invalid", "当前观察截图只允许用于当前屏幕 OCR")
             }
             if (!screenOcrRequested && (args.has("input_source") || args.has("observation_id"))) {
-                return@runBlocking failed("screen_ocr_scope_invalid", "屏幕 OCR 参数只能用于 cloud_document 的当前屏幕 OCR")
+                return@withContext failed("screen_ocr_scope_invalid", "屏幕 OCR 参数只能用于 cloud_document 的当前屏幕 OCR")
             }
             if (screenOcrRequested && (args.has("file") || args.optString("observation_id").isBlank())) {
-                return@runBlocking failed("screen_ocr_scope_invalid", "当前屏幕 OCR 输入或观察引用无效")
+                return@withContext failed("screen_ocr_scope_invalid", "当前屏幕 OCR 输入或观察引用无效")
             }
             if (pinnedImageModel != null) {
                 require(call.name == "cloud_media" && operation in setOf("image_generate", "image_edit") &&
@@ -65,7 +65,7 @@ internal object AgentCloudTools {
                 // passed to executeConfigured below. A removed row or alias collision fails closed.
                 val selected = OnlineImageGeneration.matching(config.imageProviders, args).singleOrNull()
                 if (selected == null || selected.provider.id != pinnedImageModel.providerId || selected.model.id != pinnedImageModel.modelId) {
-                    return@runBlocking failed("image_model_not_found", "指定的图片模型不可用，未提交请求。")
+                    return@withContext failed("image_model_not_found", "指定的图片模型不可用，未提交请求。")
                 }
             }
             if (directVideo) {
@@ -81,11 +81,11 @@ internal object AgentCloudTools {
                     if (default != null) null else (if (fromImage) bailian.imageToVideoModel else bailian.videoGenerationModel).trim()
                 }
                 if (args.optString("model") != configured) {
-                    return@runBlocking failed("direct_video_model_changed", "所选视频模型配置已变更，未提交请求。")
+                    return@withContext failed("direct_video_model_changed", "所选视频模型配置已变更，未提交请求。")
                 }
             }
             CloudToolAvailability.unavailableCode(call.name, operation, config, args)?.let { code ->
-                return@runBlocking failed(code, when (code) {
+                return@withContext failed(code, when (code) {
                     "cloud_tools_disabled" -> "请在系统工具中配置并开启云端工具"
                     "cloud_operation_disabled" -> "此云端能力已停用"
                     "cloud_credentials_missing" -> "请先保存此云端能力的服务商凭据"
@@ -100,15 +100,15 @@ internal object AgentCloudTools {
                 })
             }
             val screenInput = if (screenOcrRequested) {
-                val image = screenImage ?: return@runBlocking failed(
+                val image = screenImage ?: return@withContext failed(
                     "screen_observation_unavailable", "当前运行没有可用的临时屏幕截图，请重新观察后再识别",
                 )
                 runCatching { screenOcrInput(image) }.getOrElse {
-                    return@runBlocking failed("screen_image_invalid", "屏幕截图无法安全转换为临时 OCR 输入")
+                    return@withContext failed("screen_image_invalid", "屏幕截图无法安全转换为临时 OCR 输入")
                 }
             } else null
             val definition = io.github.mangi.nexo.data.model.CloudCapabilities.definitions.firstOrNull { it.operation == operation }
-                ?: return@runBlocking failed("unknown_cloud_operation", "不支持的云端操作")
+                ?: return@withContext failed("unknown_cloud_operation", "不支持的云端操作")
             val workspace = TerminalPrivateStorage.workspace(context.filesDir).canonicalFile
             val project = projectWorkspace?.let { File(it).canonicalFile }
             val ledger = NexoArtifactLedger(context)

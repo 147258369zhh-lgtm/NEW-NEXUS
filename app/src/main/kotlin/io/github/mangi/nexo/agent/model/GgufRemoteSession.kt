@@ -1,11 +1,16 @@
 package io.github.mangi.nexo.agent.model
 
+import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.DeadObjectException
 import android.os.IBinder
+import android.os.Process
+import android.os.RemoteException
+import androidx.annotation.VisibleForTesting
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
@@ -14,14 +19,31 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal class GgufRemoteSession private constructor(
     val engine: IGgufEngine,
     val pid: Int,
+    val processName: String,
     private val unbind: () -> Unit,
+    private val onDisconnect: () -> Unit,
 ) : AutoCloseable {
     private val closed = AtomicBoolean()
-    val alive get() = !closed.get() && engine.asBinder().isBinderAlive
+    private val binder = engine.asBinder()
+    private val death = IBinder.DeathRecipient { onDisconnect() }
+    val alive get() = !closed.get() && binder.isBinderAlive
+
+    init {
+        try {
+            binder.linkToDeath(death, 0)
+        } catch (_: RemoteException) {
+            onDisconnect()
+        }
+    }
 
     fun load(path: String, contextWindow: Int, threads: Int, gpuLayers: Int, progress: (Int) -> Boolean): String {
         val events = Events(onProgress = progress)
-        return events.checked { engine.load(path, contextWindow, threads, gpuLayers, events) }
+        return try {
+            events.checked { engine.load(path, contextWindow, threads, gpuLayers, events) }
+        } catch (failure: Throwable) {
+            if (failure is DeadObjectException || !alive) onDisconnect()
+            throw failure
+        }
     }
 
     fun generate(
@@ -29,15 +51,23 @@ internal class GgufRemoteSession private constructor(
         piece: (ByteArray) -> Boolean,
     ): String = GgufPromptParcel.encode(roles, contents).use { prompt ->
         val events = Events(onPiece = piece)
-        events.checked { engine.generate(prompt, floats, ints, events) }
+        try {
+            events.checked { engine.generate(prompt, floats, ints, events) }
+        } catch (failure: Throwable) {
+            if (failure is DeadObjectException || !alive) onDisconnect()
+            throw failure
+        }
     }
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        runCatching { binder.unlinkToDeath(death, 0) }
         try {
-            if (engine.asBinder().isBinderAlive) engine.release()
+            if (binder.isBinderAlive) {
+                runCatching { engine.release() }
+            }
         } finally {
-            unbind()
+            runCatching { unbind() }
         }
     }
 
@@ -62,7 +92,41 @@ internal class GgufRemoteSession private constructor(
     }
 
     companion object {
+        @VisibleForTesting
+        internal fun validateHostProcess(
+            pid: Int,
+            resolvedProcessName: String?,
+            expectedPackage: String,
+            myPid: Int = Process.myPid(),
+        ): String {
+            val expected = "$expectedPackage:gguf"
+            check(pid > 0 && pid != myPid && resolvedProcessName == expected) {
+                "GGUF_HOST_WRONG_PROCESS"
+            }
+            return expected
+        }
+
+        private fun resolveRemoteProcessName(context: Context, pid: Int): String? {
+            val myUid = Process.myUid()
+            val fromAm = runCatching {
+                context.getSystemService(ActivityManager::class.java)
+                    ?.runningAppProcesses
+                    ?.firstOrNull { it.pid == pid && it.uid == myUid }
+                    ?.processName
+            }.getOrNull()
+            if (!fromAm.isNullOrBlank()) return fromAm
+            return runCatching {
+                File("/proc/$pid/cmdline").readBytes()
+                    .takeWhile { it != 0.toByte() }
+                    .toByteArray()
+                    .toString(Charsets.UTF_8)
+                    .trim()
+                    .takeIf { it.isNotBlank() }
+            }.getOrNull()
+        }
+
         suspend fun bind(context: Context, onDisconnect: () -> Unit): GgufRemoteSession {
+            val app = context.applicationContext
             val ready = CompletableDeferred<IGgufHost>()
             val connection = object : ServiceConnection {
                 override fun onServiceConnected(name: ComponentName, binder: IBinder) {
@@ -78,14 +142,25 @@ internal class GgufRemoteSession private constructor(
                 }
             }
             try {
-                check(context.bindService(Intent(context, GgufHostService::class.java), connection, Context.BIND_AUTO_CREATE)) {
+                check(app.bindService(Intent(app, GgufHostService::class.java), connection, Context.BIND_AUTO_CREATE)) {
                     "无法连接 GGUF 引擎服务"
                 }
                 val host = withTimeoutOrNull(15_000) { ready.await() } ?: error("连接 GGUF 引擎服务超时")
                 val pid = host.pid()
-                return GgufRemoteSession(host.openSession(), pid) { context.unbindService(connection) }
+                val processName = validateHostProcess(
+                    pid = pid,
+                    resolvedProcessName = resolveRemoteProcessName(app, pid),
+                    expectedPackage = app.packageName,
+                )
+                return GgufRemoteSession(
+                    engine = host.openSession(),
+                    pid = pid,
+                    processName = processName,
+                    unbind = { app.unbindService(connection) },
+                    onDisconnect = onDisconnect,
+                )
             } catch (error: Throwable) {
-                runCatching { context.unbindService(connection) }
+                runCatching { app.unbindService(connection) }
                 throw error
             }
         }

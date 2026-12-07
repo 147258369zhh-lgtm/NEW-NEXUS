@@ -40,7 +40,7 @@ object MemoryTaxonomy {
             normalizedLayer == "core" -> MemoryTier.L0_CORE
             normalizedLayer == "project" || scope.startsWith("project:") -> MemoryTier.L2_SPECIALIZED
             normalizedLayer == "experience" -> MemoryTier.L2_SPECIALIZED
-            normalizedLayer == "working" || normalizedLayer == "task" || normalizedLayer == "other" -> MemoryTier.L3_EVENT
+            normalizedLayer == "working" || normalizedLayer == "task" || normalizedLayer == "other" || normalizedLayer == LayeredMemoryRouting.EPISODIC -> MemoryTier.L3_EVENT
             scope.startsWith("conversation:") || scope.startsWith("meeting:") || scope.startsWith("task:") -> MemoryTier.L3_EVENT
             else -> MemoryTier.L1_LONG_TERM
         }
@@ -60,7 +60,7 @@ object MemoryTaxonomy {
             normalizedLayer == "experience" -> MemoryDomain.EXPERIENCE
             scope.startsWith("project:") || normalizedLayer == "project" -> MemoryDomain.PROJECT
             scope.startsWith("task:") || normalizedLayer == "task" -> MemoryDomain.TASK
-            normalizedLayer == "working" || scope.startsWith("meeting:") -> MemoryDomain.EVENT
+            normalizedLayer == "working" || normalizedLayer == LayeredMemoryRouting.EPISODIC || scope.startsWith("meeting:") -> MemoryDomain.EVENT
             knowledgeCue.containsMatchIn(combined) -> MemoryDomain.KNOWLEDGE
             scope == "global" -> MemoryDomain.USER
             else -> MemoryDomain.EVENT

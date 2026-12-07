@@ -16,6 +16,7 @@ import io.github.mangi.nexo.data.db.ConversationContextCheckpointEntity
 import io.github.mangi.nexo.data.db.ConversationMessageEntity
 import io.github.mangi.nexo.data.db.ConversationStateEntity
 import io.github.mangi.nexo.data.db.NexoDatabase
+import io.github.mangi.nexo.storage.DatabaseRegistry
 import io.github.mangi.nexo.data.model.ReasoningEffort
 import io.github.mangi.nexo.ui.model.AgentChatHomeUiState
 import io.github.mangi.nexo.ui.model.AgentMessageUi
@@ -55,8 +56,7 @@ class AgentConversationStoreTest {
     @Before
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
-        NexoDatabase.closeForTests()
-        context.deleteDatabase("nexo.db")
+        DatabaseRegistry.deleteAllForTests(context)
     }
 
     @Test
@@ -191,6 +191,9 @@ class AgentConversationStoreTest {
                         reasoningTokens = 20,
                         cachedTokens = 10,
                     ),
+                    durationMs = 3_200L,
+                    firstTextMs = 600L,
+                    modelName = "gemini-2.5-pro",
                 ),
             ),
             history = listOf(
@@ -801,21 +804,5 @@ class AgentConversationStoreTest {
         assertTrue(merged.journalJson.isEmpty())
         assertEquals(correction, dao.contextCheckpoint(id)!!.historyJson)
         assertTrue(dao.textChunks("conversation_context_checkpoints", id, "journal", 1, 0).isEmpty())
-    }
-
-    @Test
-    fun startupMaintenanceRemovesLegacyDuplicateCheckpointChunks() = runBlocking {
-        val dao = NexoDatabase.get(context).conversationDao()
-        dao.insertConversations(listOf(ConversationEntity("legacy-dedupe", "旧去重", false, createdAt = 1L, updatedAt = 1L)))
-        val transcript = AgentConversationCodec.encodeTranscriptForStorage(listOf(
-            AgentModelClient.ConversationMessage(role = "assistant", content = "旧内容", messageId = "assistant-old"),
-        ))
-        dao.insertContextCheckpoints(listOf(ConversationContextCheckpointEntity("legacy-dedupe", transcript, transcript)))
-        assertTrue(dao.contextCheckpointRow("legacy-dedupe")!!.journalJson.isNotEmpty())
-
-        assertEquals(1, dao.dedupeIdenticalContextCheckpoints())
-
-        assertTrue(dao.contextCheckpointRow("legacy-dedupe")!!.journalJson.isEmpty())
-        assertEquals(transcript, dao.contextCheckpoint("legacy-dedupe")!!.historyJson)
     }
 }

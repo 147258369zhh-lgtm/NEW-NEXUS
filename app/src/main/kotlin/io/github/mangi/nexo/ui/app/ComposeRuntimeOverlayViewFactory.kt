@@ -6,12 +6,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
@@ -20,7 +20,6 @@ import io.github.mangi.nexo.ui.overlay.AgentOverlayGlow
 import io.github.mangi.nexo.ui.overlay.AgentResultCard
 import io.github.mangi.nexo.ui.overlay.VirtualDisplayStageSection
 import io.github.mangi.nexo.agent.runtime.RuntimeOverlayViewFactory
-import io.github.mangi.nexo.agent.voice.RunVoiceSupplementState
 import io.github.mangi.nexo.core.RuntimeThemeHost
 import io.github.mangi.nexo.data.model.AppearanceSettings
 import io.github.mangi.nexo.data.repository.AppearanceSettingsRepository
@@ -42,7 +41,7 @@ internal object ComposeRuntimeOverlayViewFactory : RuntimeOverlayViewFactory {
         owner: SavedStateRegistryOwner,
         bindings: RuntimeOverlayViewFactory.CapsuleBindings,
     ): View = createView(context, owner) {
-        val gui by bindings.guiState.collectAsState()
+        val gui by bindings.guiState.collectAsStateWithLifecycle()
         val controlRunId = bindings.shownRunId() ?: gui.ownerRunId
         val snapshot = bindings.virtualDisplay()
         val preview = remember(snapshot.sessionId, snapshot.active) {
@@ -60,16 +59,18 @@ internal object ComposeRuntimeOverlayViewFactory : RuntimeOverlayViewFactory {
         val resume = { bindings.onResumeAuto(controlRunId, snapshot) }
         val move = { bindings.onMove(controlRunId, snapshot) }
         val retry = { bindings.onRetry(controlRunId, snapshot) }
+        val returnToBackground = { bindings.onReturnToBackground(controlRunId, snapshot) }
+        val completeIntervention = { bindings.onCompleteIntervention(controlRunId, snapshot) }
         if (bindings.fullPreview() && snapshot.visible) {
             VirtualDisplayStageSection(snapshot, displaySessions, MiuixTheme.colorScheme.primary, paused, pending,
                 expandedPreview = true, preview = preview, onPause = pauseRun,
                 onResume = { bindings.onResumeFullPreview(canPause, snapshot) },
                 onTakeOver = takeover, onResumeAuto = resume, onTogglePreview = { bindings.onPreview(false) },
                 onMove = move, onRetry = retry, onSelectSession = selectDisplay, onGesture = bindings.onGesture,
+                onReturnToBackground = returnToBackground, onCompleteIntervention = completeIntervention,
                 modifier = Modifier.fillMaxSize().padding(4.dp), onStop = stopRun, canPause = canPause)
             return@createView
         }
-        val supplementVoice by bindings.voiceState.collectAsState()
         val compact = bindings.compactState()
         AgentOverlayCapsule(
             state = compact.state,
@@ -82,10 +83,6 @@ internal object ComposeRuntimeOverlayViewFactory : RuntimeOverlayViewFactory {
             onStop = stopRun,
             onSupplementModeChange = bindings.onSupplementModeChange,
             onSupplement = { bindings.onSupplement(controlRunId, it) },
-            voice = supplementVoice.takeIf { it.runId == controlRunId } ?: RunVoiceSupplementState(),
-            onVoiceStart = { controlRunId?.let(bindings.onVoiceStart) },
-            onVoiceFinish = { controlRunId?.let(bindings.onVoiceFinish) },
-            onVoiceCancel = { controlRunId?.let(bindings.onVoiceCancel) },
             virtualDisplay = snapshot,
             virtualDisplaySessions = displaySessions,
             onSelectVirtualDisplay = selectDisplay,
@@ -95,10 +92,14 @@ internal object ComposeRuntimeOverlayViewFactory : RuntimeOverlayViewFactory {
             onMoveVirtualDisplay = move,
             onRetryVirtualDisplay = retry,
             onVirtualDisplayGesture = bindings.onGesture,
+            onReturnToBackgroundVirtualDisplay = returnToBackground,
+            onCompleteVirtualDisplayIntervention = completeIntervention,
             virtualDisplayPreview = preview,
             virtualDisplayPaused = paused,
             virtualDisplayTakeoverPending = pending,
             canPauseVirtualDisplay = canPause,
+            onDragBy = bindings.onDragBy,
+            onDragEnd = bindings.onDragEnd,
         )
     }
 
@@ -122,11 +123,9 @@ internal object ComposeRuntimeOverlayViewFactory : RuntimeOverlayViewFactory {
             setViewTreeLifecycleOwner(owner)
             setViewTreeSavedStateRegistryOwner(owner)
             setContent {
-                val appearance by AppearanceSettingsRepository.settingsFlow().collectAsState(initial = AppearanceSettings())
+                val appearance by AppearanceSettingsRepository.settingsFlow().collectAsStateWithLifecycle(initialValue = AppearanceSettings())
                 RuntimeThemeHost.Content(appearance = appearance) {
-                    // 部分 ROM 会给 TYPE_ACCESSIBILITY_OVERLAY 分配软件 Canvas；Miuix 的
-                    // RuntimeShader 只检查系统版本，因此系统浮层统一使用其普通圆角回退。
-                    CompositionLocalProvider(LocalSquircleEnabled provides false) {
+                    CompositionLocalProvider(LocalSquircleEnabled provides true) {
                         content()
                     }
                 }

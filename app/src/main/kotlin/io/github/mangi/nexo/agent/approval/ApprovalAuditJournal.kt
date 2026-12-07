@@ -1,64 +1,80 @@
 package io.github.mangi.nexo.agent.approval
 
-import android.content.ContentValues
 import android.content.Context
-import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteOpenHelper
+import android.os.Looper
+import androidx.room.RoomDatabase
+import io.github.mangi.nexo.storage.ApprovalAuditEntity
+import io.github.mangi.nexo.storage.ApprovalAuditMigrationEntity
+import io.github.mangi.nexo.storage.DatabaseRegistry
+import io.github.mangi.nexo.storage.NexoRunDatabase
+import java.io.Closeable
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal class ApprovalAuditJournal private constructor(context: Context, databaseName: String) :
-    SQLiteOpenHelper(context.applicationContext, databaseName, null, 1) {
-
-    override fun onConfigure(db: SQLiteDatabase) {
-        db.execSQL("PRAGMA synchronous=FULL")
-    }
-
-    override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE audit (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)")
-        db.execSQL("CREATE TABLE migration (id INTEGER PRIMARY KEY)")
-    }
-
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) =
-        error("Unsupported approval audit schema")
+internal class ApprovalAuditJournal private constructor(
+    context: Context,
+    private val channel: String,
+) : Closeable {
+    private val appContext: Context = context.applicationContext
 
     fun append(value: JSONObject, legacyAudit: String?) {
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            if (legacyAudit != null && db.insertWithOnConflict(
-                    "migration", null, ContentValues(1).apply { put("id", 1) }, SQLiteDatabase.CONFLICT_IGNORE,
-                ) != -1L) {
-                val previous = try {
-                    JSONArray(legacyAudit)
-                } catch (_: org.json.JSONException) {
-                    JSONArray()
+        val db = NexoRunDatabase.get(appContext)
+        runOffMain(db) {
+            val dao = db.approvalAuditDao()
+            db.runInTransaction {
+                val now = System.currentTimeMillis()
+                if (legacyAudit != null && dao.markMigrated(ApprovalAuditMigrationEntity(channel)) != -1L) {
+                    val previous = try {
+                        JSONArray(legacyAudit)
+                    } catch (_: org.json.JSONException) {
+                        JSONArray()
+                    }
+                    val migratedRows = buildList {
+                        for (index in maxOf(0, previous.length() - MAX_ROWS) until previous.length()) {
+                            previous.optJSONObject(index)?.let { row ->
+                                add(
+                                    ApprovalAuditEntity(
+                                        channel = channel,
+                                        payload = row.toString(),
+                                        createdAt = now,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                    if (migratedRows.isNotEmpty()) {
+                        dao.insertAll(migratedRows)
+                    }
                 }
-                for (index in maxOf(0, previous.length() - MAX_ROWS) until previous.length()) {
-                    previous.optJSONObject(index)?.let { insert(db, it) }
-                }
+                dao.insert(
+                    ApprovalAuditEntity(
+                        channel = channel,
+                        payload = value.toString(),
+                        createdAt = now,
+                    ),
+                )
+                dao.trimChannel(channel, MAX_ROWS)
             }
-            insert(db, value)
-            db.execSQL("DELETE FROM audit WHERE id <= (SELECT id FROM audit ORDER BY id DESC LIMIT 1 OFFSET $MAX_ROWS)")
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
-    internal fun records(): List<JSONObject> =
-        readableDatabase.rawQuery("SELECT payload FROM audit ORDER BY id", null).use { cursor ->
-            buildList { while (cursor.moveToNext()) add(JSONObject(cursor.getString(0))) }
+    internal fun records(): List<JSONObject> {
+        val db = NexoRunDatabase.get(appContext)
+        return runOffMain(db) {
+            db.approvalAuditDao().payloads(channel).map(::JSONObject)
         }
-
-    private fun insert(db: SQLiteDatabase, row: JSONObject) {
-        db.insertOrThrow("audit", null, ContentValues(1).apply { put("payload", row.toString()) })
     }
+
+    override fun close() = Unit
 
     companion object {
-        const val DATABASE_NAME = "nexo_approval_audit.db"
-        private const val PLUGIN_DATABASE_NAME = "nexo_plugin_authorization_audit.db"
-        private const val MAX_ROWS = 500
+        const val DATABASE_NAME: String = DatabaseRegistry.RUN_DB_NAME
+        internal const val CHANNEL_EXECUTION: String = "execution"
+        internal const val CHANNEL_PLUGIN_BRIDGE: String = "plugin_bridge"
+        private const val MAX_ROWS: Int = 500
+
         private var instance: Pair<Context, ApprovalAuditJournal>? = null
         private var pluginInstance: Pair<Context, ApprovalAuditJournal>? = null
 
@@ -67,9 +83,8 @@ internal class ApprovalAuditJournal private constructor(context: Context, databa
             val app = context.applicationContext
             instance?.let { (owner, journal) ->
                 if (app === owner) return journal
-                journal.close()
             }
-            return ApprovalAuditJournal(app, DATABASE_NAME).also { instance = app to it }
+            return ApprovalAuditJournal(app, CHANNEL_EXECUTION).also { instance = app to it }
         }
 
         @Synchronized
@@ -77,22 +92,44 @@ internal class ApprovalAuditJournal private constructor(context: Context, databa
             val app = context.applicationContext
             pluginInstance?.let { (owner, journal) ->
                 if (app === owner) return journal
-                journal.close()
             }
-            return ApprovalAuditJournal(app, PLUGIN_DATABASE_NAME).also { pluginInstance = app to it }
+            return ApprovalAuditJournal(app, CHANNEL_PLUGIN_BRIDGE).also { pluginInstance = app to it }
         }
 
         @Synchronized
         fun closeForRestore() {
-            instance?.second?.close()
             instance = null
+            pluginInstance = null
+            NexoRunDatabase.closeForTests()
         }
 
         @Synchronized
         fun discardForRestore(context: Context) {
+            val app = context.applicationContext
+            runCatching {
+                val db = NexoRunDatabase.get(app)
+                runOffMain(db) {
+                    db.approvalAuditDao().discardChannel(CHANNEL_EXECUTION)
+                }
+            }
             closeForRestore()
-            val db = context.getDatabasePath(DATABASE_NAME)
-            if (db.exists()) check(context.deleteDatabase(DATABASE_NAME)) { "APPROVAL_STORAGE_UNAVAILABLE" }
+        }
+
+        private inline fun <T> runOffMain(db: RoomDatabase, crossinline block: () -> T): T {
+            if (Looper.myLooper() != Looper.getMainLooper()) return block()
+            val future = CompletableFuture<T>()
+            db.queryExecutor.execute {
+                try {
+                    future.complete(block())
+                } catch (error: Throwable) {
+                    future.completeExceptionally(error)
+                }
+            }
+            return try {
+                future.get()
+            } catch (error: ExecutionException) {
+                throw error.cause ?: error
+            }
         }
     }
 }

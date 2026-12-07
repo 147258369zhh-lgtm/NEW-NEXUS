@@ -7,6 +7,8 @@ import io.github.mangi.nexo.core.HookInstallation
 import io.github.mangi.nexo.core.HookRegistrar
 import io.github.mangi.nexo.core.HookSupport
 import io.github.mangi.nexo.core.ModuleLogger
+import io.github.mangi.nexo.hook.HookCircuitGuards
+import io.github.zhh_lgtm.nexo.kernel.api.HookModuleId
 import java.lang.reflect.Modifier
 
 internal object HyperOsLauncherHooks {
@@ -32,8 +34,14 @@ internal object HyperOsLauncherHooks {
             hooks.missing("hyperos.gesture-manager", "NavStubGestureEventManager.handleLongPressEvent", "HyperOS: 手势管理器入口或 Application.getInstance 不匹配")
             return false
         }
-        return hooks.intercept("hyperos.gesture-manager", method, "NavStubGestureEventManager.handleLongPressEvent") { chain ->
-            if (!HyperOsSearchTrigger.isEnabled()) return@intercept chain.proceed()
+        return hooks.interceptGuarded(
+            moduleId = HookModuleId.XIAOAI_TAKEOVER,
+            id = "hyperos.gesture-manager",
+            executable = method,
+            description = "NavStubGestureEventManager.handleLongPressEvent",
+            guard = HookCircuitGuards.hyperOsGesture,
+        ) { chain ->
+            if (!HyperOsSearchTrigger.isEnabled()) return@interceptGuarded chain.proceed()
             if (HyperOsSearchTrigger.trigger(getInstance.invoke(null) as? Context, hooks.logger)) null
             else chain.proceed()
         } != null
@@ -48,7 +56,13 @@ internal object HyperOsLauncherHooks {
             hooks.missing("hyperos.invoke-omni", "CircleToSearchHelper.invokeOmni", "HyperOS: invokeOmni 签名不匹配")
             return false
         }
-        return hooks.intercept("hyperos.invoke-omni", method, "CircleToSearchHelper.invokeOmni") { chain ->
+        return hooks.interceptGuarded(
+            moduleId = HookModuleId.XIAOAI_TAKEOVER,
+            id = "hyperos.invoke-omni",
+            executable = method,
+            description = "CircleToSearchHelper.invokeOmni",
+            guard = HookCircuitGuards.hyperOsGesture,
+        ) { chain ->
             if (HyperOsSearchTrigger.trigger(chain.getArg(0) as? Context, hooks.logger)) {
                 if (method.returnType == Void.TYPE) null else true
             } else chain.proceed()
@@ -63,7 +77,13 @@ internal object HyperOsLauncherHooks {
             hooks.missing("hyperos.navbar-event", "NavBarEventHelper.onLongPress", "HyperOS: 导航条事件入口或 mContext 不匹配")
             return false
         }
-        return hooks.intercept("hyperos.navbar-event", method, "NavBarEventHelper.onLongPress") { chain ->
+        return hooks.interceptGuarded(
+            moduleId = HookModuleId.XIAOAI_TAKEOVER,
+            id = "hyperos.navbar-event",
+            executable = method,
+            description = "NavBarEventHelper.onLongPress",
+            guard = HookCircuitGuards.hyperOsGesture,
+        ) { chain ->
             if (HyperOsSearchTrigger.trigger(context.get(chain.getThisObject()) as? Context, hooks.logger)) null
             else chain.proceed()
         } != null

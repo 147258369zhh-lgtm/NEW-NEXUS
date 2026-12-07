@@ -4,9 +4,13 @@ import io.github.zhh_lgtm.nexo.ui.foundation.ModelSearchQuery
 import androidx.compose.runtime.Immutable
 import io.github.mangi.nexo.data.model.Model
 import io.github.mangi.nexo.data.model.CatalogCapability
+import io.github.mangi.nexo.data.model.ProviderAuthModes
 import io.github.mangi.nexo.data.model.ProviderSetting
+import io.github.mangi.nexo.data.model.catalogAcceptsChat
 import io.github.mangi.nexo.data.model.catalogCapabilities
 import io.github.mangi.nexo.data.model.chatSelectionIssue
+import io.github.mangi.nexo.data.model.hasUsableConnection
+import io.github.mangi.nexo.data.model.isMagpieModelCompatible
 import io.github.mangi.nexo.data.model.modelCatalogSource
 import io.github.mangi.nexo.data.provider.ProviderSourceRegistry
 import io.github.mangi.nexo.data.repository.ModelHealthKey
@@ -39,6 +43,7 @@ internal data class AgentModelOptionUi(
     val displayName: String,
     val contextWindow: Int?,
     val capabilities: List<CatalogCapability> = emptyList(),
+    val supportsReasoning: Boolean = false,
     val source: String = "在线",
     val selectionIssue: String? = null,
     val health: ModelHealthRecord? = null,
@@ -68,25 +73,36 @@ internal object AgentModelPickerProjector {
         providers: List<ProviderSetting>,
         health: Map<ModelHealthKey, ModelHealthRecord> = emptyMap(),
     ): List<AgentModelProviderGroupUi> = providers
-            .asSequence()
-            .sortedBy(ProviderSetting::sortOrder)
-            .mapNotNull { provider ->
-                val sourceType = ProviderSourceRegistry.resolve(provider)
-                val models = provider.models
-                    .asSequence()
-                    .sortedBy { it.sortOrder }
-                    .map { model -> provider.toOption(model, sourceType, health[ModelHealthKey(provider.id, model.id)]) }
-                    .toList()
-                models.takeIf(List<*>::isNotEmpty)?.let {
-                    AgentModelProviderGroupUi(
-                        providerId = provider.id,
-                        providerName = provider.name,
-                        providerSourceType = sourceType,
-                        models = models,
-                    )
+        .asSequence()
+        .filter { provider ->
+            provider.isEnabled &&
+                (provider.authMode == ProviderAuthModes.API_KEY || ProviderAuthModes.isOAuth(provider.authMode)) &&
+                provider.hasUsableConnection()
+        }
+        .sortedBy(ProviderSetting::sortOrder)
+        .mapNotNull { provider ->
+            val sourceType = ProviderSourceRegistry.resolve(provider)
+            val models = provider.models
+                .asSequence()
+                .filter { model ->
+                    model.isEnabled &&
+                        provider.isMagpieModelCompatible(model) &&
+                        model.catalogAcceptsChat()
                 }
+                .sortedBy { it.sortOrder }
+                .distinctBy(Model::id)
+                .map { model -> provider.toOption(model, sourceType, health[ModelHealthKey(provider.id, model.id)]) }
+                .toList()
+            models.takeIf(List<*>::isNotEmpty)?.let {
+                AgentModelProviderGroupUi(
+                    providerId = provider.id,
+                    providerName = provider.name,
+                    providerSourceType = sourceType,
+                    models = models,
+                )
             }
-            .toList()
+        }
+        .toList()
 
     fun select(
         groups: List<AgentModelProviderGroupUi>,
@@ -111,8 +127,9 @@ internal object AgentModelPickerProjector {
             providerSourceType = sourceType,
             modelId = model.modelId,
             displayName = model.displayName.ifBlank { model.modelId },
-            contextWindow = model.effectiveContextWindow,
+            contextWindow = model.effectiveContextWindow ?: model.contextWindow,
             capabilities = model.catalogCapabilities(),
+            supportsReasoning = model.supportsReasoning,
             source = modelCatalogSource(model),
             selectionIssue = chatSelectionIssue(model),
             health = health?.takeIf { it.wireModelId == model.modelId },

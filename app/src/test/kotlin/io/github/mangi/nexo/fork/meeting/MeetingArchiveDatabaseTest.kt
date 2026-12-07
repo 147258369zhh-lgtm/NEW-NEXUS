@@ -1,5 +1,6 @@
 package io.github.mangi.nexo.fork.meeting
 
+import android.app.Application
 import android.content.Context
 import io.github.mangi.nexo.data.model.ConversationSubject
 import io.github.mangi.nexo.data.repository.ConversationDraft
@@ -16,8 +17,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class)
 class MeetingArchiveDatabaseTest {
     @Test fun openingMeetingPicksPinnedActiveRoomWithoutReadingArchivedRooms() = runBlocking {
         assertNull(MeetingRepository.firstActiveRoomId(context))
@@ -37,13 +40,13 @@ class MeetingArchiveDatabaseTest {
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
         MeetingDatabase.closeForTests()
-        context.deleteDatabase("nexo_meeting.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
     }
 
     @After
     fun tearDown() {
         MeetingDatabase.closeForTests()
-        context.deleteDatabase("nexo_meeting.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
     }
 
     @Test

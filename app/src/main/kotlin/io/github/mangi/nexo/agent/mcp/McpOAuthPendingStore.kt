@@ -151,11 +151,12 @@ private class PendingDocument(
     val state: String,
     val verifier: String,
     val startedAtMillis: Long,
+    val clientSecret: String? = null,
 ) {
     fun restore(): McpOAuthHandoff {
         require(server.keys == connectionFields && attemptId.isNotBlank() && state.isNotBlank() && verifier.isNotBlank())
         val connection = Json.decodeFromJsonElement(McpServerSetting.serializer(), JsonObject(server + ("name" to JsonPrimitive(""))))
-        val binding = McpOAuthBinding(resource, issuer, clientId, redirectUri, mcpOAuthHttpsUrl(tokenEndpoint))
+        val binding = McpOAuthBinding(resource, issuer, clientId, redirectUri, mcpOAuthHttpsUrl(tokenEndpoint), clientSecret)
         val provider = McpOAuthProvider(binding, mcpOAuthHttpsUrl(authorizationEndpoint), defaultScopes, requiresIssuerInCallback)
         val url = provider.authorizationEndpoint.newBuilder()
             .addQueryParameter("response_type", "code")
@@ -206,7 +207,7 @@ private class PendingDocument(
             return PendingDocument(connection, value.credentialRevision, value.attemptId,
                 binding.resource, binding.issuer, binding.clientId, binding.redirectUri, binding.tokenEndpoint.toString(),
                 provider.authorizationEndpoint.toString(), provider.requiresIssuerInCallback, provider.defaultScopes,
-                attempt.scopes, attempt.state, attempt.verifier, attempt.startedAtMillis)
+                attempt.scopes, attempt.state, attempt.verifier, attempt.startedAtMillis, binding.clientSecret)
         }
     }
 }

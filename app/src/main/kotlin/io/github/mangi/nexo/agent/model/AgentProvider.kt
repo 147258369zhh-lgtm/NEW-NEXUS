@@ -16,6 +16,24 @@ internal interface AgentProviderClient {
     ): ProviderResponse
 }
 
+internal interface SuspendingAgentProviderClient : AgentProviderClient {
+    suspend fun completeSuspend(
+        request: ProviderRequest,
+        runController: AgentRunController,
+        onEvent: (ProviderEvent) -> Unit = {},
+    ): ProviderResponse
+}
+
+internal suspend fun AgentProviderClient.completeSuspend(
+    request: ProviderRequest,
+    runController: AgentRunController,
+    onEvent: (ProviderEvent) -> Unit = {},
+): ProviderResponse = if (this is SuspendingAgentProviderClient) {
+    completeSuspend(request, runController, onEvent)
+} else {
+    complete(request, runController, onEvent)
+}
+
 internal data class ProviderRequest(
     val config: AgentModelClient.ModelConfig,
     val messages: JSONArray,

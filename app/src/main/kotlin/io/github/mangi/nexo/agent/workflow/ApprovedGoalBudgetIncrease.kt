@@ -6,7 +6,6 @@ import io.github.mangi.nexo.agent.control.NexoControlDanger
 import io.github.mangi.nexo.agent.runtime.AgentRunController
 import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
 import io.github.zhh_lgtm.nexo.kernel.api.*
-import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import java.util.UUID
 
@@ -16,7 +15,7 @@ internal class ApprovedGoalBudgetIncrease private constructor(
     val approvalRunId: RunId, val capabilityId: String,
 ) {
     companion object {
-        fun await(store: GoalPlanNotepadStore, scope: String, arguments: JSONObject,
+        suspend fun await(store: GoalPlanNotepadStore, scope: String, arguments: JSONObject,
             controller: AgentRunController): ApprovedGoalBudgetIncrease {
             val snapshot = store.executionSnapshot(scope)
             val goal = snapshot.goal ?: error("GOAL_NOT_FOUND")
@@ -37,11 +36,11 @@ internal class ApprovedGoalBudgetIncrease private constructor(
                 .put("时长（软/硬，分钟）", "${goal.budget.softDurationMs?.div(60_000)}/${goal.budget.hardDurationMs?.div(60_000)} → ${target.softDurationMs?.div(60_000)}/${target.hardDurationMs?.div(60_000)}")
                 .put("费用（百万分之一 ${target.costCurrency}）", "${goal.budget.costLimitMicros ?: "未限制"} → ${target.costLimitMicros ?: "未限制"}")
                 .put("累计规则", "保留已用次数、时间和费用，子任务更严格的独立限制保留")
-            check(runBlocking(RuntimeInvocationScope.coroutineContext()) {
+            check(
                 NexoAppControlConfirmation.awaitApproval(NexoControlCapabilityInfo(id = id, title = "追加任务预算",
                     category = "runtime_budget", summary = goal.objective, danger = NexoControlDanger.CONFIRM,
-                    parameters = details, canRead = false), details, controller = controller, ownerDecisionOnly = true)
-            }) { "LOCAL_APPROVAL_REJECTED" }
+                    parameters = details, canRead = false), details, controller = controller, ownerDecisionOnly = true),
+            ) { "LOCAL_APPROVAL_REJECTED" }
             return ApprovedGoalBudgetIncrease(scope, hash, goal.goalId, goal.budget, target, run.runId, id)
         }
 

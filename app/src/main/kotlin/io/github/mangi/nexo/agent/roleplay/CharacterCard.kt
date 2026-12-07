@@ -39,7 +39,8 @@ internal data class CharacterCard(val raw: JsonObject) {
     val tags get() = data.strings("tags")
     val creator get() = data.text("creator")
     val version get() = data.text("character_version")
-    val nickname get() = data.text("nickname").ifBlank { name }
+    val rawNickname get() = data.text("nickname")
+    val nickname get() = rawNickname.ifBlank { name }
     val characterBook get() = data["character_book"] as? JsonObject
     val extensions get() = data["extensions"] as? JsonObject ?: JsonObject(emptyMap())
     /** 收藏与原版一致记在 extensions.fav；旧卡可能只有顶层 fav，读取时一并兼容。 */
@@ -59,6 +60,39 @@ internal data class CharacterCard(val raw: JsonObject) {
 
     fun worldbookDraft(): CharacterBookDraft = CharacterWorldbookDraftCodec.read(this)
     fun withWorldbook(draft: CharacterBookDraft): CharacterCard = CharacterWorldbookDraftCodec.write(this, draft)
+    fun withMergedWorldbook(imported: CharacterBookDraft): CharacterCard =
+        CharacterWorldbookDraftCodec.mergeIntoCard(this, imported)
+
+    fun withDepthPrompt(prompt: String, depth: Int = 4, role: String = "system"): CharacterCard {
+        val safeRole = role.takeIf { it in setOf("system", "user", "assistant") } ?: "system"
+        val safeDepth = depth.coerceAtLeast(0)
+        val updatedExtensions = extensions.toMutableMap().apply {
+            if (prompt.isBlank()) {
+                remove("depth_prompt")
+            } else {
+                put(
+                    "depth_prompt",
+                    JsonObject(
+                        mapOf(
+                            "prompt" to JsonPrimitive(prompt),
+                            "depth" to JsonPrimitive(safeDepth),
+                            "role" to JsonPrimitive(safeRole),
+                        ),
+                    ),
+                )
+            }
+        }
+        val updatedData = JsonObject(data.toMutableMap().apply { put("extensions", JsonObject(updatedExtensions)) })
+        return CharacterCard(
+            JsonObject(
+                raw.toMutableMap().apply {
+                    if (raw["data"] is JsonObject) put("data", updatedData)
+                    else put("extensions", JsonObject(updatedExtensions))
+                },
+            ),
+        )
+    }
+
     val depthPrompt: CharacterDepthPrompt?
         get() {
             val value = extensions["depth_prompt"] as? JsonObject ?: return null
@@ -71,6 +105,7 @@ internal data class CharacterCard(val raw: JsonObject) {
 
     fun withEdits(
         name: String = this.name,
+        nickname: String = this.rawNickname,
         description: String = this.description,
         personality: String = this.personality,
         scenario: String = this.scenario,
@@ -86,6 +121,9 @@ internal data class CharacterCard(val raw: JsonObject) {
     ): CharacterCard {
         val updated = data.toMutableMap().apply {
             if (name != this@CharacterCard.name) put("name", JsonPrimitive(name))
+            if (nickname != this@CharacterCard.rawNickname) {
+                if (nickname.isBlank()) remove("nickname") else put("nickname", JsonPrimitive(nickname.trim()))
+            }
             if (description != this@CharacterCard.description) put("description", JsonPrimitive(description))
             if (personality != this@CharacterCard.personality) put("personality", JsonPrimitive(personality))
             if (scenario != this@CharacterCard.scenario) put("scenario", JsonPrimitive(scenario))

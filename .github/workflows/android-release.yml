@@ -30,7 +30,6 @@ jobs:
           python3 -B -m unittest discover -s scripts -p 'test_nexo_identity.py'
           python3 scripts/verify_nexo_identity.py
           python3 -B -m unittest discover -s scripts -p 'test_*apk_brand*.py'
-          node scripts/check-package-sdk.mjs
 
   # 与打包并行且不接触签名 Secrets；失败不影响 APK 上传，但会阻止发版草稿
   verify:

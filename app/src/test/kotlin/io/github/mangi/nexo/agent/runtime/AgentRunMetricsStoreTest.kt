@@ -55,7 +55,7 @@ class AgentRunMetricsStoreTest {
         )
         AgentRunMetricsStore.flush()
         AgentMetricsDatabase.closeForTests()
-        context.deleteDatabase(AgentMetricsDatabase.NAME)
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         context.getSharedPreferences(AgentRunMetricsStore.LEGACY_PREFS, Context.MODE_PRIVATE).edit().clear().commit()
         db = AgentMetricsDatabase.get(context)
     }

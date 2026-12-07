@@ -1,8 +1,13 @@
 package io.github.mangi.nexo.agent.roleplay
 
+import java.io.ByteArrayOutputStream
 import java.util.Base64
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -51,10 +56,19 @@ class CharacterCardCodecTest {
     }
 
     @Test
-    fun macrosExpandKnownFieldsWithoutExecutingUnknownVariables() {
-        val card = CharacterCardCodec.create("林").withEdits(description = "{{char}}住在山间。")
-        val result = CharacterMacros.expand("{{description}} <USER> {{original}} {{setvar::x::1}}", card, "小安", original = "原指令")
-        assertEquals("林住在山间。 小安 原指令 {{setvar::x::1}}", result)
+    fun macrosExpandKnownFieldsIncludingPersonaWithoutExecutingUnknownVariables() {
+        val card = CharacterCardCodec.create("林").withEdits(
+            nickname = "小林",
+            description = "{{char}}住在山间，认识{{user}}（{{persona}}）。",
+        )
+        val result = CharacterMacros.expand(
+            "{{description}} <USER> {{original}} {{setvar::x::1}}",
+            card,
+            userName = "小安",
+            userDescription = "登山向导",
+            original = "原指令",
+        )
+        assertEquals("小林住在山间，认识小安（登山向导）。 小安 原指令 {{setvar::x::1}}", result)
         assertEquals("{{description}}", CharacterMacros.expand("{{description}}", card.withEdits(description = "{{description}}")))
         assertFalse(CharacterMacros.expand("{{//注释}}你好", card).contains("注释"))
     }
@@ -100,13 +114,75 @@ class CharacterCardCodecTest {
     }
 
     @Test
-    fun unrelatedWorldbookEditPreservesUnsupportedPosition() {
+    fun atDepthWorldbookPositionIsSupportedAndPreservedAcrossEdits() {
         val card = CharacterCardCodec.decodeJson("""{"name":"角色","character_book":{"entries":[
           {"enabled":true,"constant":true,"content":"正文","position":"at_depth","extensions":{"position":4,"depth":2}}
         ]}}""")
         val updated = card.withWorldbook(card.worldbookDraft().copy(name = "新书名"))
-        assertEquals("at_depth", updated.worldbookDraft().entries.single().position)
-        assertEquals(1, CharacterWorldbook.unsupportedEntries(updated).size)
+        val entry = updated.worldbookDraft().entries.single()
+        assertEquals("at_depth", entry.position)
+        assertEquals(2, entry.depth)
+        assertEquals(0, CharacterWorldbook.unsupportedEntries(updated).size)
+    }
+
+    @Test
+    fun depthPromptCanBeEditedAndClearedCleanly() {
+        val card = CharacterCardCodec.create("角色")
+            .withDepthPrompt("保持克制语气", depth = 3, role = "assistant")
+        assertEquals(CharacterDepthPrompt("保持克制语气", 3, "assistant"), card.depthPrompt)
+        val cleared = card.withDepthPrompt("")
+        assertNull(cleared.depthPrompt)
+    }
+
+    @Test
+    fun charxZipImportsCardAndEmbeddedAvatar() {
+        val cardJson = """{
+          "spec":"chara_card_v3","spec_version":"3.0",
+          "data":{
+            "name":"星野","nickname":"小星","description":"天文社社长",
+            "assets":[{"type":"icon","uri":"embeded://assets/icon/images/main.png","name":"main","ext":"png"}],
+            "extensions":{}
+          }
+        }"""
+        val zipBytes = ByteArrayOutputStream().use { baos ->
+            ZipOutputStream(baos).use { zos ->
+                zos.putNextEntry(ZipEntry("card.json"))
+                zos.write(cardJson.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("assets/icon/images/main.png"))
+                zos.write(avatar())
+                zos.closeEntry()
+            }
+            baos.toByteArray()
+        }
+        assertTrue(CharacterCardCharx.isZip(zipBytes))
+        val imported = CharacterCardCharx.read(zipBytes)
+        assertEquals("星野", imported.card.name)
+        assertEquals("小星", imported.card.nickname)
+        assertNotNull(imported.avatarBytes)
+        assertTrue(CharacterCardPng.isPng(imported.avatarBytes!!))
+    }
+
+    @Test
+    fun standaloneSillyTavernLorebookJsonImportsAndMergesIntoCard() {
+        val lorebookJson = """{
+          "name":"魔法设定集",
+          "entries":{
+            "0":{"uid":0,"key":["法杖"],"comment":"魔导器","content":"法杖用于引导魔力。","order":50,"position":4,"depth":2,"role":0,"disable":false},
+            "1":{"uid":1,"key":["禁咒"],"comment":"禁忌","content":"不可轻用。","order":60,"position":1,"disable":true}
+          }
+        }"""
+        val draft = CharacterWorldbookDraftCodec.decodeLorebookJson(lorebookJson)
+        assertEquals("魔法设定集", draft.name)
+        assertEquals(2, draft.entries.size)
+        assertEquals("at_depth", draft.entries[0].position)
+        assertEquals(2, draft.entries[0].depth)
+        assertTrue(draft.entries[0].enabled)
+        assertFalse(draft.entries[1].enabled)
+
+        val merged = CharacterCardCodec.create("法师").withMergedWorldbook(draft)
+        assertEquals(2, merged.worldbookDraft().entries.size)
+        assertEquals(listOf("法杖"), merged.worldbookDraft().entries[0].keys)
     }
 
     @Test

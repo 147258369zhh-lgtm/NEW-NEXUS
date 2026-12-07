@@ -3,6 +3,7 @@ package io.github.mangi.nexo.agent.runtime
 import android.app.Application
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.data.db.NexoDatabase
+import kotlinx.coroutines.runBlocking
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
@@ -18,10 +19,10 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36], application = Application::class)
 class AgentRuntimePreparationFailureTest {
     @Test
-    fun failureWithoutCheckpointIsPersistedBeforeTerminalDelivery() {
+    fun failureWithoutCheckpointIsPersistedBeforeTerminalDelivery() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         NexoDatabase.closeForTests()
-        context.deleteDatabase("nexo.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         val serviceController = Robolectric.buildService(AgentRuntimeService::class.java).create()
         try {
             val delivered = CountDownLatch(1)
@@ -34,7 +35,7 @@ class AgentRuntimePreparationFailureTest {
                 handoff = AgentRuntimeWire.EntryHandoff("preparation-failed", AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE, "conversation"),
             )
             val run = RuntimeRunRegistry.Run(request, AgentRuntimeSession(request.runId, resultSink = {
-                storedBeforeDelivery = AgentRuntimeResultStore.list(context).any { it.result.runId == request.runId }
+                storedBeforeDelivery = runBlocking { AgentRuntimeResultStore.list(context) }.any { it.result.runId == request.runId }
                 delivered.countDown()
             }))
             AgentRuntimeService::class.java.getDeclaredMethod("failBeforeExecution", RuntimeRunRegistry.Run::class.java, String::class.java).apply {

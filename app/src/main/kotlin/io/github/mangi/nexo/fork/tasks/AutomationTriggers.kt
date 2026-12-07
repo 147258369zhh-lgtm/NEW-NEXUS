@@ -106,12 +106,15 @@ internal object AutomationTriggers {
     }
 
     fun signal(context: Context, type: AutomationTrigger, key: String, payload: JSONObject = JSONObject()) {
-        val work = OneTimeWorkRequestBuilder<AgentTaskWorker>().setInputData(workDataOf(
-            "eventType" to type.name,
-            "eventAt" to System.currentTimeMillis(),
-            "eventKey" to key.take(200),
-            "eventPayload" to payload.toString().take(8_192),
-        )).build()
+        val work = OneTimeWorkRequestBuilder<AgentTaskWorker>()
+            .setInputData(workDataOf(
+                "eventType" to type.name,
+                "eventAt" to System.currentTimeMillis(),
+                "eventKey" to key.take(200),
+                "eventPayload" to payload.toString().take(8_192),
+            ))
+            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+            .build()
         WorkManager.getInstance(context).enqueueUniqueWork("automation-event-${type.name}-${skillRevision(key.toByteArray()).take(20)}", ExistingWorkPolicy.KEEP, work)
     }
 
@@ -119,6 +122,8 @@ internal object AutomationTriggers {
         val db = AgentTaskDatabase.get(context); val dao = db.agentTaskDao(); val triggers = db.triggerDao()
         val state = state(context)
         val enabledTriggers = triggers.all().filter { it.enabled }
+        AutomationEventIngress.syncActiveTriggerHints(enabledTriggers)
+        AutomationEventIngress.ensureHookTelemetryListenerRegistered()
         for (trigger in enabledTriggers) {
             val definition = dao.definition(trigger.definitionId) ?: continue
             if (!definition.enabled) continue
@@ -130,7 +135,8 @@ internal object AutomationTriggers {
                     AutomationTrigger.STATE -> {
                         val condition = AutomationSpec.parse(definition.policyJson).condition
                         val stateForRule = conditionState(context, condition, state)
-                        val mismatch = condition.mismatch(stateForRule)
+                        val eval = DeterministicConditionEvaluator.evaluate(condition, stateForRule, eventPayload)
+                        val mismatch = if (eval.matched) null else eval.reason ?: "设备条件未满足"
                         if (mismatch != null && (trigger.cursor.edgeState() != false || trigger.detail != mismatch))
                             saveEdgeObservation(context, trigger, false, mismatch)
                         else if (mismatch == null && trigger.cursor.edgeState() != true)
@@ -139,7 +145,7 @@ internal object AutomationTriggers {
                     AutomationTrigger.BATTERY_ABOVE, AutomationTrigger.BATTERY_BELOW ->
                         pollBattery(trigger, type, state, context)
                     AutomationTrigger.LOCATION_ENTER, AutomationTrigger.LOCATION_EXIT ->
-                        pollLocation(trigger, type, state, context)
+                        pollLocation(trigger, type, state, context, eventType, eventKey, eventPayload, eventAt)
                     AutomationTrigger.APP_OPENED -> pollAppOpened(context, trigger, state)
                     AutomationTrigger.CHARGING, AutomationTrigger.CHARGING_STOPPED,
                     AutomationTrigger.NETWORK, AutomationTrigger.UNLOCKED,
@@ -407,12 +413,31 @@ internal object AutomationTriggers {
         }
     }
 
-    private suspend fun pollLocation(
+    internal suspend fun pollLocation(
         trigger: AutomationTriggerEntity,
         type: AutomationTrigger,
         state: AutomationState,
         context: Context,
+        eventType: String? = null,
+        eventKey: String = "",
+        eventPayload: JSONObject = JSONObject(),
+        eventAt: Long? = null,
     ) {
+        if (eventPayload.optBoolean("proximityAlert", false)) {
+            val alertTriggerId = eventPayload.optString("triggerId").trim()
+            if (alertTriggerId.isNotEmpty() && alertTriggerId != trigger.id) return
+            val entering = eventPayload.optBoolean("entering", type == AutomationTrigger.LOCATION_ENTER)
+            val expectedMatches = (type == AutomationTrigger.LOCATION_ENTER && entering) ||
+                (type == AutomationTrigger.LOCATION_EXIT && !entering)
+            if (eventType == type.name && expectedMatches) {
+                val key = eventKey.ifBlank { "proximity:${trigger.id}:${type.name}:${eventAt ?: System.currentTimeMillis()}" }
+                fireEdge(context, trigger, key, JSONObject(eventPayload.toString()), state, observedAt = eventAt)
+            } else if (trigger.cursor.edgeState() == true) {
+                val detail = if (entering) "已进入区域（地理围栏）" else "已离开区域（地理围栏）"
+                saveEdgeObservation(context, trigger, false, detail)
+            }
+            return
+        }
         val area = LocationAutomationConfig.parse(trigger.source)
         val location = currentLocation(context)
         if (location == null) {
@@ -561,8 +586,8 @@ internal object AutomationTriggers {
     // A boolean cursor says whether the detector is armed, not which occurrence the
     // AND rule consumed. Keep old true/false baselines readable and persist the new edge ID.
     private suspend fun fireEdge(context: Context, snapshot: AutomationTriggerEntity, eventKey: String,
-        payload: JSONObject, state: AutomationState): Boolean =
-        fire(context, snapshot, eventKey, payload, state, "true:${skillRevision(eventKey.toByteArray())}")
+        payload: JSONObject, state: AutomationState, observedAt: Long? = null): Boolean =
+        fire(context, snapshot, eventKey, payload, state, "true:${skillRevision(eventKey.toByteArray())}", observedAt = observedAt)
 
     suspend fun fire(context: Context, snapshot: AutomationTriggerEntity, eventKey: String, payload: JSONObject,
         state: AutomationState, nextCursor: String, observedAt: Long? = null): Boolean {
@@ -582,7 +607,12 @@ internal object AutomationTriggers {
             if (now - trigger.lastFiredAt < trigger.cooldownSeconds * 1000L) return@withTransaction false
             val siblings = db.triggerDao().forDefinition(current.id).filter { it.enabled }
             val schedule = dao.schedulesNow().firstOrNull { it.definitionId == current.id && !it.paused }
-            if (siblings.size > 1 || schedule != null || trigger.type != AutomationTrigger.STATE.name && !spec.condition.matches(evaluated)) {
+            val eval = DeterministicConditionEvaluator.evaluate(spec.condition, evaluated, payload, now)
+            if (!eval.matched && spec.condition.skipOnUnmet && siblings.size <= 1 && schedule == null) {
+                db.triggerDao().save(trigger.copy(cursor = nextCursor, detail = "条件未满足，0 Token 跳过：${eval.reason.orEmpty()}"))
+                return@withTransaction false
+            }
+            if (siblings.size > 1 || schedule != null || trigger.type != AutomationTrigger.STATE.name && !eval.matched) {
                 val at = observedAt ?: now
                 val matchedAt = at.takeIf { now - it in 0..MATCH_WINDOW }
                 val changed = trigger.copy(cursor = nextCursor, matchedAt = matchedAt,
@@ -698,15 +728,27 @@ internal open class AutomationSystemReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action
         when (action) {
+            ProactiveGeofenceHelper.ACTION_PROXIMITY_ALERT -> {
+                ProactiveGeofenceHelper.handleProximityIntent(context, intent)
+                return
+            }
+            ProactiveDigestScheduler.ACTION_DIGEST_ALARM -> {
+                ProactiveDigestScheduler.triggerImmediateScan(context, manual = false)
+                ProactiveDigestScheduler.sync(context)
+                return
+            }
             Intent.ACTION_BOOT_COMPLETED -> {
                 AgentTaskWorkScheduler.ensureScheduled(context)
+                ProactiveDigestScheduler.sync(context)
                 AutomationMonitorService.restoreIfEnabled(context)
                 AutomationTriggers.signal(context, AutomationTrigger.BOOT, "boot:${android.provider.Settings.Global.getInt(context.contentResolver, "boot_count", 0)}")
             }
             Intent.ACTION_MY_PACKAGE_REPLACED,
             android.app.AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED,
             Intent.ACTION_TIME_CHANGED,
-            Intent.ACTION_TIMEZONE_CHANGED -> Unit
+            Intent.ACTION_TIMEZONE_CHANGED -> {
+                ProactiveDigestScheduler.sync(context)
+            }
             else -> return
         }
         val appContext = context.applicationContext

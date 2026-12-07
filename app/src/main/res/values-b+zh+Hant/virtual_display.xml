@@ -25,4 +25,10 @@
     <string name="vd_wait_for_window">等待應用程式視窗…</string>
     <string name="vd_paused">已暫停</string>
     <string name="vd_launch_unknown">應用程式啟動結果未確認</string>
+    <string name="vd_return_to_background">交回背景繼續</string>
+    <string name="vd_needs_intervention">需要人工處理</string>
+    <string name="vd_intervention_done">處理完成繼續</string>
+    <string name="vd_intervention_captcha">需要完成驗證</string>
+    <string name="vd_intervention_payment">需要確認付款</string>
+    <string name="vd_intervention_login">需要登入帳號</string>
 </resources>

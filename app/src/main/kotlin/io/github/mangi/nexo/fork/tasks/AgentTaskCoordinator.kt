@@ -25,6 +25,9 @@ import io.github.mangi.nexo.agent.runtime.RuntimePhase
 import io.github.mangi.nexo.agent.runtime.RuntimePhaseMetrics
 import io.github.mangi.nexo.agent.runtime.RuntimePhaseOutcome
 import io.github.mangi.nexo.fork.diagnostics.RuntimeDebugTrace
+import io.github.mangi.nexo.fork.jobs.JobCancellationHandle
+import io.github.mangi.nexo.fork.jobs.NexoJobKernel
+import io.github.zhh_lgtm.nexo.kernel.api.JobDomain
 import java.util.UUID
 
 /**
@@ -45,9 +48,10 @@ internal class AgentTaskCoordinator(
     private val remoteCanceller: AgentTaskRemoteCanceller = AgentTaskRemoteCanceller { _, _ -> },
     private val maxAttempts: Int = DEFAULT_MAX_ATTEMPTS,
     private val initialRetryDelayMillis: Long = DEFAULT_INITIAL_RETRY_DELAY_MILLIS,
-    private val maxConcurrentRuns: Int = DEFAULT_MAX_CONCURRENT_RUNS,
-    private val runTimeoutMillis: Long = DEFAULT_RUN_TIMEOUT_MILLIS,
+    private val maxConcurrentRuns: Int = io.github.mangi.nexo.data.repository.AgentRuntimeLimitsStore.current().automationMaxConcurrentRuns,
+    private val runTimeoutMillis: Long = io.github.mangi.nexo.data.repository.AgentRuntimeLimitsStore.current().automationRunTimeoutMinutes.toLong() * 60_000L,
     private val resultStore: AgentTaskResultStore? = null,
+    private val jobKernel: NexoJobKernel? = null,
 ) {
     init {
         require(maxAttempts > 0)
@@ -130,6 +134,7 @@ internal class AgentTaskCoordinator(
     }
 
     private suspend fun recoverStaleExecutions(now: Long): AgentTaskLeaseRecoverySummary {
+        runCatching { jobKernel?.recoverStaleLeases(JobDomain.SCHEDULED_TASK) }
         if (resultStore == null) return dao.recoverExpiredLeases(now)
         var recovered = 0
         val checked = mutableSetOf<AgentTaskStaleExecutionRow>()
@@ -234,9 +239,11 @@ internal class AgentTaskCoordinator(
     suspend fun cancelRun(runId: String): Boolean {
         val run = dao.run(runId)
         if (run?.state == AgentTaskState.A2A_REVIEW) return dao.cancelA2AReview(runId, clock())
+        if (run?.state == AgentTaskState.FAILED) return dao.resolveRunAttentionRows(runId, clock()) > 0
         val runtimeRunId = run?.localRunId
         val binding = run?.a2aBinding()
         if (!dao.cancel(runId, clock())) return false
+        runCatching { jobKernel?.cancelTree(taskJobId(runId), reason = "task_canceled") }
         activeExecutions[runId]?.cancel(CancellationException("任务已取消"))
         if (!runtimeRunId.isNullOrBlank()) {
             try {
@@ -323,6 +330,7 @@ internal class AgentTaskCoordinator(
             }
         }
         io.github.mangi.nexo.core.AndroidAgentLogger.info("Scheduled task claimed; execution starting")
+        registerTaskKernelJob(claim.runId, claim.definitionId, runtimeRunId)
         return executeRunning(claim.runId, runtimeRunId, continuationInput = null)
     }
 
@@ -483,8 +491,46 @@ internal class AgentTaskCoordinator(
                 now = now,
             )
         }
-        if (committed) acknowledgeCommitted(result)
+        if (committed) {
+            syncTaskKernelOutcome(runId, result)
+            acknowledgeCommitted(result)
+        }
         return committed
+    }
+
+    private suspend fun registerTaskKernelJob(runId: String, definitionId: String, runtimeRunId: String) {
+        val kernel = jobKernel ?: return
+        val jobId = taskJobId(runId)
+        runCatching {
+            kernel.enqueueJob(
+                jobId = jobId,
+                domain = JobDomain.SCHEDULED_TASK,
+                subjectId = definitionId,
+                idempotencyKey = jobId,
+                metadataJson = """{"runId":"$runId","definitionId":"$definitionId"}""",
+            )
+            kernel.startLeasedJob(
+                jobId = jobId,
+                leaseDurationMs = leaseDurationMillis,
+                handle = JobCancellationHandle(runtimeRunId = runtimeRunId),
+            )
+        }
+    }
+
+    private suspend fun syncTaskKernelOutcome(runId: String, result: AgentTaskExecutionResult) {
+        val kernel = jobKernel ?: return
+        val jobId = taskJobId(runId)
+        runCatching {
+            when (result) {
+                is AgentTaskExecutionResult.Succeeded -> kernel.markSucceeded(jobId)
+                is AgentTaskExecutionResult.Failed -> kernel.markFailed(jobId, result.code, result.message)
+                is AgentTaskExecutionResult.Deferred,
+                is AgentTaskExecutionResult.WaitingRemote,
+                is AgentTaskExecutionResult.InputRequired,
+                is AgentTaskExecutionResult.AuthRequired,
+                -> kernel.markWaiting(jobId)
+            }
+        }
     }
 
     private suspend fun executeWithDeadline(
@@ -618,16 +664,22 @@ internal class AgentTaskCoordinator(
         retryable: Boolean,
         now: Long,
     ) {
-        if (!retryable || failedRun.scheduleId == null) return
-        // A workflow retries inside its own step bounds. Forking a new run from a half-finished
-        // cursor could replay an unconfirmed step, so this path stays closed.
-        if (failedRun.workflowCheckpointJson.isNotBlank() && failedRun.workflowCheckpointJson.trim() != "{}") return
+        if (!retryable) return
+        val isScheduledOrEventRun = failedRun.scheduleId != null ||
+            failedRun.idempotencyKey.startsWith("event:") ||
+            failedRun.idempotencyKey.startsWith("and:")
+        if (!isScheduledOrEventRun) return
+        // Allow bounded transient retries for all scheduled & event-triggered runs as long as
+        // no workflow step is mid-flight with unconfirmed side effects.
+        val checkpoint = runCatching { WorkflowCheckpoint.parse(failedRun.workflowCheckpointJson) }.getOrNull()
+        if (checkpoint == null || checkpoint.stepStarted) return
         if (failedRun.attempt >= maxAttempts) {
             dao.pauseSchedulesAfterRetryExhaustion(
                 definitionId = failedRun.definitionId,
                 runId = failedRun.id,
                 maxAttempts = maxAttempts,
                 now = now,
+                attentionId = idFactory(),
             )
             return
         }
@@ -726,6 +778,7 @@ internal class AgentTaskCoordinator(
         private const val RUNTIME_CANCEL_TIMEOUT_MILLIS: Long = 5_000L
         const val MIN_REMOTE_POLL_DELAY_MILLIS: Long = 15L * 1_000L
         const val MAX_REMOTE_POLL_DELAY_MILLIS: Long = 60L * 60L * 1_000L
+        fun taskJobId(runId: String): String = "task:$runId"
         private const val MAX_RETRY_EXPONENT = 10
         private const val MIN_CONDITION_POLL_MILLIS: Long = 60L * 1_000L
         private const val MAX_DEFERRED_DELAY_MILLIS: Long = 15L * 60L * 1_000L

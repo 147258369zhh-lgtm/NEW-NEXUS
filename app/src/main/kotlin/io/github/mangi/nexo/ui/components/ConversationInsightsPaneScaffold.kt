@@ -14,7 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,7 +75,7 @@ internal fun ConversationInsightsPaneScaffold(
             val scope = rememberCoroutineScope()
             val focusManager = LocalFocusManager.current
             val keyboard = LocalSoftwareKeyboardController.current
-            val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+            val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.CREATED)
             val navigationState = rememberNavigationEventState(NavigationEventInfo.None)
             val dismiss: () -> Unit = {
                 settleJob?.cancel()
@@ -108,54 +108,65 @@ internal fun ConversationInsightsPaneScaffold(
                             )) return@awaitEachGesture
                         val velocity = VelocityTracker()
                         velocity.addPosition(down.uptimeMillis, down.position)
+                        val slop = viewConfiguration.touchSlop
                         var acquired = false
-                        val active = awaitHorizontalTouchSlopOrCancellation(down.id) { change, overSlop ->
-                            // Children get first refusal, including horizontal content scrollers.
-                            val offset = dragState.offset
-                            val canReveal = overSlop < 0f && offset > -widthPx + 0.5f
-                            val canClose = overSlop > 0f && offset < -0.5f
-                            if (canReveal || canClose) {
-                                settleJob?.cancel()
-                                paneActive = true
-                                focusManager.clearFocus()
-                                keyboard?.hide()
-                                dragState.dispatchRawDelta(overSlop)
-                                velocity.addPosition(change.uptimeMillis, change.position)
-                                change.consume()
-                                acquired = true
-                            }
-                        } ?: return@awaitEachGesture
-                        if (!acquired) return@awaitEachGesture
                         var released = false
                         try {
                             while (true) {
                                 val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == active.id } ?: break
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                 if (change.isConsumed) break
                                 velocity.addPosition(change.uptimeMillis, change.position)
                                 if (!change.pressed) {
                                     released = true
                                     break
                                 }
-                                val delta = change.positionChange().x
-                                if (delta != 0f) {
-                                    dragState.dispatchRawDelta(delta)
-                                    change.consume()
+                                if (!acquired) {
+                                    val totalDx = change.position.x - down.position.x
+                                    val totalDy = change.position.y - down.position.y
+                                    // Yield immediately to vertical list scrolling (especially right-thumb upward arcs).
+                                    if (kotlin.math.abs(totalDy) > slop && kotlin.math.abs(totalDy) >= kotlin.math.abs(totalDx)) {
+                                        return@awaitEachGesture
+                                    }
+                                    if (kotlin.math.abs(totalDx) > slop && kotlin.math.abs(totalDx) > kotlin.math.abs(totalDy) * 1.4f) {
+                                        val offset = dragState.offset
+                                        val canReveal = totalDx < 0f && offset > -widthPx + 0.5f
+                                        val canClose = totalDx > 0f && offset < -0.5f
+                                        if (canReveal || canClose) {
+                                            settleJob?.cancel()
+                                            paneActive = true
+                                            focusManager.clearFocus()
+                                            keyboard?.hide()
+                                            dragState.dispatchRawDelta(totalDx)
+                                            change.consume()
+                                            acquired = true
+                                        } else {
+                                            return@awaitEachGesture
+                                        }
+                                    }
+                                } else {
+                                    val delta = change.positionChange().x
+                                    if (delta != 0f) {
+                                        dragState.dispatchRawDelta(delta)
+                                        change.consume()
+                                    }
                                 }
                             }
                         } finally {
-                            val velocityX = velocity.calculateVelocity().x
-                            val shouldOpen = if (!currentEnabled) false else if (!released) startedOpen else when {
-                                velocityX <= -velocityThresholdPx -> true
-                                velocityX >= velocityThresholdPx -> false
-                                else -> -dragState.offset >= widthPx * 0.5f
-                            }
-                            settleJob = scope.launch {
-                                dragState.animateTo(
-                                    if (shouldOpen) InsightsPaneAnchor.Open else InsightsPaneAnchor.Closed,
-                                    animation,
-                                )
-                                if (!shouldOpen) paneActive = false
+                            if (acquired) {
+                                val velocityX = velocity.calculateVelocity().x
+                                val shouldOpen = if (!currentEnabled) false else if (!released) startedOpen else when {
+                                    velocityX <= -velocityThresholdPx -> true
+                                    velocityX >= velocityThresholdPx -> false
+                                    else -> -dragState.offset >= widthPx * 0.5f
+                                }
+                                settleJob = scope.launch {
+                                    dragState.animateTo(
+                                        if (shouldOpen) InsightsPaneAnchor.Open else InsightsPaneAnchor.Closed,
+                                        animation,
+                                    )
+                                    if (!shouldOpen) paneActive = false
+                                }
                             }
                         }
                     }

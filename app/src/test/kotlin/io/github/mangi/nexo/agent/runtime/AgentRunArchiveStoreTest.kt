@@ -1,11 +1,16 @@
 package io.github.mangi.nexo.agent.runtime
 
-import io.github.mangi.nexo.data.db.NexoDatabase
+import io.github.mangi.nexo.storage.DatabaseRegistry
+import io.github.mangi.nexo.storage.MediaArtifactStore
+import io.github.mangi.nexo.storage.NexoRunDatabase
 import android.content.Context
 import io.github.mangi.nexo.agent.model.AgentModelClient
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -21,8 +26,8 @@ class AgentRunArchiveStoreTest {
     @Before
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
-        NexoDatabase.closeForTests()
-        context.deleteDatabase("nexo.db")
+        DatabaseRegistry.deleteAllForTests(context)
+        MediaArtifactStore.deleteAllForTests(context)
     }
 
     @Test
@@ -40,7 +45,7 @@ class AgentRunArchiveStoreTest {
     }
 
     @Test
-    fun archiveDropsSearchSuggestionsAndKeepsAnswer() {
+    fun archiveDropsSearchSuggestionsAndKeepsAnswer() = runBlocking {
         val answer = AgentEvent.AssistantBlockDelta(1, AgentEvent.AssistantBlockKind.TEXT, 0, 2, "回答")
         AgentRunArchiveStore.add(context, AgentRunArchiveStore.ArchivedRun(
             handoff = AgentRuntimeWire.EntryHandoff("search", "external_test", "fixture"),
@@ -76,7 +81,7 @@ class AgentRunArchiveStoreTest {
     }
 
     @Test
-    fun saveAndLoadPreservesHandoffEventsAndResult() {
+    fun saveAndLoadPreservesHandoffEventsAndResult() = runBlocking {
         val createdAt = System.currentTimeMillis()
         val archivedRun = AgentRunArchiveStore.ArchivedRun(
             handoff = AgentRuntimeWire.EntryHandoff(
@@ -148,7 +153,14 @@ class AgentRunArchiveStoreTest {
         assertEquals(archivedRun.handoff, restored.handoff)
         assertEquals(archivedRun.result, restored.result)
         assertEquals(archivedRun.createdAt, restored.createdAt)
-        assertEquals(archivedRun.userImagePreviews, restored.userImagePreviews)
+        val externalizedRef = restored.userImagePreviews.single()
+        assertTrue(MediaArtifactStore.isMediaRef(externalizedRef))
+        assertEquals("preview", MediaArtifactStore.readBytes(context, externalizedRef)?.decodeToString())
+        val rawStored = NexoRunDatabase.get(context).openHelper.readableDatabase
+            .query("SELECT user_image_previews_json FROM runtime_archive_runs WHERE archive_run_id = 'run-1'")
+            .use { it.moveToFirst(); it.getString(0) }
+        assertFalse(rawStored.contains("data:image/"))
+        assertTrue(MediaArtifactStore.isMediaRef(org.json.JSONArray(rawStored).getString(0)))
         assertEquals(
             AgentEvent.AssistantBlockDelta(
                 round = 1,
@@ -164,7 +176,7 @@ class AgentRunArchiveStoreTest {
     }
 
     @Test
-    fun removeDeletesByRunIdOrHandoffId() {
+    fun removeDeletesByRunIdOrHandoffId() = runBlocking {
         val createdAt = System.currentTimeMillis()
         AgentRunArchiveStore.add(
             context,

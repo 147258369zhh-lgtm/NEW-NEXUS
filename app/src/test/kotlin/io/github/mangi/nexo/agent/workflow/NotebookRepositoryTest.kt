@@ -16,6 +16,7 @@ import io.github.mangi.nexo.fork.tasks.AutomationSpec
 import io.github.mangi.nexo.fork.tasks.WorkflowStepKind
 import java.io.File
 import java.io.RandomAccessFile
+import java.security.MessageDigest
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import org.junit.*
@@ -115,6 +116,23 @@ class NotebookRepositoryTest {
         assertTrue(db.notebook().allNotes().isEmpty())
     }
 
+    @Test fun migrationRepairsTruncatedBackupAndKeepsOriginal() = runBlocking {
+        val store = IndependentNotepadStore(app)
+        val legacy = note("old", "migration data")
+        store.save(0, listOf(legacy))
+        val original = File(app.filesDir, "independent-notepad/entries.json")
+        val bytes = original.readBytes()
+        val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val backup = File(original.parentFile, "entries-before-notebook-$hash.json")
+        backup.writeBytes(bytes.copyOf(3))
+
+        repo.initialize()
+        repo.initialize()
+        assertEquals(legacy.copy(revision = 1), repo.read(legacy.id))
+        assertArrayEquals(bytes, original.readBytes())
+        assertArrayEquals(bytes, backup.readBytes())
+    }
+
     @Test fun concurrentUpdatePreservesBothVersionsInsteadOfOverwriting() = runBlocking {
         repo.initialize()
         val first = repo.save(note("one", "original")).entry
@@ -203,6 +221,32 @@ class NotebookRepositoryTest {
         val saved = repo.save(note("one", "text")).entry
         assertNotNull(runCatching { repo.mutate(setOf(saved.id), "purge") }.exceptionOrNull())
         assertEquals(saved, repo.read(saved.id))
+    }
+
+    @Test fun cleanupKeepsEveryReferencedAttachmentAndOnlyDeletesOldOrphans() = runBlocking {
+        val store = IndependentNotepadStore(app)
+        val legacy = store.saveAudio(byteArrayOf(1))
+        store.save(0, listOf(note("legacy", "old").copy(attachments = listOf(legacy))))
+        repo.initialize()
+        // Only the original JSON still references this attachment after the migrated row is purged.
+        repo.mutate(setOf("legacy"), "trash")
+        val current = repo.saveAudio(byteArrayOf(2))
+        repo.save(note("current", "live").copy(attachments = listOf(current)))
+        val historical = repo.saveAudio(byteArrayOf(3))
+        val first = repo.save(note("history", "earlier").copy(attachments = listOf(historical))).entry
+        repo.save(first.copy(attachments = emptyList()), retainVersion = true)
+        val recordingFiles = NotebookRecordingFiles(app)
+        val recording = recordingFiles.create(null, null)
+        recordingFiles.audio(recording).writeBytes(byteArrayOf(4))
+        val orphan = repo.saveAudio(byteArrayOf(5))
+        val recent = repo.saveAudio(byteArrayOf(6))
+        val referenced = listOf(legacy, current, historical, recording.audioName)
+        for (name in referenced + orphan) assertTrue(repo.attachment(name).setLastModified(now - 2 * 86_400_000L))
+        assertTrue(repo.attachment(recent).setLastModified(now))
+
+        repo.mutate(setOf("legacy"), "purge")
+        for (name in referenced + recent) assertTrue(name, repo.attachment(name).isFile)
+        assertFalse(repo.attachment(orphan).exists())
     }
 
     @Test fun interruptedRecordingRepairsOnlyItsOwnWavAndRecoversOnce() = runBlocking {

@@ -3,7 +3,8 @@ package io.github.mangi.nexo.agent.runtime
 import android.app.Application
 import android.os.*
 import io.github.mangi.nexo.agent.model.*
-import io.github.mangi.nexo.agent.voice.*
+import io.github.mangi.nexo.agent.overlay.OverlayHost
+import io.github.mangi.nexo.agent.overlay.OverlaySurface
 import io.github.mangi.nexo.config.Prefs
 import io.github.mangi.nexo.data.datastore.SettingsDataStore
 import io.github.mangi.nexo.data.repository.NexoExecutionStore
@@ -33,8 +34,13 @@ class RuntimeVoiceSupplementTest {
         val serviceController = Robolectric.buildService(AgentRuntimeService::class.java).create()
         try {
             val service = serviceController.get()
-            val ingress = AgentRuntimeService::class.java.getDeclaredField("ingressIo").apply { isAccessible = true }
-                .get(service) as java.util.concurrent.ExecutorService
+            val ingress = runCatching {
+                AgentRuntimeService::class.java.getDeclaredField("ingressIo").apply { isAccessible = true }
+                    .get(service) as java.util.concurrent.ExecutorService
+            }.getOrElse {
+                val queue = AgentRuntimeService::class.java.getDeclaredField("ingress").apply { isAccessible = true }.get(service)
+                queue.javaClass.getDeclaredField("executor").apply { isAccessible = true }.get(queue) as java.util.concurrent.ExecutorService
+            }
             val registry = AgentRuntimeService::class.java.getDeclaredField("runs").apply { isAccessible = true }.get(service) as RuntimeRunRegistry
             val handlerType = Class.forName("io.github.mangi.nexo.agent.runtime.AgentRuntimeService\$IncomingHandler")
             val handler = handlerType.getDeclaredConstructor(AgentRuntimeService::class.java).apply { isAccessible = true }.newInstance(service) as Handler
@@ -106,16 +112,14 @@ class RuntimeVoiceSupplementTest {
         } finally { serviceController.destroy() }
     }
 
-    @Test fun lateSpeechStateCannotOverwriteANewerCaptureAndFinalTextSurvivesUnconfirmedSubmission() {
-        RunVoiceSupplement.begin("old")
-        RunVoiceSupplement.begin("new")
-        RunVoiceSupplement.publish("old", SpeechInputState(phase = NexoSpeechPhase.LISTENING, preview = "old speech"))
-        assertEquals("new", RunVoiceSupplement.state.value.runId)
-        RunVoiceSupplement.publish("new", SpeechInputState(phase = NexoSpeechPhase.RECOGNIZING, preview = "new speech"))
-        RunVoiceSupplement.completed("old", "late")
-        assertTrue(RunVoiceSupplement.state.value.active)
-        RunVoiceSupplement.completed("new", "submission unconfirmed", "new speech")
-        assertFalse(RunVoiceSupplement.state.value.active)
-        assertEquals("new speech", RunVoiceSupplement.state.value.preview)
+    @Test fun nonVoiceOverlaySurfacesAndCapsuleBindingsHaveZeroVoiceControls() {
+        assertFalse(OverlayHost.shared.hasVoiceControls(OverlaySurface.RUNNING_CAPSULE))
+        assertFalse(OverlayHost.shared.hasVoiceControls(OverlaySurface.VIRTUAL_DISPLAY_BAR))
+        assertTrue(OverlayHost.shared.hasVoiceControls(OverlaySurface.VOICE_ASSISTANT_PANEL))
+
+        val bindingFields = RuntimeOverlayViewFactory.CapsuleBindings::class.java.declaredFields.map { it.name }
+        assertTrue(bindingFields.none { it.contains("voice", ignoreCase = true) })
+        assertTrue("onSupplement" in bindingFields)
+        assertTrue("onSupplementModeChange" in bindingFields)
     }
 }

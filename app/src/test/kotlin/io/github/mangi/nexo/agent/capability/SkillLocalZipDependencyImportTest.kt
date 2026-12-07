@@ -37,7 +37,7 @@ class SkillLocalZipDependencyImportTest {
     @Before
     fun setUp() {
         NexoDatabase.closeForTests()
-        context.deleteDatabase("nexo.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         SkillRuntime.resetForTests()
         File(context.filesDir, ".nexo-skill-installer").deleteRecursively()
         File(context.filesDir, "capability-center").deleteRecursively()

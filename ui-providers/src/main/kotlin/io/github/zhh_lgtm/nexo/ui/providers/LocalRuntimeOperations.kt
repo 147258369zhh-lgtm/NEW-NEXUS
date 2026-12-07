@@ -9,7 +9,7 @@ import kotlinx.coroutines.launch
 
 /** Commands issued by the local model page; the host owns all native, network and storage effects. */
 class LocalRuntimeOperations<R>(private val scope: CoroutineScope, private val host: Host<R>) {
-    enum class Route { KEYWORD, SPEAKER, VECTOR, SPEECH, UNSUPPORTED_SPEECH, EXTERNAL, TEXT }
+    enum class Route { VECTOR, SPEECH, UNSUPPORTED_SPEECH, EXTERNAL, TEXT }
     sealed interface Notice {
         data object Stopped : Notice
         data object UnsupportedSpeech : Notice
@@ -27,9 +27,9 @@ class LocalRuntimeOperations<R>(private val scope: CoroutineScope, private val h
         fun name(record: R): String
         fun route(record: R): Route
         fun canRegister(record: R): Boolean
-        fun selectSpeechRecognitionModel(record: R, keyword: Boolean)
         suspend fun startText(record: R, automatic: Boolean)
         suspend fun startSpeech(record: R): String?
+        suspend fun startSpeech(record: R, automatic: Boolean): String? = startSpeech(record)
         suspend fun startVector(record: R)
         suspend fun probeVector(record: R): Notice.VectorReady
         suspend fun register(record: R)
@@ -44,13 +44,9 @@ class LocalRuntimeOperations<R>(private val scope: CoroutineScope, private val h
         private set
 
     fun start(record: R, automatic: Boolean, select: (String) -> Unit, report: (Notice) -> String,
-        openSpeechRecognition: () -> Unit, openBinding: (String) -> Unit) {
+        openBinding: (String) -> Unit) {
         if (busy) return
         when (val route = host.route(record)) {
-            Route.KEYWORD, Route.SPEAKER -> {
-                host.selectSpeechRecognitionModel(record, route == Route.KEYWORD)
-                openSpeechRecognition()
-            }
             Route.UNSUPPORTED_SPEECH -> report(Notice.UnsupportedSpeech)
             Route.EXTERNAL -> attach(record, report) { message, ok -> if (!ok) openBinding(message) }
             Route.VECTOR, Route.SPEECH, Route.TEXT -> {
@@ -61,7 +57,7 @@ class LocalRuntimeOperations<R>(private val scope: CoroutineScope, private val h
                         when (route) {
                             Route.VECTOR -> { host.startVector(record); report(host.probeVector(record)) }
                             Route.SPEECH -> {
-                                val backend = host.startSpeech(record)
+                                val backend = host.startSpeech(record, automatic)
                                 report(Notice.SpeechReady(host.name(record), backend))
                             }
                             else -> { host.startText(record, automatic); report(Notice.Started(host.name(record))); host.refresh() }

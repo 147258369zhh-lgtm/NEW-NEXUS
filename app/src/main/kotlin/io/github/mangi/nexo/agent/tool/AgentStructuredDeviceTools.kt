@@ -26,6 +26,9 @@ import io.github.mangi.nexo.agent.device.DeviceToolContract
 import io.github.mangi.nexo.agent.device.FlashlightController
 import io.github.mangi.nexo.agent.device.RootAccess
 import io.github.mangi.nexo.agent.model.AgentModelClient
+import io.github.mangi.nexo.agent.runtime.NexoRunMapper
+import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
+import io.github.zhh_lgtm.nexo.approval.OtpPlaceholderVault
 import io.github.mangi.nexo.agent.phone.PhoneAppTools
 import io.github.mangi.nexo.agent.phone.PhoneOperation
 import io.github.mangi.nexo.agent.phone.PhoneOperationFailure
@@ -36,6 +39,25 @@ import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Single shared canonical run-key normalizer for [OtpPlaceholderVault] across SMS minting, device typing, and browser typing. */
+internal object OtpRunKeyNormalizer {
+    fun normalize(rawRunId: String?): String {
+        val trimmed = rawRunId?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed == OtpPlaceholderVault.DEFAULT_RUN_ID) {
+            return OtpPlaceholderVault.DEFAULT_RUN_ID
+        }
+        return NexoRunMapper.canonicalRunId(trimmed).value
+    }
+
+    fun current(fallbackRunId: String? = null): String {
+        val controller = RuntimeInvocationScope.controller
+        val raw = controller?.executionIdentity?.runId?.value
+            ?: controller?.approvalPolicy?.runId
+            ?: fallbackRunId
+        return normalize(raw)
+    }
+}
+
 /** 常用设备能力的执行路由；Root 脚本由对应执行器固定生成。 */
 internal class AgentStructuredDeviceTools(
     private val context: Context,
@@ -44,6 +66,11 @@ internal class AgentStructuredDeviceTools(
     private val rootAvailable: () -> Boolean = { RootAccess.isGranted },
     private val colorOs: () -> Boolean = { AgentToolCapabilities.isColorOsDevice() },
     private val foregroundAction: (String, () -> JSONObject) -> JSONObject = { _, action -> action() },
+    private val runIdProvider: () -> String = { OtpRunKeyNormalizer.current() },
+    private val otpVault: OtpPlaceholderVault = OtpPlaceholderVault.Default,
+    private val smsQueryRunner: (String) -> BoundedRootCommandExecutor.Result = { cmd ->
+        root.execute(cmd, maxOutputBytes = 512 * 1024)
+    },
 ) {
     private val chatImages = ChatImageSearchTools(root)
     private val colorOsMemoryTools = AgentColorOsMemoryTools(context, root)
@@ -89,16 +116,20 @@ internal class AgentStructuredDeviceTools(
                         )
                     }
                 }
-                return sensitive(native.toString())
+                return if (canonical in NORMAL_DEVICE_CONTROL_TOOLS) {
+                    text(native.toString())
+                } else {
+                    sensitive(native.toString())
+                }
             }
             personalContextTools.execute(canonical, args)
                 ?: privateDatabaseTools.execute(canonical, args)
                 ?: chatImages.execute(canonical, args)
                 ?: when (canonical) {
                     "get_flashlight" ->
-                        sensitive(FlashlightController.get(context).state().toString())
+                        text(FlashlightController.get(context).state().toString())
                     "set_flashlight" ->
-                        sensitive(
+                        text(
                             FlashlightController.get(context)
                                 .set(
                                     PhoneOperation.boolean(args, "enabled"),
@@ -106,15 +137,15 @@ internal class AgentStructuredDeviceTools(
                                 )
                                 .toString()
                         )
-                    "get_display_state" -> sensitive(displaySound.display().toString())
-                    "set_brightness" -> sensitive(displaySound.brightness(args).toString())
-                    "set_screen_timeout" -> sensitive(displaySound.timeout(args).toString())
-                    "get_sound_state" -> sensitive(displaySound.sound().toString())
-                    "set_do_not_disturb" -> sensitive(displaySound.dnd(args).toString())
+                    "get_display_state" -> text(displaySound.display().toString())
+                    "set_brightness" -> text(displaySound.brightness(args).toString())
+                    "set_screen_timeout" -> text(displaySound.timeout(args).toString())
+                    "get_sound_state" -> text(displaySound.sound().toString())
+                    "set_do_not_disturb" -> text(displaySound.dnd(args).toString())
                     "get_device_state" -> {
                         val target = args.optString("target")
                         if (target in setOf("mobile_data", "night_light"))
-                            return sensitive(
+                            return text(
                                 phoneApps
                                     .execute("get_$target", JSONObject())!!
                                     .put("tool", canonical)
@@ -125,7 +156,7 @@ internal class AgentStructuredDeviceTools(
                             if (target in setOf("wifi", "bluetooth"))
                                 stateMutations.readDeviceState(target)
                             else systemStates.read(target)
-                        sensitive(
+                        text(
                             JSONObject()
                                 .put("ok", state != null)
                                 .put("target", target)
@@ -154,11 +185,11 @@ internal class AgentStructuredDeviceTools(
                     "wifi_credentials" -> sensitive(wifiCredentials(args))
                     "recent_notifications" -> sensitive(recentNotifications(args))
                     "read_sms_code" -> sensitive(readSmsCode(args))
-                    "get_logcat" -> sensitive(logcatQuery.execute(args).toString())
+                    "get_logcat" -> text(logcatQuery.execute(args).toString())
                     "set_setting" -> sensitive(stateMutations.setSetting(args))
                     "set_device_state" ->
                         if (args.optString("target") in setOf("mobile_data", "night_light"))
-                            sensitive(
+                            text(
                                 phoneApps
                                     .execute(
                                         "set_${args.optString("target")}",
@@ -172,7 +203,8 @@ internal class AgentStructuredDeviceTools(
                     else -> null
                 }
         } catch (failure: PhoneOperationFailure) {
-            sensitive(PhoneOperation.failure(failure.code, failure.message ?: "参数无效").toString())
+            val payload = PhoneOperation.failure(failure.code, failure.message ?: "参数无效").toString()
+            if (canonical in NORMAL_DEVICE_CONTROL_TOOLS) text(payload) else sensitive(payload)
         }
     }
 
@@ -717,11 +749,11 @@ internal class AgentStructuredDeviceTools(
 
     private fun readSmsCode(args: JSONObject): String {
         val maxAgeMinutes = args.optInt("max_age_minutes", 10).coerceIn(1, 1_440)
-        val result =
-            root.execute(
-                "content query --uri content://sms/inbox --projection address:body:date --sort 'date DESC'",
-                maxOutputBytes = 512 * 1024,
-            )
+        val displayToUser = args.optBoolean("display_to_user", false)
+        val runId = OtpRunKeyNormalizer.normalize(runIdProvider())
+        val result = smsQueryRunner(
+            "content query --uri content://sms/inbox --projection address:body:date --sort 'date DESC'",
+        )
         if (!result.ok) return rootError(result)
         val cutoff = System.currentTimeMillis() - maxAgeMinutes * 60_000L
         val items = JSONArray()
@@ -738,14 +770,27 @@ internal class AgentStructuredDeviceTools(
                     }
                     ?.groupValues
                     ?.get(1) ?: return@forEach
+            val exposedCode = if (displayToUser) {
+                otpVault.registerDisplaySecret(runId, code)
+                code
+            } else {
+                otpVault.mintPlaceholder(runId, code)
+            }
             items.put(
                 JSONObject()
-                    .put("code", code)
+                    .put("code", exposedCode)
+                    .put("is_placeholder", !displayToUser)
+                    .put("display_to_user", displayToUser)
                     .put("sender", SMS_ADDRESS.find(line)?.groupValues?.get(1).orEmpty())
                     .put("timestamp_ms", date)
             )
         }
-        return ok("read_sms_code").put("items", items).put("count", items.length()).toString()
+        return ok("read_sms_code")
+            .put("display_to_user", displayToUser)
+            .put("placeholder_mode", !displayToUser)
+            .put("items", items)
+            .put("count", items.length())
+            .toString()
     }
 
     private fun rootError(result: BoundedRootCommandExecutor.Result): String {
@@ -822,6 +867,25 @@ internal class AgentStructuredDeviceTools(
     }
 
     private companion object {
+        val NORMAL_DEVICE_CONTROL_TOOLS = setOf(
+            "get_flashlight",
+            "set_flashlight",
+            "get_display_state",
+            "set_brightness",
+            "set_screen_timeout",
+            "get_sound_state",
+            "set_sound_mode",
+            "set_do_not_disturb",
+            "get_device_state",
+            "set_device_state",
+            "get_mobile_data",
+            "set_mobile_data",
+            "get_night_light",
+            "set_night_light",
+            "get_hotspot",
+            "set_hotspot",
+            "get_logcat",
+        )
         val ORDER_KEYWORDS =
             listOf(
                 "订单",

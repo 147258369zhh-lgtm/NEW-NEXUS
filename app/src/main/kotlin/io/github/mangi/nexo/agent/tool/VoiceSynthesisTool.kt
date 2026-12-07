@@ -27,9 +27,9 @@ internal object VoiceSynthesisTool {
     private const val MAX_PCM_BYTES = 60 * 1024 * 1024
     private val stamp = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneId.systemDefault())
 
-    fun execute(context: Context, args: JSONObject): JSONObject = executeOwned(context, args, synthesis = ::synthesizeSpeech)
+    suspend fun execute(context: Context, args: JSONObject): JSONObject = executeOwned(context, args, synthesis = ::synthesizeSpeech)
 
-    fun executeDirect(context: Context, call: AgentModelClient.ToolCall, provider: TtsProvider,
+    suspend fun executeDirect(context: Context, call: AgentModelClient.ToolCall, provider: TtsProvider,
         subjectType: String, subjectId: String): AgentModelClient.ToolResult {
         val raw = executeOwned(context, JSONObject(call.argumentsJson), pinnedProvider = provider, synthesis = ::synthesizeSpeech)
         if (!raw.optBoolean("ok")) return AgentModelClient.ToolResult(raw.toString(), sensitive = true)
@@ -40,10 +40,10 @@ internal object VoiceSynthesisTool {
             artifacts = id?.let { listOf(RunArtifactReference(it, name, "audio/wav")) }.orEmpty())
     }
 
-    internal fun executeOwned(context: Context, args: JSONObject,
+    internal suspend fun executeOwned(context: Context, args: JSONObject,
         credentialsProvider: suspend (Context) -> io.github.mangi.nexo.data.model.SpeechCredentials = SpeechSettingsRepository::credentials,
         pinnedProvider: TtsProvider? = null,
-        synthesis: suspend (io.github.mangi.nexo.data.model.SpeechSettings, io.github.mangi.nexo.data.model.SpeechCredentials, String, (ByteArray) -> Unit) -> Unit): JSONObject = runBlocking(RuntimeInvocationScope.coroutineContext()) {
+        synthesis: suspend (io.github.mangi.nexo.data.model.SpeechSettings, io.github.mangi.nexo.data.model.SpeechCredentials, String, (ByteArray) -> Unit) -> Unit): JSONObject = withContext(Dispatchers.IO) {
         val controller = RuntimeInvocationScope.controller
         controller?.throwIfStopped()
         val owner = currentCoroutineContext().job
@@ -54,7 +54,7 @@ internal object VoiceSynthesisTool {
         require(text.length <= 10_000) { "单次语音合成最多 10,000 字" }
         val base = SpeechSettingsRepository.settings()
         if (pinnedProvider != null && base.tts != pinnedProvider) {
-            return@runBlocking JSONObject().put("ok", false).put("code", "DIRECT_SPEECH_ROUTE_CHANGED")
+            return@withContext JSONObject().put("ok", false).put("code", "DIRECT_SPEECH_ROUTE_CHANGED")
         }
         require(base.tts != TtsProvider.NONE) { "请先在语音合成设置中选择服务" }
         val voice = args.optString("voice").trim().take(160)

@@ -118,3 +118,11 @@ internal data class MarkdownFlow(override val offset: Int, val blocks: List<Mark
 /** Explicit safe HTML table extension; standard GFM tables retain their existing semantics. */
 internal data class MarkdownMergedTable(override val offset: Int, val rows: Int, val columns: Int, val cells: List<MarkdownMergedCell>) : MarkdownBlock
 internal data class MarkdownMergedCell(val row: Int, val column: Int, val rowSpan: Int, val columnSpan: Int, val header: Boolean, val text: String)
+
+/** Safe collapsible `<details><summary>...</summary>...</details>` section. */
+internal data class MarkdownDetails(
+    override val offset: Int,
+    val summary: String,
+    val blocks: List<MarkdownBlock>,
+    val openByDefault: Boolean = false,
+) : MarkdownBlock

@@ -202,7 +202,7 @@ internal class AgentFileReferenceGateway(
         private val PLATFORM_PATH_AUTHORITIES = setOf(
             EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY, MEDIA_DOCUMENTS_AUTHORITY, MediaStore.AUTHORITY,
         )
-        internal const val MAX_IMPORT_BYTES = 32L * 1024 * 1024
+        internal const val MAX_IMPORT_BYTES = 64L * 1024 * 1024
 
         private fun isSharedStoragePath(path: String): Boolean =
             path.startsWith("/storage/") && path.split('/').none { it == "." || it == ".." } &&
@@ -213,11 +213,21 @@ internal class AgentFileReferenceGateway(
             val importDirectory = File(workspace, "imports/${UUID.randomUUID()}")
             var completed = false
             return try {
-                val name = documentDisplayName(context, uri)
-                val displayName = safeImportName(name)
+                val rawName = documentDisplayName(context, uri)
+                    ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf(String::isNotBlank)
+                val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+                val displayName = safeImportName(rawName, mimeType)
                 if (!importDirectory.mkdirs()) return Resolution.Failure(Error.ImportFailed)
                 val importedFile = File(importDirectory, displayName)
                 val input = context.contentResolver.openInputStream(uri)
+                    ?: runCatching {
+                        context.contentResolver.openTypedAssetFileDescriptor(uri, "*/*", null)?.createInputStream()
+                    }.getOrNull()
+                    ?: runCatching {
+                        context.contentResolver.openFileDescriptor(uri, "r")?.let { pfd ->
+                            android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd)
+                        }
+                    }.getOrNull()
                     ?: return Resolution.Failure(Error.ImportFailed)
                 input.use { source ->
                     importedFile.outputStream().use { destination ->
@@ -258,12 +268,31 @@ internal class AgentFileReferenceGateway(
             null
         }
 
-        internal fun safeImportName(name: String?): String = name.orEmpty()
-            .map { if (it == '/' || it == '\\' || it.isISOControl()) '_' else it }
-            .joinToString("")
-            .take(80)
-            .takeUnless { it.isBlank() || it == "." || it == ".." }
-            ?: "imported-file"
+        internal fun safeImportName(name: String?, mimeType: String? = null): String {
+            val cleaned = name.orEmpty()
+                .map { if (it == '/' || it == '\\' || it.isISOControl()) '_' else it }
+                .joinToString("")
+                .trim()
+                .takeUnless { it.isBlank() || it == "." || it == ".." }
+                ?: "imported-file"
+            val dot = cleaned.lastIndexOf('.')
+            val rawExt = if (dot in 1 until cleaned.lastIndex) cleaned.substring(dot + 1) else ""
+            val inferredExt = if (rawExt.isBlank() || rawExt.length > 12) {
+                mimeType?.takeIf { it != "*/*" && it != "application/octet-stream" }
+                    ?.let { android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(it.substringBefore(';').trim()) }
+                    ?.takeIf { it.isNotBlank() && it.length <= 10 }
+            } else null
+            val withExt = if (inferredExt != null) "$cleaned.$inferredExt" else cleaned
+            if (withExt.length <= 80) return withExt
+            val extDot = withExt.lastIndexOf('.')
+            return if (extDot in 1 until withExt.lastIndex && withExt.length - extDot <= 16) {
+                val extPart = withExt.substring(extDot)
+                val stemPart = withExt.substring(0, extDot).take((80 - extPart.length).coerceAtLeast(1))
+                stemPart + extPart
+            } else {
+                withExt.take(80)
+            }
+        }
 
         fun mapPrimaryStorageDocument(authority: String?, documentId: String): String? {
             if (authority != EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY) return null

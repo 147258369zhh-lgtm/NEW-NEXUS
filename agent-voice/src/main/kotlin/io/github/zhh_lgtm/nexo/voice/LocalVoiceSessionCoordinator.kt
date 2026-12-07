@@ -5,6 +5,11 @@ import io.github.zhh_lgtm.nexo.application.api.VoiceSessionSnapshot
 import io.github.zhh_lgtm.nexo.application.api.VoiceState
 import io.github.zhh_lgtm.nexo.application.api.VoiceStateMachine
 import io.github.zhh_lgtm.nexo.application.api.VoiceTransition
+import io.github.zhh_lgtm.nexo.kernel.api.VoiceSessionAction
+import io.github.zhh_lgtm.nexo.kernel.api.VoiceSessionSnapshot as KernelVoiceSessionSnapshot
+import io.github.zhh_lgtm.nexo.kernel.api.VoiceSessionState as KernelVoiceSessionState
+import io.github.zhh_lgtm.nexo.kernel.api.VoiceSessionStateMachine
+import io.github.zhh_lgtm.nexo.kernel.api.VoiceSessionSurface
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +31,9 @@ data class VoiceSessionState(
     val phase: VoiceSessionPhase = VoiceSessionPhase.IDLE,
     /** Stable product-level state consumed by UI and remote surfaces. */
     val canonical: VoiceSessionSnapshot = VoiceSessionSnapshot(),
+    /** Canonical kernel-api session state published on every transition. */
+    val kernelState: KernelVoiceSessionState = KernelVoiceSessionState.IDLE,
+    val kernelSnapshot: KernelVoiceSessionSnapshot = KernelVoiceSessionSnapshot(),
     /** 朗读期间是否真的能在麦克风里听见用户。 */
     val bargeInArmed: Boolean = false,
     /** 例如 "AEC+NS+AGC"，或无法开启时的原因。 */
@@ -54,6 +62,8 @@ class LocalVoiceSessionCoordinator(
     private val info: (String) -> Unit = {},
     private val warn: (String) -> Unit = {},
     private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val surface: VoiceSessionSurface = VoiceSessionSurface.ASSISTANT_OVERLAY,
+    private val onKernelStateChanged: ((KernelVoiceSessionSnapshot) -> Unit)? = null,
 ) {
     private val mutableState = MutableStateFlow(VoiceSessionState())
     val state: StateFlow<VoiceSessionState> = mutableState.asStateFlow()
@@ -82,16 +92,30 @@ class LocalVoiceSessionCoordinator(
             VoiceStateMachine.transition(state.value.canonical, VoiceTransition.Reset),
             VoiceTransition.StartListening,
         )
-        publish(phase = VoiceSessionPhase.LISTENING, canonical = canonical)
+        val kernel = reduceKernel(VoiceSessionAction.ListeningStarted(surface = surface))
+        publish(phase = VoiceSessionPhase.LISTENING, canonical = canonical, kernelSnapshot = kernel)
     }
 
     fun onListeningEnded() {
         if (state.value.phase == VoiceSessionPhase.LISTENING) {
+            val kernel = reduceKernel(VoiceSessionAction.Completed)
             publish(
                 phase = VoiceSessionPhase.IDLE,
                 canonical = VoiceStateMachine.transition(state.value.canonical, VoiceTransition.Completed),
+                kernelSnapshot = kernel,
             )
         }
+    }
+
+    fun onTranscribing() {
+        if (state.value.kernelState != KernelVoiceSessionState.LISTENING) return
+        val canonical = if (state.value.canonical.state == VoiceState.LISTENING) {
+            VoiceStateMachine.transition(state.value.canonical, VoiceTransition.SpeechCaptured)
+        } else {
+            state.value.canonical
+        }
+        val kernel = reduceKernel(VoiceSessionAction.TranscribingStarted, resetIfRejected = false)
+        publish(phase = state.value.phase, canonical = canonical, kernelSnapshot = kernel)
     }
 
     fun onThinking() {
@@ -104,7 +128,8 @@ class LocalVoiceSessionCoordinator(
         if (canonical.state == VoiceState.TRANSCRIBING) {
             canonical = VoiceStateMachine.transition(canonical, VoiceTransition.ResponseStarted)
         }
-        publish(phase = VoiceSessionPhase.THINKING, canonical = canonical)
+        val kernel = reduceKernel(VoiceSessionAction.ThinkingStarted(surface = surface))
+        publish(phase = VoiceSessionPhase.THINKING, canonical = canonical, kernelSnapshot = kernel)
     }
 
     fun onSpeakingStarted() {
@@ -114,16 +139,19 @@ class LocalVoiceSessionCoordinator(
         } else {
             VoiceSessionSnapshot(state = VoiceState.SPEAKING, audioOwner = AudioOwner.ASSISTANT_PLAYBACK)
         }
-        publish(phase = VoiceSessionPhase.SPEAKING, canonical = canonical)
+        val kernel = reduceKernel(VoiceSessionAction.SpeakingStarted(surface = surface))
+        publish(phase = VoiceSessionPhase.SPEAKING, canonical = canonical, kernelSnapshot = kernel)
         armMonitor()
     }
 
     fun onSpeakingEnded() {
         if (state.value.phase != VoiceSessionPhase.SPEAKING) return
         releaseMonitor()
+        val kernel = reduceKernel(VoiceSessionAction.Completed)
         publish(
             phase = VoiceSessionPhase.IDLE,
             canonical = VoiceStateMachine.transition(state.value.canonical, VoiceTransition.Completed),
+            kernelSnapshot = kernel,
         )
     }
 
@@ -152,7 +180,12 @@ class LocalVoiceSessionCoordinator(
         interruptJob?.cancel()
         interruptJob = null
         releaseMonitor()
-        mutableState.value = VoiceSessionState()
+        val resetKernel = reduceKernel(VoiceSessionAction.Reset)
+        mutableState.value = VoiceSessionState(
+            kernelState = resetKernel.state,
+            kernelSnapshot = resetKernel,
+        )
+        onKernelStateChanged?.invoke(resetKernel)
     }
 
     private fun interrupt(source: VoiceInterruptSource, listenAfter: Boolean) {
@@ -168,6 +201,9 @@ class LocalVoiceSessionCoordinator(
         val monitorToClose = monitor
         monitor = null
         info("Nexo speech interrupted: source=$source")
+        val interruptedKernel = reduceKernel(VoiceSessionAction.Interrupt(source.name.lowercase()))
+        onKernelStateChanged?.invoke(interruptedKernel)
+        val stoppingKernel = reduceKernel(VoiceSessionAction.StoppingStarted, current = interruptedKernel)
         mutableState.value = state.value.copy(
             phase = VoiceSessionPhase.STOPPING,
             canonical = if (state.value.canonical.state in setOf(VoiceState.SPEAKING, VoiceState.THINKING)) {
@@ -175,9 +211,12 @@ class LocalVoiceSessionCoordinator(
             } else {
                 VoiceSessionSnapshot(state = VoiceState.INTERRUPTED, audioOwner = AudioOwner.USER)
             },
+            kernelState = stoppingKernel.state,
+            kernelSnapshot = stoppingKernel,
             bargeInArmed = false,
             interruption = source,
         )
+        onKernelStateChanged?.invoke(stoppingKernel)
         interruptJob = scope.launch(dispatcher) {
             var capture: SpeechAudioCapture? = null
             if (source == VoiceInterruptSource.VOICE && listenAfter && startListeningWithCapture != null) {
@@ -210,12 +249,16 @@ class LocalVoiceSessionCoordinator(
                 if (token != interruptToken) return@launch
                 interrupting = false
                 if (faded == null) warn("Nexo speech stop timed out, forcing idle")
+                val idleKernel = reduceKernel(VoiceSessionAction.Completed)
                 mutableState.value = state.value.copy(
                     phase = VoiceSessionPhase.IDLE,
                     canonical = VoiceSessionSnapshot(),
+                    kernelState = idleKernel.state,
+                    kernelSnapshot = idleKernel,
                     bargeInArmed = false,
                     interruption = null,
                 )
+                onKernelStateChanged?.invoke(idleKernel)
                 if (listenAfter) {
                     if (capture != null) { startListeningWithCapture!!.invoke(capture); delivered = true }
                     else startListening()
@@ -223,7 +266,12 @@ class LocalVoiceSessionCoordinator(
             } finally {
                 if (token == interruptToken && interrupting) {
                     interrupting = false
-                    mutableState.value = VoiceSessionState()
+                    val resetKernel = reduceKernel(VoiceSessionAction.Reset)
+                    mutableState.value = VoiceSessionState(
+                        kernelState = resetKernel.state,
+                        kernelSnapshot = resetKernel,
+                    )
+                    onKernelStateChanged?.invoke(resetKernel)
                 }
                 if (capture != null) {
                     if (!delivered) capture.cancel()
@@ -242,10 +290,18 @@ class LocalVoiceSessionCoordinator(
             created.start(
                 onArmed = armed@{ status ->
                     if (monitor !== created) return@armed
+                    val updatedKernel = if (state.value.kernelState == KernelVoiceSessionState.SPEAKING) {
+                        reduceKernel(VoiceSessionAction.BargeInChanged(status.canHearUser), resetIfRejected = false)
+                    } else {
+                        state.value.kernelSnapshot
+                    }
                     mutableState.value = state.value.copy(
+                        kernelState = updatedKernel.state,
+                        kernelSnapshot = updatedKernel,
                         bargeInArmed = status.canHearUser,
                         bargeInDetail = status.reason ?: status.effects,
                     )
+                    onKernelStateChanged?.invoke(updatedKernel)
                     if (status.canHearUser) {
                         info("Nexo speech barge-in armed: effects=${status.effects}")
                     } else {
@@ -302,15 +358,31 @@ class LocalVoiceSessionCoordinator(
         if (monitoringReservations == 0) onMonitoringChanged(false)
     }
 
+    private fun reduceKernel(
+        action: VoiceSessionAction,
+        current: KernelVoiceSessionSnapshot = state.value.kernelSnapshot,
+        resetIfRejected: Boolean = true,
+    ): KernelVoiceSessionSnapshot {
+        val direct = VoiceSessionStateMachine.reduce(current, action)
+        if (direct.accepted) return direct.snapshot
+        if (!resetIfRejected) return current
+        val reset = VoiceSessionStateMachine.reduce(current, VoiceSessionAction.Reset).snapshot
+        return VoiceSessionStateMachine.reduce(reset, action).snapshot
+    }
+
     private fun publish(
         phase: VoiceSessionPhase,
         canonical: VoiceSessionSnapshot = state.value.canonical,
+        kernelSnapshot: KernelVoiceSessionSnapshot = state.value.kernelSnapshot,
     ) {
         mutableState.value = state.value.copy(
             phase = phase,
             canonical = canonical,
+            kernelState = kernelSnapshot.state,
+            kernelSnapshot = kernelSnapshot,
             interruption = null,
         )
+        onKernelStateChanged?.invoke(kernelSnapshot)
     }
 
     private companion object {

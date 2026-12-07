@@ -107,15 +107,15 @@ internal interface MeetingDao {
 
     // Only the most recent phase for each visible card; do not load the whole event journal into the UI.
     @Query("SELECT * FROM meeting_events WHERE room_id = :roomId " +
-        "AND (type LIKE 'accessibility_wait:%' OR type LIKE 'approval_wait:%' OR type LIKE 'tool_activity:%' OR type LIKE 'stream_activity:%' OR type LIKE 'message_attachments:%') " +
+        "AND (type LIKE 'accessibility_wait:%' OR type LIKE 'approval_wait:%' OR type LIKE 'tool_activity:%' OR type LIKE 'stream_activity:%' OR type LIKE 'message_attachments:%' OR type LIKE 'workflow_checkpoint:%' OR type IN ('workflow_template_changed', 'workflow_round_reset')) " +
         "AND id IN (SELECT MAX(id) FROM meeting_events WHERE room_id = :roomId " +
-        "AND (type LIKE 'accessibility_wait:%' OR type LIKE 'approval_wait:%' OR type LIKE 'tool_activity:%' OR type LIKE 'stream_activity:%' OR type LIKE 'message_attachments:%') GROUP BY type) ORDER BY id")
+        "AND (type LIKE 'accessibility_wait:%' OR type LIKE 'approval_wait:%' OR type LIKE 'tool_activity:%' OR type LIKE 'stream_activity:%' OR type LIKE 'message_attachments:%' OR type LIKE 'workflow_checkpoint:%' OR type IN ('workflow_template_changed', 'workflow_round_reset')) GROUP BY type) ORDER BY id")
     fun timelineEventsFlow(roomId: String): Flow<List<MeetingEventEntity>>
 
     @Query("SELECT * FROM meeting_events WHERE room_id = :roomId " +
-        "AND (type LIKE 'accessibility_wait:%' OR type LIKE 'approval_wait:%' OR type LIKE 'tool_activity:%' OR type LIKE 'stream_activity:%' OR type LIKE 'message_attachments:%') " +
+        "AND (type LIKE 'accessibility_wait:%' OR type LIKE 'approval_wait:%' OR type LIKE 'tool_activity:%' OR type LIKE 'stream_activity:%' OR type LIKE 'message_attachments:%' OR type LIKE 'workflow_checkpoint:%' OR type IN ('workflow_template_changed', 'workflow_round_reset')) " +
         "AND id IN (SELECT MAX(id) FROM meeting_events WHERE room_id = :roomId " +
-        "AND (type LIKE 'accessibility_wait:%' OR type LIKE 'approval_wait:%' OR type LIKE 'tool_activity:%' OR type LIKE 'stream_activity:%' OR type LIKE 'message_attachments:%') GROUP BY type) ORDER BY id")
+        "AND (type LIKE 'accessibility_wait:%' OR type LIKE 'approval_wait:%' OR type LIKE 'tool_activity:%' OR type LIKE 'stream_activity:%' OR type LIKE 'message_attachments:%' OR type LIKE 'workflow_checkpoint:%' OR type IN ('workflow_template_changed', 'workflow_round_reset')) GROUP BY type) ORDER BY id")
     suspend fun timelineEvents(roomId: String): List<MeetingEventEntity>
 
     @Query("SELECT * FROM meeting_events WHERE room_id = :roomId AND type LIKE 'tool_activity:%' ORDER BY id")
@@ -179,6 +179,9 @@ internal interface MeetingDao {
 
     @Query("DELETE FROM meeting_participants WHERE room_id = :roomId")
     suspend fun deleteParticipants(roomId: String)
+
+    @Query("DELETE FROM meeting_participants WHERE room_id = :roomId AND profile_name = :profileName")
+    suspend fun deleteParticipant(roomId: String, profileName: String)
 
     @Query("DELETE FROM meeting_messages WHERE room_id = :roomId")
     suspend fun deleteMessages(roomId: String)

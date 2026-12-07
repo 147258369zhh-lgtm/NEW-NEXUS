@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="im_gateway_section_title">Remote IM Gateway</string>
+    <string name="im_gateway_enable_title">IM Remote Control</string>
+    <string name="im_gateway_state_on">Enabled</string>
+    <string name="im_gateway_state_off">Disabled</string>
+    <string name="im_gateway_channel_feishu">Feishu</string>
+    <string name="im_gateway_channel_telegram">Telegram</string>
+    <string name="im_gateway_channel_webhook">Webhook</string>
+    <string name="im_gateway_allowlist_title">Allowed Senders</string>
+    <string name="im_gateway_allowlist_count">%1$d allowlisted</string>
+    <string name="im_gateway_allowlist_empty">No senders</string>
+    <string name="im_gateway_manage">Manage</string>
+    <string name="im_gateway_relay_title">Artifact Relay</string>
+    <string name="im_gateway_relay_summary_on">SHA-256 verified</string>
+    <string name="im_gateway_relay_summary_off">Off</string>
+    <string name="im_gateway_dialog_title">Allowlist &amp; Secret</string>
+    <string name="im_gateway_sender_label">Sender ID</string>
+    <string name="im_gateway_secret_label">Verify Secret</string>
+    <string name="im_gateway_secret_saved">Secret set</string>
+    <string name="im_gateway_secret_unset">No secret</string>
+    <string name="im_gateway_add">Add</string>
+    <string name="im_gateway_remove">Remove</string>
+    <string name="im_gateway_save">Save</string>
+    <string name="im_gateway_close">Close</string>
+    <string name="im_gateway_save_failed">Save failed</string>
+</resources>

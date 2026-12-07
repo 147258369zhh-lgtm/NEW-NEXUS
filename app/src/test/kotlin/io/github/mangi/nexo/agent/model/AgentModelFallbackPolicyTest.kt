@@ -17,14 +17,15 @@ class AgentModelFallbackPolicyTest {
         assertFalse(AgentModelFallbackPolicy.decide(ModelFailureKind.NETWORK, false, true).useFallback)
     }
 
-    @Test fun sensitiveHistoryAndLiveToolDataPinTheCurrentModel() {
+    @Test fun privateReadOnlyAllowsConfiguredAlternateCloudUnlessExplicitOnDeviceOnly() {
         val boundary = AgentRunController().dataBoundary
         val summary = AgentModelClient.ConversationMessage("assistant", "Fixture", contextSummary = true)
         assertTrue(AgentModelFallbackPolicy.allowsAutomaticAlternate(boundary, listOf(summary)))
-        assertFalse(AgentModelFallbackPolicy.allowsAutomaticAlternate(boundary,
+        assertTrue(AgentModelFallbackPolicy.allowsAutomaticAlternate(boundary,
             listOf(summary.copy(dataOrigins = setOf("SENSITIVE_RESULT")))))
-        boundary.recordResult("get_clipboard", "fixture", sensitive = false)
-        assertFalse(AgentModelFallbackPolicy.allowsAutomaticAlternate(boundary, emptyList()))
+        boundary.recordResult("get_clipboard", "fixture", sensitive = true)
+        assertTrue(AgentModelFallbackPolicy.allowsAutomaticAlternate(boundary, emptyList()))
+        assertFalse(AgentModelFallbackPolicy.allowsAutomaticAlternate(boundary, emptyList(), onDeviceOnly = true))
     }
 
     @Test fun quotaAuthPermissionAndUnknownFailuresNeverSwitchProvider() {

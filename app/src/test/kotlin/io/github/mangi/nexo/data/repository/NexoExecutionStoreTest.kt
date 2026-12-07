@@ -1,12 +1,14 @@
 package io.github.mangi.nexo.data.repository
 
 import android.app.Application
+import io.github.mangi.nexo.storage.DatabaseRegistry
 import io.github.zhh_lgtm.nexo.application.api.ExecutionFact
 import io.github.zhh_lgtm.nexo.kernel.api.*
 import java.util.Collections
 import kotlin.concurrent.thread
 import org.junit.After
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -17,11 +19,21 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36], application = Application::class)
 class NexoExecutionStoreTest {
     private val context get() = RuntimeEnvironment.getApplication()
-    private var store = NexoExecutionStore(context)
+    private lateinit var store: NexoExecutionStore
     private val request = RunRequest(RunId("run-1"), RunSource.CHAT, RunMode.CHAT, HostId("native-android"),
         sessionId = SessionId("session-1"), budget = RunBudget(hardRounds = 2, hardToolCalls = 3))
 
-    @After fun close() { store.close() }
+    @Before fun reset() {
+        DatabaseRegistry.deleteAllForTests(context)
+        store = NexoExecutionStore(context)
+    }
+
+    @After fun close() { DatabaseRegistry.deleteAllForTests(context) }
+
+    private fun reopen() {
+        NexoExecutionStore.closeForTests()
+        store = NexoExecutionStore(context)
+    }
 
     private fun start() {
         store.create(request, 1)
@@ -81,8 +93,7 @@ class NexoExecutionStoreTest {
         store.append(request.runId, ExecutionFact("event:begin", RunEventType.EVENT_WAIT_REQUIRED, 4,
             itemId = ItemId("event-1"), state = RunState.WAITING_EVENT,
             payloadRef = "nexo-event://accessibility-service/1"))
-        store.close()
-        store = NexoExecutionStore(context)
+        reopen()
 
         assertEquals(1, store.reconcileAbandonedEventWaits(10))
         assertEquals(RunState.INTERRUPTED, store.find(request.runId)?.state)
@@ -105,8 +116,7 @@ class NexoExecutionStoreTest {
         store.append(request.runId, ExecutionFact("input:begin", RunEventType.USER_INPUT_REQUIRED, 6,
             itemId = ItemId("input-1"), state = RunState.WAITING_AUTH,
             payloadRef = "nexo-input://fixture/input-1"))
-        store.close()
-        store = NexoExecutionStore(context)
+        reopen()
 
         assertEquals(1, store.reconcileAbandonedEventWaits(10))
         assertEquals(1, store.reconcileAbandonedApprovals(10))
@@ -118,7 +128,7 @@ class NexoExecutionStoreTest {
         assertEquals(RunState.FAILED, store.items(request.runId).single { it.kind == ItemKind.APPROVAL }.state)
     }
 
-    @Test fun versionSixMigrationIndexesUserInputRecoveryWithoutChangingTheTimeline() {
+    @Test fun runV1IndexesUserInputRecoveryWithoutChangingTheTimeline() {
         start()
         store.append(request.runId, ExecutionFact("input:first", RunEventType.USER_INPUT_REQUIRED, 4,
             itemId = ItemId("first"), state = RunState.WAITING_USER,
@@ -126,15 +136,12 @@ class NexoExecutionStoreTest {
         val events = store.timeline(request.runId)
         val inputs = store.unresolvedUserInputs()
         assertEquals("first", inputs.single().itemId)
-        store.writableDatabase.execSQL("DROP INDEX execution_pending_input_order")
-        store.writableDatabase.version = 6
-        store.close()
-        store = NexoExecutionStore(context)
+        reopen()
 
         assertEquals(events, store.timeline(request.runId))
         assertEquals(inputs, store.unresolvedUserInputs())
-        store.readableDatabase.rawQuery("""SELECT name FROM sqlite_master
-            WHERE type='index' AND name='execution_pending_input_order'""", null).use { assertTrue(it.moveToFirst()) }
+        store.readableDatabase.query("""SELECT name FROM sqlite_master
+            WHERE type='index' AND name='execution_pending_input_order'""").use { assertTrue(it.moveToFirst()) }
         assertEquals(NexoExecutionStore.VERSION, store.readableDatabase.version)
     }
 
@@ -143,8 +150,7 @@ class NexoExecutionStoreTest {
         val approval = ExecutionFact("approve:begin", RunEventType.APPROVAL_REQUIRED, 4,
             itemId = ItemId("approval-1"), state = RunState.WAITING_AUTH, toolName = "terminal")
         store.append(request.runId, approval)
-        store.close()
-        store = NexoExecutionStore(context)
+        reopen()
 
         assertEquals(1, store.reconcileAbandonedApprovals(10))
         assertEquals(RunState.INTERRUPTED, store.find(request.runId)?.state)
@@ -177,8 +183,7 @@ class NexoExecutionStoreTest {
         val fact = ExecutionFact("tool:start:1", RunEventType.TOOL_ITEM_STARTED, 4,
             turnId = TurnId("turn-1"), itemId = ItemId("item-1"), toolName = "read_file")
         val receipt = store.append(request.runId, fact)
-        store.close()
-        store = NexoExecutionStore(context)
+        reopen()
         val snapshot = store.find(request.runId)!!
         assertEquals(request, snapshot.request)
         assertEquals(RunState.RUNNING, snapshot.state)
@@ -247,8 +252,7 @@ class NexoExecutionStoreTest {
     @Test fun unknownFutureSchemaIsNotDestructivelyRecreated() {
         start()
         store.writableDatabase.version = NexoExecutionStore.VERSION + 1
-        store.close()
-        store = NexoExecutionStore(context)
+        reopen()
         assertThrows(Exception::class.java) { store.readableDatabase }
         val file = context.getDatabasePath(NexoExecutionStore.DATABASE_NAME)
         android.database.sqlite.SQLiteDatabase.openDatabase(file.path, null,
@@ -285,7 +289,7 @@ class NexoExecutionStoreTest {
         val seq=store.find(request.runId)!!.lastSequence
         val cp=store.saveCheckpoint(request.runId,seq,body,4)
         assertEquals(64,cp.sha256.length)
-        store.close();store=NexoExecutionStore(context)
+        reopen()
         assertEquals(cp,store.checkpoint(request.runId))
         assertEquals(seq,store.find(request.runId)?.checkpointSequence)
         assertThrows(IllegalArgumentException::class.java) { store.saveCheckpoint(request.runId,seq+1,"future",5) }
@@ -322,86 +326,20 @@ class NexoExecutionStoreTest {
         assertTrue(store.items(request.runId).isEmpty())
     }
 
-    @Test fun migrationFromVersionOneRebuildsItemsWithoutChangingEventIds() {
+    @Test fun runV1PersistsWorkflowPlanReferencesAndModelLedgerAcrossReopen() {
         start()
-        val tool=ExecutionFact("tool:start",RunEventType.TOOL_ITEM_STARTED,4,
-            turnId=TurnId("turn-1"),itemId=ItemId("tool-1"),toolName="write_file")
-        store.append(request.runId,tool)
-        store.append(request.runId,tool.copy(key="tool:end",type=RunEventType.TOOL_ITEM_COMPLETED,createdAt=5,success=true))
-        val timeline=store.timeline(request.runId)
-        val db=store.writableDatabase
-        // Reproduce the actual v1 schema rather than deleting the user database.
-        db.execSQL("DROP TABLE execution_checkpoint_chunks")
-        db.execSQL("DROP TABLE execution_checkpoints")
-        db.execSQL("DROP TABLE execution_items")
-        db.execSQL("ALTER TABLE execution_events DROP COLUMN payload_ref")
-        removeVersionFourColumns(db)
-        db.version=1
-        store.close();store=NexoExecutionStore(context)
-        assertEquals(timeline,store.timeline(request.runId))
-        assertEquals(RunState.SUCCEEDED,store.items(request.runId).single().state)
-        assertEquals(NexoExecutionStore.VERSION,store.readableDatabase.version)
-        assertNull(store.checkpoint(request.runId))
-    }
-
-    @Test fun versionTwoMigrationPreservesCheckpointItemsAndStableEvents() {
-        start()
-        val fact = ExecutionFact("assistant", RunEventType.ASSISTANT_ITEM_COMPLETED, 4, itemId = ItemId("assistant-1"))
-        store.append(request.runId, fact)
-        val checkpoint = store.saveCheckpoint(request.runId, store.find(request.runId)!!.lastSequence, "private context", 5)
-        val events = store.timeline(request.runId)
-        val db = store.writableDatabase
-        db.execSQL("ALTER TABLE execution_events DROP COLUMN payload_ref")
-        db.execSQL("ALTER TABLE execution_items DROP COLUMN payload_ref")
-        removeVersionFourColumns(db)
-        db.version = 2
-        store.close(); store = NexoExecutionStore(context)
-        assertEquals(events, store.timeline(request.runId))
-        assertEquals(checkpoint, store.checkpoint(request.runId))
-        assertEquals(ItemKind.ASSISTANT_MESSAGE, store.items(request.runId).single().kind)
-        assertEquals(NexoExecutionStore.VERSION, store.readableDatabase.version)
         val ref = "nexo-workflow://scope/plan/plan-1/2#0123456789"
         store.append(request.runId, ExecutionFact("plan:begin", RunEventType.WORKFLOW_UPDATE_STARTED, 6,
             itemId = ItemId("plan-item"), toolName = "plan_manage"))
-        val written = store.append(request.runId, ExecutionFact("plan", RunEventType.PLAN_UPDATED, 6,
+        val written = store.append(request.runId, ExecutionFact("plan", RunEventType.PLAN_UPDATED, 7,
             itemId = ItemId("plan-item"), toolName = "plan_manage", success = true, payloadRef = ref))
-        store.close(); store = NexoExecutionStore(context)
-        assertEquals(written, store.timeline(request.runId).last())
-        assertEquals(ref, store.items(request.runId).single { it.kind == ItemKind.PLAN_REVISION }.payloadRef)
-    }
-
-    @Test fun versionSevenMigratesStoredWorkflowReferencesWithoutDroppingEventsOrItems() {
-        start()
-        val itemId = ItemId("plan-item")
-        store.append(request.runId, ExecutionFact("plan:begin", RunEventType.WORKFLOW_UPDATE_STARTED, 4,
-            itemId = itemId, toolName = "plan_manage"))
-        store.append(request.runId, ExecutionFact("plan", RunEventType.PLAN_UPDATED, 5,
-            itemId = itemId, toolName = "plan_manage", success = true,
-            payloadRef = "nexo-workflow://" + "a".repeat(64) + "/plan/" + "b".repeat(64)))
-        val db = store.writableDatabase
-        val eventCount = db.rawQuery("SELECT COUNT(*) FROM execution_events", null).use { it.moveToFirst(); it.getInt(0) }
-        val itemCount = db.rawQuery("SELECT COUNT(*) FROM execution_items", null).use { it.moveToFirst(); it.getInt(0) }
-        db.execSQL("UPDATE execution_events SET payload_ref = REPLACE(payload_ref, 'nexo-workflow://', 'nexus-workflow://') WHERE payload_ref LIKE 'nexo-workflow://%'")
-        db.execSQL("UPDATE execution_items SET payload_ref = REPLACE(payload_ref, 'nexo-workflow://', 'nexus-workflow://') WHERE payload_ref LIKE 'nexo-workflow://%'")
-        db.version = 7
-        store.close()
-        store = NexoExecutionStore(context)
-
-        val migratedEvents = store.writableDatabase.rawQuery(
-            "SELECT COUNT(*) FROM execution_events WHERE payload_ref LIKE 'nexo-workflow://%'", null,
-        ).use { it.moveToFirst(); it.getInt(0) }
-        val oldEvents = store.writableDatabase.rawQuery(
-            "SELECT COUNT(*) FROM execution_events WHERE payload_ref LIKE 'nexus-workflow://%'", null,
-        ).use { it.moveToFirst(); it.getInt(0) }
-        val migratedItems = store.writableDatabase.rawQuery(
-            "SELECT COUNT(*) FROM execution_items WHERE payload_ref LIKE 'nexo-workflow://%'", null,
-        ).use { it.moveToFirst(); it.getInt(0) }
-        assertEquals(eventCount, store.writableDatabase.rawQuery("SELECT COUNT(*) FROM execution_events", null).use { it.moveToFirst(); it.getInt(0) })
-        assertEquals(itemCount, store.writableDatabase.rawQuery("SELECT COUNT(*) FROM execution_items", null).use { it.moveToFirst(); it.getInt(0) })
-        assertTrue(migratedEvents > 0)
-        assertEquals(0, oldEvents)
-        assertTrue(migratedItems > 0)
-        assertEquals(8, store.writableDatabase.version)
+        val reserved = store.reserveModelRequest(io.github.zhh_lgtm.nexo.application.api.ModelBudgetRequest(
+            "fixture-request", request.runId, "fixture", "model", "CHAT"), 10)
+        assertEquals(request.runId, reserved.familyRunId)
+        reopen()
+        assertEquals(NexoExecutionStore.VERSION, store.readableDatabase.version)
+        assertEquals(written.fact.payloadRef, store.items(request.runId).single { it.kind == ItemKind.PLAN_REVISION }.payloadRef)
+        assertEquals(1L, store.modelBudgetTotals(request.runId).openRequests)
     }
 
     @Test fun unfinishedWorkflowMutationCannotBecomeASuccessfulRunAfterReopen() {
@@ -409,7 +347,7 @@ class NexoExecutionStoreTest {
         val fact = ExecutionFact("workflow:start", RunEventType.WORKFLOW_UPDATE_STARTED, 4,
             itemId = ItemId("workflow-1"), toolName = "notepad_manage")
         store.append(request.runId, fact)
-        store.close(); store = NexoExecutionStore(context)
+        reopen()
         assertThrows(IllegalStateException::class.java) {
             store.append(request.runId, ExecutionFact("terminal", RunEventType.RUN_SUCCEEDED, 5, state = RunState.SUCCEEDED))
         }
@@ -420,42 +358,6 @@ class NexoExecutionStoreTest {
         store.append(request.runId, ExecutionFact("terminal", RunEventType.RUN_INTERRUPTED, 6, state = RunState.INTERRUPTED))
         assertEquals(RunState.INTERRUPTED, store.items(request.runId).single().state)
         assertNull(store.items(request.runId).single().completedAt)
-    }
-
-    private fun removeVersionFourColumns(db: android.database.sqlite.SQLiteDatabase) {
-        db.execSQL("DROP TABLE execution_model_requests")
-        db.execSQL("ALTER TABLE execution_events DROP COLUMN budget_json")
-        db.execSQL("ALTER TABLE execution_events DROP COLUMN goal_id")
-        db.execSQL("ALTER TABLE execution_runs DROP COLUMN admitted_request_json")
-    }
-
-    @Test fun versionFiveModelRequestsMigrateFromVersionFourWithoutChangingExistingEvents() {
-        start()
-        val events = store.timeline(request.runId)
-        val before = store.find(request.runId)
-        store.writableDatabase.execSQL("DROP TABLE execution_model_requests")
-        store.writableDatabase.version = 4
-        store.close(); store = NexoExecutionStore(context)
-        assertEquals(events, store.timeline(request.runId))
-        assertEquals(before, store.find(request.runId))
-        assertEquals(0L, store.modelBudgetTotals(request.runId).requests)
-    }
-
-    @Test fun versionThreeMigrationPreservesRevisionReferencesAndTheAdmittedRequest() {
-        start()
-        val begin = ExecutionFact("goal:begin", RunEventType.WORKFLOW_UPDATE_STARTED, 4,
-            itemId = ItemId("goal-item"), toolName = "goal_manage")
-        store.append(request.runId, begin)
-        store.append(request.runId, begin.copy(key = "goal:end", type = RunEventType.GOAL_UPDATED, success = true,
-            payloadRef = "nexo-workflow://scope/goal/fixture"))
-        val timeline = store.timeline(request.runId)
-        val db = store.writableDatabase
-        removeVersionFourColumns(db); db.version = 3
-        store.close(); store = NexoExecutionStore(context)
-        assertEquals(timeline, store.timeline(request.runId))
-        assertEquals(request, store.find(request.runId)?.admittedRequest)
-        assertEquals(request, store.find(request.runId)?.request)
-        assertEquals(NexoExecutionStore.VERSION, store.readableDatabase.version)
     }
 
     @Test fun goalBudgetAndEffectiveRequestCommitTogetherWithoutChangingAdmissionIdentity() {
@@ -473,24 +375,8 @@ class NexoExecutionStoreTest {
         assertEquals(GoalId("goal-1"), snapshot.request.goalId)
         assertEquals(limit, committed.event.budgetLimit)
         assertEquals(snapshot, store.create(request, 6))
-        store.close(); store = NexoExecutionStore(context)
+        reopen()
         assertEquals(snapshot, store.find(request.runId))
         assertEquals(committed, store.timeline(request.runId).last())
-    }
-
-    @Test fun versionFourMigrationKeepsAdmissionAndEffectiveLimitsAndAddsTheModelLedger() {
-        start()
-        val before = store.find(request.runId)
-        val events = store.timeline(request.runId)
-        val db = store.writableDatabase
-        db.execSQL("DROP TABLE execution_model_requests"); db.version = 4
-        store.close(); store = NexoExecutionStore(context)
-        assertEquals(before, store.find(request.runId))
-        assertEquals(events, store.timeline(request.runId))
-        assertEquals(0L, store.modelBudgetTotals(request.runId).requests)
-        val reserved = store.reserveModelRequest(io.github.zhh_lgtm.nexo.application.api.ModelBudgetRequest(
-            "fixture-request", request.runId, "fixture", "model", "CHAT"), 10)
-        assertEquals(request.runId, reserved.familyRunId)
-        assertEquals(1L, store.modelBudgetTotals(request.runId).openRequests)
     }
 }

@@ -23,7 +23,7 @@ class PersistentSubjectMemoryTest {
     @Test fun namedContentCorrectionKeepsRetentionAndExplicitLayerSelectionReplacesIt() = runBlocking(Dispatchers.IO) {
         val context = RuntimeEnvironment.getApplication()
         LearningDatabase.closeForTests()
-        context.deleteDatabase("nexo_learning.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         AgentMemoryRepository.resetForTests(context)
         SettingsDataStore.init(context)
         SettingsDataStore.updateSettings { it.copy(memoryEnabled = true) }
@@ -70,7 +70,7 @@ class PersistentSubjectMemoryTest {
             AgentMemoryRepository.resetForTests(context)
         }
         suspend fun prompt(owner: SubjectMemory.Access) = TaskMemoryContextLoader.build(context, owner.readable, "unrelated", 32000).coreContent
-        fun find(owner: SubjectMemory.Access): List<JSONObject> {
+        suspend fun find(owner: SubjectMemory.Access): List<JSONObject> {
             val call = AgentModelClient.ToolCall("search", "memory_search", JSONObject().put("query", topic).toString())
             val result = JSONObject(MemorySearchTool(context, owner.readable).execute(call).content)
             assertTrue(result.toString(), result.getBoolean("ok"))
@@ -80,7 +80,7 @@ class PersistentSubjectMemoryTest {
             return (0 until entries.length()).map(entries::getJSONObject)
         }
         reopen()
-        context.deleteDatabase("nexo_learning.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         context.getSharedPreferences("nexo_memory_automation", 0).edit().putBoolean("extract", false).commit()
         SettingsDataStore.init(context)
         SettingsDataStore.updateSettings { it.copy(memoryEnabled = true) }
@@ -130,13 +130,16 @@ class PersistentSubjectMemoryTest {
             val correction = requireNotNull(repo.entry(head.supersedes))
             assertEquals(source(room, "revision"), correction.source)
             assertEquals("superseded", correction.status)
-            assertEquals(correctionRow, correction.copy(status = correctionRow.status, updatedAt = correctionRow.updatedAt))
+            assertEquals(correction.updatedAt, correction.validTo)
+            assertEquals(correctionRow, correction.copy(status = correctionRow.status, updatedAt = correctionRow.updatedAt, validTo = correctionRow.validTo))
             assertEquals(original.getString("id"), correction.supersedes)
             val first = requireNotNull(repo.entry(correction.supersedes))
             assertEquals("superseded", first.status)
             assertEquals(source(chat, "shared"), first.source)
             assertEquals(old, first.content)
-            assertEquals(originalRow, first.copy(status = originalRow.status, updatedAt = originalRow.updatedAt))
+            assertEquals(first.updatedAt, first.validTo)
+            assertTrue(first.accessCount >= originalRow.accessCount)
+            assertEquals(originalRow, first.copy(status = originalRow.status, updatedAt = originalRow.updatedAt, validTo = originalRow.validTo, accessCount = originalRow.accessCount, lastAccessedAt = originalRow.lastAccessedAt))
             val versions = repo.versions(head.id)
             assertEquals(2, versions.size)
             assertEquals(setOf(correction, first), versions.toSet())

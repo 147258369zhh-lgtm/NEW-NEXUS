@@ -50,7 +50,7 @@ private data class HistoryPagingConfiguration(
     val hasEarlier: Boolean,
     val loadState: ConversationHistoryLoadState,
     val enabled: Boolean,
-    val canReleasePages: Boolean,
+    val canReleasePages: () -> Boolean,
     val keepBottomAnchored: Boolean,
 )
 
@@ -68,7 +68,7 @@ internal fun rememberChatHistoryPaging(
     hasEarlier: Boolean,
     loadState: ConversationHistoryLoadState,
     enabled: Boolean,
-    canReleasePages: Boolean,
+    canReleasePages: () -> Boolean,
     keepBottomAnchored: Boolean,
     onBottomAnchorChanged: (Boolean) -> Unit,
     onLoadEarlier: () -> Unit,
@@ -151,7 +151,7 @@ internal fun rememberChatHistoryPaging(
     LaunchedEffect(scrollState) {
         snapshotFlow {
             val current = configuration
-            val atLatest = current.enabled && current.canReleasePages && current.keepBottomAnchored &&
+            val atLatest = current.enabled && current.canReleasePages() && current.keepBottomAnchored &&
                 !scrollState.isScrollInProgress && !scrollState.canScrollForward &&
                 scrollState.layoutInfo.let { it.totalItemsCount > 0 && it.viewportEndOffset > it.viewportStartOffset }
             atLatest to current.messageCount

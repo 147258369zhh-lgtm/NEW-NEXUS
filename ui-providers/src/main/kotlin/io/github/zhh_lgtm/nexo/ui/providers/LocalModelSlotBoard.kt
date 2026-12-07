@@ -1,27 +1,31 @@
 package io.github.zhh_lgtm.nexo.ui.providers
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalNexoThemeTokens
+import io.github.zhh_lgtm.nexo.ui.foundation.NexoHairlineDivider
+import io.github.zhh_lgtm.nexo.ui.foundation.nexoTokenWellSurface
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 enum class LocalModelSlotCategory { TEXT, VISION, ASR, TTS, EMBEDDING }
@@ -46,6 +50,9 @@ data class LocalModelSlotState(
     val busy: Boolean,
 )
 
+private val SlotRunningGreen = Color(0xFF22BE7A)
+private val SlotStartingAmber = Color(0xFFFFAC2B)
+
 /** Multi-slot overview allowing text, vision, ASR, TTS, and embedding runtimes to load independently. */
 @Composable
 fun LocalModelSlotBoard(
@@ -54,12 +61,13 @@ fun LocalModelSlotBoard(
     onToggleStartStop: (LocalModelSlotCategory, String, Boolean) -> Unit,
     onBrowseCatalog: (LocalModelSlotCategory) -> Unit,
     modifier: Modifier = Modifier,
+    slotIcon: (@Composable (LocalModelSlotState) -> Unit)? = null,
 ) {
     val colors = MiuixTheme.colorScheme
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
+    val themeTokens = LocalNexoThemeTokens.current
+    val isDark = themeTokens.isDark
+    val pillShape = RoundedCornerShape(16.dp)
+    Column(modifier = modifier.fillMaxWidth()) {
         slots.forEachIndexed { index, slot ->
             val currentItem = slot.items.firstOrNull { it.running }
                 ?: slot.items.firstOrNull { it.id == slot.selectedId }
@@ -71,17 +79,15 @@ fun LocalModelSlotBoard(
                 else -> ModelConnectivityStatus.UNCHECKED
             }
             if (index > 0) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .height(0.6.dp)
-                        .background(colors.dividerLine.copy(alpha = 0.2f)),
+                NexoHairlineDivider(
+                    startInset = if (slotIcon != null) 60.dp else themeTokens.spacing.rowHorizontal,
+                    endInset = 16.dp,
                 )
             }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
                     .clickable(enabled = !slot.busy) {
                         if (currentItem == null) {
                             onBrowseCatalog(slot.category)
@@ -93,15 +99,19 @@ fun LocalModelSlotBoard(
                     }
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                ModelConnectivityDot(
-                    status = status,
-                    contentDescription = currentItem?.name ?: slot.title,
-                )
+                if (slotIcon != null) {
+                    slotIcon(slot)
+                } else {
+                    ModelConnectivityDot(
+                        status = status,
+                        contentDescription = currentItem?.name ?: slot.title,
+                    )
+                }
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -109,21 +119,51 @@ fun LocalModelSlotBoard(
                     ) {
                         Text(
                             text = slot.title,
-                            style = MiuixTheme.textStyles.body2,
-                            fontWeight = FontWeight.Medium,
+                            style = MiuixTheme.textStyles.body2.copy(fontSize = 14.5.sp, lineHeight = 20.sp),
+                            fontWeight = FontWeight.SemiBold,
                             color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
+                        if (currentItem != null && (currentItem.running || currentItem.starting || currentItem.failed)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                ModelConnectivityDot(
+                                    status = status,
+                                    contentDescription = null,
+                                )
+                                Text(
+                                    text = when {
+                                        currentItem.starting -> "加载中"
+                                        currentItem.running -> "运行中"
+                                        else -> "异常"
+                                    },
+                                    fontSize = 11.sp,
+                                    lineHeight = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = when {
+                                        currentItem.starting -> SlotStartingAmber
+                                        currentItem.running -> SlotRunningGreen
+                                        else -> colors.error
+                                    },
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                         if (slot.items.size > 1 && currentItem != null) {
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(colors.secondaryContainer)
+                                    .nexoTokenWellSurface(cornerRadius = themeTokens.radius.xs)
                                     .padding(horizontal = 6.dp, vertical = 1.dp),
                             ) {
                                 Text(
                                     text = "${slot.items.indexOfFirst { it.id == currentItem.id }.coerceAtLeast(0) + 1}/${slot.items.size} 切换",
-                                    style = MiuixTheme.textStyles.footnote2,
+                                    style = MiuixTheme.textStyles.footnote2.copy(fontSize = 11.sp),
                                     color = colors.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -132,37 +172,76 @@ fun LocalModelSlotBoard(
                         text = currentItem?.let {
                             if (it.detail.isNotBlank()) "${it.name} · ${it.detail}" else it.name
                         } ?: slot.subtitle,
-                        style = MiuixTheme.textStyles.footnote2,
-                        color = colors.onSurfaceVariantSummary,
+                        style = MiuixTheme.textStyles.footnote2.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                        color = if (currentItem != null) {
+                            colors.onSurfaceVariantSummary
+                        } else {
+                            colors.onSurfaceVariantSummary.copy(alpha = 0.78f)
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Spacer(Modifier)
-                if (currentItem == null) {
-                    TextButton(
-                        text = "下载",
-                        enabled = !slot.busy,
-                        onClick = { onBrowseCatalog(slot.category) },
-                        minHeight = 32.dp,
-                        minWidth = 0.dp,
-                        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                val actionEnabled = !slot.busy && (currentItem == null || !currentItem.starting)
+                val (actionLabel, bgColor, borderColor, textColor) = when {
+                    currentItem == null -> SlotPillStyle(
+                        label = "去下载",
+                        background = colors.onSurface.copy(alpha = if (isDark) 0.08f else 0.045f),
+                        border = colors.outline.copy(alpha = if (isDark) 0.30f else 0.22f),
+                        text = colors.onSurface,
                     )
-                } else {
-                    TextButton(
-                        text = when {
-                            currentItem.starting -> "加载中"
-                            currentItem.running -> "停止"
-                            else -> "加载"
+                    currentItem.starting -> SlotPillStyle(
+                        label = "加载中",
+                        background = colors.primary.copy(alpha = if (isDark) 0.16f else 0.09f),
+                        border = colors.primary.copy(alpha = 0.22f),
+                        text = colors.primary.copy(alpha = 0.72f),
+                    )
+                    currentItem.running -> SlotPillStyle(
+                        label = "停止",
+                        background = colors.error.copy(alpha = if (isDark) 0.22f else 0.11f),
+                        border = colors.error.copy(alpha = if (isDark) 0.42f else 0.28f),
+                        text = colors.error,
+                    )
+                    else -> SlotPillStyle(
+                        label = "启动",
+                        background = colors.primary.copy(alpha = if (isDark) 0.22f else 0.11f),
+                        border = colors.primary.copy(alpha = if (isDark) 0.42f else 0.28f),
+                        text = colors.primary,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .width(64.dp)
+                        .height(32.dp)
+                        .clip(pillShape)
+                        .background(bgColor, pillShape)
+                        .border(0.75.dp, borderColor, pillShape)
+                        .clickable(enabled = actionEnabled) {
+                            if (currentItem == null) {
+                                onBrowseCatalog(slot.category)
+                            } else {
+                                onToggleStartStop(slot.category, currentItem.id, currentItem.running)
+                            }
                         },
-                        enabled = !slot.busy && !currentItem.starting,
-                        onClick = { onToggleStartStop(slot.category, currentItem.id, currentItem.running) },
-                        minHeight = 32.dp,
-                        minWidth = 0.dp,
-                        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = actionLabel,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (actionEnabled) textColor else textColor.copy(alpha = 0.45f),
+                        maxLines = 1,
                     )
                 }
             }
         }
     }
 }
+
+private data class SlotPillStyle(
+    val label: String,
+    val background: Color,
+    val border: Color,
+    val text: Color,
+)

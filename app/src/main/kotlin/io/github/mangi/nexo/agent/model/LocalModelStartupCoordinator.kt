@@ -24,10 +24,11 @@ internal object LocalModelStartupCoordinator {
 
     /** Non-blocking background warm-up when user selects or enters chat with a local model. */
     suspend fun warmSelectedOnSwitch(context: Context, providerId: String?, modelId: String?) {
-        if (providerId !in setOf(LocalModelRepository.BUILTIN_PROVIDER_ID,
-                LocalModelRepository.BUILTIN_GGUF_PROVIDER_ID, LocalModelRepository.BUILTIN_MNN_PROVIDER_ID)) return
+        if (!LocalEngineKind.isBuiltInLocalProviderId(providerId)) return
+        if (NexoLocalEngines.arbiter.state.value.hasExclusiveVoiceReservation) return
         mutex.withLock {
             withContext(Dispatchers.IO) {
+                NexoLocalEngines.bindContext(context.applicationContext)
                 if (LocalModelRepository.models.value.isEmpty()) {
                     LocalModelRepository.init(context.applicationContext)
                 }
@@ -39,13 +40,16 @@ internal object LocalModelStartupCoordinator {
 
     private suspend fun warmSelectedInternal(context: Context) {
         withContext(Dispatchers.IO) {
-            val (selection, revision) = SettingsDataStore.settingsWithModelSelectionRevision()
-            if (selection.selectedProviderId !in setOf(LocalModelRepository.BUILTIN_PROVIDER_ID,
-                    LocalModelRepository.BUILTIN_GGUF_PROVIDER_ID, LocalModelRepository.BUILTIN_MNN_PROVIDER_ID)) return@withContext
+            NexoLocalEngines.bindContext(context.applicationContext)
+            if (NexoLocalEngines.arbiter.state.value.hasExclusiveVoiceReservation) return@withContext
+            val snapshot = io.github.mangi.nexo.application.model.NexoModelCatalog.ensureLoadedSnapshot()
+            val primary = snapshot.primaryChat ?: return@withContext
+            if (!LocalEngineKind.isBuiltInLocalProviderId(primary.providerId)) return@withContext
+            val revision = SettingsDataStore.settingsWithModelSelectionRevision().second
             LocalModelRepository.init(context.applicationContext)
             val record = chooseRecord(
-                providerId = selection.selectedProviderId,
-                modelId = selection.selectedModelId,
+                providerId = primary.providerId,
+                modelId = primary.modelId,
                 models = LocalModelRepository.models.value,
             ) ?: return@withContext
             LocalModelApplicationService().warmSelectedText(record, revision)

@@ -3,6 +3,7 @@ package io.github.mangi.nexo.agent.voice
 import android.app.Application
 import android.content.ComponentName
 import android.content.Intent
+import android.os.Messenger
 import android.provider.Settings
 import io.github.mangi.nexo.core.ModuleConfig
 import org.junit.After
@@ -48,7 +49,10 @@ class NexoAssistantEntryTest {
         context.rejectServiceStart = false
     }
 
-    @After fun clearService() = setActiveService(null)
+    @After fun clearService() {
+        setActiveService(null)
+        AssistantScreenContextBridge.baseDir(context).deleteRecursively()
+    }
 
     @Test fun configuredComponentResolvesToTheRealServiceAndAssistBridgeInManifest() {
         val service = ComponentName(context, io.github.mangi.nexo.agent.voice.NexoVoiceInteractionService::class.java)
@@ -135,7 +139,27 @@ class NexoAssistantEntryTest {
         // token, absent here. Permission handling must still clean up safely.
         session.onShow(null, 0)
         assertNull(NexoAssistantScreenContexts.find(capture.id))
+        assertFalse(AssistantScreenContextBridge.entryDir(context, capture.id).exists())
         assertNull(shadowOf(context).nextStartedService)
         session.onHide()
+    }
+
+    @Test fun sessionWithOverlayPermissionHandsOffScreenContextViaBridgeAndMessenger() {
+        ShadowSettings.setCanDrawOverlays(true)
+        val session = NexoVoiceInteractionSession(context)
+        session.onPrepareShow(null, 0)
+        val capture = NexoVoiceInteractionSession::class.java.getDeclaredField("screenContext").let {
+            it.isAccessible = true
+            it.get(session) as NexoAssistantScreenContext
+        }
+        session.onShow(null, 0)
+        val started = checkNotNull(shadowOf(context).nextStartedService)
+        assertEquals(ComponentName(context, NexoAssistantOverlayService::class.java), started.component)
+        assertEquals(capture.id, started.getStringExtra(AssistantScreenContextBridge.EXTRA_CONTEXT_ID))
+        assertNotNull(started.getParcelableExtra(AssistantScreenContextBridge.EXTRA_MESSENGER, Messenger::class.java))
+        assertTrue(AssistantScreenContextBridge.entryDir(context, capture.id).exists())
+        session.onHide()
+        assertNull(NexoAssistantScreenContexts.find(capture.id))
+        assertFalse(AssistantScreenContextBridge.entryDir(context, capture.id).exists())
     }
 }

@@ -30,13 +30,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.Path
@@ -66,8 +66,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -146,62 +144,74 @@ internal fun AgentOverlayGlow(
     val pausedAccent = overlayPhaseAccent(AgentOverlayPhase.PAUSED)
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { shown = true }
-    val reveal by animateFloatAsState(if (shown) 1f else 0f, tween(420), label = "edge_reveal")
+    val revealState = animateFloatAsState(if (shown) 1f else 0f, tween(420), label = "edge_reveal")
 
-    val rotation = if (running) {
+    val rotationState = if (running) {
         val transition = rememberInfiniteTransition(label = "edge_light")
         transition.animateFloat(
             initialValue = 0f,
             targetValue = 360f,
             animationSpec = infiniteRepeatable(tween(4200, easing = LinearEasing), RepeatMode.Restart),
             label = "edge_rotation",
-        ).value
-    } else 0f
+        )
+    } else null
+
+    val edgeColorInts = remember { EdgeLightColors.map { it.toArgb() }.toIntArray() }
 
     Box(
-        modifier = Modifier.fillMaxSize().drawBehind {
+        modifier = Modifier.fillMaxSize().drawWithCache {
             val density = this.density
             val inset = 1.5f * density
+            val innerWidth = size.width - inset * 2f
+            val innerHeight = size.height - inset * 2f
+            if (innerWidth <= 0f || innerHeight <= 0f) {
+                return@drawWithCache onDrawBehind { }
+            }
             // 光带沿屏幕轮廓的连续曲线走：路径向内收 inset，转角同步减小，保证与屏幕边缘等距。
             val edge = Path().apply {
                 addSquircleRect(
-                    width = size.width - inset * 2,
-                    height = size.height - inset * 2,
+                    width = innerWidth,
+                    height = innerHeight,
                     cornerRadius = (corners.radius - inset).coerceAtLeast(0f),
                 )
                 translate(Offset(inset, inset))
             }.asAndroidPath()
-            drawIntoCanvas { canvas ->
-                if (!running) {
-                    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                        style = android.graphics.Paint.Style.STROKE
-                        strokeWidth = 3f * density
-                        color = pausedAccent.copy(alpha = 0.55f * reveal).toArgb()
+            val pausedPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                style = android.graphics.Paint.Style.STROKE
+                strokeWidth = 3f * density
+            }
+            val shaderMatrix = android.graphics.Matrix()
+            val shader = android.graphics.SweepGradient(
+                size.width / 2f, size.height / 2f, edgeColorInts, null,
+            )
+            // 外层柔光与内层亮线共用同一个旋转渐变，缓存 Paint/BlurMaskFilter/Path 避免每帧重建。
+            val haloPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                style = android.graphics.Paint.Style.STROKE
+                strokeWidth = 14f * density
+                maskFilter = android.graphics.BlurMaskFilter(12f * density, android.graphics.BlurMaskFilter.Blur.NORMAL)
+                this.shader = shader
+            }
+            val linePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                style = android.graphics.Paint.Style.STROKE
+                strokeWidth = 3f * density
+                this.shader = shader
+            }
+            onDrawBehind {
+                val reveal = revealState.value
+                drawIntoCanvas { canvas ->
+                    if (!running) {
+                        pausedPaint.color = pausedAccent.copy(alpha = 0.55f * reveal).toArgb()
+                        canvas.nativeCanvas.drawPath(edge, pausedPaint)
+                        return@drawIntoCanvas
                     }
-                    canvas.nativeCanvas.drawPath(edge, paint)
-                    return@drawIntoCanvas
+                    val rotation = rotationState?.value ?: 0f
+                    shaderMatrix.setRotate(rotation, size.width / 2f, size.height / 2f)
+                    shader.setLocalMatrix(shaderMatrix)
+                    haloPaint.alpha = (0.55f * reveal * 255).toInt().coerceIn(0, 255)
+                    linePaint.alpha = (0.95f * reveal * 255).toInt().coerceIn(0, 255)
+                    canvas.nativeCanvas.drawPath(edge, haloPaint)
+                    canvas.nativeCanvas.drawPath(edge, linePaint)
                 }
-                val shader = android.graphics.SweepGradient(
-                    size.width / 2f, size.height / 2f, EdgeLightColors.map { it.toArgb() }.toIntArray(), null,
-                ).apply {
-                    setLocalMatrix(android.graphics.Matrix().apply { setRotate(rotation, size.width / 2f, size.height / 2f) })
-                }
-                // 外层柔光与内层亮线共用同一个旋转渐变，光带看起来是一体流动的。
-                val halo = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                    style = android.graphics.Paint.Style.STROKE
-                    strokeWidth = 14f * density
-                    maskFilter = android.graphics.BlurMaskFilter(12f * density, android.graphics.BlurMaskFilter.Blur.NORMAL)
-                    this.shader = shader
-                    alpha = (0.55f * reveal * 255).toInt()
-                }
-                val line = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                    style = android.graphics.Paint.Style.STROKE
-                    strokeWidth = 3f * density
-                    this.shader = shader
-                    alpha = (0.95f * reveal * 255).toInt()
-                }
-                canvas.nativeCanvas.drawPath(edge, halo)
-                canvas.nativeCanvas.drawPath(edge, line)
             }
         }
     )

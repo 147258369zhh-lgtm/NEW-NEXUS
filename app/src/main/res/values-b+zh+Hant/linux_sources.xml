@@ -6,7 +6,6 @@
   <string name="linux_sources_priority_tab">來源與優先順序</string>
   <string name="linux_sources_custom_tab">自訂</string>
   <string name="linux_sources_latest_tab">最新正式版本</string>
-  <string name="linux_sources_distribution">Linux 系統</string>
   <string name="linux_sources_purpose">來源用途</string>
   <string name="linux_sources_transport_note">依用途選擇優先來源；失敗後嘗試其他來源。系統與工具封存檔維持官方摘要驗證。</string>
   <string name="linux_sources_china">中國來源</string>
@@ -14,7 +13,7 @@
   <string name="linux_sources_preferred">優先</string>
   <string name="linux_sources_prefer">設為優先</string>
   <string name="linux_sources_delete">刪除</string>
-  <string name="linux_sources_jdk_note">OpenJDK 官方封存檔僅支援 Debian glibc；Alpine 使用其 APK 相容版本。鏡像缺少對應正式版本時改用官方來源。</string>
+  <string name="linux_sources_jdk_note">OpenJDK 官方封存檔僅支援 Debian glibc。鏡像缺少對應正式版本時改用官方來源。</string>
   <string name="linux_sources_name">來源名稱</string>
   <string name="linux_sources_url">HTTPS 位址或封存檔路徑範本</string>
   <string name="linux_sources_security">APT security HTTPS 位址</string>
@@ -27,7 +26,6 @@
   <string name="linux_sources_save">儲存並優先使用</string>
   <string name="linux_sources_invalid">來源無效</string>
   <string name="linux_sources_rootfs">RootFS 系統映像</string>
-  <string name="linux_sources_apk">APK 套件</string>
   <string name="linux_sources_apt">APT 套件</string>
   <string name="linux_sources_uv">uv 工具封存檔</string>
   <string name="linux_sources_node">Node.js 封存檔</string>

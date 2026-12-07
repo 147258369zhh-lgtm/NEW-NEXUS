@@ -24,7 +24,7 @@ class AutomationFilePipelineTest {
     private val authority = "nexo.automation.test.documents"
     private lateinit var provider: BackupTestDocumentsProvider
     @Before fun setup() {
-        AgentTaskDatabase.closeForTests(); context.deleteDatabase("nexo_task.db")
+        AgentTaskDatabase.closeForTests(); io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         provider = BackupTestDocumentsProvider()
         provider.attachInfo(context, ProviderInfo().apply { authority = this@AutomationFilePipelineTest.authority; exported = true; grantUriPermissions = true
             readPermission = Manifest.permission.MANAGE_DOCUMENTS; writePermission = Manifest.permission.MANAGE_DOCUMENTS })

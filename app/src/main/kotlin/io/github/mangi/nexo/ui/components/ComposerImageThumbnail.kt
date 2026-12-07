@@ -1,5 +1,6 @@
 package io.github.mangi.nexo.ui.components
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -8,8 +9,11 @@ import android.util.LruCache
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import io.github.mangi.nexo.storage.MediaArtifactStore
 import java.io.File
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
@@ -19,38 +23,59 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
-private object ComposerImageThumbnails {
+internal object ComposerImageThumbnails {
     private val decodeSlots = Semaphore(2)
     private val thumbnails = object : LruCache<String, Bitmap>(6 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
+    private val sourceToKey = LruCache<String, String>(64)
 
-    suspend fun load(source: String): ImageBitmap? = withContext(Dispatchers.IO) {
+    fun evictAll() {
+        thumbnails.evictAll()
+        sourceToKey.evictAll()
+    }
+
+    fun peek(source: String): ImageBitmap? {
+        if (source.length > 512) return null
+        val key = sourceToKey.get(source) ?: return null
+        return thumbnails.get(key)?.asImageBitmap()
+    }
+
+    suspend fun load(context: Context, source: String): ImageBitmap? = withContext(Dispatchers.IO) {
         decodeSlots.withPermit {
-            val file = if (source.startsWith("file:")) Uri.parse(source).path?.let(::File) else null
+            val resolved = MediaArtifactStore.resolveToFileUri(context, source)
+            val file = if (resolved.startsWith("file:")) Uri.parse(resolved).path?.let(::File) else null
             val key = if (file != null) {
                 "file:${file.path}:${file.length()}:${file.lastModified()}"
             } else {
                 // A digest keeps the cache from retaining entire encoded images as map keys.
-                Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(source.toByteArray()), Base64.NO_WRAP)
+                Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(resolved.toByteArray()), Base64.NO_WRAP)
             }
             val cached = thumbnails.get(key)
-            if (cached != null) return@withPermit cached.asImageBitmap()
+            if (cached != null) {
+                if (source.length <= 512) sourceToKey.put(source, key)
+                return@withPermit cached.asImageBitmap()
+            }
             val bitmap = if (file != null) runCatching {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(file.path, bounds)
                 BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sampleSize(bounds) })
-            }.getOrNull() else decodeInlineBitmap(source)
+            }.getOrNull() else decodeInlineBitmap(resolved)
             currentCoroutineContext().ensureActive()
-            bitmap?.also { thumbnails.put(key, it) }?.asImageBitmap()
+            bitmap?.also {
+                thumbnails.put(key, it)
+                if (source.length <= 512) sourceToKey.put(source, key)
+            }?.asImageBitmap()
         }
     }
 }
 
 @Composable
 internal fun rememberDataUrlBitmap(dataUrl: String): ImageBitmap? {
-    val bitmap by produceState<ImageBitmap?>(null, dataUrl) {
-        value = ComposerImageThumbnails.load(dataUrl)
+    val context = LocalContext.current
+    val initialBitmap = remember(dataUrl) { ComposerImageThumbnails.peek(dataUrl) }
+    val bitmap by produceState(initialValue = initialBitmap, dataUrl) {
+        value = ComposerImageThumbnails.load(context, dataUrl)
     }
     return bitmap
 }

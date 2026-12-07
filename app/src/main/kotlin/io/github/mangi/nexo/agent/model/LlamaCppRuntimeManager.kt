@@ -18,6 +18,7 @@ import io.github.mangi.nexo.data.repository.LocalRuntimeBackendPolicy
 import io.github.mangi.nexo.data.repository.LocalRuntimePowerPolicy
 import io.github.mangi.nexo.data.repository.LocalRuntimeThermalPolicy
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,7 +27,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -50,21 +50,28 @@ internal object LlamaCppRuntimeManager {
 
     @Volatile private var appContext: Context? = null
     @Volatile private var active: ActiveRuntime? = null
-    private var idleJob: Job? = null
+    @Volatile private var busy: Boolean = false
+    @Volatile private var requestJournal: GgufRequestJournal? = null
 
     fun initialize(context: Context) {
         appContext = context.applicationContext
+        NexoLocalEngines.bindContext(context.applicationContext)
         LocalModelRepository.init(context.applicationContext)
         LocalModelNativeCrashGuard.initialize(context.applicationContext)
+        requestJournal = GgufRequestJournal(GgufFileRequestJournalPersistence(context.applicationContext))
     }
+
+    fun activeRecordId(): String? = active?.takeIf { it.session.alive }?.recordId
+    fun activeHostPid(): Int? = active?.takeIf { it.session.alive }?.session?.pid
+    fun isBusy(): Boolean = busy
+    fun idleTimeoutMs(): Long = (active?.settings?.idleUnloadMinutes ?: 10).coerceIn(1, 120) * 60_000L
 
     suspend fun warmUp(
         recordId: String,
         launchKind: NativeLaunchKind = NativeLaunchKind.USER,
     ): LocalModelRuntimeSnapshot = withContext(inferenceDispatcher) {
         mutex.withLock {
-            val runtime = acquire(recordId, forceReload = false, launchKind = launchKind)
-            scheduleIdleUnload(recordId, runtime)
+            acquire(recordId, forceReload = false, launchKind = launchKind)
             LocalModelRepository.runtime.value
         }
     }
@@ -73,8 +80,6 @@ internal object LlamaCppRuntimeManager {
         mutex.withLock {
             val current = active ?: return@withLock
             if (recordId != null && current.recordId != recordId) return@withLock
-            idleJob?.cancelAndJoin()
-            idleJob = null
             active = null
             closeRuntime(current)
             LocalModelRepository.publishRuntimeSnapshot(
@@ -86,14 +91,49 @@ internal object LlamaCppRuntimeManager {
         }
     }
 
-    fun complete(
+    suspend fun complete(
         recordId: String,
         systemPrompt: String,
         messages: JSONArray,
         runController: AgentRunController,
+        runId: String = "gguf:${UUID.randomUUID()}",
         outputTokenCeiling: Int? = null,
         onDelta: (String) -> Unit,
-    ): LocalRuntimeCompletion = runBlocking(inferenceDispatcher) {
+    ): LocalRuntimeCompletion {
+        val digest = GgufRequestJournal.digest(runId, recordId, systemPrompt, messages.toString(), outputTokenCeiling)
+        val journal = requestJournal
+        if (journal != null) {
+            check(journal.admit(runId, recordId, digest) == GgufRequestAdmission.NEW) {
+                "GGUF_RUN_NO_REPLAY_OR_ID_CONFLICT"
+            }
+        }
+        return try {
+            completeInternal(recordId, systemPrompt, messages, runController, runId, outputTokenCeiling, onDelta)
+                .also { journal?.finish(runId, GgufRequestOutcome.SUCCESS) }
+        } catch (failure: Throwable) {
+            if (journal != null && journal.record(runId)?.outcome == GgufRequestOutcome.RUNNING) {
+                val outcome = if (
+                    failure is AgentRunCancelledException || runController.isCancelled || failure is CancellationException
+                ) {
+                    GgufRequestOutcome.CANCELED
+                } else {
+                    GgufRequestOutcome.FAILED
+                }
+                journal.finish(runId, outcome, failure.javaClass.simpleName)
+            }
+            throw failure
+        }
+    }
+
+    private suspend fun completeInternal(
+        recordId: String,
+        systemPrompt: String,
+        messages: JSONArray,
+        runController: AgentRunController,
+        runId: String,
+        outputTokenCeiling: Int?,
+        onDelta: (String) -> Unit,
+    ): LocalRuntimeCompletion = withContext(inferenceDispatcher) {
         withGenerationRuntime(recordId, runController) { runtime ->
             val parsedTurns = parseTurns(messages, systemPrompt)
             require(parsedTurns.any { it.role == "user" }) { "本地模型请求中没有用户消息" }
@@ -150,7 +190,7 @@ internal object LlamaCppRuntimeManager {
                 )
                 var firstFailure: Throwable? = null
                 val result = try {
-                    generate(runtime, roles, contents, floats, ints, runController) { delta ->
+                    generate(runtime, runId, roles, contents, floats, ints, runController) { delta ->
                         if (firstTokenAt == null) {
                             firstTokenAt = SystemClock.elapsedRealtime()
                             LocalRuntimePromptBudget.firstToken(
@@ -162,17 +202,20 @@ internal object LlamaCppRuntimeManager {
                         onDelta(delta)
                     }
                 } catch (failure: Throwable) {
+                    val cause = (failure as? LlamaNativeGenerationFailure)?.cause ?: failure
+                    if ((cause as? AgentModelFailure)?.code == "GGUF_OUTCOME_UNKNOWN") throw failure
                     runController.throwIfCancelled()
                     if (failure is CancellationException || failure is AgentRunCancelledException) throw failure
                     firstFailure = failure
                     null
                 }
                 val finalResult = if (result == null && rendered.isEmpty() && firstFailure != null &&
+                    runtime.session.alive &&
                     runtime.requestedSettings.backend == LocalRuntimeBackendPolicy.AUTO &&
                     runtime.backendPolicy == LocalRuntimeBackendPolicy.GPU
                 ) {
                     // A driver can accept engine initialization and then fail on the first GPU graph.
-                    // Retry once on CPU only when no token has been emitted, avoiding duplicated output.
+                    // Retry once on CPU only when the host is still alive and no token has been emitted.
                     active = null
                     closeRuntime(runtime)
                     val cpuSettings = runtime.requestedSettings.copy(backend = LocalRuntimeBackendPolicy.CPU)
@@ -187,7 +230,7 @@ internal object LlamaCppRuntimeManager {
                     val cpuPublisher = LocalRuntimeMetricsEstimator.createLivePublisher(
                         recordId, cpuRuntime.backendName, cpuRuntime.loadedAt, generationStartedAt,
                     )
-                    generate(cpuRuntime, roles, contents, floats, ints, runController) { delta ->
+                    generate(cpuRuntime, runId, roles, contents, floats, ints, runController) { delta ->
                         if (firstTokenAt == null) {
                             firstTokenAt = SystemClock.elapsedRealtime()
                             LocalRuntimePromptBudget.firstToken(
@@ -309,15 +352,19 @@ internal object LlamaCppRuntimeManager {
     private suspend fun <T> withGenerationRuntime(
         recordId: String, controller: AgentRunController, block: suspend (ActiveRuntime) -> T,
     ): T = mutex.withLock {
-        checkResources(recordId)
-        val runtime = acquire(recordId, false, NativeLaunchKind.USER, controller)
+        busy = true
         try {
-            block(runtime)
-        } finally {
-            active?.takeIf { it.session.alive }?.let { current ->
-                LocalModelRepository.finishRuntimeGeneration(current.recordId, current.backendName, current.loadedAt)
-                scheduleIdleUnload(current.recordId, current)
+            checkResources(recordId)
+            val runtime = acquire(recordId, false, NativeLaunchKind.USER, controller)
+            try {
+                block(runtime)
+            } finally {
+                active?.takeIf { it.session.alive }?.let { current ->
+                    LocalModelRepository.finishRuntimeGeneration(current.recordId, current.backendName, current.loadedAt)
+                }
             }
+        } finally {
+            busy = false
         }
     }
 
@@ -353,12 +400,8 @@ internal object LlamaCppRuntimeManager {
             ) {
                 current.requestedSettings = requestedSettings
                 current.settings = requestedSettings.withLoadedNativeConstraints(current.settings)
-                idleJob?.cancel()
-                idleJob = null
                 return current
             }
-            idleJob?.cancelAndJoin()
-            idleJob = null
             active = null
             closeRuntime(current)
         }
@@ -480,11 +523,16 @@ internal object LlamaCppRuntimeManager {
                         loadedAt = System.currentTimeMillis(),
                         loadDurationMs = SystemClock.elapsedRealtime() - loadStartedAt,
                     )
-                    // Skip redundant token prefill warmup on automatic re-loads of an already-verified model.
-                    if (descriptor.record.lastVerifiedAt != null && launchKind == NativeLaunchKind.AUTOMATIC) {
+                    // Skip redundant token prefill warmup on automatic re-loads only when no unresolved crash/disconnect exists.
+                    val hasUnresolvedCrash = LocalModelNativeCrashGuard.hasUnresolvedCrashOrDisconnect(
+                        record = descriptor.record,
+                        engine = NativeModelEngine.LLAMA_CPP,
+                        backend = backendId,
+                    )
+                    if (descriptor.record.lastVerifiedAt != null && launchKind == NativeLaunchKind.AUTOMATIC && !hasUnresolvedCrash) {
                         LocalModelNativeCrashGuard.phase(attempt, "warmup-skipped")
                         check(loaded.session.alive) { "GGUF 引擎在预热时退出" }
-                        attempt.completed()
+                        LocalModelNativeCrashGuard.finishWarmupSkipped(attempt)
                     } else {
                         warmLoadedRuntime(loaded, attempt, runController)
                     }
@@ -516,6 +564,7 @@ internal object LlamaCppRuntimeManager {
 
     private fun generate(
         runtime: ActiveRuntime,
+        runId: String,
         roles: Array<ByteArray>,
         contents: Array<ByteArray>,
         floats: FloatArray,
@@ -531,7 +580,7 @@ internal object LlamaCppRuntimeManager {
             backend = runtime.backendId,
             phase = "generation",
             processId = runtime.session.pid,
-            processName = "${requireNotNull(appContext).packageName}:gguf",
+            processName = runtime.session.processName,
         )
         val sink: (ByteArray) -> Boolean = sink@{ bytes ->
             if (runController.isCancelled) return@sink false
@@ -560,10 +609,32 @@ internal object LlamaCppRuntimeManager {
             attempt.completed()
             return result
         } catch (failure: Throwable) {
+            val hostLost = failure is DeadObjectException || !runtime.session.alive
             finishFailedAttempt(attempt, runtime.session, failure)
+            val mapped = if (hostLost) {
+                requestJournal?.markUnknown(runId, "BINDER_DIED")
+                if (active === runtime) active = null
+                closeRuntime(runtime)
+                LocalModelRepository.publishRuntimeSnapshot(
+                    LocalModelRuntimeSnapshot(
+                        recordId = runtime.recordId,
+                        state = LocalModelRuntimeState.FAILED,
+                        backend = runtime.backendName,
+                        message = "GGUF 引擎进程已退出；本次结果未知，请确认后再重试",
+                    ),
+                )
+                AgentModelFailure(
+                    code = "GGUF_OUTCOME_UNKNOWN",
+                    retryable = false,
+                    message = "GGUF 引擎进程已退出；本次生成结果未知，已停止自动重放。",
+                    cause = failure,
+                )
+            } else {
+                LocalRuntimePromptBudget.failure("llama.cpp", runtime.recordId, failure)
+            }
             throw LlamaNativeGenerationFailure(
                 stats = nativeStats,
-                cause = LocalRuntimePromptBudget.failure("llama.cpp", runtime.recordId, failure),
+                cause = mapped,
             )
         }
     }
@@ -640,8 +711,6 @@ internal object LlamaCppRuntimeManager {
                 val current = active ?: return@withLock
                 if (current.session.alive) return@withLock
                 active = null
-                idleJob?.cancel()
-                idleJob = null
                 closeRuntime(current)
                 LocalModelRepository.publishRuntimeSnapshot(LocalModelRuntimeSnapshot(
                     recordId = current.recordId, state = LocalModelRuntimeState.FAILED,
@@ -675,33 +744,15 @@ internal object LlamaCppRuntimeManager {
         }
     }
 
-    private fun scheduleIdleUnload(recordId: String, runtime: ActiveRuntime) {
-        idleJob?.cancel()
-        idleJob = scope.launch {
-            delay(runtime.settings.idleUnloadMinutes.coerceIn(1, 120) * 60_000L)
-            mutex.withLock {
-                if (active !== runtime || idleJob !== currentCoroutineContext()[Job]) return@withLock
-                idleJob = null
-                active = null
-                closeRuntime(runtime)
-                LocalModelRepository.publishRuntimeSnapshot(
-                    LocalModelRuntimeSnapshot(recordId = recordId, state = LocalModelRuntimeState.STOPPED),
-                )
-            }
-        }
-    }
-
     /** Releases an idle GGUF model under memory pressure; an active turn completes first. */
     fun requestMemoryRelief(critical: Boolean) {
         val recordId = active?.recordId ?: return
-        if (!critical && idleJob == null) return
+        if (!critical && isBusy()) return
         scope.launch {
             mutex.withLock {
                 val current = active ?: return@withLock
                 if (current.recordId != recordId) return@withLock
-                if (!critical && idleJob == null) return@withLock
-                idleJob?.cancelAndJoin()
-                idleJob = null
+                if (!critical && isBusy()) return@withLock
                 active = null
                 closeRuntime(current)
                 LocalModelRepository.publishRuntimeSnapshot(

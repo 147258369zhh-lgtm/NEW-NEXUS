@@ -136,7 +136,7 @@ class TerminalInputPathMappingTest {
         // 纯字符串断言，使用 Android 命名空间的 POSIX 路径。
         val inputs = "/data/user/0/com.example.app/files/terminal-user/workspace"
         val chroot = ShellProcessSupervisor().buildLinuxPayload(
-            rootfsPath = "/tree/terminal/alpine/rootfs",
+            rootfsPath = "/tree/terminal/debian/rootfs",
             command = "pwd",
             inputsWorkspace = inputs,
         )

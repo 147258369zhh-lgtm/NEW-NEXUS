@@ -3,6 +3,7 @@ package io.github.mangi.nexo.data.update
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import org.json.JSONObject
 
@@ -35,14 +36,31 @@ internal object AppUpdateChecker {
             if (response.isRedirect) throw IOException("更新源发生重定向，已拒绝")
             val json = runCatching { JSONObject(response.body.string()) }
                 .getOrElse { throw IOException("GitHub Release 响应不是有效 JSON", it) }
-            val tag = json.optString("tag_name").trim()
-            val url = json.optString("html_url").trim()
-            if (tag.isEmpty() || url.isEmpty()) {
-                throw IOException("GitHub Release 响应缺少 tag_name/html_url")
-            }
-            return AppLatestRelease(version = tag.removePrefix("v"), url = url)
+            return parseRelease(json)
         }
     }
+
+    internal fun parseRelease(json: JSONObject): AppLatestRelease {
+        val tag = json.optString("tag_name").trim()
+        if (!stableTag.matches(tag) || json.optBoolean("draft") || json.optBoolean("prerelease")) {
+            throw IOException("更新源没有正式版本")
+        }
+        val fileName = "Nexo-$tag.apk"
+        val assets = json.optJSONArray("assets") ?: throw IOException("正式版缺少 APK")
+        for (index in 0 until assets.length()) {
+            val asset = assets.optJSONObject(index) ?: continue
+            if (asset.optString("name") != fileName || asset.optString("state") != "uploaded" || asset.optLong("size") <= 0L) continue
+            val url = asset.optString("browser_download_url").toHttpUrlOrNull() ?: continue
+            if (url.isHttps && url.host == "github.com" && url.port == 443 && url.username.isEmpty() &&
+                url.password.isEmpty() && url.query == null && url.fragment == null &&
+                url.pathSegments == listOf("147258369zhh-lgtm", "NEW-NEXUS", "releases", "download", tag, fileName)) {
+                return AppLatestRelease(version = tag.removePrefix("v"), url = url.toString())
+            }
+        }
+        throw IOException("没有找到该版本的正式 APK")
+    }
+
+    private val stableTag = Regex("""v[0-9]+\.[0-9]+\.[0-9]+""")
 
     fun isNewer(latest: String, current: String): Boolean {
         val latestParts = latest.removePrefix("v").split('.')

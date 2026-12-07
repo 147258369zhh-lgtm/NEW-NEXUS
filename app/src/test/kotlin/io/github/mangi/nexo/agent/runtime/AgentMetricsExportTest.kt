@@ -35,9 +35,9 @@ class AgentMetricsExportTest {
     @Before fun setup() = runBlocking(Dispatchers.IO) {
         AgentRunMetricsStore.flush()
         AgentMetricsDatabase.closeForTests()
-        context.deleteDatabase(AgentMetricsDatabase.NAME)
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         LocalModelMetricsDatabase.closeForTests()
-        context.deleteDatabase(LocalModelMetricsDatabase.NAME)
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         val record = AgentRunMetricsRecord(recordId = "run", runId = "run", ownerSession = "PRIVATE_SESSION",
             source = "meeting", operation = "chat", conversationId = "", roomId = "room", taskId = "", projectId = "",
             startedAt = 100, updatedAt = 500, completedAt = 500, durationMs = 400,

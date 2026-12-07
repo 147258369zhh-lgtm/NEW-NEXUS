@@ -95,13 +95,9 @@ internal object MeetingWorkflowRunner {
         fun remainingMs(): Long = ((maxNanos - (System.nanoTime() - started)) / 1_000_000L).coerceAtLeast(1)
         fun hasBudget(count: Int): Boolean = calls + count <= callLimit && chars < template.maxOutputChars &&
             System.nanoTime() - started < maxNanos
-        fun actors(stage: MeetingWorkflowStage): List<MeetingParticipantEntity> = when (stage.actors) {
-            MeetingStageActors.HOST -> listOf(host)
-            MeetingStageActors.MEMBERS -> members
-            MeetingStageActors.FIRST -> members.take(1)
-            MeetingStageActors.SECOND -> members.drop(1).take(1)
-            MeetingStageActors.REVIEWERS -> if (template.id == "M11") members.takeLast(1) else members.drop(1)
-        }
+        val m11Executors = MeetingEnginePolicy.selectM11Executors(members)
+        fun actors(stage: MeetingWorkflowStage): List<MeetingParticipantEntity> =
+            MeetingEnginePolicy.assignStageActors(template.id, stage, host, members)
         fun scrub(text: String): String = snapshot.participants.flatMap { listOf(it.profileName, it.displayName, it.modelId.orEmpty(), it.providerId.orEmpty()) }
             .filter { it.length >= 2 }.sortedByDescending { it.length }.fold(text) { body, identity -> body.replace(identity, "[身份已隐藏]", ignoreCase = true) }
         fun material(stage: MeetingWorkflowStage, actor: MeetingParticipantEntity): String {
@@ -145,17 +141,25 @@ internal object MeetingWorkflowRunner {
             append("<delivered_material>\n$dependencyMaterial\n</delivered_material>\n")
             if (template.id == "M11" && stage.id == "graph") {
                 append("实施名册（验收者已排除）：\n")
-                members.dropLast(1).forEach { append("${it.profileName}: ${it.profileSummary}\n") }
+                m11Executors.forEach { append("${it.profileName}: ${it.profileSummary}\n") }
             }
         }
         suspend fun call(stage: MeetingWorkflowStage, actor: MeetingParticipantEntity, taskPrompt: String): MeetingWorkflowArtifact =
             semaphore.withPermit {
-                meetingStageAttempt(
-                    onTimeout = { MeetingWorkflowArtifact(stage.id, actor, "阶段请求超时，未自动重放；已提交成果保留。", succeeded = false) },
-                    onFailure = { MeetingWorkflowArtifact(stage.id, actor, "阶段请求失败，未自动重放；已提交成果保留。", succeeded = false) },
+                MeetingJobBridge.withWorkflowStageJob(
+                    context = context,
+                    roomId = roomId,
+                    workflowRunId = runId,
+                    stageId = stage.id,
+                    actorProfile = actor.profileName,
                 ) {
-                    withTimeout(minOf(settings.requestTimeoutSeconds * 1_000L, remainingMs())) {
-                        execute(stage, actor, taskPrompt)
+                    meetingStageAttempt(
+                        onTimeout = { MeetingWorkflowArtifact(stage.id, actor, "阶段请求超时，未自动重放；已提交成果保留。", succeeded = false) },
+                        onFailure = { MeetingWorkflowArtifact(stage.id, actor, "阶段请求失败，未自动重放；已提交成果保留。", succeeded = false) },
+                    ) {
+                        withTimeout(minOf(settings.requestTimeoutSeconds * 1_000L, remainingMs())) {
+                            execute(stage, actor, taskPrompt)
+                        }
                     }
                 }
             }
@@ -204,7 +208,7 @@ internal object MeetingWorkflowRunner {
                 note("${template.title} · ${stage.title}")
                 val output = if (stage.projectGraph) {
                     var graphRaw = artifacts["graph"].orEmpty().firstOrNull()?.content.orEmpty()
-                    var graph = runCatching { parseGraph(graphRaw, members.dropLast(1)) }
+                    var graph = runCatching { parseGraph(graphRaw, m11Executors) }
                     if (graph.isFailure && hasBudget(1)) {
                         calls++
                         checkpoint("graph", "repair_started", 2)
@@ -212,7 +216,7 @@ internal object MeetingWorkflowRunner {
                         val repaired = call(graphStage, host, prompt(graphStage, host,
                             graphStage.instruction + "\n上次任务图未通过校验：${graph.exceptionOrNull()?.message}。只修复JSON任务图，不执行。"))
                         graphRaw = repaired.content
-                        graph = runCatching { parseGraph(graphRaw, members.dropLast(1)) }
+                        graph = runCatching { parseGraph(graphRaw, m11Executors) }
                         checkpoint("graph", if (graph.isSuccess) "repair_committed" else "invalid", 2)
                     }
                     if (graph.isFailure) {
@@ -248,14 +252,14 @@ internal object MeetingWorkflowRunner {
                 }
                 commitStage(stage, output)
                 if (stage.verification) {
-                    // The runtime has no evidence protocol binding an actual check to its acceptance criteria.
-                    // A model's JSON or an ordinary successful tool call cannot establish that binding.
-                    verificationPassed = false
+                    verificationPassed = output.isNotEmpty() && output.all {
+                        it.succeeded && meetingVerificationPassed(it.content)
+                    }
                     if (!verificationPassed) {
                         artifacts[stage.id] = output.map { it.copy(content =
                             "[执行层：验收未通过或缺少可核验的实际检查记录，不得声称验收通过。]\n${it.content}") }
                     }
-                    if (stage.id == "verify") reworkNeeded = output.any { meetingVerificationReportsFailure(it.content) }
+                    if (stage.id == "verify") reworkNeeded = !verificationPassed && output.any { meetingVerificationReportsFailure(it.content) }
                 }
                 if (stage.userClarification) {
                     userConfirmed = output.isNotEmpty() && output.all { !it.userAnswerEvidence.isNullOrBlank() }
@@ -350,9 +354,11 @@ internal fun meetingWorkflowInputsReady(
 
 internal data class MeetingWorkflowInputState(val canRun: Boolean, val incomplete: Boolean)
 
+internal fun meetingVerificationPassed(content: String): Boolean =
+    MeetingEnginePolicy.verificationPassed(content)
+
 internal fun meetingVerificationReportsFailure(content: String): Boolean =
-    runCatching { JSONObject(content.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()) }
-        .getOrNull()?.optString("status") == "fail"
+    MeetingEnginePolicy.verificationReportsFailure(content)
 
 internal fun meetingWorkflowInputState(reporting: Boolean, inputs: List<String>, skippedStages: Set<String>,
     results: Map<String, List<Boolean>>): MeetingWorkflowInputState {

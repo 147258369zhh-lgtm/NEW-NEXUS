@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yetone/magpie/internal/androiddns"
 	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/provider"
@@ -42,6 +43,7 @@ func runDaemon() {
 	}
 	_ = os.Setenv("DO_NOT_TRACK", "1")
 	log.SetOutput(io.Discard)
+	androiddns.Install()
 	appdir.UseExecutable("")
 	gateway.Version = revision
 
@@ -501,10 +503,10 @@ func handleDaemonControl(w http.ResponseWriter, r *http.Request) {
 func daemonPresetRegionGroup(id string) string {
 	switch id {
 	case "deepseek", "moonshot-cn", "kimi-code-cn", "zhipu", "minimax-cn",
-		"stepfun-cn", "xiaomi", "longcat", "baidu-qianfan", "tencent-cloud",
-		"huaweicloud", "volcengine", "qwen-cn", "qwen-token-plan", "bailian-token-plan",
-		"bailian-decision", "siliconflow", "modelscope", "302ai", "aihubmix",
-		"cherryin", "yylx", "pipellm":
+		"stepfun-cn", "xiaomi", "longcat", "teleai", "baidu-qianfan", "tencent-cloud",
+		"huaweicloud", "volcengine", "volcengine-decision", "qwen-cn", "qwen-token-plan",
+		"bailian-token-plan", "bailian-decision", "siliconflow", "modelscope", "302ai",
+		"aihubmix", "cherryin", "yylx", "pipellm":
 		return "cn"
 	default:
 		return "global"

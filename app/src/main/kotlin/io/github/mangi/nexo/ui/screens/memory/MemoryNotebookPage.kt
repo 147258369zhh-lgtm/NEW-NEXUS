@@ -166,7 +166,10 @@ internal fun MemoryNotebookPage(
                                 body = note.content,
                             )
                         }
-                        draftPreview != null -> itemsIndexed(draftPreview) { _, (topic, body) ->
+                        draftPreview != null -> itemsIndexed(
+                            items = draftPreview,
+                            key = { index, (topic, body) -> "draft:$index:${topic.hashCode()}:${body.hashCode()}" },
+                        ) { _, (topic, body) ->
                             MemoryNotebookSection(
                                 topic = topic,
                                 body = body,

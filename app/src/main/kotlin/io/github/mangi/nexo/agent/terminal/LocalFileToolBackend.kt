@@ -1,5 +1,6 @@
 package io.github.mangi.nexo.agent.terminal
 
+import io.github.mangi.nexo.data.repository.AgentRuntimeLimitsStore
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -327,8 +328,10 @@ internal class LocalFileToolBackend(
 
     private companion object {
         val writeLock = Any()
-        const val MAX_READ_BYTES = 16_384
-        const val MAX_WRITE_BYTES = 512 * 1024
+        val MAX_READ_BYTES: Int
+            get() = AgentRuntimeLimitsStore.current().fileReadMaxKb * 1024
+        val MAX_WRITE_BYTES: Int
+            get() = AgentRuntimeLimitsStore.current().fileWriteMaxKb * 1024
         const val MAX_DIRECTORY_PAGE = 200
         const val MAX_DIRECTORY_POSITION = 1_000_000
         const val MAX_COPY_ENTRIES = 20_000L

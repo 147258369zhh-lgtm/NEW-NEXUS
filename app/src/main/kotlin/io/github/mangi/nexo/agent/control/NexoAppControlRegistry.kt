@@ -142,8 +142,6 @@ internal object NexoAppControlRegistry {
         registerNavigation()
         registerSettings()
         registerStructuredSettings()
-        registerProvider(io.github.mangi.nexo.agent.packages.PackageControlProvider)
-        registerProvider(io.github.mangi.nexo.agent.packages.PackageWorkshopControlProvider)
         registerProvider(io.github.mangi.nexo.agent.plugin2.Plugin2ControlProvider)
         registerProvider(io.github.mangi.nexo.agent.terminal.LinuxResourceControlProvider)
         registerProvider(BackupSettingsControlProvider)
@@ -152,7 +150,7 @@ internal object NexoAppControlRegistry {
         registerProvider(RuntimePreferenceControlProvider)
         registerProvider(ConnectorSettingsControlProvider)
         registerProvider(ApiConnectorSettingsControlProvider)
-        registerProvider(ProviderSettingsControlProvider)
+        registerProvider(ProviderSettingsControlProvider); registerProvider(StewardControlProvider)
         registerProvider(WebToolsSettingsControlProvider)
         registerReadOnlyState()
         registerModelState()
@@ -266,22 +264,7 @@ internal object NexoAppControlRegistry {
         requireLiveSettingsGrant(context, origin)
         NexoControlSchema.validate(definition.info.parameters, parameters)
         val permissionMode = AgentPermissionPolicy.effectiveMode()
-        val needsApproval = AgentPermissionPolicy.requiresManualAppControl(
-            mode = permissionMode,
-            isWrite = definition.info.danger == NexoControlDanger.WRITE,
-            isConfirm = definition.info.danger == NexoControlDanger.CONFIRM,
-            capabilityId = definition.info.id,
-            arguments = parameters,
-        )
-        if (needsApproval) {
-            val approved = NexoAppControlConfirmation.awaitApproval(
-                definition.info,
-                JSONObject(parameters.toString()).put("approval_mode", permissionMode.wireValue),
-            )
-            if (!approved) {
-                throw NexoControlException("USER_CANCELLED", "用户已取消操作，未修改任何数据")
-            }
-        }
+        NexoControlPolicyAdapter.authorizeAppControl(context, definition.info, parameters, permissionMode, origin)
         return if (id.startsWith("settings.")) settingsMutationLock.withLock {
             executeDefinition(context, definition, parameters, origin, durable = true, approvedMode = permissionMode)
         } else executeDefinition(context, definition, parameters, origin, durable = false, approvedMode = permissionMode)
@@ -377,19 +360,14 @@ internal object NexoAppControlRegistry {
             throw NexoControlException("REMOTE_SETTINGS_REQUEST_ONLY", "远端 Agent 不能撤销本机设置")
         }
         val permissionMode = AgentPermissionPolicy.effectiveMode()
-        val needsApproval = AgentPermissionPolicy.requiresManualAppControl(
-            mode = permissionMode,
-            isWrite = definition.info.danger == NexoControlDanger.WRITE,
-            isConfirm = definition.info.danger == NexoControlDanger.CONFIRM,
-            capabilityId = definition.info.id,
-            arguments = JSONObject().put("auditId", auditId),
+        NexoControlPolicyAdapter.authorizeAppControl(
+            context,
+            definition.info,
+            JSONObject().put("auditId", auditId).put("restore", before),
+            permissionMode,
+            currentCoroutineContext()[SettingsControlOrigin],
+            isUndo = true,
         )
-        if (needsApproval) {
-            if (!NexoAppControlConfirmation.awaitApproval(definition.info,
-                    JSONObject().put("auditId", auditId).put("restore", before).put("approval_mode", permissionMode.wireValue))) {
-                throw NexoControlException("USER_CANCELLED", "用户已取消撤销")
-            }
-        }
         settingsMutationLock.withLock {
         val current = snapshotOrRead(definition, context, entry.optJSONObject("parameters") ?: JSONObject())
             ?: throw NexoControlException("ROLLBACK_SNAPSHOT_MISSING", "当前设置不可读取")
@@ -857,6 +835,7 @@ internal object NexoAppControlRegistry {
                                         put(role.providerKey, JSONObject().put("type", JSONArray().put("string").put("null")))
                                         put(role.modelKey, JSONObject().put("type", JSONArray().put("string").put("null")))
                                     }
+                                    ModelRoleRoutingControlSupport.appendSchemaProperties(this)
                                 },
                         )
                         .put("additionalProperties", false),
@@ -890,6 +869,7 @@ internal object NexoAppControlRegistry {
                     validate(settings.transcriptModelId, settings.transcriptProviderId, before.transcriptModelId, before.transcriptProviderId, "语音整理")
                     validate(settings.promptOptimizationModelId, settings.promptOptimizationProviderId,
                         before.promptOptimizationModelId, before.promptOptimizationProviderId, "提示词优化")
+                    ModelRoleRoutingControlSupport.validateExtendedRoles(settings, before, providers)
                     EntryTextModelRole.entries.forEach { role ->
                         val binding = settings.entryBinding(role) ?: return@forEach
                         if (binding != before.entryBinding(role)) {
@@ -922,7 +902,7 @@ internal object NexoAppControlRegistry {
                     canRead = true,
                 ),
                 read = {
-                    val config = RuntimeConfigRepository.currentRuntimeConfig()
+                    val config = io.github.mangi.nexo.application.model.NexoModelCatalog.currentPrimaryRuntimeConfig()
                         ?: throw NexoControlException("MODEL_NOT_CONFIGURED", "尚未配置可用模型")
                     JSONObject()
                         .put("providerId", config.providerId)
@@ -1079,12 +1059,16 @@ internal object NexoAppControlRegistry {
                 rollback = { _, before ->
                     val settings = before.toModelCandidateSettings()
                     SettingsDataStore.setModelCandidateSettings(settings)
+                    val head = settings.candidates.firstOrNull { it.enabled }
+                    SettingsDataStore.setSelection(head?.providerId, head?.modelId)
                     settings.toJson().put("rolledBack", true)
                 },
                 execute = { _, parameters ->
                     require(parameters.optJSONArray("candidates") != null) { "缺少候选顺序数组" }
                     val settings = parameters.toModelCandidateSettings().copy(globalOrder = true).normalized()
                     SettingsDataStore.setModelCandidateSettings(settings)
+                    val head = settings.candidates.firstOrNull { it.enabled }
+                    SettingsDataStore.setSelection(head?.providerId, head?.modelId)
                     settings.toJson()
                 },
             ),
@@ -1144,9 +1128,6 @@ internal object NexoAppControlRegistry {
                 )
                 .put("textScheduling", io.github.mangi.nexo.agent.runtime.LocalInferenceScheduling.snapshot())
                 .put("embeddingRuntime", io.github.mangi.nexo.agent.model.LocalEmbeddingRuntime.state.value.json())
-                .put("wakeWord", io.github.mangi.nexo.agent.voice.BackgroundWakeWordRuntime.state.value.let {
-                    JSONObject().put("phase", it.phase.name).put("message", it.message)
-                })
                 .put("speechRuntime", JSONArray(io.github.mangi.nexo.agent.voice.LocalSpeechRuntime.states.value.values.map { speech ->
                     JSONObject().put("kind", speech.kind.name).put("recordId", speech.recordId ?: JSONObject.NULL)
                         .put("phase", speech.phase.name).put("requestedBackend", speech.requestedBackend)
@@ -1208,7 +1189,7 @@ internal object NexoAppControlRegistry {
                             JSONObject()
                                 .put("serverId", JSONObject().put("type", "string").put("minLength", 1))
                                 .put("enabled", JSONObject().put("type", "boolean"))
-                                .put("executionTarget", JSONObject().put("type", "string").put("enum", JSONArray(listOf("android", "debian", "alpine"))))
+                                .put("executionTarget", JSONObject().put("type", "string").put("enum", JSONArray(listOf("android", "debian"))))
                                 .put("linuxBackend", JSONObject().put("type", "string").put("enum", JSONArray(listOf("chroot", "proot")))),
                         )
                         .put("required", JSONArray(listOf("serverId")))
@@ -1245,7 +1226,7 @@ internal object NexoAppControlRegistry {
                     val enabled = if (parameters.has("enabled")) parameters.getBoolean("enabled") else server.enabled
                     val target = parameters.optString("executionTarget", server.executionTarget)
                     val backend = parameters.optString("linuxBackend", server.linuxBackend)
-                    require(target in setOf("android", "debian", "alpine") && backend in setOf("chroot", "proot")) { "MCP 运行位置无效" }
+                    require(target in setOf("android", "debian") && backend in setOf("chroot", "proot")) { "MCP 运行位置无效" }
                     val changed = target != server.executionTarget || backend != server.linuxBackend
                     require(!changed || server.transportType == io.github.mangi.nexo.data.model.McpTransportType.STDIO || server.launchCommand.isNotBlank()) { "远程 MCP 不需要配置本地运行位置" }
                     if (!enabled || changed) check(io.github.mangi.nexo.agent.mcp.McpServerManager.stopLocal(server.id)) {
@@ -1977,7 +1958,6 @@ internal object NexoAppControlRegistry {
                     }
                 })
                 .put("audit", audit)
-                .put("executionLedger", io.github.mangi.nexo.agent.runtime.ExecutionShadowRecorder.inspectionSummary(context, records))
                 .put("executionEvidence",io.github.mangi.nexo.agent.runtime.NexoExecutionDiagnostics.report(
                     io.github.mangi.nexo.data.repository.NexoExecutionStore.get(context),records))
                 .put("durableExecutionRuns", JSONArray(
@@ -1987,7 +1967,7 @@ internal object NexoAppControlRegistry {
                             .put("source",run.request.source.name).put("mode",run.request.mode.name)
                             .put("state",run.state.name).put("lastSequence",run.lastSequence)
                             .put("checkpointSequence",run.checkpointSequence ?: JSONObject.NULL)
-                            .put("recoveryAuthority","legacy-checkpoint")
+                            .put("recoveryAuthority","run-journal")
                     }))
         }
         registerReadOnly(
@@ -2245,54 +2225,7 @@ internal object NexoAppControlRegistry {
         ).normalized()
     }
 
-    private fun ModelRoleSettings.toJson(): JSONObject = JSONObject()
-        .put("auxiliaryProviderId", auxiliaryProviderId ?: JSONObject.NULL)
-        .put("auxiliaryModelId", auxiliaryModelId ?: JSONObject.NULL)
-        .put("compactionProviderId", compactionProviderId ?: JSONObject.NULL)
-        .put("compactionModelId", compactionModelId ?: JSONObject.NULL)
-        .put("memoryProviderId", memoryProviderId ?: JSONObject.NULL)
-        .put("memoryModelId", memoryModelId ?: JSONObject.NULL)
-        .put("learningProviderId", learningProviderId ?: JSONObject.NULL)
-        .put("learningModelId", learningModelId ?: JSONObject.NULL)
-        .put("transcriptProviderId", transcriptProviderId ?: JSONObject.NULL)
-        .put("transcriptModelId", transcriptModelId ?: JSONObject.NULL)
-        .put("promptOptimizationProviderId", promptOptimizationProviderId ?: JSONObject.NULL)
-        .put("promptOptimizationModelId", promptOptimizationModelId ?: JSONObject.NULL)
-        .put("longMessageOptimizationEnabled", longMessageOptimizationEnabled)
-        .put("longMessageOptimizationThreshold", longMessageOptimizationThreshold)
-        .put("floatingAssistantEffort", floatingAssistantEffort ?: JSONObject.NULL)
-        .apply {
-            EntryTextModelRole.entries.forEach { role ->
-                val binding = entryBinding(role)
-                put(role.providerKey, binding?.providerId ?: JSONObject.NULL)
-                put(role.modelKey, binding?.modelId ?: JSONObject.NULL)
-            }
-        }
+    private fun ModelRoleSettings.toJson(): JSONObject = ModelRoleRoutingControlSupport.toJson(this)
 
-    private fun JSONObject.optionalModelRoleId(name: String): String? =
-        (opt(name) as? String)?.trim()?.takeIf(String::isNotEmpty)
-
-    private fun JSONObject.toModelRoleSettings(): ModelRoleSettings = ModelRoleSettings(
-        auxiliaryProviderId = optionalModelRoleId("auxiliaryProviderId"),
-        auxiliaryModelId = optionalModelRoleId("auxiliaryModelId"),
-        compactionProviderId = optionalModelRoleId("compactionProviderId"),
-        compactionModelId = optionalModelRoleId("compactionModelId"),
-        memoryProviderId = optionalModelRoleId("memoryProviderId"),
-        memoryModelId = optionalModelRoleId("memoryModelId"),
-        learningProviderId = optionalModelRoleId("learningProviderId"),
-        learningModelId = optionalModelRoleId("learningModelId"),
-        transcriptProviderId = optionalModelRoleId("transcriptProviderId"),
-        transcriptModelId = optionalModelRoleId("transcriptModelId"),
-        promptOptimizationProviderId = optionalModelRoleId("promptOptimizationProviderId"),
-        promptOptimizationModelId = optionalModelRoleId("promptOptimizationModelId"),
-        longMessageOptimizationEnabled = optBoolean("longMessageOptimizationEnabled", true),
-        longMessageOptimizationThreshold = optInt("longMessageOptimizationThreshold", ModelRoleSettings.DEFAULT_LONG_MESSAGE_THRESHOLD),
-        notebookProviderId = optionalModelRoleId(EntryTextModelRole.NOTEBOOK.providerKey),
-        notebookModelId = optionalModelRoleId(EntryTextModelRole.NOTEBOOK.modelKey),
-        appManagerProviderId = optionalModelRoleId(EntryTextModelRole.APP_MANAGER.providerKey),
-        appManagerModelId = optionalModelRoleId(EntryTextModelRole.APP_MANAGER.modelKey),
-        floatingAssistantProviderId = optionalModelRoleId(EntryTextModelRole.FLOATING_ASSISTANT.providerKey),
-        floatingAssistantModelId = optionalModelRoleId(EntryTextModelRole.FLOATING_ASSISTANT.modelKey),
-        floatingAssistantEffort = optionalModelRoleId("floatingAssistantEffort"),
-    )
+    private fun JSONObject.toModelRoleSettings(): ModelRoleSettings = ModelRoleRoutingControlSupport.fromJson(this)
 }

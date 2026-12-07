@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -24,6 +26,9 @@ import io.github.zhh_lgtm.nexo.metrics.AgentRunMetrics
 import io.github.zhh_lgtm.nexo.metrics.MetricModel
 import io.github.zhh_lgtm.nexo.metrics.MetricRun
 import io.github.zhh_lgtm.nexo.metrics.ModelRequestStatistics
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalNexoThemeTokens
+import io.github.zhh_lgtm.nexo.ui.foundation.nexoTokenCardSurface
+import io.github.zhh_lgtm.nexo.ui.foundation.nexoTokenWellSurface
 import java.text.NumberFormat
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
@@ -159,9 +164,13 @@ fun UnifiedKpiSummaryCard(
     costLabel: String? = null,
 ) {
     val colors = MiuixTheme.colorScheme
+    val themeTokens = LocalNexoThemeTokens.current
     Card(
-        modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.defaultColors(colors.surfaceContainer, colors.onSurface),
+        modifier = modifier
+            .fillMaxWidth()
+            .nexoTokenCardSurface(cornerRadius = themeTokens.radius.card),
+        cornerRadius = themeTokens.radius.card,
+        colors = CardDefaults.defaultColors(Color.Transparent, colors.onSurface),
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -219,14 +228,32 @@ private fun KpiCell(
     modifier: Modifier = Modifier,
 ) {
     val colors = MiuixTheme.colorScheme
+    val themeTokens = LocalNexoThemeTokens.current
+    val cellRadius = themeTokens.radius.innerFor(themeTokens.radius.card, 10.dp)
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(accent.copy(alpha = 0.08f))
+            .nexoTokenWellSurface(cornerRadius = cellRadius)
             .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(label, style = MiuixTheme.textStyles.footnote2, color = colors.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(accent),
+            )
+            Text(
+                label,
+                style = MiuixTheme.textStyles.footnote2,
+                color = colors.onSurfaceVariantSummary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         Text(value, style = MiuixTheme.textStyles.title3, fontWeight = FontWeight.Bold, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(detail, style = MiuixTheme.textStyles.footnote2, color = colors.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
@@ -239,10 +266,14 @@ fun FailureAttributionCard(
 ) {
     if (items.isEmpty()) return
     val colors = MiuixTheme.colorScheme
+    val themeTokens = LocalNexoThemeTokens.current
     val maxCount = items.maxOf { it.count }.coerceAtLeast(1)
     Card(
-        modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.defaultColors(colors.surfaceContainer, colors.onSurface),
+        modifier = modifier
+            .fillMaxWidth()
+            .nexoTokenCardSurface(cornerRadius = themeTokens.radius.card),
+        cornerRadius = themeTokens.radius.card,
+        colors = CardDefaults.defaultColors(Color.Transparent, colors.onSurface),
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -264,6 +295,8 @@ fun FailureAttributionCard(
                             "${item.count} 次 · %.0f%%".format(item.sharePercent),
                             style = MiuixTheme.textStyles.footnote2,
                             color = colors.error,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Box(
@@ -271,7 +304,7 @@ fun FailureAttributionCard(
                             .fillMaxWidth()
                             .height(5.dp)
                             .clip(RoundedCornerShape(3.dp))
-                            .background(colors.outline.copy(alpha = 0.14f)),
+                            .background(themeTokens.border.hairlineColor),
                     ) {
                         Box(
                             modifier = Modifier
@@ -294,9 +327,14 @@ fun ModelEfficiencyComparisonCard(
 ) {
     if (rows.isEmpty()) return
     val colors = MiuixTheme.colorScheme
+    val themeTokens = LocalNexoThemeTokens.current
+    val rowRadius = themeTokens.radius.innerFor(themeTokens.radius.card, 10.dp)
     Card(
-        modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.defaultColors(colors.surfaceContainer, colors.onSurface),
+        modifier = modifier
+            .fillMaxWidth()
+            .nexoTokenCardSurface(cornerRadius = themeTokens.radius.card),
+        cornerRadius = themeTokens.radius.card,
+        colors = CardDefaults.defaultColors(Color.Transparent, colors.onSurface),
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -307,8 +345,7 @@ fun ModelEfficiencyComparisonCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.surfaceContainerHigh.copy(alpha = 0.55f))
+                        .nexoTokenWellSurface(cornerRadius = rowRadius)
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -325,6 +362,8 @@ fun ModelEfficiencyComparisonCard(
                             "${row.requests} 请求 · 失败 ${row.failed} · Token ${row.totalTokens?.let(::formatCompactNumber) ?: "—"}",
                             style = MiuixTheme.textStyles.footnote2,
                             color = colors.onSurfaceVariantSummary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -332,11 +371,15 @@ fun ModelEfficiencyComparisonCard(
                             "首字 ${formatDurationCompact(row.avgFirstTextMs)}",
                             style = MiuixTheme.textStyles.footnote2,
                             color = colors.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             "总计 ${formatDurationCompact(row.avgTotalMs)}",
                             style = MiuixTheme.textStyles.footnote2,
                             color = colors.onSurfaceVariantSummary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }

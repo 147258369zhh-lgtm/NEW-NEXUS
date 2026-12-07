@@ -6,12 +6,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-/** Generic REST shares Nexo's bounded HTTP transport; no ambient cookies or auth. */
+/** Generic REST shares Nexo's bounded HTTP transport; verified vault headers are host-bound only. */
 internal class RestConnectorTransport(
     private val endpoint: String,
     private val bearerToken: String?,
     private val security: ConnectorSecurityManager,
     baseClient: okhttp3.OkHttpClient = AgentHttpClient.client,
+    private val extraHeadersProvider: () -> Map<String, String> = { emptyMap() },
 ) : ConnectorTransport {
     private val http = WebHttpTransport(baseClient)
     override val descriptor = ConnectorDescriptor("rest:$endpoint", "REST", ConnectorKind.REST, "http-rest",
@@ -29,10 +30,12 @@ internal class RestConnectorTransport(
         require(!args.optBoolean("stream")) { "此请求为有界 HTTP，流式事件请使用 SSE 连接" }
         val headers = args.optJSONObject("headers") ?: JSONObject()
         require(headers.length() <= 64)
-        val values = headers.keys().asSequence().associateWith { key ->
-            require(key.lowercase() !in setOf("host", "content-length", "transfer-encoding", "connection", "proxy-authorization")) { "不允许的请求头" }
-            headers.getString(key)
-        }.toMutableMap()
+        val values = linkedMapOf<String, String>()
+        extraHeadersProvider().forEach { (k, v) -> values[k] = v }
+        headers.keys().forEach { key ->
+            require(key.lowercase() !in setOf("host", "content-length", "transfer-encoding", "connection", "proxy-authorization", "cookie")) { "不允许的请求头" }
+            values[key] = headers.getString(key)
+        }
         bearerToken?.takeIf(String::isNotBlank)?.let { values["Authorization"] = "Bearer $it" }
         val body = if (args.has("body")) args.getString("body").toByteArray(Charsets.UTF_8) else null
         require((body?.size ?: 0) <= 256 * 1024) { "HTTP 请求正文超过 256 KiB" }

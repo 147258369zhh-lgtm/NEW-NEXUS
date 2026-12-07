@@ -3,9 +3,37 @@ package io.github.mangi.nexo.data.update
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertEquals
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.json.JSONObject
+import java.io.IOException
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = android.app.Application::class)
 class AppUpdateCheckerTest {
+
+    private val stable = """{"tag_name":"v0.1.1","assets":[{"name":"Nexo-v0.1.1.apk","size":123,"state":"uploaded","browser_download_url":"https://github.com/147258369zhh-lgtm/NEW-NEXUS/releases/download/v0.1.1/Nexo-v0.1.1.apk"}]}"""
+
+    @Test fun publicReleaseOpensItsSignedApkAsset() {
+        val release = AppUpdateChecker.parseRelease(JSONObject(stable))
+        assertEquals("0.1.1", release.version)
+        assertEquals("https://github.com/147258369zhh-lgtm/NEW-NEXUS/releases/download/v0.1.1/Nexo-v0.1.1.apk", release.url)
+        assertTrue(AppUpdateChecker.isNewer(release.version, "0.1.0"))
+        assertFalse(AppUpdateChecker.isNewer(release.version, "0.1.1"))
+    }
+
+    @Test fun rejectsMissingOrUntrustedAssetsAndDrafts() {
+        for (response in listOf(
+            JSONObject(stable.replace("https://github.com/", "https://example.com/")),
+            JSONObject(stable.replace("/download/v0.1.1/", "/download/v9.9.9/")),
+            JSONObject(stable).put("draft", true),
+            JSONObject(stable).put("prerelease", true),
+            JSONObject(stable).put("assets", org.json.JSONArray()),
+        )) assertThrows(IOException::class.java) { AppUpdateChecker.parseRelease(response) }
+    }
 
     @Test fun updateSourceAcceptsOnlyHttpsWithoutCredentials() {
         assertTrue(AppUpdateSourceStore.normalize("https://updates.example.com/release.json").startsWith("https://"))

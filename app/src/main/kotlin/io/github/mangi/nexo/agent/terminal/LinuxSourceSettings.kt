@@ -13,7 +13,6 @@ internal data class LinuxSourceEntry(val id: String, val name: String, val distr
 /** Mirrors are transport settings. Archive size and digest always remain anchored to official metadata. */
 internal object LinuxSourceSettings {
     const val ROOTFS = "rootfs"
-    const val APK = "apk"
     const val APT = "apt"
     const val TOOL_ARCHIVE = "tool-archive"
     const val UV = "uv-archive"
@@ -28,14 +27,13 @@ internal object LinuxSourceSettings {
     const val RUST_DIST = "rust-dist"
     const val RUSTUP = "rustup"
     const val CARGO = "cargo"
-    val kinds = listOf(ROOTFS, APK, APT, UV, NODE, GO, JDK, MAVEN, GRADLE, NPM, PYPI, PYTHON, RUST_DIST, RUSTUP, CARGO, TOOL_ARCHIVE)
+    val kinds = listOf(ROOTFS, APT, UV, NODE, GO, JDK, MAVEN, GRADLE, NPM, PYPI, PYTHON, RUST_DIST, RUSTUP, CARGO, TOOL_ARCHIVE)
     private val placeholders = setOf("version", "file", "arch", "official")
     fun kindsFor(distribution: LinuxDistribution) = kinds.filter { kind ->
-        kind !in setOf(RUSTUP, CARGO) &&
-            if(distribution == LinuxDistribution.ALPINE) kind !in setOf(APT, NODE, JDK) else kind != APK
+        kind !in setOf(RUSTUP, CARGO)
     }
     fun label(kind: String) = when(kind) {
-        ROOTFS -> "RootFS 系统镜像"; APK -> "APK 软件包"; APT -> "APT 软件包"; UV -> "uv 工具归档"; NODE -> "Node.js 归档"
+        ROOTFS -> "RootFS 系统镜像"; APT -> "APT 软件包"; UV -> "uv 工具归档"; NODE -> "Node.js 归档"
         GO -> "Go SDK 归档"; JDK -> "JDK 归档"; NPM -> "npm 软件包"; PYPI -> "PyPI 软件包"; PYTHON -> "Python 独立归档"
         RUST_DIST -> "Rust 工具链"; RUSTUP -> "rustup 更新"; CARGO -> "Cargo crates"; else -> "通用工具归档"
     }
@@ -60,16 +58,26 @@ internal object LinuxSourceSettings {
         val json = read(context); val preferred = json.optJSONObject("preferred") ?: JSONObject()
         preferred.put("${distribution.name}:$kind", id); json.put("preferred", preferred); save(context, json)
     }
+    @Suppress("DEPRECATION")
     fun available(context: Context, distribution: LinuxDistribution, kind: String): List<LinuxSourceEntry> =
-        entries(context).filter { it.distribution == distribution && it.kind == kind } + builtins(distribution, kind)
+        entries(context).filter {
+            (it.distribution == distribution ||
+                (distribution == LinuxDistribution.UBUNTU && it.distribution == LinuxDistribution.DEBIAN) ||
+                (distribution == LinuxDistribution.DEBIAN && it.distribution == LinuxDistribution.UBUNTU)) &&
+                it.kind == kind
+        } + builtins(distribution, kind)
     fun ordered(context: Context, distribution: LinuxDistribution, kind: String): List<LinuxSourceEntry> {
         val values = available(context, distribution, kind); val selected = selectedId(context, distribution, kind)
         return values.sortedBy { if(it.id == selected) 0 else if(it.id.startsWith("source-")) 1 else 2 }
     }
     fun sourceUrls(context: Context, distribution: LinuxDistribution, kind: String): List<String> = ordered(context, distribution, kind).map { it.archiveUrl }.distinct()
+    @Suppress("DEPRECATION")
     fun resolveArtifact(context: Context, distribution: LinuxDistribution, artifact: VerifiedArtifact, kind: String = TOOL_ARCHIVE): VerifiedArtifact {
         val arch = artifactArchitecture(artifact)
-        val values = ordered(context, distribution, kind) + entries(context).filter { it.distribution == distribution && it.kind == TOOL_ARCHIVE }
+        val values = ordered(context, distribution, kind) + entries(context).filter {
+            (it.distribution == distribution || (distribution == LinuxDistribution.UBUNTU && it.distribution == LinuxDistribution.DEBIAN)) &&
+                it.kind == TOOL_ARCHIVE
+        }
         val urls = values.map {
             if(kind == RUST_DIST && !it.archiveUrl.contains('{')) validateUrl(it.archiveUrl.trimEnd('/') + URI(artifact.url).rawPath, false)
             else expand(it.archiveUrl, artifact.version, artifact.fileName, arch, artifact.url)
@@ -91,9 +99,9 @@ internal object LinuxSourceSettings {
     }
     fun builtins(distribution: LinuxDistribution, kind: String): List<LinuxSourceEntry> {
         val pair = when(kind) {
-            ROOTFS -> if(distribution == LinuxDistribution.ALPINE) "https://mirrors.aliyun.com/alpine/v3.24/releases/{arch}/{file}" to "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/{arch}/{file}" else "https://gh-proxy.com/{official}" to "{official}"
-            APK -> "https://mirrors.aliyun.com/alpine" to "https://dl-cdn.alpinelinux.org/alpine"
-            APT -> "https://mirrors.tuna.tsinghua.edu.cn/debian" to "https://deb.debian.org/debian"
+            ROOTFS -> "https://mirrors.tuna.tsinghua.edu.cn/ubuntu-cdimage/ubuntu-base/releases/24.04/release/{file}" to
+                "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/{file}"
+            APT -> "https://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports" to "https://ports.ubuntu.com/ubuntu-ports"
             NODE -> "https://cdn.npmmirror.com/binaries/node/v{version}/{file}" to "https://nodejs.org/download/release/v{version}/{file}"
             GO -> "https://mirrors.aliyun.com/golang/{file}" to "https://go.dev/dl/{file}"
             JDK -> "https://mirrors.huaweicloud.com/openjdk/{version}/{file}" to "{official}"
@@ -108,9 +116,9 @@ internal object LinuxSourceSettings {
             else -> "https://gh-proxy.com/{official}" to "{official}"
         }
         return listOf(LinuxSourceEntry("china", "中国源", distribution, kind, pair.first,
-            if(kind == APT) "https://mirrors.tuna.tsinghua.edu.cn/debian-security" else null),
+            if(kind == APT) "https://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports" else null),
             LinuxSourceEntry("overseas", "海外官方源", distribution, kind, pair.second,
-                if(kind == APT) "https://security.debian.org/debian-security" else null))
+                if(kind == APT) "https://ports.ubuntu.com/ubuntu-ports" else null))
     }
     internal fun validateUrl(raw: String, templates: Boolean = true): String {
         require(raw.length in 1..2048 && raw.none { it.isISOControl() || it.isWhitespace() || it in "'\"`\\$;|<>()" }) { "来源地址不能包含命令、空格或控制字符" }
@@ -145,11 +153,19 @@ internal object LinuxSourceSettings {
     }
     private fun validate(entry: LinuxSourceEntry): LinuxSourceEntry {
         require(entry.id.matches(Regex("[A-Za-z0-9-]{1,80}")))
-        require(entry.kind in kinds && entry.kind != if(entry.distribution == LinuxDistribution.ALPINE) APT else APK)
+        require(entry.kind in kinds)
         require(entry.name.length in 1..80 && entry.name.none(Char::isISOControl))
-        return entry.copy(archiveUrl = validateUrl(entry.archiveUrl, entry.kind !in setOf(APK, APT, NPM, PYPI, PYTHON, RUSTUP, CARGO)), securityUrl = entry.securityUrl?.let { validateUrl(it, false) })
+        return entry.copy(archiveUrl = validateUrl(entry.archiveUrl, entry.kind !in setOf(APT, NPM, PYPI, PYTHON, RUSTUP, CARGO)), securityUrl = entry.securityUrl?.let { validateUrl(it, false) })
     }
-    private fun parse(v: JSONObject): LinuxSourceEntry? = runCatching { validate(LinuxSourceEntry(v.getString("id"),v.getString("name"),LinuxDistribution.valueOf(v.getString("distribution")),v.getString("kind"),v.getString("archiveUrl"),v.optString("securityUrl").takeIf { it.isNotBlank() && it != "null" })) }.getOrNull()
+    @Suppress("DEPRECATION")
+    private fun parse(v: JSONObject): LinuxSourceEntry? = runCatching {
+        val rawDist = v.getString("distribution")
+        val migratedDist = when (rawDist.trim().uppercase()) {
+            "UBUNTU", "DEBIAN" -> LinuxDistribution.UBUNTU
+            else -> LinuxDistribution.valueOf(rawDist)
+        }
+        validate(LinuxSourceEntry(v.getString("id"),v.getString("name"),migratedDist,v.getString("kind"),v.getString("archiveUrl"),v.optString("securityUrl").takeIf { it.isNotBlank() && it != "null" }))
+    }.getOrNull()
     private fun fileFor(context: Context) = File(context.applicationContext.filesDir, "linux-environment/sources.json")
     private fun write(context: Context, entries: List<LinuxSourceEntry>) {
         val json = read(context).put("version", 2).put("sources", JSONArray().also { rows -> entries.forEach { e -> rows.put(JSONObject().put("id",e.id).put("name",e.name).put("distribution",e.distribution.name).put("kind",e.kind).put("archiveUrl",e.archiveUrl).put("securityUrl",e.securityUrl ?: JSONObject.NULL)) } })

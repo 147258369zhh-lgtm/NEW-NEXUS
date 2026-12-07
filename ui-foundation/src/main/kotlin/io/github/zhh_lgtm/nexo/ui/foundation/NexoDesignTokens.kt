@@ -50,16 +50,57 @@ data class NexoDesignTokens(
 )
 
 val LocalNexoDesignTokens = staticCompositionLocalOf {
-    classicDesignTokens(
-        surface = Color.Unspecified,
-        surfaceElevated = Color.Unspecified,
-        onSurface = Color.Unspecified,
-        onSurfaceVariant = Color.Unspecified,
-        accent = Color.Unspecified,
-        glassTint = Color.Unspecified,
-        glassBorder = Color.Unspecified,
-    )
+    resolveNexoThemeTokens(
+        skin = AppearanceSkin.CLASSIC,
+        isDark = false,
+    ).toDesignTokens()
 }
+
+/**
+ * Derives legacy [NexoDesignTokens] directly from canonical [NexoThemeTokens] so both token trees
+ * stay strictly synchronized in alpha, blur radius, corner geometry, spacing, and page margins.
+ */
+fun NexoThemeTokens.toDesignTokens(
+    atmosphereIntensity: Float = 1f,
+    borderIntensity: Float = 1f,
+    cornerRadiusScale: Float = 1f,
+    surfaceShadowEnabled: Boolean = elevation.cardShadow > 0.dp,
+): NexoDesignTokens = NexoDesignTokens(
+    skin = skin,
+    surface = surface.canvas,
+    surfaceElevated = surface.card,
+    onSurface = onSurface,
+    onSurfaceVariant = onSurfaceMuted,
+    accent = accent,
+    glassTint = if (isGlass) glass.fillColor.copy(alpha = 1f) else surface.card,
+    glassBorder = if (isGlass) border.specularTop else border.hairlineColor,
+    cornerSmall = radius.sm,
+    cornerMedium = radius.md,
+    cornerLarge = radius.card,
+    floatingCorner = radius.sheet,
+    glassAlpha = glass.fillAlpha,
+    blurRadius = glass.blurRadius,
+    densityMultiplier = 1f,
+    contentSpacing = spacing.groupGap,
+    sectionSpacing = spacing.sectionGap,
+    titleWeight = FontWeight.SemiBold,
+    bodyWeight = FontWeight.Normal,
+    settingsHorizontalInset = spacing.pageHorizontal,
+    chatHorizontalInset = spacing.pageHorizontal,
+    pageHorizontalInset = spacing.pageHorizontal,
+    cardContentPadding = spacing.cardHorizontal,
+    stateContentPadding = 24.dp,
+    stateItemSpacing = 8.dp,
+    minimumTouchTarget = 48.dp,
+    dialogActionSpacing = 12.dp,
+    glassStyle = glassStyle,
+    specularRimAlpha = border.specularTop.alpha,
+    glassNoiseCoefficient = glass.noiseCoefficient,
+    borderIntensity = borderIntensity.coerceIn(0f, 2.00f),
+    atmosphereIntensity = atmosphereIntensity.coerceIn(0f, 1.80f),
+    cornerRadiusScale = cornerRadiusScale.coerceIn(0.55f, 1.50f),
+    surfaceShadowEnabled = surfaceShadowEnabled,
+)
 
 internal fun classicDesignTokens(
     surface: Color,

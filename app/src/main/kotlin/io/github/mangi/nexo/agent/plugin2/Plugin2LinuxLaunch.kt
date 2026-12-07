@@ -49,3 +49,6 @@ internal fun copyPlugin2LinuxCode(source: File, destination: File) {
         }
     }
 }
+
+internal fun plugin2UbuntuGuestMountPath(relativeEntry: String): String =
+    "${UbuntuPluginSubprocessBackend.GUEST_CODE_MOUNT}/${relativeEntry.trimStart('/')}"

@@ -5,6 +5,9 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import io.github.mangi.nexo.agent.device.LocalNetworkPermission
+import io.github.mangi.nexo.agent.device.privileged.NexoPrivilegedServerClient
+import io.github.zhh_lgtm.nexo.kernel.api.PrivilegedTier
+import java.nio.charset.StandardCharsets
 import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.Socket
@@ -21,13 +24,21 @@ internal object WirelessAdbRuntime {
     private val lock = Any()
     private val settingsLock = Any()
     @Volatile private var identityStore: WirelessAdbIdentityStore? = null
+    @Volatile private var lastKnownCanAttempt: Boolean = false
     private val mutableConnectionChanges = MutableStateFlow(0L)
     val connectionChanges = mutableConnectionChanges.asStateFlow()
     @Volatile private var session = newSession()
 
+    fun isLastKnownAvailable(): Boolean = lastKnownCanAttempt
+
     fun initialize(context: Context) {
-        synchronized(settingsLock) {
-            identityStore = WirelessAdbIdentityStore(context.applicationContext)
+        val appContext = context.applicationContext
+        val available = synchronized(settingsLock) {
+            identityStore = WirelessAdbIdentityStore(appContext)
+            (connectionAccess(appContext).failure == null).also { lastKnownCanAttempt = it }
+        }
+        if (available) {
+            NexoPrivilegedServerClient.default().onTierGranted(PrivilegedTier.TIER_2_WIRELESS_ADB)
         }
     }
 
@@ -41,15 +52,21 @@ internal object WirelessAdbRuntime {
             enabled = access.enabled && access.identity != null,
             connected = access.failure == null && session.client?.isOpen == true,
             unavailableReason = access.failure,
-        )
+        ).also { lastKnownCanAttempt = it.canAttempt }
     }
 
     fun closeRunConnection() = synchronized(lock) { session.closeConnection() }
 
     fun setEnabled(context: Context, enabled: Boolean) {
         synchronized(settingsLock) {
-            if (!enabled) revokeSession()
-            store(context).setEnabled(enabled)
+            if (!enabled) {
+                revokeSession()
+                store(context).setEnabled(false)
+            } else {
+                store(context).setEnabled(true)
+                lastKnownCanAttempt = connectionAccess(context).failure == null
+                NexoPrivilegedServerClient.default().onTierGranted(PrivilegedTier.TIER_2_WIRELESS_ADB)
+            }
             notifyConnectionChanged()
         }
     }
@@ -81,7 +98,11 @@ internal object WirelessAdbRuntime {
                     when {
                         current.isRevoked -> WirelessAdbPairClient.PairResult.ConnectionFailure
                         result != WirelessAdbPairClient.PairResult.Paired -> result
-                        pairedGuid?.let(store::markPaired) == true -> result.also { notifyConnectionChanged() }
+                        pairedGuid?.let(store::markPaired) == true -> result.also {
+                            lastKnownCanAttempt = connectionAccess(context).failure == null
+                            NexoPrivilegedServerClient.default().onTierGranted(PrivilegedTier.TIER_2_WIRELESS_ADB)
+                            notifyConnectionChanged()
+                        }
                         else -> WirelessAdbPairClient.PairResult.ProtocolFailure
                     }
                 }
@@ -126,11 +147,61 @@ internal object WirelessAdbRuntime {
 
     fun readDisplaySize(context: Context): WirelessAdbWireClient.ShellResult = executeShell(context, "wm size")
 
+    /** Executes an arbitrary shell command from Nexo's authenticated loopback ADB CLI bridge. */
+    fun executeBridgeShell(
+        context: Context,
+        command: String,
+        execOut: Boolean = false,
+    ): WirelessAdbWireClient.ShellResult {
+        if (command.isBlank() || command.length > 16_384 || '\u0000' in command) {
+            return WirelessAdbWireClient.ShellResult.failed("ADB_INVALID_COMMAND")
+        }
+        return if (execOut) {
+            withConnection(context, ::failed) { current, client ->
+                val result = client.execOut(command, 8 * 1024 * 1024) { !current.isRevoked }
+                if (current.isRevoked) failed(ConnectionResult.Revoked) else result
+            }
+        } else {
+            executeShell(context, command, input = false)
+        }
+    }
+
     fun captureScreenshot(context: Context): WirelessAdbWireClient.ShellResult =
         withConnection(context, ::failed) { current, client ->
             val result = client.execOut("screencap -p", MAX_SCREENSHOT_BYTES) { !current.isRevoked }
             if (current.isRevoked) failed(ConnectionResult.Revoked) else result
         }
+
+    /**
+     * Launches `NexoPrivilegedServerMain` detached under Wireless ADB (`uid=2000`) by writing
+     * the bootstrap JSON over shell_v2 stdin (`ID_STDIN` + `ID_CLOSE_STDIN`) into a `0600`
+     * boot file that the daemon unlinks immediately — keeping the RPC token out of `argv`/`ps`.
+     */
+    fun launchPrivilegedServer(
+        context: Context,
+        apkPath: String,
+        bootstrapJson: String,
+        bootFilePath: String,
+    ): WirelessAdbWireClient.ShellResult {
+        if (!SAFE_PATH_REGEX.matches(apkPath) || !BOOT_FILE_REGEX.matches(bootFilePath)) {
+            return WirelessAdbWireClient.ShellResult.failed("ADB_LAUNCH_INVALID_PATH")
+        }
+        val readyFile = "${bootFilePath}.ready"
+        val command = "umask 077 && cat > '$bootFilePath' && chmod 600 '$bootFilePath' && " +
+            "(CLASSPATH='$apkPath' app_process /system/bin " +
+            "io.github.mangi.nexo.agent.device.privileged.NexoPrivilegedServerMain " +
+            "--boot-file '$bootFilePath' > '$readyFile' 2>&1 </dev/null &); " +
+            "i=0; while [ \"\$i\" -lt 40 ]; do " +
+            "if grep -qE 'NEXO_PRIV_READY:|NEXO_PRIV_ERROR:' '$readyFile' 2>/dev/null; then break; fi; " +
+            "sleep 0.1; i=\$((i+1)); done; " +
+            "cat '$readyFile' 2>/dev/null; rm -f '$readyFile'"
+        return withConnection(context, ::failed) { current, client ->
+            val result = client.shellWithInput(command, bootstrapJson.toByteArray(StandardCharsets.UTF_8)) {
+                !current.isRevoked
+            }
+            if (current.isRevoked) failed(ConnectionResult.Revoked) else result
+        }
+    }
 
     private fun executeShell(context: Context, command: String, input: Boolean = false): WirelessAdbWireClient.ShellResult =
         withConnection(context, ::failed) { current, client ->
@@ -211,8 +282,10 @@ internal object WirelessAdbRuntime {
     }
 
     private fun revokeSession() {
+        lastKnownCanAttempt = false
         session.revoke()
         session = newSession()
+        NexoPrivilegedServerClient.default().revokeTier(PrivilegedTier.TIER_2_WIRELESS_ADB, "wireless_adb_revoked")
     }
 
     private fun newSession() = WirelessAdbSession(::notifyConnectionChanged)
@@ -238,7 +311,7 @@ internal object WirelessAdbRuntime {
     private fun isAllowedInputCommand(command: String): Boolean {
         val tap = Regex("input tap [0-9]{1,5} [0-9]{1,5}")
         val swipe = Regex("input swipe [0-9]{1,5} [0-9]{1,5} [0-9]{1,5} [0-9]{1,5} [0-9]{1,4}")
-        val key = Regex("input keyevent (3|4|66|187)")
+        val key = Regex("input keyevent (3|4|66|187|279)")
         return command in setOf("cmd statusbar expand-notifications", "cmd statusbar expand-settings") ||
             tap.matches(command) || swipe.matches(command) || key.matches(command)
     }
@@ -346,4 +419,6 @@ internal object WirelessAdbRuntime {
     private const val DISCOVERY_TIMEOUT_MS = 5_000L
     private const val MAX_SCREENSHOT_BYTES = 12 * 1024 * 1024
     private const val MAX_INPUT_TEXT_CHARS = 4_000
+    private val SAFE_PATH_REGEX = Regex("/[A-Za-z0-9_./+=-]{1,512}")
+    private val BOOT_FILE_REGEX = Regex("/data/local/tmp/nexo_priv_boot_[A-Za-z0-9_-]{1,64}\\.json")
 }

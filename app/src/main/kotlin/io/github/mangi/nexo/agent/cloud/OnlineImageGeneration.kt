@@ -6,6 +6,9 @@ import io.github.mangi.nexo.data.model.OnlineImageGenerationConfig
 import io.github.mangi.nexo.data.model.*
 import io.github.mangi.nexo.data.provider.GeminiModelCapabilities
 import io.github.mangi.nexo.data.provider.ProviderSourceRegistry
+import io.github.mangi.nexo.data.repository.RelayCapabilityOverrideStore
+import io.github.mangi.nexo.data.repository.RelayMultimodalCapability
+import io.github.mangi.nexo.data.repository.RelayProviderCapabilities
 import java.util.Base64
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -27,7 +30,7 @@ internal object OnlineImageGeneration {
             ProviderSourceTypes.BAILIAN -> Api.BAILIAN
             ProviderSourceTypes.XAI -> Api.XAI
             ProviderSourceTypes.SILICONFLOW -> Api.SILICONFLOW
-            ProviderSourceTypes.CUSTOM, ProviderSourceTypes.OPENAI -> when (host) {
+            ProviderSourceTypes.CUSTOM, ProviderSourceTypes.OPENAI, ProviderSourceTypes.OPENROUTER -> when (host) {
                 "ark.cn-beijing.volces.com" -> Api.SEEDREAM
                 "api.siliconflow.cn", "api.siliconflow.com" -> Api.SILICONFLOW
                 "api.x.ai", "cli-chat-proxy.grok.com" -> Api.XAI
@@ -40,20 +43,86 @@ internal object OnlineImageGeneration {
     internal fun supportsOpenAiEdit(model: Model): Boolean =
         model.supportsImageEditing ?: model.modelId.startsWith("gpt-image-")
 
-    internal fun candidates(providers: List<ProviderSetting>, edit: Boolean = false): List<ProviderModel> = providers.flatMap { provider ->
+    internal fun candidates(
+        providers: List<ProviderSetting>,
+        edit: Boolean = false,
+        relayOverrides: Map<String, RelayProviderCapabilities> = RelayCapabilityOverrideStore.loadAll(),
+    ): List<ProviderModel> = providers.flatMap { provider ->
         val api = api(provider)
         if (!provider.isEnabled || provider.authMode != ProviderAuthModes.API_KEY || provider.apiKey.isBlank() || api == null ||
             provider !is OpenAiCompatibleProviderSetting && provider !is CustomProviderSetting && provider !is GeminiProviderSetting ||
             api != Api.OPENAI && (provider.customHeaders.isNotEmpty() || provider.customBody.isNotEmpty())) emptyList()
-        else provider.models.filter { model -> model.isEnabled && (api == Api.OPENAI || model.customHeaders.isEmpty() && model.customBody.isEmpty()) &&
-            when (api) {
-                Api.BAILIAN -> model.modelId.startsWith("qwen-image") || model.modelId == if (edit) "wan2.6-image" else "wan2.6-t2i"
-                Api.GEMINI -> provider is GeminiProviderSetting && GeminiModelCapabilities.supportsImageOutput(model.modelId)
-                Api.OPENAI -> !edit || supportsOpenAiEdit(model)
-                Api.XAI, Api.SEEDREAM, Api.SILICONFLOW -> true
-            } && (model.outputModalities.any { it.equals(Model.IMAGE_MODALITY, ignoreCase = true) } ||
-                api == Api.OPENAI && model.modelId.isDedicatedOpenAiImageModel()) }
-            .map { ProviderModel(provider, it) }
+        else {
+            val baseMatches = provider.models.filter { model -> model.isEnabled && (api == Api.OPENAI || model.customHeaders.isEmpty() && model.customBody.isEmpty()) &&
+                when (api) {
+                    Api.BAILIAN -> model.modelId.startsWith("qwen-image") || model.modelId == if (edit) "wan2.6-image" else "wan2.6-t2i"
+                    Api.GEMINI -> provider is GeminiProviderSetting && GeminiModelCapabilities.supportsImageOutput(model.modelId)
+                    Api.OPENAI -> !edit || supportsOpenAiEdit(model)
+                    Api.XAI, Api.SEEDREAM, Api.SILICONFLOW -> true
+                } && (model.outputModalities.any { it.equals(Model.IMAGE_MODALITY, ignoreCase = true) } ||
+                    api == Api.OPENAI && model.modelId.isDedicatedOpenAiImageModel()) }
+                .map { ProviderModel(provider, it) }
+            val relayCap = if (edit) RelayMultimodalCapability.IMAGE_EDIT else RelayMultimodalCapability.IMAGE_GEN
+            val override = relayOverrides[provider.id]?.takeIf {
+                api == Api.OPENAI && RelayCapabilityOverrideStore.isRelayCandidate(provider) && relayCap in it.enabledCapabilities
+            }
+            if (override == null) baseMatches else {
+                val seenIds = baseMatches.mapTo(hashSetOf()) { it.model.modelId.lowercase() }
+                val relayExtras = resolveRelayImageModels(provider, override, relayCap, edit)
+                    .filter { seenIds.add(it.modelId.lowercase()) }
+                    .map { ProviderModel(provider, it) }
+                baseMatches + relayExtras
+            }
+        }
+    }
+
+    private fun resolveRelayImageModels(
+        provider: ProviderSetting,
+        override: RelayProviderCapabilities,
+        capability: RelayMultimodalCapability,
+        edit: Boolean,
+    ): List<Model> {
+        val explicitId = override.capabilityModels[capability]?.trim().orEmpty()
+        if (explicitId.isNotEmpty()) {
+            val existing = provider.models.firstOrNull { it.isEnabled && it.modelId.equals(explicitId, ignoreCase = true) }
+            val resolved = if (existing != null) {
+                existing.copy(
+                    outputModalities = (existing.outputModalities + Model.IMAGE_MODALITY).distinct(),
+                    supportsImageEditing = if (edit) true else existing.supportsImageEditing,
+                )
+            } else {
+                Model(
+                    id = "relay:${capability.name.lowercase()}:$explicitId",
+                    modelId = explicitId,
+                    displayName = explicitId,
+                    outputModalities = listOf(Model.IMAGE_MODALITY),
+                    supportsImageEditing = if (edit) true else null,
+                    toolCall = false,
+                    source = ModelSource.MANUAL,
+                )
+            }
+            return listOf(resolved)
+        }
+        val matched = provider.models.filter { it.isEnabled && RelayCapabilityOverrideStore.matchesCapability(it, capability) }
+            .map { model ->
+                model.copy(
+                    outputModalities = (model.outputModalities + Model.IMAGE_MODALITY).distinct(),
+                    supportsImageEditing = if (edit) true else model.supportsImageEditing,
+                )
+            }
+        if (matched.isNotEmpty()) return matched
+        val fallbackId = RelayCapabilityOverrideStore.defaultPlaceholderModel(capability)
+        return listOf(
+            Model(
+                id = "relay:${capability.name.lowercase()}:$fallbackId",
+                modelId = fallbackId,
+                displayName = fallbackId,
+                outputModalities = listOf(Model.IMAGE_MODALITY),
+                supportsImageEditing = if (edit) true else null,
+                toolCall = false,
+                source = ModelSource.MANUAL,
+            ),
+        )
     }
 
     internal const val GEMINI_IMAGE_API_REVISION = "2026-05-20"

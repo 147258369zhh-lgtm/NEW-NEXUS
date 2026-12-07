@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
@@ -59,6 +60,7 @@ import io.github.mangi.nexo.data.model.AppearanceGlassStyle
 import io.github.mangi.nexo.ui.app.LocalAppearanceSettings
 import io.github.mangi.nexo.ui.app.LocalBlurEnabled
 import io.github.mangi.nexo.ui.app.LocalNexoDesignTokens
+import io.github.mangi.nexo.ui.app.LocalNexoThemeTokens
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
@@ -188,7 +190,9 @@ internal fun NexoFluidSegmentedTabs(
     val tokens = LocalNexoDesignTokens.current
     val glass = tokens.skin.isGlass
     val clear = glass && tokens.glassStyle == AppearanceGlassStyle.CLEAR
-    val dark = colors.background.luminance() < 0.5f
+    val theme = LocalNexoThemeTokens.current
+    val dark = theme.isDark
+    val canvasUnderlay = if (LocalNexoSettingsVisuals.current) theme.canvasUnderlay else Color.Transparent
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
     val labelStyle = MiuixTheme.textStyles.body2.copy(fontWeight = FontWeight.SemiBold)
@@ -230,7 +234,7 @@ internal fun NexoFluidSegmentedTabs(
                 .widthIn(max = 920.dp)
                 .fillMaxWidth()
                 .clip(outerShape)
-                .background(trackFill, outerShape)
+                .background(trackFill.compositeOver(canvasUnderlay), outerShape)
                 .then(
                     if (trackBorder != Color.Transparent) {
                         Modifier.border(width = 0.65.dp, color = trackBorder, shape = outerShape)
@@ -363,10 +367,11 @@ private fun FluidTabLabel(
     )
     Box(
         modifier = modifier
-            .nexoPressScale(interactionSource, enabled = true, pressedScale = 0.96f, label = "tab:$text")
+            .nexoPressScale(interactionSource, enabled = true, pressedScale = 0.95f, label = "tab:$text")
+            .clip(remember { smoothShape(10.dp) })
             .clickable(
                 interactionSource = interactionSource,
-                indication = null,
+                indication = nexoRippleIndication(),
                 role = Role.Tab,
                 onClick = onClick,
             )
@@ -413,6 +418,9 @@ internal fun NexoGlassPopupSurface(
     } else {
         ((shadowElevation ?: if (glass) 10.dp else 8.dp).value * shadowMul).dp
     }
+    val dialogOp = appearance.dialogOpacityMultiplier.coerceIn(0.25f, 1.45f)
+    val dialogBorderMul = appearance.dialogBorderIntensity.coerceIn(0f, 1.8f)
+    val dark = MiuixTheme.colorScheme.surface.luminance() < 0.42f
     Box(
         modifier = modifier
             .then(
@@ -434,20 +442,33 @@ internal fun NexoGlassPopupSurface(
             NexoGlassBackdrop(
                 modifier = Modifier.matchParentSize(),
                 backdrop = backdrop,
-                cornerRadius = cornerRadius,
+                cornerRadius = scaledRadius,
                 selected = true,
                 refract = true,
-                intensity = 0.94f,
+                intensity = (0.92f * dialogOp).coerceIn(0.18f, 1.45f),
+                scaleCorner = false,
             )
-        } else {
+        } else if (glass) {
+            val fallbackFill = if (dark) Color(0xFF151A28) else Color(0xFFF8FAFF)
+            val fallbackAlpha = (0.82f * dialogOp).coerceIn(0.22f, 0.98f)
+            val rimColor = if (dark) Color.White.copy(alpha = (0.20f * dialogBorderMul).coerceIn(0f, 0.55f))
+            else Color.White.copy(alpha = (0.82f * dialogBorderMul).coerceIn(0f, 0.95f))
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .nexoGlassSurface(
-                        cornerRadius = cornerRadius,
-                        elevated = true,
-                        shadowElevation = 0.dp,
-                    ),
+                    .background(fallbackFill.copy(alpha = fallbackAlpha), shape)
+                    .then(if (dialogBorderMul > 0.02f) Modifier.border(0.75.dp, rimColor, shape) else Modifier),
+            )
+        } else {
+            val classicFill = if (dark) Color(0xFF1E2028) else Color.White
+            val classicAlpha = if (dialogOp >= 0.99f) 1f else dialogOp.coerceIn(0.25f, 1f)
+            val rimColor = if (dark) Color.White.copy(alpha = (0.12f * dialogBorderMul).coerceIn(0f, 0.45f))
+            else Color(0xFF0F172A).copy(alpha = (0.08f * dialogBorderMul).coerceIn(0f, 0.32f))
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(classicFill.copy(alpha = classicAlpha), shape)
+                    .then(if (dialogBorderMul > 0.02f) Modifier.border(0.65.dp, rimColor, shape) else Modifier),
             )
         }
         Column(
@@ -471,10 +492,12 @@ internal fun NexoGlassSheetSurface(
 ) {
     val colors = MiuixTheme.colorScheme
     val tokens = LocalNexoDesignTokens.current
+    val appearance = LocalAppearanceSettings.current
     val dark = colors.surface.luminance() < 0.42f
     val glass = tokens.skin.isGlass
     val backdrop = LocalNexoRootBackdrop.current ?: LocalNexoBackdrop.current
-    val scaledRadius = cornerRadius.scaledNexoCorner(tokens.cornerRadiusScale)
+    val baseCorner = if (cornerRadius == 28.dp) appearance.dialogCornerRadiusDp.coerceIn(14f, 38f).dp else cornerRadius
+    val scaledRadius = baseCorner.scaledNexoCorner(tokens.cornerRadiusScale)
     val shape = remember(scaledRadius) {
         NexoSmoothShape(
             topStart = scaledRadius,
@@ -483,6 +506,8 @@ internal fun NexoGlassSheetSurface(
             bottomEnd = scaledRadius,
         )
     }
+    val dialogOp = appearance.dialogOpacityMultiplier.coerceIn(0.25f, 1.45f)
+    val dialogBorderMul = appearance.dialogBorderIntensity.coerceIn(0f, 1.8f)
     Box(
         modifier = modifier
             .then(
@@ -504,20 +529,33 @@ internal fun NexoGlassSheetSurface(
             NexoGlassBackdrop(
                 modifier = Modifier.matchParentSize(),
                 backdrop = backdrop,
-                cornerRadius = cornerRadius,
+                cornerRadius = scaledRadius,
                 selected = true,
                 refract = true,
-                intensity = 0.96f,
+                intensity = (0.94f * dialogOp).coerceIn(0.18f, 1.45f),
+                scaleCorner = false,
             )
-        } else {
+        } else if (glass) {
+            val fallbackFill = if (dark) Color(0xFF151A28) else Color(0xFFF8FAFF)
+            val fallbackAlpha = (0.84f * dialogOp).coerceIn(0.22f, 0.98f)
+            val rimColor = if (dark) Color.White.copy(alpha = (0.20f * dialogBorderMul).coerceIn(0f, 0.55f))
+            else Color.White.copy(alpha = (0.82f * dialogBorderMul).coerceIn(0f, 0.95f))
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .nexoGlassSurface(
-                        cornerRadius = cornerRadius,
-                        elevated = true,
-                        shadowElevation = 0.dp,
-                    ),
+                    .background(fallbackFill.copy(alpha = fallbackAlpha), shape)
+                    .then(if (dialogBorderMul > 0.02f) Modifier.border(0.75.dp, rimColor, shape) else Modifier),
+            )
+        } else {
+            val classicFill = if (dark) Color(0xFF1E2028) else Color.White
+            val classicAlpha = if (dialogOp >= 0.99f) 1f else dialogOp.coerceIn(0.25f, 1f)
+            val rimColor = if (dark) Color.White.copy(alpha = (0.12f * dialogBorderMul).coerceIn(0f, 0.45f))
+            else Color(0xFF0F172A).copy(alpha = (0.08f * dialogBorderMul).coerceIn(0f, 0.32f))
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(classicFill.copy(alpha = classicAlpha), shape)
+                    .then(if (dialogBorderMul > 0.02f) Modifier.border(0.65.dp, rimColor, shape) else Modifier),
             )
         }
         Column(

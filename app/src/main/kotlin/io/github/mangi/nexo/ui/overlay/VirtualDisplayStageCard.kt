@@ -1,13 +1,19 @@
 package io.github.mangi.nexo.ui.overlay
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -22,7 +28,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.TouchApp
 import top.yukonga.miuix.kmp.basic.Icon
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
@@ -32,6 +38,7 @@ import io.github.mangi.nexo.agent.virtualdisplay.VirtualDisplayFocusObservation
 import io.github.mangi.nexo.agent.virtualdisplay.VirtualDisplayGestureTarget
 import io.github.mangi.nexo.agent.virtualdisplay.VirtualDisplayInputOutcome
 import io.github.mangi.nexo.agent.virtualdisplay.VirtualDisplayLifecycle
+import io.github.zhh_lgtm.nexo.kernel.api.VirtualDisplayInterventionReason
 import io.github.zhh_lgtm.nexo.ui.foundation.VirtualDisplayViewport
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -48,9 +55,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -68,8 +78,10 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -84,6 +96,10 @@ import io.github.mangi.nexo.R
 import io.github.mangi.nexo.agent.runtime.ScreenCornerRadii
 import io.github.mangi.nexo.agent.virtualdisplay.VirtualDisplaySnapshot
 import io.github.mangi.nexo.agent.virtualdisplay.VirtualTouchEffect
+import io.github.mangi.nexo.ui.components.NexoPetAvatarBadge
+import io.github.mangi.nexo.ui.components.NexoPetMood
+import io.github.mangi.nexo.ui.components.NexoPetPreferencesBridge
+import io.github.mangi.nexo.ui.components.nexoGlassSurface
 import io.github.mangi.nexo.ui.components.nexoPressScale
 import io.github.mangi.nexo.ui.components.smoothShape
 import top.yukonga.miuix.kmp.basic.Text
@@ -112,6 +128,12 @@ private fun stageStatus(snapshot: VirtualDisplaySnapshot): String = stringResour
     snapshot.failureReason == "NO_TARGET_WINDOW" -> R.string.vd_wait_for_window
     snapshot.failureReason == "NO_FIRST_FRAME" -> R.string.vd_no_frame
     snapshot.lifecycle == VirtualDisplayLifecycle.STARTING || !snapshot.hasPicture -> R.string.settings_virtual_display_starting
+    snapshot.needsIntervention -> when (snapshot.interventionReason) {
+        VirtualDisplayInterventionReason.CAPTCHA -> R.string.vd_intervention_captcha
+        VirtualDisplayInterventionReason.PAYMENT -> R.string.vd_intervention_payment
+        VirtualDisplayInterventionReason.LOGIN -> R.string.vd_intervention_login
+        else -> R.string.vd_needs_intervention
+    }
     snapshot.userControlling -> R.string.overlay_virtual_canvas_takeover
     snapshot.awaitingTargetWindow -> R.string.vd_wait_for_window
     !snapshot.canTryInput -> R.string.vd_view_only
@@ -139,15 +161,22 @@ internal fun VirtualDisplayStageSection(
     modifier: Modifier = Modifier,
     onCollapse: (() -> Unit)? = null,
     onSupplement: (() -> Unit)? = null,
+    onReturnToBackground: (() -> Unit)? = null,
+    onCompleteIntervention: (() -> Unit)? = null,
     onStop: () -> Unit,
     canPause: Boolean,
+    onDragBy: (Float, Float) -> Unit = { _, _ -> },
+    onDragEnd: () -> Unit = {},
 ) {
     var more by remember(snapshot.sessionId, expandedPreview) { mutableStateOf(false) }
     val colors = MiuixTheme.colorScheme
+    val dark = colors.surface.luminance() < 0.42f
     val status = stageStatus(snapshot)
-    val shape = smoothShape(if (expandedPreview) 18.dp else 20.dp)
-    val surface = colors.surface.copy(alpha = 1f)
-    val edge = colors.onSurface.copy(alpha = 0.12f)
+    val cornerRadius = if (expandedPreview) 20.dp else 22.dp
+    val showPet = NexoPetPreferencesBridge.current().showInVirtualDisplay
+    val petMood = remember(snapshot.needsIntervention, snapshot.lifecycle, snapshot.failureReason, snapshot.surfacePaused, snapshot.hasPicture, paused) {
+        virtualDisplayPetMood(snapshot, paused)
+    }
     val canRetry = snapshot.ownerRunId.isNotBlank() && (snapshot.lifecycle == VirtualDisplayLifecycle.FAILED ||
         snapshot.failureReason in setOf("NO_FIRST_FRAME", "NO_TARGET_WINDOW", "LAUNCH_REJECTED"))
     var feedback by remember(snapshot.sessionId) { mutableStateOf<VirtualDisplayInputOutcome?>(null) }
@@ -162,63 +191,253 @@ internal fun VirtualDisplayStageSection(
         else -> null
     }
     Column(
-        modifier.clip(shape).background(surface).border(1.dp, edge, shape).padding(6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier
+            .nexoGlassSurface(
+                cornerRadius = cornerRadius,
+                accent = accent,
+                elevated = true,
+                shadowElevation = if (expandedPreview) 4.dp else 6.dp,
+            )
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Row(Modifier.fillMaxWidth().height(36.dp).padding(start = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(5.dp).clip(smoothShape(3.dp)).background(accent))
-            Text(snapshot.appName.ifBlank { stringResource(R.string.overlay_virtual_canvas_auto) },
-                Modifier.weight(1f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, color = colors.onSurface)
-            Text(when {
-                feedbackRes != null -> stringResource(feedbackRes)
-                takeoverPending -> stringResource(R.string.vd_wait_for_control)
-                paused && !snapshot.userControlling && snapshot.canTryInput -> stringResource(R.string.vd_paused)
-                else -> status
-            }, Modifier.weight(1f, fill = false), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                fontSize = 10.sp, color = colors.onSurfaceVariantSummary)
-            if (onCollapse != null) {
-                StageIconButton(Icons.Rounded.ExpandLess, stringResource(R.string.overlay_virtual_collapse),
-                    accent, modifier = Modifier.size(36.dp), onClick = onCollapse)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (expandedPreview) {
+                        Modifier
+                    } else {
+                        Modifier.pointerInput(Unit) {
+                            detectDragGestures(
+                                onDragEnd = { onDragEnd() },
+                                onDragCancel = { onDragEnd() },
+                            ) { change, dragAmount ->
+                                change.consume()
+                                onDragBy(dragAmount.x, dragAmount.y)
+                            }
+                        }
+                    },
+                ),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            if (!expandedPreview) {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 1.dp)
+                        .width(34.dp)
+                        .height(3.5.dp)
+                        .clip(CircleShape)
+                        .background(colors.onSurface.copy(alpha = if (dark) 0.28f else 0.18f)),
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth().height(36.dp).padding(start = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (showPet) {
+                    NexoPetAvatarBadge(
+                        mood = petMood,
+                        size = 32.dp,
+                        contentDescription = status,
+                        alwaysAnimateWhenAttached = true,
+                        accentOverride = accent,
+                    )
+                } else {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(accent))
+                }
+                Text(
+                    snapshot.appName.ifBlank { stringResource(R.string.overlay_virtual_canvas_auto) },
+                    Modifier.weight(1f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = colors.onSurface,
+                )
+                Text(
+                    when {
+                        feedbackRes != null -> stringResource(feedbackRes)
+                        takeoverPending -> stringResource(R.string.vd_wait_for_control)
+                        paused && !snapshot.userControlling && snapshot.canTryInput -> stringResource(R.string.vd_paused)
+                        else -> status
+                    },
+                    Modifier.weight(1f, fill = false),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontSize = 10.sp,
+                    color = colors.onSurfaceVariantSummary,
+                )
+                if (onCollapse != null) {
+                    StageIconButton(
+                        Icons.Rounded.ExpandLess,
+                        stringResource(R.string.overlay_virtual_collapse),
+                        accent,
+                        modifier = Modifier.size(32.dp),
+                        onClick = onCollapse,
+                    )
+                }
             }
         }
-        if (more) {
-            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(4.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                val diagnostic = when (snapshot.focusObservation) {
-                    VirtualDisplayFocusObservation.FOCUSED_APPLICATION_WINDOW -> R.string.overlay_virtual_focus_observed
-                    VirtualDisplayFocusObservation.NO_FOCUSED_APPLICATION_WINDOW -> R.string.overlay_virtual_focus_not_observed
-                    else -> if (snapshot.flagProfile == VirtualDisplayFlagProfile.CAPTURE_COMPAT)
-                        R.string.overlay_virtual_capture_only else R.string.overlay_virtual_focus_unverified
-                }
-                Text(stringResource(diagnostic), color = colors.onSurfaceVariantSummary, fontSize = 11.sp)
-                sessions.takeIf { it.size > 1 }?.forEachIndexed { index, item ->
-                    StagePillButton(item.appName.ifBlank { stringResource(R.string.vd_display_number, index + 1) },
-                        item.sessionId == snapshot.sessionId, accent, enabled = !snapshot.materializingToMain &&
-                            item.sessionId != snapshot.sessionId, onClick = { more = false; onSelectSession(item.sessionId) })
-                }
-                if (canRetry) StagePillButton(stringResource(R.string.vd_retry), false, accent,
-                    enabled = !takeoverPending, onClick = { more = false; onRetry() })
-                StagePillButton(stringResource(R.string.vd_move_to_main), false, accent,
-                    enabled = snapshot.active && snapshot.lease != null && !snapshot.materializingToMain &&
-                        snapshot.packageName.isNotBlank() && snapshot.failureReason !in setOf("HANDOFF_UNCONFIRMED", "LAUNCH_UNCONFIRMED"),
-                    onClick = { more = false; onMove() })
-                if (onSupplement != null) StagePillButton(stringResource(R.string.overlay_supplement), false, accent,
-                    onClick = { more = false; onSupplement() })
-                StagePillButton(stringResource(R.string.action_stop), false, colors.error, onClick = onStop)
+        if (snapshot.needsIntervention) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(smoothShape(10.dp))
+                    .background(colors.error.copy(alpha = 0.12f))
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = snapshot.interventionPrompt.ifBlank { status },
+                    modifier = Modifier.weight(1f),
+                    fontSize = 11.sp,
+                    color = colors.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                StagePillButton(
+                    label = stringResource(R.string.vd_intervention_done),
+                    highlighted = true,
+                    accent = accent,
+                    enabled = !takeoverPending,
+                    onClick = { onCompleteIntervention?.invoke() ?: onResumeAuto() },
+                )
             }
-        } else {
-            val target = remember(snapshot.lease, snapshot.userControlling, snapshot.manualInputGeneration,
-                snapshot.canTryInput, snapshot.width, snapshot.height, paused) {
-                if (paused) VirtualDisplayGestureTarget.from(snapshot) else null
-            }
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+        }
+        val target = remember(snapshot.lease, snapshot.userControlling, snapshot.manualInputGeneration,
+            snapshot.canTryInput, snapshot.width, snapshot.height, paused) {
+            if (paused) VirtualDisplayGestureTarget.from(snapshot) else null
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 val ratio = snapshot.aspectRatio
                 val pictureWidth = minOf(maxWidth, maxHeight * ratio)
                 val pictureHeight = minOf(maxHeight, pictureWidth / ratio)
-                VirtualDisplayPicture(snapshot, preview, target, status, accent,
-                    Modifier.size(pictureWidth, pictureHeight), onGesture)
+                VirtualDisplayPicture(
+                    snapshot = snapshot,
+                    preview = preview,
+                    target = target,
+                    status = status,
+                    accent = accent,
+                    showPet = showPet,
+                    petMood = petMood,
+                    modifier = Modifier.size(pictureWidth, pictureHeight),
+                    onGesture = onGesture,
+                )
+            }
+            if (more) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { more = false },
+                        ),
+                )
+            }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = more,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp),
+                enter = fadeIn(tween(150)) + scaleIn(
+                    initialScale = 0.90f,
+                    transformOrigin = TransformOrigin(1f, 1f),
+                    animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMedium),
+                ),
+                exit = fadeOut(tween(110)) + scaleOut(
+                    targetScale = 0.92f,
+                    transformOrigin = TransformOrigin(1f, 1f),
+                    animationSpec = tween(110),
+                ),
+            ) {
+                val menuShape = smoothShape(16.dp)
+                Column(
+                    modifier = Modifier
+                        .widthIn(min = 166.dp, max = 212.dp)
+                        .heightIn(max = 228.dp)
+                        .clip(menuShape)
+                        .background(colors.surface.copy(alpha = if (dark) 0.90f else 0.93f), menuShape)
+                        .border(0.8.dp, colors.onSurface.copy(alpha = if (dark) 0.16f else 0.10f), menuShape)
+                        .verticalScroll(rememberScrollState())
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    val diagnostic = when (snapshot.focusObservation) {
+                        VirtualDisplayFocusObservation.FOCUSED_APPLICATION_WINDOW -> R.string.overlay_virtual_focus_observed
+                        VirtualDisplayFocusObservation.NO_FOCUSED_APPLICATION_WINDOW -> R.string.overlay_virtual_focus_not_observed
+                        else -> if (snapshot.flagProfile == VirtualDisplayFlagProfile.CAPTURE_COMPAT)
+                            R.string.overlay_virtual_capture_only else R.string.overlay_virtual_focus_unverified
+                    }
+                    Text(
+                        stringResource(diagnostic),
+                        color = colors.onSurfaceVariantSummary,
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.sp,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                    )
+                    sessions.takeIf { it.size > 1 }?.forEachIndexed { index, item ->
+                        StagePillButton(
+                            item.appName.ifBlank { stringResource(R.string.vd_display_number, index + 1) },
+                            item.sessionId == snapshot.sessionId,
+                            accent,
+                            enabled = !snapshot.materializingToMain && item.sessionId != snapshot.sessionId,
+                            fullWidth = true,
+                            onClick = { more = false; onSelectSession(item.sessionId) },
+                        )
+                    }
+                    if (canRetry) StagePillButton(
+                        stringResource(R.string.vd_retry),
+                        false,
+                        accent,
+                        enabled = !takeoverPending,
+                        fullWidth = true,
+                        onClick = { more = false; onRetry() },
+                    )
+                    StagePillButton(
+                        stringResource(R.string.vd_move_to_main),
+                        false,
+                        accent,
+                        enabled = snapshot.active && snapshot.lease != null && !snapshot.materializingToMain &&
+                            snapshot.packageName.isNotBlank() && snapshot.failureReason !in setOf("HANDOFF_UNCONFIRMED", "LAUNCH_UNCONFIRMED"),
+                        fullWidth = true,
+                        onClick = { more = false; onMove() },
+                    )
+                    if (onSupplement != null) StagePillButton(
+                        stringResource(R.string.overlay_supplement),
+                        false,
+                        accent,
+                        fullWidth = true,
+                        onClick = { more = false; onSupplement() },
+                    )
+                    StagePillButton(
+                        stringResource(R.string.action_stop),
+                        false,
+                        colors.error,
+                        fullWidth = true,
+                        onClick = { more = false; onStop() },
+                    )
+                }
+            }
+        }
+        if (expandedPreview) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                StagePillButton(
+                    label = stringResource(R.string.vd_return_to_background),
+                    highlighted = true,
+                    accent = accent,
+                    enabled = !takeoverPending && !snapshot.materializingToMain,
+                    onClick = { onReturnToBackground?.invoke() ?: run { if (snapshot.userControlling) onResumeAuto(); onTogglePreview() } },
+                )
             }
         }
         Row(Modifier.fillMaxWidth().height(46.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -263,16 +482,27 @@ private fun StageIconButton(
     onClick: () -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
+    val dark = colors.surface.luminance() < 0.42f
     val interaction = remember { MutableInteractionSource() }
-    val shape = smoothShape(11.dp)
+    val shape = smoothShape(13.dp)
     val tint = (if (selected) accent else colors.onSurface).let { if (enabled) it else it.copy(alpha = 0.42f) }
-    val fill = if (selected) accent.copy(alpha = 0.14f).compositeOver(colors.surface.copy(alpha = 1f))
-        else colors.surfaceContainerHigh.copy(alpha = 1f)
-    Column(modifier.nexoPressScale(interaction, enabled, pressedScale = 0.95f, label = "vd-action")
-        .clip(shape).background(fill).clickable(interaction, null, enabled, role = Role.Button, onClick = onClick),
-        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(icon, contentDescription = if (showLabel) null else label, modifier = Modifier.size(17.dp), tint = tint)
+    val fill = if (selected) accent.copy(alpha = if (dark) 0.22f else 0.14f)
+        else colors.onSurface.copy(alpha = if (dark) 0.085f else 0.055f)
+    val borderColor = if (selected) accent.copy(alpha = 0.38f)
+        else colors.onSurface.copy(alpha = if (dark) 0.10f else 0.07f)
+    Column(
+        modifier
+            .nexoPressScale(interaction, enabled, pressedScale = 0.94f, label = "vd-action")
+            .clip(shape)
+            .background(fill)
+            .border(0.6.dp, borderColor, shape)
+            .clickable(interaction, null, enabled, role = Role.Button, onClick = onClick),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, contentDescription = if (showLabel) null else label, modifier = Modifier.size(16.dp), tint = tint)
         if (showLabel) Text(label, Modifier.padding(horizontal = 2.dp), color = tint, fontSize = 10.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -284,6 +514,8 @@ private fun VirtualDisplayPicture(
     target: VirtualDisplayGestureTarget?,
     status: String,
     accent: Color,
+    showPet: Boolean,
+    petMood: NexoPetMood,
     modifier: Modifier,
     onGesture: (VirtualDisplayGestureTarget, Float, Float, Float, Float, Int?, Boolean) -> Unit,
 ) {
@@ -293,7 +525,7 @@ private fun VirtualDisplayPicture(
     val targetHeight = (scale * snapshot.height).toInt()
     DisposableEffect(preview) { onDispose { preview?.requestHeight?.invoke(0) } }
     LaunchedEffect(preview, targetHeight) { preview?.requestHeight?.invoke(targetHeight) }
-    val frame = preview?.frames?.collectAsState()?.value
+    val frame = preview?.frames?.collectAsStateWithLifecycle()?.value
     val activeTarget = target.takeIf { frame != null }
     val onLatestGesture by rememberUpdatedState(onGesture)
     val shape = smoothShape(StageCanvasCorner)
@@ -332,9 +564,31 @@ private fun VirtualDisplayPicture(
                     !dragged && elapsed >= viewConfiguration.longPressTimeoutMillis)
             }
         }), contentAlignment = Alignment.Center) {
-        if (frame == null) Text(status, Modifier.padding(10.dp), fontSize = 12.sp,
-            color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-        else {
+        if (frame == null) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (showPet) {
+                    NexoPetAvatarBadge(
+                        mood = petMood,
+                        size = 68.dp,
+                        contentDescription = status,
+                        alwaysAnimateWhenAttached = true,
+                        accentOverride = accent,
+                    )
+                }
+                Text(
+                    status,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else {
             Image(remember(frame) { frame.asImageBitmap() }, contentDescription = snapshot.appName, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
             val density = LocalDensity.current
             Box(Modifier.size(with(density) { (snapshot.width * scale).toDp() }, with(density) { (snapshot.height * scale).toDp() })) {
@@ -350,20 +604,27 @@ private fun StagePillButton(
     highlighted: Boolean,
     accent: Color,
     enabled: Boolean = true,
+    fullWidth: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val colors = MiuixTheme.colorScheme
+    val dark = colors.surface.luminance() < 0.42f
     val interaction = remember { MutableInteractionSource() }
     val textColor = if (highlighted) {
         accent
     } else {
-        MiuixTheme.colorScheme.onSurface
+        colors.onSurface
     }
     Box(
         modifier = Modifier
+            .then(if (fullWidth) Modifier.fillMaxWidth() else Modifier)
             .height(32.dp)
             .nexoPressScale(interaction, enabled = enabled, pressedScale = 0.95f, label = "stage-pill-$label")
             .clip(smoothShape(10.dp))
-            .background(MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = 1f))
+            .background(
+                if (highlighted) accent.copy(alpha = if (dark) 0.20f else 0.12f)
+                else colors.onSurface.copy(alpha = if (dark) 0.08f else 0.055f),
+            )
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -371,7 +632,7 @@ private fun StagePillButton(
                 onClick = onClick,
             )
             .padding(horizontal = 12.dp),
-        contentAlignment = Alignment.Center,
+        contentAlignment = if (fullWidth) Alignment.CenterStart else Alignment.Center,
     ) {
         Text(
             text = label,
@@ -528,6 +789,17 @@ internal fun VirtualDisplayMaterializeOverlay(
 
 internal fun materializeProgress(progress: Float): Float = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
 
-private val StageCanvasCorner = 11.dp
-internal val MicroLensCapsuleWidth = 264.dp
-internal val DefaultCapsuleWidth = 248.dp
+private fun virtualDisplayPetMood(
+    snapshot: VirtualDisplaySnapshot,
+    paused: Boolean,
+): NexoPetMood = when {
+    snapshot.needsIntervention -> NexoPetMood.APPROVAL
+    snapshot.lifecycle == VirtualDisplayLifecycle.FAILED || snapshot.failureReason == "LAUNCH_REJECTED" -> NexoPetMood.ERROR
+    paused || snapshot.surfacePaused -> NexoPetMood.SLEEPING
+    snapshot.lifecycle == VirtualDisplayLifecycle.STARTING || !snapshot.hasPicture -> NexoPetMood.THINKING
+    else -> NexoPetMood.WORKING
+}
+
+private val StageCanvasCorner = 13.dp
+internal val MicroLensCapsuleWidth = 278.dp
+internal val DefaultCapsuleWidth = 262.dp

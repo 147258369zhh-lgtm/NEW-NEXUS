@@ -2,10 +2,26 @@ package io.github.mangi.nexo.agent.capability
 
 import com.sun.net.httpserver.HttpServer
 import io.github.mangi.nexo.agent.model.AgentModelClient
+import io.github.mangi.nexo.data.repository.CredentialVaultKind
+import io.github.mangi.nexo.data.repository.CredentialVaultDraft
+import io.github.mangi.nexo.data.repository.CredentialVaultPayload
+import io.github.mangi.nexo.data.repository.CredentialVaultRepository
 import io.github.mangi.nexo.data.repository.McpSecretStore
+import io.github.mangi.nexo.storage.DatabaseRegistry
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.runBlocking
+import okhttp3.Dns
+import okhttp3.OkHttpClient
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -55,7 +71,7 @@ class ApiToolExecutorTest {
     }
 
     @Test
-    fun executesBoundedRestCallAndRejectsUndeclaredArguments() {
+    fun executesBoundedRestCallAndRejectsUndeclaredArguments() = runBlocking {
         val connector = ApiConnectorDefinition(
             id = "api-test",
             name = "Projects",
@@ -79,7 +95,7 @@ class ApiToolExecutorTest {
             listOf(ApiConnectorRunTool("api_test_tool", connector, action)),
         )
         ApiConnectorStore(RuntimeEnvironment.getApplication()).upsert(connector.copy(actions = listOf(action)))
-        val executor = ApiToolExecutor(RuntimeEnvironment.getApplication(), snapshot)
+        val executor = ApiToolExecutor(RuntimeEnvironment.getApplication(), snapshot, allowPrivateEndpoints = true)
 
         val result = executor.execute(
             AgentModelClient.ToolCall(
@@ -112,7 +128,7 @@ class ApiToolExecutorTest {
     }
 
     @Test
-    fun oauth401RefreshesExactlyOnceAndRetriesTheSameRequest() {
+    fun oauth401RefreshesExactlyOnceAndRetriesTheSameRequest() = runBlocking {
         val authorizations = CopyOnWriteArrayList<String>()
         val refreshRequests = mutableListOf<Boolean>()
         server.createContext("/oauth") { exchange ->
@@ -150,6 +166,7 @@ class ApiToolExecutorTest {
                 refreshRequests += forceRefresh
                 if (forceRefresh) "fresh" else "stale"
             },
+            allowPrivateEndpoints = true,
         )
 
         ApiConnectorStore(RuntimeEnvironment.getApplication()).upsert(connector.copy(actions = listOf(action)))
@@ -165,7 +182,7 @@ class ApiToolExecutorTest {
         assertEquals(listOf(false, true), refreshRequests)
     }
 
-    @Test fun writeWithOAuth401IsSentOnceAndReturnsUnknownOutcome() {
+    @Test fun writeWithOAuth401IsSentOnceAndReturnsUnknownOutcome() = runBlocking {
         val calls = java.util.concurrent.atomic.AtomicInteger()
         val refreshes = mutableListOf<Boolean>()
         server.createContext("/write401") { exchange ->
@@ -186,7 +203,7 @@ class ApiToolExecutorTest {
         ApiToolExecutor(context, snapshot, oauthAccessTokenProvider = { _, force ->
             refreshes += force
             "fixture-token"
-        }).use { executor ->
+        }, allowPrivateEndpoints = true).use { executor ->
             val receipt = JSONObject(executor.execute(AgentModelClient.ToolCall("write", "fixture_write", "{}")).content)
             assertEquals("ACTION_OUTCOME_UNKNOWN", receipt.getString("code"))
             assertTrue(receipt.getBoolean("outcome_unknown"))
@@ -196,7 +213,7 @@ class ApiToolExecutorTest {
         assertEquals(listOf(false), refreshes)
     }
 
-    @Test fun uncertainWritesAreNotResentAfterRetryHintOrBrokenResponse() {
+    @Test fun uncertainWritesAreNotResentAfterRetryHintOrBrokenResponse() = runBlocking {
         for ((method, breakResponse) in listOf(ApiHttpMethod.POST to false, ApiHttpMethod.DELETE to false,
             ApiHttpMethod.POST to true)) {
             val name = "${method.lowercase()}-$breakResponse"
@@ -221,7 +238,7 @@ class ApiToolExecutorTest {
             ApiConnectorStore(context).upsert(connector)
             val snapshot = ApiConnectorSnapshot(listOf(ApiConnectorRunTool("fixture_write", connector, action)))
             ApiToolExecutor(context, snapshot, baseClient = okhttp3.OkHttpClient.Builder()
-                .readTimeout(2, java.util.concurrent.TimeUnit.SECONDS).build()).use { executor ->
+                .readTimeout(2, java.util.concurrent.TimeUnit.SECONDS).build(), allowPrivateEndpoints = true).use { executor ->
                 val receipt = JSONObject(executor.execute(AgentModelClient.ToolCall("write", "fixture_write", "{}")).content)
                 assertEquals(name, "ACTION_OUTCOME_UNKNOWN", receipt.getString("code"))
                 assertTrue(receipt.getBoolean("outcome_unknown"))
@@ -230,7 +247,7 @@ class ApiToolExecutorTest {
         }
     }
 
-    @Test fun cancellingTheRunClosesAnInFlightBodyAndRejectsAnyLaterExternalCall() {
+    @Test fun cancellingTheRunClosesAnInFlightBodyAndRejectsAnyLaterExternalCall() = runBlocking {
         val entered = java.util.concurrent.CountDownLatch(1)
         val finishServer = java.util.concurrent.CountDownLatch(1)
         val calls = java.util.concurrent.atomic.AtomicInteger()
@@ -246,12 +263,12 @@ class ApiToolExecutorTest {
         val connector = ApiConnectorDefinition("cancel-test", "Blocking API", baseUrl = "http://127.0.0.1:${server.address.port}/blocking")
         val action = ApiConnectorAction("read", "Read", ApiHttpMethod.GET, "/read", "{\"type\":\"object\"}", enabled = true, destructive = false)
         ApiConnectorStore(RuntimeEnvironment.getApplication()).upsert(connector.copy(actions = listOf(action)))
-        val executor = ApiToolExecutor(RuntimeEnvironment.getApplication(), ApiConnectorSnapshot(listOf(ApiConnectorRunTool("api_blocking", connector, action))))
+        val executor = ApiToolExecutor(RuntimeEnvironment.getApplication(), ApiConnectorSnapshot(listOf(ApiConnectorRunTool("api_blocking", connector, action))), allowPrivateEndpoints = true)
         val router = io.github.mangi.nexo.agent.mcp.RoutingToolExecutor(AgentModelClient.ToolExecutor { error("Unexpected local call") }, listOf(executor))
         val controller = io.github.mangi.nexo.agent.runtime.AgentRunController()
         val binding = controller.register(router::close)
         val call = AgentModelClient.ToolCall("call", "api_blocking", "{}")
-        val result = java.util.concurrent.FutureTask { router.execute(call) }
+        val result = java.util.concurrent.FutureTask { runBlocking { router.execute(call) } }
         val worker = Thread(result, "api-cancel-test").apply { start() }
         try {
             assertTrue(entered.await(3, java.util.concurrent.TimeUnit.SECONDS))
@@ -264,7 +281,7 @@ class ApiToolExecutorTest {
         } finally { binding.close(); router.close(); finishServer.countDown(); worker.join(3000) }
     }
 
-    @Test fun disconnectRevokesCredentialFromAnAlreadyCreatedRunSnapshot() {
+    @Test fun disconnectRevokesCredentialFromAnAlreadyCreatedRunSnapshot() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val secrets = McpSecretStore(context) { SecretKeySpec(ByteArray(32) { (it + 1).toByte() }, "AES") }
         val connector = ApiConnectorDefinition(
@@ -277,7 +294,7 @@ class ApiToolExecutorTest {
         secrets.setBearerToken(apiConnectorSecretKey(connector.id), "private-token")
         val action = ApiConnectorAction("read", "Read", ApiHttpMethod.GET, "/projects/item",
             "{\"type\":\"object\"}", enabled = true, destructive = false)
-        val executor = ApiToolExecutor(context, ApiConnectorSnapshot(listOf(ApiConnectorRunTool("revoked_read", connector, action))), secretStore = secrets)
+        val executor = ApiToolExecutor(context, ApiConnectorSnapshot(listOf(ApiConnectorRunTool("revoked_read", connector, action))), secretStore = secrets, allowPrivateEndpoints = true)
 
         ApiConnectorService(context, connectorStore = ApiConnectorStore(context), secretStore = secrets).disconnect(connector.id)
         val result = JSONObject(executor.execute(AgentModelClient.ToolCall("after-disconnect", "revoked_read", "{}")).content)
@@ -288,7 +305,7 @@ class ApiToolExecutorTest {
         executor.close()
     }
 
-    @Test fun deletingAnonymousConnectorRevokesAnExistingSnapshot() {
+    @Test fun deletingAnonymousConnectorRevokesAnExistingSnapshot() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val action = ApiConnectorAction("read", "Read", ApiHttpMethod.GET, "/projects/item",
             "{\"type\":\"object\"}", enabled = true, destructive = false)
@@ -296,7 +313,7 @@ class ApiToolExecutorTest {
             baseUrl = "http://127.0.0.1:${server.address.port}/api", actions = listOf(action))
         val store = ApiConnectorStore(context)
         store.upsert(connector)
-        ApiToolExecutor(context, ApiConnectorSnapshot(listOf(ApiConnectorRunTool("anonymous_read", connector, action)))).use { executor ->
+        ApiToolExecutor(context, ApiConnectorSnapshot(listOf(ApiConnectorRunTool("anonymous_read", connector, action))), allowPrivateEndpoints = true).use { executor ->
             store.delete(connector.id)
             val result = JSONObject(executor.execute(AgentModelClient.ToolCall("deleted", "anonymous_read", "{}")).content)
             assertEquals("API_CREDENTIAL_REVOKED", result.getString("code"))
@@ -304,7 +321,7 @@ class ApiToolExecutorTest {
         }
     }
 
-    @Test fun removingConnectorDuring401ResponsePreventsRefreshAndRetry() {
+    @Test fun removingConnectorDuring401ResponsePreventsRefreshAndRetry() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val store = ApiConnectorStore(context)
         val calls = java.util.concurrent.atomic.AtomicInteger()
@@ -320,11 +337,182 @@ class ApiToolExecutorTest {
             exchange.close()
         }
         ApiToolExecutor(context, ApiConnectorSnapshot(listOf(ApiConnectorRunTool("oauth_revoke", connector, action))),
-            oauthAccessTokenProvider = { _, force -> if (force) refreshes.incrementAndGet(); "old-token" }).use { executor ->
+            oauthAccessTokenProvider = { _, force -> if (force) refreshes.incrementAndGet(); "old-token" }, allowPrivateEndpoints = true).use { executor ->
             val result = JSONObject(executor.execute(AgentModelClient.ToolCall("revoked", "oauth_revoke", "{}")).content)
             assertEquals("API_CREDENTIAL_REVOKED", result.getString("code"))
             assertEquals(1, calls.get())
             assertEquals(0, refreshes.get())
+        }
+    }
+
+    @Test
+    fun coroutineCancellationAbortsInFlightOkHttpCallAndRethrowsCancellationException() = runBlocking {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        server.createContext("/slow-cancel") { exchange ->
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, 0)
+            try {
+                exchange.responseBody.write('{'.code)
+                exchange.responseBody.flush()
+                entered.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            } finally {
+                runCatching { exchange.close() }
+            }
+        }
+        val context = RuntimeEnvironment.getApplication()
+        val action = ApiConnectorAction("read", "Read", ApiHttpMethod.GET, "/read", "{\"type\":\"object\"}", enabled = true, destructive = false)
+        val connector = ApiConnectorDefinition("cancel-coro", "Slow API", baseUrl = "http://127.0.0.1:${server.address.port}/slow-cancel", actions = listOf(action))
+        ApiConnectorStore(context).upsert(connector)
+        val snapshot = ApiConnectorSnapshot(listOf(ApiConnectorRunTool("api_slow_cancel", connector, action)))
+        ApiToolExecutor(context, snapshot, allowPrivateEndpoints = true).use { executor ->
+            var caught: Throwable? = null
+            val job = async(Dispatchers.IO) {
+                try {
+                    executor.execute(AgentModelClient.ToolCall("c-1", "api_slow_cancel", "{}"))
+                } catch (e: Throwable) {
+                    caught = e
+                    throw e
+                }
+            }
+            try {
+                assertTrue(entered.await(3, TimeUnit.SECONDS))
+                job.cancelAndJoin()
+                assertTrue("Expected CancellationException, got $caught", caught is CancellationException)
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
+    @Test
+    fun failClosedSsrfGuardBlocksPrivateLoopbackMetadataSchemesDnsAndRedirects() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val service = ApiConnectorService(context)
+        val blockedSpecUrls = listOf(
+            "file:///etc/passwd",
+            "gopher://127.0.0.1:70/",
+            "https://localhost/openapi.json",
+            "https://127.0.0.1/openapi.json",
+            "https://[::1]/openapi.json",
+            "https://10.0.0.1/openapi.json",
+            "https://172.16.5.4/openapi.json",
+            "https://192.168.1.20/openapi.json",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://[fe80::1]/openapi.json",
+            "https://0.0.0.0/openapi.json",
+            "https://100.64.0.1/openapi.json",
+            "https://[fc00::1]/openapi.json",
+        )
+        for (specUrl in blockedSpecUrls) {
+            val error = runCatching {
+                service.importOpenApi("Bad", specUrl, ApiConnectorAuthType.NONE, "", "")
+            }.exceptionOrNull() as? ApiConnectorException
+            assertEquals("Expected SSRF_BLOCKED for $specUrl", ApiConnectorSsrfGuard.CODE_SSRF_BLOCKED, error?.code)
+        }
+
+        // ApiToolExecutor blocks localhost/private endpoints by default (allowPrivateEndpoints = false).
+        val loopbackHits = AtomicInteger()
+        server.createContext("/ssrf-probe") { exchange ->
+            loopbackHits.incrementAndGet()
+            exchange.sendResponseHeaders(200, -1)
+            exchange.close()
+        }
+        val action = ApiConnectorAction("read", "Read", ApiHttpMethod.GET, "/ssrf-probe", "{\"type\":\"object\"}", enabled = true, destructive = false)
+        val loopbackConnector = ApiConnectorDefinition("ssrf-loopback", "Loopback", baseUrl = "http://127.0.0.1:${server.address.port}", actions = listOf(action))
+        ApiConnectorStore(context).upsert(loopbackConnector)
+        ApiToolExecutor(context, ApiConnectorSnapshot(listOf(ApiConnectorRunTool("api_ssrf", loopbackConnector, action)))).use { executor ->
+            val result = JSONObject(executor.execute(AgentModelClient.ToolCall("ssrf-1", "api_ssrf", "{}")).content)
+            assertFalse(result.getBoolean("ok"))
+            assertEquals(ApiConnectorSsrfGuard.CODE_SSRF_BLOCKED, result.getString("code"))
+            assertEquals(0, loopbackHits.get())
+        }
+
+        // DNS resolving to private/metadata IP is blocked fail-closed.
+        val privateDnsClient = OkHttpClient.Builder()
+            .dns(Dns { listOf(InetAddress.getByName("10.0.0.8")) })
+            .build()
+        val publicConnector = ApiConnectorDefinition("ssrf-dns", "Rebind", baseUrl = "https://api.public.example", actions = listOf(action))
+        ApiConnectorStore(context).upsert(publicConnector)
+        ApiToolExecutor(
+            context = context,
+            snapshot = ApiConnectorSnapshot(listOf(ApiConnectorRunTool("api_ssrf_dns", publicConnector, action))),
+            baseClient = privateDnsClient,
+        ).use { executor ->
+            val result = JSONObject(executor.execute(AgentModelClient.ToolCall("ssrf-dns", "api_ssrf_dns", "{}")).content)
+            assertFalse(result.getBoolean("ok"))
+            assertEquals(ApiConnectorSsrfGuard.CODE_SSRF_BLOCKED, result.getString("code"))
+        }
+
+        // Redirect target pointing to cloud metadata is rejected and never followed.
+        val redirectError = runCatching {
+            ApiConnectorSsrfGuard.validateRedirectTarget(
+                currentUrl = okhttp3.HttpUrl.Builder().scheme("https").host("api.public.example").build(),
+                locationHeader = "http://169.254.169.254/latest/meta-data/",
+            )
+        }.exceptionOrNull() as? ApiConnectorException
+        assertEquals(ApiConnectorSsrfGuard.CODE_SSRF_BLOCKED, redirectError?.code)
+    }
+
+    @Test
+    fun vaultWebSessionInjectsHostBoundCookieAndFormBodyAndSupportsManualTestAction() = runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+        val context = RuntimeEnvironment.getApplication()
+        DatabaseRegistry.deleteAllForTests(context)
+        val capturedCookie = AtomicReference<String>()
+        val capturedContentType = AtomicReference<String>()
+        val capturedBody = AtomicReference<String>()
+        server.createContext("/vault-form") { exchange ->
+            capturedCookie.set(exchange.requestHeaders.getFirst("Cookie").orEmpty())
+            capturedContentType.set(exchange.requestHeaders.getFirst("Content-Type").orEmpty())
+            capturedBody.set(exchange.requestBody.bufferedReader().use { it.readText() })
+            val reply = """{"ok":true}""".toByteArray()
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, reply.size.toLong())
+            exchange.responseBody.use { it.write(reply) }
+        }
+        try {
+            val key = SecretKeySpec(ByteArray(32) { (it + 3).toByte() }, "AES")
+            val vault = CredentialVaultRepository(context) { key }
+            val entry = vault.upsert(
+                CredentialVaultDraft(
+                    label = "Local Session",
+                    kind = CredentialVaultKind.WEB_SESSION,
+                    hostOrUrl = "http://127.0.0.1:${server.address.port}",
+                    payload = CredentialVaultPayload(cookies = "session=secret-cookie"),
+                ),
+            )
+            val action = ApiConnectorAction(
+                name = "post_form",
+                description = "Submit form",
+                method = ApiHttpMethod.POST,
+                path = "/vault-form",
+                inputSchemaJson = """{"type":"object","properties":{"field":{"type":"string"}},"required":["field"],"additionalProperties":false}""",
+                bodyParameters = listOf("field"),
+                requestBodyRequired = true,
+                enabled = false,
+                destructive = true,
+                contentType = "application/x-www-form-urlencoded",
+            )
+            val connector = ApiConnectorDefinition(
+                id = "api-vault-form",
+                name = "Vault Form API",
+                baseUrl = "http://127.0.0.1:${server.address.port}",
+                authType = ApiConnectorAuthType.WEB_SESSION,
+                actions = listOf(action),
+                vaultEntryId = entry.id,
+                allowPrivateEndpoints = true,
+            )
+            ApiConnectorStore(context).upsert(connector)
+            val service = ApiConnectorService(context, vaultRepository = vault)
+            assertTrue(service.credentialAvailable(connector))
+            val result = JSONObject(service.testAction(connector.id, "post_form", """{"field":"hello world"}""").content)
+            assertTrue(result.getBoolean("ok"))
+            assertEquals("session=secret-cookie", capturedCookie.get())
+            assertTrue(capturedContentType.get().contains("application/x-www-form-urlencoded"))
+            assertEquals("field=hello+world", capturedBody.get())
+        } finally {
+            DatabaseRegistry.deleteAllForTests(context)
         }
     }
 

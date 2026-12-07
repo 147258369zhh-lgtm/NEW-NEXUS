@@ -161,7 +161,7 @@ internal fun CloudDriveScreen(is115: Boolean, onBack: () -> Unit) {
     EntryBackHandler(onBack = ::back)
     MiuixScaffoldPage(title = if (is115) "115 云盘" else "123 云盘", compactTitle = true, onBack = ::back,
         actions = {
-            if (job != null) NexoTextButton("取消", onClick = { job?.cancel(); message = null })
+            if (job != null) NexoCompactAction("取消", onClick = { job?.cancel(); message = null })
             else if (showSetup) NexoCompactAction(if (is115) "扫码登录" else "连接", selected = true,
                 enabled = !working && clientId.isNotBlank() && (is115 || clientSecret.isNotBlank()), onClick = {
                     val id = clientId.trim()

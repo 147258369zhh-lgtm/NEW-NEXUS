@@ -3,6 +3,7 @@ package io.github.mangi.nexo.agent.runtime
 import android.app.Application
 import android.content.Context
 import io.github.zhh_lgtm.nexo.kernel.api.RunSource
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -20,14 +21,14 @@ import org.robolectric.annotation.Config
 class RunUserInputA2APauseTest {
 
     @Test
-    fun `inbound A2A run pauses request_user_input instead of publishing a local prompt`() {
+    fun `inbound A2A run pauses request_user_input instead of publishing a local prompt`() = runBlocking {
         val controller = AgentRunController().apply { bindRecoverySurface(RunSource.A2A_INBOUND) }
         val arguments = JSONObject()
             .put("question", "Which file should I read?")
             .put("options", JSONArray(listOf("notes.md", "report.md")))
 
         val failure = runCatching {
-            RuntimeInvocationScope.withController(controller) {
+            RuntimeInvocationScope.withControllerSuspend(controller) {
                 RunUserInput.execute(context(), arguments)
             }
         }.exceptionOrNull()

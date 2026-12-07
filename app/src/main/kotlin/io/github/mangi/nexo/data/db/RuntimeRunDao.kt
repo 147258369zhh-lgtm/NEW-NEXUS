@@ -190,7 +190,21 @@ internal interface RuntimeRunDao : ChunkedTextDao {
     suspend fun inFlightRunRows(): List<RuntimeInFlightRunWithEvents>
 
     @Transaction
-    suspend fun inFlightRuns(): List<RuntimeInFlightRunWithEvents> = inFlightRunRows().map { it.copy(run = restoreInFlightRun(it.run)) }
+    suspend fun inFlightRuns(): List<RuntimeInFlightRunWithEvents> = inFlightRunRows().map { stored ->
+        stored.copy(
+            run = restoreInFlightRun(stored.run),
+            events = stored.events.map { event ->
+                event.copy(
+                    eventJson = restoreText(
+                        "runtime_inflight_runs",
+                        event.runId,
+                        "event:${event.sortIndex}",
+                        event.eventJson,
+                    ),
+                )
+            },
+        )
+    }
 
     @Upsert
     suspend fun upsertInFlightRunRow(run: RuntimeInFlightRunEntity)
@@ -204,16 +218,48 @@ internal interface RuntimeRunDao : ChunkedTextDao {
     }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertInFlightEvent(event: RuntimeInFlightEventEntity)
+    suspend fun insertInFlightEventRow(event: RuntimeInFlightEventEntity)
+
+    @Transaction
+    suspend fun insertInFlightEvent(event: RuntimeInFlightEventEntity) {
+        insertInFlightEventRow(
+            event.copy(
+                eventJson = storeText(
+                    "runtime_inflight_runs",
+                    event.runId,
+                    "event:${event.sortIndex}",
+                    event.eventJson,
+                ),
+            ),
+        )
+    }
 
     @Query("UPDATE runtime_inflight_runs SET updated_at = :updatedAt WHERE run_id = :runId")
     suspend fun touchInFlightRun(runId: String, updatedAt: Long)
 
+    @Query("DELETE FROM agent_text_chunks WHERE owner_table = :table AND owner_id = :owner")
+    suspend fun deleteOwnerTextChunks(table: String, owner: String)
+
+    @Query("DELETE FROM agent_text_chunks WHERE owner_table = :table AND owner_id = :owner AND field LIKE :fieldPrefix")
+    suspend fun deletePrefixedTextChunks(table: String, owner: String, fieldPrefix: String)
+
     @Query("DELETE FROM runtime_inflight_events WHERE run_id = :runId")
-    suspend fun deleteInFlightEvents(runId: String)
+    suspend fun deleteInFlightEventRows(runId: String)
+
+    @Transaction
+    suspend fun deleteInFlightEvents(runId: String) {
+        deletePrefixedTextChunks("runtime_inflight_runs", runId, "event:%")
+        deleteInFlightEventRows(runId)
+    }
 
     @Query("DELETE FROM runtime_inflight_runs WHERE run_id = :runId")
-    suspend fun deleteInFlightRun(runId: String)
+    suspend fun deleteInFlightRunRow(runId: String)
+
+    @Transaction
+    suspend fun deleteInFlightRun(runId: String) {
+        deleteOwnerTextChunks("runtime_inflight_runs", runId)
+        deleteInFlightRunRow(runId)
+    }
 
     @Transaction
     suspend fun acknowledgeRuntimeResult(runId: String) {

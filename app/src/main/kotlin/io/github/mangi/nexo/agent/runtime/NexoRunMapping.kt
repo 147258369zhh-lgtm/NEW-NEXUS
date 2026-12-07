@@ -82,10 +82,6 @@ internal object NexoRunMapper {
         val directMedia = legacy.operation == AgentRuntimeWire.OP_DIRECT_MEDIA
         require(directMedia == (legacy.handoff?.source == RuntimeDirectMediaActions.SOURCE)) { "DIRECT_MEDIA_SOURCE_MISMATCH" }
         if (directMedia) return RunSource.CHAT
-        if (legacy.operation == AgentRuntimeWire.OP_PACKAGE_ACTION) {
-            require(legacy.handoff?.source == RuntimePackageActions.SOURCE) { "PACKAGE_SOURCE_REQUIRED" }
-            return RunSource.PLUGIN
-        }
         if (legacy.operation == AgentRuntimeWire.OP_MODEL_TASK) return when (RuntimeModelTasks.kind(legacy)) {
             RuntimeModelTaskKind.MEMORY, RuntimeModelTaskKind.SKILL, RuntimeModelTaskKind.NOTEPAD -> RunSource.NOTE_CONSOLIDATION
             RuntimeModelTaskKind.TRANSCRIPT, RuntimeModelTaskKind.PROMPT_OPTIMIZATION,

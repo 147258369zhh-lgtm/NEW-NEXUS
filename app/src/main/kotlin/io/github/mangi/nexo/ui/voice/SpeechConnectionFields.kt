@@ -8,7 +8,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
@@ -97,7 +97,7 @@ private fun LocalSpeechModelSection(
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val records by rememberLocalModelRecords()
-    val runtimeStates by LocalSpeechRuntime.states.collectAsState()
+    val runtimeStates by LocalSpeechRuntime.states.collectAsStateWithLifecycle()
     val available = records.filter { record ->
         record.format in setOf(LocalModelFormat.LITERT_LM, LocalModelFormat.ONNX) && localSpeechKind(record) == kind
     }

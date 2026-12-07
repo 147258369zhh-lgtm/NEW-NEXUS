@@ -1,0 +1,727 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 1,
+    "identityHash": "2b46bf467ce3cede702b29c06fae6aeb",
+    "entities": [
+      {
+        "tableName": "agent_text_chunks",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`owner_table` TEXT NOT NULL, `owner_id` TEXT NOT NULL, `field` TEXT NOT NULL, `chunk_index` INTEGER NOT NULL, `content` TEXT NOT NULL, PRIMARY KEY(`owner_table`, `owner_id`, `field`, `chunk_index`))",
+        "fields": [
+          {
+            "fieldPath": "ownerTable",
+            "columnName": "owner_table",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "ownerId",
+            "columnName": "owner_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "field",
+            "columnName": "field",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "chunkIndex",
+            "columnName": "chunk_index",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "content",
+            "columnName": "content",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "owner_table",
+            "owner_id",
+            "field",
+            "chunk_index"
+          ]
+        }
+      },
+      {
+        "tableName": "runtime_results",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`run_id` TEXT NOT NULL, `handoff_id` TEXT NOT NULL, `handoff_source` TEXT NOT NULL, `handoff_payload` TEXT NOT NULL, `dismiss_entry_surface` INTEGER NOT NULL, `ok` INTEGER NOT NULL, `content` TEXT NOT NULL, `error` TEXT, `reasoning_content` TEXT NOT NULL, `transcript_json` TEXT NOT NULL, `context_snapshot_json` TEXT NOT NULL DEFAULT '', `operation` TEXT NOT NULL DEFAULT 'chat', `rewrite_target_message_id` TEXT, `pause_json` TEXT, `failure_code` TEXT, `on_device_only` INTEGER, `created_at` INTEGER NOT NULL, PRIMARY KEY(`run_id`))",
+        "fields": [
+          {
+            "fieldPath": "runId",
+            "columnName": "run_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "handoffId",
+            "columnName": "handoff_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "handoffSource",
+            "columnName": "handoff_source",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "handoffPayload",
+            "columnName": "handoff_payload",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dismissEntrySurface",
+            "columnName": "dismiss_entry_surface",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "ok",
+            "columnName": "ok",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "content",
+            "columnName": "content",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "error",
+            "columnName": "error",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "reasoningContent",
+            "columnName": "reasoning_content",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "transcriptJson",
+            "columnName": "transcript_json",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "contextSnapshotJson",
+            "columnName": "context_snapshot_json",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "''"
+          },
+          {
+            "fieldPath": "operation",
+            "columnName": "operation",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'chat'"
+          },
+          {
+            "fieldPath": "rewriteTargetMessageId",
+            "columnName": "rewrite_target_message_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "pauseJson",
+            "columnName": "pause_json",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "failureCode",
+            "columnName": "failure_code",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "onDeviceOnly",
+            "columnName": "on_device_only",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "created_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "run_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_runtime_results_handoff_source_created_at_run_id",
+            "unique": false,
+            "columnNames": [
+              "handoff_source",
+              "created_at",
+              "run_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_runtime_results_handoff_source_created_at_run_id` ON `${TABLE_NAME}` (`handoff_source`, `created_at`, `run_id`)"
+          },
+          {
+            "name": "index_runtime_results_created_at_run_id",
+            "unique": false,
+            "columnNames": [
+              "created_at",
+              "run_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_runtime_results_created_at_run_id` ON `${TABLE_NAME}` (`created_at`, `run_id`)"
+          }
+        ]
+      },
+      {
+        "tableName": "runtime_archive_runs",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`archive_run_id` TEXT NOT NULL, `run_id` TEXT NOT NULL, `handoff_id` TEXT NOT NULL, `handoff_source` TEXT NOT NULL, `handoff_payload` TEXT NOT NULL, `dismiss_entry_surface` INTEGER NOT NULL, `ok` INTEGER NOT NULL, `content` TEXT NOT NULL, `error` TEXT, `reasoning_content` TEXT NOT NULL, `transcript_json` TEXT NOT NULL, `context_snapshot_json` TEXT NOT NULL DEFAULT '', `operation` TEXT NOT NULL DEFAULT 'chat', `rewrite_target_message_id` TEXT, `user_image_previews_json` TEXT NOT NULL, `created_at` INTEGER NOT NULL, PRIMARY KEY(`archive_run_id`))",
+        "fields": [
+          {
+            "fieldPath": "archiveRunId",
+            "columnName": "archive_run_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "runId",
+            "columnName": "run_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "handoffId",
+            "columnName": "handoff_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "handoffSource",
+            "columnName": "handoff_source",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "handoffPayload",
+            "columnName": "handoff_payload",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dismissEntrySurface",
+            "columnName": "dismiss_entry_surface",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "ok",
+            "columnName": "ok",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "content",
+            "columnName": "content",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "error",
+            "columnName": "error",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "reasoningContent",
+            "columnName": "reasoning_content",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "transcriptJson",
+            "columnName": "transcript_json",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "contextSnapshotJson",
+            "columnName": "context_snapshot_json",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "''"
+          },
+          {
+            "fieldPath": "operation",
+            "columnName": "operation",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'chat'"
+          },
+          {
+            "fieldPath": "rewriteTargetMessageId",
+            "columnName": "rewrite_target_message_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "userImagePreviewsJson",
+            "columnName": "user_image_previews_json",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "created_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "archive_run_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_runtime_archive_runs_created_at",
+            "unique": false,
+            "columnNames": [
+              "created_at"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_runtime_archive_runs_created_at` ON `${TABLE_NAME}` (`created_at`)"
+          }
+        ]
+      },
+      {
+        "tableName": "runtime_archive_events",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `archive_run_id` TEXT NOT NULL, `sort_index` INTEGER NOT NULL, `event_json` TEXT NOT NULL, FOREIGN KEY(`archive_run_id`) REFERENCES `runtime_archive_runs`(`archive_run_id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "archiveRunId",
+            "columnName": "archive_run_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sortIndex",
+            "columnName": "sort_index",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "eventJson",
+            "columnName": "event_json",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_runtime_archive_events_archive_run_id",
+            "unique": false,
+            "columnNames": [
+              "archive_run_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_runtime_archive_events_archive_run_id` ON `${TABLE_NAME}` (`archive_run_id`)"
+          },
+          {
+            "name": "index_runtime_archive_events_archive_run_id_sort_index",
+            "unique": true,
+            "columnNames": [
+              "archive_run_id",
+              "sort_index"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_runtime_archive_events_archive_run_id_sort_index` ON `${TABLE_NAME}` (`archive_run_id`, `sort_index`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "runtime_archive_runs",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "archive_run_id"
+            ],
+            "referencedColumns": [
+              "archive_run_id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "runtime_inflight_runs",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`transcript_json` TEXT NOT NULL DEFAULT '[]', `run_id` TEXT NOT NULL, `owner_instance_id` TEXT NOT NULL, `context_snapshot_json` TEXT NOT NULL DEFAULT '', `operation` TEXT NOT NULL DEFAULT 'chat', `rewrite_target_message_id` TEXT, `handoff_id` TEXT NOT NULL, `handoff_source` TEXT NOT NULL, `handoff_payload` TEXT NOT NULL, `dismiss_entry_surface` INTEGER NOT NULL, `created_at` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL, PRIMARY KEY(`run_id`))",
+        "fields": [
+          {
+            "fieldPath": "transcriptJson",
+            "columnName": "transcript_json",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'[]'"
+          },
+          {
+            "fieldPath": "runId",
+            "columnName": "run_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "ownerInstanceId",
+            "columnName": "owner_instance_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "contextSnapshotJson",
+            "columnName": "context_snapshot_json",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "''"
+          },
+          {
+            "fieldPath": "operation",
+            "columnName": "operation",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "'chat'"
+          },
+          {
+            "fieldPath": "rewriteTargetMessageId",
+            "columnName": "rewrite_target_message_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "handoffId",
+            "columnName": "handoff_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "handoffSource",
+            "columnName": "handoff_source",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "handoffPayload",
+            "columnName": "handoff_payload",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dismissEntrySurface",
+            "columnName": "dismiss_entry_surface",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "created_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAt",
+            "columnName": "updated_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "run_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_runtime_inflight_runs_owner_instance_id_updated_at",
+            "unique": false,
+            "columnNames": [
+              "owner_instance_id",
+              "updated_at"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_runtime_inflight_runs_owner_instance_id_updated_at` ON `${TABLE_NAME}` (`owner_instance_id`, `updated_at`)"
+          },
+          {
+            "name": "index_runtime_inflight_runs_created_at",
+            "unique": false,
+            "columnNames": [
+              "created_at"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_runtime_inflight_runs_created_at` ON `${TABLE_NAME}` (`created_at`)"
+          }
+        ]
+      },
+      {
+        "tableName": "runtime_inflight_events",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `run_id` TEXT NOT NULL, `sort_index` INTEGER NOT NULL, `event_json` TEXT NOT NULL, FOREIGN KEY(`run_id`) REFERENCES `runtime_inflight_runs`(`run_id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "runId",
+            "columnName": "run_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sortIndex",
+            "columnName": "sort_index",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "eventJson",
+            "columnName": "event_json",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_runtime_inflight_events_run_id",
+            "unique": false,
+            "columnNames": [
+              "run_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_runtime_inflight_events_run_id` ON `${TABLE_NAME}` (`run_id`)"
+          },
+          {
+            "name": "index_runtime_inflight_events_run_id_sort_index",
+            "unique": true,
+            "columnNames": [
+              "run_id",
+              "sort_index"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_runtime_inflight_events_run_id_sort_index` ON `${TABLE_NAME}` (`run_id`, `sort_index`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "runtime_inflight_runs",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "run_id"
+            ],
+            "referencedColumns": [
+              "run_id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "approval_audit",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `channel` TEXT NOT NULL, `payload` TEXT NOT NULL, `created_at` INTEGER NOT NULL)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "channel",
+            "columnName": "channel",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "payload",
+            "columnName": "payload",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "created_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_approval_audit_channel_id",
+            "unique": false,
+            "columnNames": [
+              "channel",
+              "id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_approval_audit_channel_id` ON `${TABLE_NAME}` (`channel`, `id`)"
+          },
+          {
+            "name": "index_approval_audit_channel_created_at",
+            "unique": false,
+            "columnNames": [
+              "channel",
+              "created_at"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_approval_audit_channel_created_at` ON `${TABLE_NAME}` (`channel`, `created_at`)"
+          }
+        ]
+      },
+      {
+        "tableName": "approval_audit_migrations",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`channel` TEXT NOT NULL, PRIMARY KEY(`channel`))",
+        "fields": [
+          {
+            "fieldPath": "channel",
+            "columnName": "channel",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "channel"
+          ]
+        }
+      },
+      {
+        "tableName": "pending_approvals",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`approval_id` TEXT NOT NULL, `run_id` TEXT NOT NULL, `tool_name` TEXT NOT NULL, `origin` TEXT NOT NULL, `risk_class` TEXT NOT NULL, `summary_json` TEXT NOT NULL, `status` TEXT NOT NULL, `created_at` INTEGER NOT NULL, `expires_at` INTEGER NOT NULL, `resolved_at` INTEGER, PRIMARY KEY(`approval_id`))",
+        "fields": [
+          {
+            "fieldPath": "approvalId",
+            "columnName": "approval_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "runId",
+            "columnName": "run_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "toolName",
+            "columnName": "tool_name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "origin",
+            "columnName": "origin",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "riskClass",
+            "columnName": "risk_class",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "summaryJson",
+            "columnName": "summary_json",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "created_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "expiresAt",
+            "columnName": "expires_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "resolvedAt",
+            "columnName": "resolved_at",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "approval_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_pending_approvals_status_created_at",
+            "unique": false,
+            "columnNames": [
+              "status",
+              "created_at"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_pending_approvals_status_created_at` ON `${TABLE_NAME}` (`status`, `created_at`)"
+          },
+          {
+            "name": "index_pending_approvals_run_id_status",
+            "unique": false,
+            "columnNames": [
+              "run_id",
+              "status"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_pending_approvals_run_id_status` ON `${TABLE_NAME}` (`run_id`, `status`)"
+          }
+        ]
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '2b46bf467ce3cede702b29c06fae6aeb')"
+    ]
+  }
+}

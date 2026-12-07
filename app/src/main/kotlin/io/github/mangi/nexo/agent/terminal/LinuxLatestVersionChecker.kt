@@ -44,16 +44,16 @@ internal class LinuxLatestVersionChecker(private val context: Context,
     }
     fun recorded(): List<LinuxLatestVersion> = runCatching {
         val data = JSONObject(file().readText())
-        data.keys().asSequence().map { id -> val row = data.getJSONObject(id)
+        data.keys().asSequence().filter { it in ids }.map { id -> val row = data.getJSONObject(id)
             LinuxLatestVersion(id, row.optString("version").takeUnless { it == "null" || it.isBlank() }, row.getString("officialUrl"), row.getLong("checkedAt"), row.optString("error").takeUnless { it == "null" || it.isBlank() })
         }.toList()
     }.getOrDefault(emptyList())
     private fun file() = File(context.filesDir, "linux-environment/latest-versions.json")
     companion object {
         private val lock = Any()
-        val ids = listOf("alpine", "debian", "node", "uv", "python", "go", "rust", "jdk", "maven", "gradle")
+        val ids = listOf("ubuntu", "debian", "node", "uv", "python", "go", "rust", "jdk", "maven", "gradle")
         fun officialUrl(id: String): String = when(id) {
-            "alpine" -> "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/aarch64/latest-releases.yaml"
+            "ubuntu" -> "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/SHA256SUMS"
             "debian" -> "https://www.debian.org/releases/stable/"
             "node" -> "https://nodejs.org/dist/index.json"
             "uv" -> "https://api.github.com/repos/astral-sh/uv/releases/latest"
@@ -66,7 +66,7 @@ internal class LinuxLatestVersionChecker(private val context: Context,
             else -> error("未知版本类别")
         }
         internal fun parseVersion(id: String, body: String): String? = when(id) {
-            "alpine" -> Regex("(?m)^  version: ([0-9.]+)$").find(body)?.groupValues?.get(1)
+            "ubuntu" -> Regex("ubuntu-base-([0-9]+\\.[0-9]+(?:\\.[0-9]+)?)-base-arm64\\.tar\\.gz").find(body)?.groupValues?.get(1)
             "debian" -> Regex("Debian\\s+(?:GNU/Linux\\s+)?([0-9]+\\.[0-9]+)", RegexOption.IGNORE_CASE).find(body)?.groupValues?.get(1)
             "node" -> (0 until JSONArray(body).length()).asSequence().map { JSONArray(body).getJSONObject(it).getString("version").removePrefix("v") }.firstOrNull { it.matches(Regex("[0-9]+\\.[0-9]+\\.[0-9]+")) }
             "uv" -> JSONObject(body).takeUnless { it.optBoolean("prerelease") || it.optBoolean("draft") }?.optString("tag_name")?.removePrefix("v")

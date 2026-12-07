@@ -25,4 +25,10 @@
     <string name="vd_wait_for_window">等待应用窗口…</string>
     <string name="vd_paused">已暂停</string>
     <string name="vd_launch_unknown">应用启动结果未确认</string>
+    <string name="vd_return_to_background">交还后台继续</string>
+    <string name="vd_needs_intervention">需要人工处理</string>
+    <string name="vd_intervention_done">处理完毕继续</string>
+    <string name="vd_intervention_captcha">需要完成验证</string>
+    <string name="vd_intervention_payment">需要确认支付</string>
+    <string name="vd_intervention_login">需要登录账号</string>
 </resources>

@@ -6,6 +6,7 @@ import io.github.mangi.nexo.data.repository.AgentMemoryReadResult
 import io.github.zhh_lgtm.nexo.memory.AgentMemoryScope
 import io.github.mangi.nexo.data.repository.AgentMemorySnapshot
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -22,7 +23,7 @@ class MemorySearchToolTest {
     private fun read(content: String) = AgentMemoryReadResult(
         AgentMemorySnapshot(content, "rev", content.length, 1), content, 1, 1, false, 1)
 
-    @Test fun failedSourcesReturnOtherAllowedDocumentsAndReportFailure() {
+    @Test fun failedSourcesReturnOtherAllowedDocumentsAndReportFailure() = runBlocking {
         val visited = mutableListOf<String>()
         val tool = MemorySearchTool(RuntimeEnvironment.getApplication(), listOf(AgentMemoryScope.GLOBAL, project, project),
             searchReviewed = { _, _, _ -> error("database unavailable") },
@@ -39,17 +40,17 @@ class MemorySearchToolTest {
         assertEquals("unavailable", result.getJSONObject("retrieval").getString("status"))
     }
 
-    @Test fun cancellationIsPropagatedAndDisabledMemoryIsNotRead() {
+    @Test fun cancellationIsPropagatedAndDisabledMemoryIsNotRead() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val cancelled = MemorySearchTool(context, listOf(project), searchReviewed = { _, _, _ -> throw CancellationException() },
             isEnabled = { true })
-        assertThrows(CancellationException::class.java) { cancelled.execute(call) }
+        assertThrows(CancellationException::class.java) { runBlocking { cancelled.execute(call) } }
         val disabled = MemorySearchTool(context, listOf(project), searchReviewed = { _, _, _ -> error("must not read") },
             isEnabled = { false })
         assertFalse(JSONObject(disabled.execute(call).content).getBoolean("ok"))
     }
 
-    @Test fun allSourcesFailIsNotReportedAsSuccess() {
+    @Test fun allSourcesFailIsNotReportedAsSuccess() = runBlocking {
         val tool = MemorySearchTool(RuntimeEnvironment.getApplication(), listOf(project),
             searchReviewed = { _, _, _ -> error("database unavailable") },
             readDocument = { _, _, _ -> error("document unavailable") }, isEnabled = { true }, includeArchivedDocuments = true)

@@ -27,7 +27,7 @@ import okhttp3.WebSocketListener
 import org.json.JSONObject
 
 internal enum class ConnectorKind {
-    MCP, A2A, OPENAPI, REST, JSON_RPC, GRAPHQL, SSE, WEBSOCKET, DSH,
+    MCP, A2A, OPENAPI, REST, JSON_RPC, GRAPHQL, SSE, WEBSOCKET,
     ANDROID_INTENT, CONTENT_URI, PACKAGE, BROADCAST, MEDIASTORE,
     UNIX_SOCKET, SHELL, SQLITE,
 }
@@ -128,6 +128,7 @@ internal class WebSocketConnectorTransport(
     private val endpoint: String,
     private val security: ConnectorSecurityManager,
     private val bearerToken: String? = null,
+    private val extraHeadersProvider: () -> Map<String, String> = { emptyMap() },
 ) : ConnectorTransport {
     private val eventChannel = Channel<ConnectorEvent>(32)
     private val pending = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
@@ -157,6 +158,7 @@ internal class WebSocketConnectorTransport(
             val connected = CompletableDeferred<Boolean>()
             socket?.cancel()
             val request = Request.Builder().url(endpoint).apply {
+                extraHeadersProvider().forEach { (k, v) -> header(k, v) }
                 bearerToken?.takeIf(String::isNotBlank)?.let { header("Authorization", "Bearer $it") }
             }.build()
             socket = client.newWebSocket(

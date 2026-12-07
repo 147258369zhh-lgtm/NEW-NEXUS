@@ -3,7 +3,9 @@ package io.github.mangi.nexo.agent.model
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
+import android.app.ActivityManager
 import android.app.Application
+import android.os.DeadObjectException
 import com.google.ai.edge.litertlm.Backend
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -17,10 +19,12 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.runner.RunWith
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -86,6 +90,124 @@ class LocalEmbeddingRuntimeTest {
         assertEquals(384, json.getInt("dimension"))
         assertFalse(json.has("vector"))
         assertFalse(json.has("input"))
+    }
+
+    @Test fun deadEmbeddingEngineClosesBeforeClearingAndPreservesDisconnectMessage() = runBlocking<Unit> {
+        val file = File.createTempFile("embedding-dead", ".litertlm")
+        var engineAlive = true
+        var closeCount = 0
+        val fake = object : LocalEmbeddingRuntime.Engine {
+            override val alive: Boolean get() = engineAlive
+            override fun initialize() = Unit
+            override fun compute(text: String): FloatArray {
+                engineAlive = false
+                throw DeadObjectException("raw binder dead")
+            }
+            override fun close() { closeCount++ }
+        }
+        val context = RuntimeEnvironment.getApplication()
+        val record = testRecord(file)
+        try {
+            LocalEmbeddingRuntime.withTestEngine({ _, _, _: Backend -> fake }, {
+                val failure = runCatching { LocalEmbeddingRuntime.embed(context, record, "boom") }.exceptionOrNull()
+                assertTrue(failure is DeadObjectException)
+                assertEquals("Dead engine must be closed/unbound to prevent :embedding zombie respawn", 1, closeCount)
+                assertNull(LocalEmbeddingRuntime.activeRecordId())
+                assertEquals(LocalEmbeddingRuntimePhase.FAILED, LocalEmbeddingRuntime.state.value.phase)
+                assertEquals(LocalEmbeddingRuntime.HOST_DISCONNECTED_MESSAGE, LocalEmbeddingRuntime.state.value.message)
+                assertEquals("EMBEDDING_OUTCOME_UNKNOWN", LocalEmbeddingRuntime.state.value.metrics?.failureCode)
+            }, inspect = { 2 }, resolve = { _, _ -> file })
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test fun staleDisconnectCallbackNeverClobbersFreshlyReloadedHealthyEngine() = runBlocking<Unit> {
+        val file = File.createTempFile("embedding-stale", ".litertlm")
+        var alive1 = true
+        var closed1 = 0
+        var alive2 = true
+        var closed2 = 0
+        val engine1 = object : LocalEmbeddingRuntime.Engine {
+            override val alive: Boolean get() = alive1
+            override fun initialize() = Unit
+            override fun compute(text: String) = floatArrayOf(1f, 0f)
+            override fun close() { closed1++ }
+        }
+        val engine2 = object : LocalEmbeddingRuntime.Engine {
+            override val alive: Boolean get() = alive2
+            override fun initialize() = Unit
+            override fun compute(text: String) = floatArrayOf(0f, 1f)
+            override fun close() { closed2++ }
+        }
+        var creates = 0
+        val context = RuntimeEnvironment.getApplication()
+        val record = testRecord(file)
+        try {
+            LocalEmbeddingRuntime.withTestEngine({ _, _, _: Backend ->
+                if (++creates == 1) engine1 else engine2
+            }, {
+                LocalEmbeddingRuntime.warmUp(context, record)
+                alive1 = false
+                // Reload brings up healthy engine2 while engine1's disconnect callback is still delayed.
+                LocalEmbeddingRuntime.warmUp(context, record)
+                assertEquals(2, creates)
+                assertEquals(LocalEmbeddingRuntimePhase.READY, LocalEmbeddingRuntime.state.value.phase)
+
+                // Delayed disconnect from obsolete engine1 must NOT clobber healthy engine2.
+                LocalEmbeddingRuntime.handleHostDisconnected(record.id, disconnectedEngine = engine1)
+                assertEquals(0, closed2)
+                assertEquals(record.id, LocalEmbeddingRuntime.activeRecordId())
+                assertEquals(LocalEmbeddingRuntimePhase.READY, LocalEmbeddingRuntime.state.value.phase)
+
+                // Genuine disconnect of active engine2 closes it and marks FAILED cleanly.
+                alive2 = false
+                LocalEmbeddingRuntime.handleHostDisconnected(record.id, disconnectedEngine = engine2)
+                assertEquals(1, closed2)
+                assertNull(LocalEmbeddingRuntime.activeRecordId())
+                assertEquals(LocalEmbeddingRuntimePhase.FAILED, LocalEmbeddingRuntime.state.value.phase)
+                assertEquals(LocalEmbeddingRuntime.HOST_DISCONNECTED_MESSAGE, LocalEmbeddingRuntime.state.value.message)
+            }, inspect = { 2 }, resolve = { _, _ -> file })
+            assertTrue(closed1 >= 1)
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test fun embedForwardsStableRequestIdAndEnsureLoadedHonorsMemoryPlan() = runBlocking<Unit> {
+        val file = File.createTempFile("embedding-req", ".litertlm")
+        var observedRequestId: String? = null
+        val fake = object : LocalEmbeddingRuntime.Engine {
+            override fun initialize() = Unit
+            override fun compute(text: String) = floatArrayOf(0.5f)
+            override fun compute(text: String, requestId: String): FloatArray {
+                observedRequestId = requestId
+                return floatArrayOf(0.5f)
+            }
+            override fun close() = Unit
+        }
+        val context = RuntimeEnvironment.getApplication()
+        val record = testRecord(file)
+        val am = context.getSystemService(ActivityManager::class.java)
+        try {
+            LocalEmbeddingRuntime.withTestEngine({ _, _, _: Backend -> fake }, {
+                LocalEmbeddingRuntime.embed(context, record, "stable-id-text", requestId = "req-stable-42")
+                assertEquals("req-stable-42", observedRequestId)
+                LocalEmbeddingRuntime.stop(record.id)
+
+                // Simulate real low-memory device where MemoryPlan must reject loading before entering JNI.
+                shadowOf(am).setMemoryInfo(ActivityManager.MemoryInfo().apply {
+                    totalMem = 4L * 1024L * 1024L * 1024L
+                    availMem = 64L * 1024L * 1024L
+                    lowMemory = true
+                })
+                val oom = runCatching { LocalEmbeddingRuntime.warmUpDirect(context, record) }.exceptionOrNull()
+                assertTrue("Expected memoryPlan OOM guard", oom is IllegalStateException && oom.message.orEmpty().contains("可用内存不足"))
+            }, inspect = { 1 }, resolve = { _, _ -> file })
+        } finally {
+            shadowOf(am).setMemoryInfo(ActivityManager.MemoryInfo())
+            file.delete()
+        }
     }
 
     private fun testRecord(file: File) = LocalModelRecord(

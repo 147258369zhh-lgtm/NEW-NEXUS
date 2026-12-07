@@ -25,6 +25,7 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import io.github.zhh_lgtm.nexo.kernel.api.RunBudget
+import kotlinx.coroutines.runBlocking
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -82,7 +83,7 @@ class AgentModelClientLoopTest {
             modelRetry = AgentModelRetry(waitBeforeRetry = { _, _ -> }),
             budgetGuard = AgentRunBudgetGuard(RunBudget(hardRounds = 2)),
         )
-        val failure = assertThrows(AgentModelFailure::class.java, loop::run)
+        val failure = assertThrows(AgentModelFailure::class.java) { runBlocking { loop.run() } }
         assertEquals("RUN_BUDGET_EXCEEDED_ROUNDS", failure.code)
         assertEquals(2, provider.requests.size)
     }
@@ -139,6 +140,125 @@ class AgentModelClientLoopTest {
         assertEquals("版本已稳定。", result.content)
         assertEquals(8, advancing.requests.size)
         assertTrue(advancing.requests.none { it.toString().contains("连续检查了同一文件") })
+    }
+
+    @Test
+    fun repetitiveIdenticalNonStatToolCallsGuideAtFourAndStopAtSix() {
+        val repeated = List(7) { index ->
+            assistant(
+                finishReason = "tool_calls",
+                toolCalls = listOf(toolCall("ctx-$index", "get_current_context", "{}")),
+            )
+        }
+        val provider = ScriptedProvider(*repeated.toTypedArray())
+        val error = assertThrows(AgentModelExecutionException::class.java) {
+            AgentModelClient.complete(
+                config = modelConfig(),
+                prompt = "持续检查上下文",
+                toolExecutor = AgentModelClient.ToolExecutor {
+                    AgentModelClient.ToolResult("""{"ok":true,"window":"same"}""")
+                },
+                provider = provider,
+            )
+        }
+        assertEquals("TOOL_CALL_LOOP_DETECTED", (error.cause as AgentModelFailure).code)
+        assertEquals(6, provider.requests.size)
+        assertTrue(provider.requests.last().toString().contains("连续多次重复执行完全相同的工具调用"))
+    }
+
+    @Test
+    fun approvalSuspensionDuringToolsLeavesClosedTranscriptWithoutOrphanToolCalls() {
+        val approval = io.github.zhh_lgtm.nexo.kernel.api.PendingApprovalRequest(
+            approvalId = "apr-loop-1",
+            runId = io.github.zhh_lgtm.nexo.kernel.api.RunId("run-loop-1"),
+            toolName = "get_current_context",
+            origin = "local_chat",
+            riskClass = "WRITE",
+            summaryJson = "{}",
+            createdAtMs = 1L,
+            expiresAtMs = 60_000L,
+        )
+        // Case 1: 0 completed receipts -> incomplete assistant(tool_calls) is rolled back cleanly.
+        var publishedRollback = emptyList<AgentModelClient.ConversationMessage>()
+        val providerRollback = ScriptedProvider(
+            assistant(finishReason = "tool_calls", toolCalls = listOf(toolCall("call-rb-1", "get_current_context", "{}"))),
+        )
+        assertThrows(io.github.zhh_lgtm.nexo.kernel.api.RunSuspendedForApprovalException::class.java) {
+            AgentModelClient.complete(
+                config = modelConfig(),
+                prompt = "执行需要审批的操作",
+                toolExecutor = AgentModelClient.ToolExecutor {
+                    throw io.github.zhh_lgtm.nexo.kernel.api.RunSuspendedForApprovalException(approval)
+                },
+                provider = providerRollback,
+                onTranscript = { publishedRollback = it },
+            )
+        }
+        assertTrue(publishedRollback.none { it.role == "assistant" && it.toolCallsJson.isNotBlank() })
+        assertTrue("Rolled-back turn transcript must have zero dangling tool entries", publishedRollback.isEmpty())
+
+        // Case 2: 1 completed receipt + 2nd call suspends -> 2nd call gets closed with APPROVAL_SUSPENDED_PENDING_RETRY.
+        var publishedPartial = emptyList<AgentModelClient.ConversationMessage>()
+        val providerPartial = ScriptedProvider(
+            assistant(
+                finishReason = "tool_calls",
+                toolCalls = listOf(
+                    toolCall("call-p-1", "get_current_context", "{}"),
+                    toolCall("call-p-2", "get_current_context", """{"step":2}"""),
+                ),
+            ),
+        )
+        assertThrows(io.github.zhh_lgtm.nexo.kernel.api.RunSuspendedForApprovalException::class.java) {
+            AgentModelClient.complete(
+                config = modelConfig(),
+                prompt = "两步操作",
+                toolExecutor = AgentModelClient.ToolExecutor { call ->
+                    if (call.id == "call-p-1") AgentModelClient.ToolResult("""{"ok":true,"step":1}""")
+                    else throw io.github.zhh_lgtm.nexo.kernel.api.RunSuspendedForApprovalException(approval)
+                },
+                provider = providerPartial,
+                onTranscript = { publishedPartial = it },
+            )
+        }
+        val toolEntries = publishedPartial.filter { it.role == "tool" }
+        assertEquals(listOf("call-p-1", "call-p-2"), toolEntries.map { it.toolCallId })
+        assertTrue(toolEntries.last().content.contains("APPROVAL_SUSPENDED_PENDING_RETRY"))
+    }
+
+    @Test
+    fun parallelReadToolBatchRethrowsCancellationExceptionInsteadOfSwallowing() {
+        val provider = ScriptedProvider(
+            assistant(
+                finishReason = "tool_calls",
+                toolCalls = listOf(
+                    toolCall("read-1", "stat_file", """{"path":"a.txt"}"""),
+                    toolCall("read-2", "stat_file", """{"path":"b.txt"}"""),
+                ),
+            ),
+            assistant(content = "should never reach second round", finishReason = "stop"),
+        )
+        val loop = AgentLoop(
+            config = modelConfig().copy(terminalTools = true),
+            messages = JSONArray().put(AgentConversationCodec.userTextMessage("并行读取")),
+            tools = JSONArray()
+                .put(JSONObject().put("type", "function").put("function", JSONObject().put("name", "stat_file"))),
+            provider = provider,
+            toolExecutor = AgentModelClient.ToolExecutor { call ->
+                if (call.id == "read-2") throw kotlinx.coroutines.CancellationException("caller-cancelled")
+                statReceipt("rev-1")
+            },
+            runController = AgentRunController(),
+            traceFormatter = AgentTraceFormatter(),
+            onEvent = {},
+            toolBatchSlot = { name ->
+                if (name == "stat_file") io.github.zhh_lgtm.nexo.run.ToolBatchSlot(readOnly = true, concurrencyKey = "fs")
+                else io.github.zhh_lgtm.nexo.run.ToolBatchSlot.SERIAL
+            },
+        )
+        assertThrows(kotlinx.coroutines.CancellationException::class.java) {
+            runBlocking { loop.run() }
+        }
+        assertEquals(1, provider.requests.size)
     }
 
     private fun statReply(index: Int) = assistant(finishReason = "tool_calls", toolCalls = listOf(
@@ -305,7 +425,7 @@ class AgentModelClientLoopTest {
     }
 
     @Test
-    fun sensitiveNotificationResultContinuesWithSelectedCloudModelAndDisablesSearchAndFallback() {
+    fun sensitiveNotificationResultContinuesWithSelectedCloudModelPreservingSearchAndFallback() {
         val executed = mutableListOf<String>()
         val controller = AgentRunController()
         val provider = ScriptedProvider(listOf(
@@ -315,9 +435,11 @@ class AgentModelClientLoopTest {
                 assistant(finishReason = "tool_calls", toolCalls = listOf(toolCall("notes", "recent_notifications", "{}")))
             },
             { request, _ ->
-                assertFalse(request.config.hostedWebSearchEnabled)
+                // Stage 3A/3B: sensitive data no longer stealth-disables web search or model fallback;
+                // external egress is enforced deterministically at PolicyEngine / RL4.
+                assertTrue(request.config.hostedWebSearchEnabled)
                 assertTrue(controller.dataBoundary.containsSensitiveData())
-                assertFalse(AgentModelFallbackPolicy.allowsAutomaticAlternate(controller.dataBoundary, emptyList()))
+                assertTrue(AgentModelFallbackPolicy.allowsAutomaticAlternate(controller.dataBoundary, emptyList()))
                 assistant(content = "已查看通知摘要", finishReason = "stop")
             },
         ))
@@ -412,7 +534,7 @@ class AgentModelClientLoopTest {
         )
     }
 
-    @Test fun observedSensitiveToolResultDisablesHostedSearchForLaterRounds() {
+    @Test fun observedSensitiveToolResultPreservesHostedSearchAndRecordsSensitiveOrigin() = runBlocking {
         val controller = AgentRunController()
         val provider = ScriptedProvider(listOf(
             { request, _ ->
@@ -420,7 +542,7 @@ class AgentModelClientLoopTest {
                 assistant(finishReason = "tool_calls", toolCalls = listOf(toolCall("fixture-read", "get_clipboard", "{}")))
             },
             { request, _ ->
-                assertFalse(request.config.hostedWebSearchEnabled)
+                assertTrue(request.config.hostedWebSearchEnabled)
                 assertTrue(controller.dataBoundary.containsSensitiveData())
                 assistant(content = "已读取测试内容", finishReason = "stop")
             },
@@ -440,7 +562,7 @@ class AgentModelClientLoopTest {
         assertEquals("已读取测试内容", answer.content)
     }
 
-    @Test fun imageOnlyBrowserObservationTracksWebOriginWithoutSensitiveBoundary() {
+    @Test fun imageOnlyBrowserObservationTracksWebOriginWithoutSensitiveBoundary() = runBlocking {
         val controller = AgentRunController()
         val screenshot = "data:image/png;base64,ZmFrZQ=="
         val provider = ScriptedProvider(listOf(
@@ -481,7 +603,7 @@ class AgentModelClientLoopTest {
         assertEquals(setOf("WEB_CONTENT"), history.single { it.role == "tool" }.dataOrigins)
     }
 
-    @Test fun hostedToolReceiptsCarryWebOriginForSubsequentActions() {
+    @Test fun hostedToolReceiptsCarryWebOriginForSubsequentActions() = runBlocking {
         val controller = AgentRunController()
         val provider = ScriptedProvider(
             listOf({ _, _ -> assistant(content = "完成公开检索", finishReason = "stop") }),
@@ -1192,7 +1314,7 @@ class AgentModelClientLoopTest {
     }
 
     @Test
-    fun explicitLargeBudgetAllowsLongTasksToFinishWithinTheirGrantedLimit() {
+    fun explicitLargeBudgetAllowsLongTasksToFinishWithinTheirGrantedLimit() = runBlocking {
         val toolRounds = 257
         val responses = List<(ProviderRequest, AgentRunController) -> JSONObject>(toolRounds) { index ->
             { _, _ ->
@@ -1215,7 +1337,7 @@ class AgentModelClientLoopTest {
             provider = provider,
             toolExecutor = AgentModelClient.ToolExecutor {
                 executions += 1
-                AgentModelClient.ToolResult(JSONObject().put("ok", true).toString())
+                AgentModelClient.ToolResult(JSONObject().put("ok", true).put("step", executions).toString())
             },
             runController = AgentRunController(),
             traceFormatter = AgentTraceFormatter(),
@@ -1229,7 +1351,7 @@ class AgentModelClientLoopTest {
     }
 
     @Test
-    fun retryPreservesToolResultsAndImagesWithoutReplayingToolsOrFailedReasoning() {
+    fun retryPreservesToolResultsAndImagesWithoutReplayingToolsOrFailedReasoning() = runBlocking {
         val requests = mutableListOf<String>()
         val sessions = mutableListOf<String>()
         val events = mutableListOf<AgentEvent>()

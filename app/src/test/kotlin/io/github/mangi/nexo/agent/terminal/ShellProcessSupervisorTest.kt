@@ -43,7 +43,7 @@ class ShellProcessSupervisorTest {
         val supervisor = ShellProcessSupervisor()
 
         val payload = supervisor.buildLinuxPayload(
-            rootfsPath = "/data/user/0/com.example.app/files/terminal/alpine/rootfs",
+            rootfsPath = "/data/user/0/com.example.app/files/terminal/debian/rootfs",
             command = "printf '%s' \"hello\"",
         )
 
@@ -54,9 +54,9 @@ class ShellProcessSupervisorTest {
         assertTrue(payload.contains(TerminalRuntime.userWorkspacePath))
         assertTrue(payload.contains("nexo_rootfs/workspace"))
         assertTrue(payload.contains("chroot"))
-        assertTrue(payload.contains(AlpineEnvironmentPaths.READY_MARKER))
+        assertTrue(payload.contains(LinuxEnvironmentPaths.READY_MARKER))
         assertTrue(payload.contains("/bin/busybox env -i"))
-        // Alpine 的 /bin/sh 是绝对符号链接，Android 侧就绪检查必须放行符号链接。
+        // Linux 的 /bin/sh 可能是绝对符号链接，Android 侧就绪检查必须放行符号链接。
         assertTrue(payload.contains("[ -h \"\$nexo_rootfs/bin/sh\" ]"))
 
         val debianPayload = supervisor.buildLinuxPayload(
@@ -124,5 +124,61 @@ class ShellProcessSupervisorTest {
 
         assertFalse(payload.contains("v1.36."))
         assertTrue(payload.contains("ash -c 'id'"))
+    }
+
+    @Test
+    fun chrootExtraReadOnlyMountsRemountReadOnlyAndWorkspaceFixupRestoresSelinuxContext() {
+        val supervisor = ShellProcessSupervisor()
+        val payload = supervisor.buildLinuxPayload(
+            rootfsPath = "/data/user/0/io.github.zhh_lgtm.nexo/files/terminal-user/ubuntu/rootfs",
+            command = "echo ok",
+            linuxBackend = LinuxExecutionBackend.CHROOT,
+            extraReadOnlyMounts = mapOf(
+                "/data/user/0/io.github.zhh_lgtm.nexo/cache/plugin-code" to "/nexo-plugin/code",
+                "/tmp/evil" to "/../escape",
+            ),
+        )
+
+        assertTrue("Must define read-only mount helper", payload.contains("nexo_mount_ro_optional()"))
+        assertTrue("Must remount extra RO mounts as remount,ro,bind", payload.contains("mount -o remount,ro,bind"))
+        assertTrue("Must unmount fail-closed if remount,ro,bind fails", payload.contains("umount"))
+        assertTrue("Valid RO mount must use nexo_mount_ro_optional", payload.contains("nexo_mount_ro_optional") && payload.contains("/nexo-plugin/code"))
+        assertFalse("Traversal RO mount must be filtered out", payload.contains("/../escape"))
+
+        assertTrue("Inline chownFixup must use chown -h", payload.contains("chown -h"))
+        assertTrue("Inline chownFixup must capture SELinux context", payload.contains("stat -c %C"))
+        assertTrue("Inline chownFixup must relabel with chcon -hR", payload.contains("chcon -hR"))
+        assertTrue("Inline chownFixup must include restorecon -RF fallback", payload.contains("restorecon -RF"))
+
+        val standaloneFixup = ShellProcessSupervisor.buildWorkspaceOwnershipFixupScript(
+            workspaceHost = "/data/user/0/io.github.zhh_lgtm.nexo/files/terminal-user/workspace",
+            contextSourcePath = "/data/user/0/io.github.zhh_lgtm.nexo/files",
+        )
+        assertTrue(standaloneFixup.contains("chown -h"))
+        assertTrue(standaloneFixup.contains("chcon -hR"))
+        assertTrue(standaloneFixup.contains("restorecon -RF"))
+        val syntax = ProcessBuilder("sh", "-n", "-c", standaloneFixup).redirectErrorStream(true).start()
+        val output = syntax.inputStream.bufferedReader().readText()
+        assertEquals(output, 0, syntax.waitFor())
+    }
+
+    @Test
+    fun hostWorkspaceFixupInvokesRunnerOnlyWhenRootIsAvailable() {
+        val fixedWorkspaces = mutableListOf<String>()
+        val rootSupervisor = ShellProcessSupervisor(
+            rootAvailable = { true },
+            workspacePath = "/data/user/0/io.github.zhh_lgtm.nexo/files/terminal-user/workspace",
+            workspaceFixupRunner = { ws, _ -> fixedWorkspaces += ws },
+        )
+        rootSupervisor.fixupWorkspaceOwnership(rootLifetime = null)
+        assertEquals(listOf("/data/user/0/io.github.zhh_lgtm.nexo/files/terminal-user/workspace"), fixedWorkspaces)
+
+        val nonRootSupervisor = ShellProcessSupervisor(
+            rootAvailable = { false },
+            workspacePath = "/data/user/0/io.github.zhh_lgtm.nexo/files/terminal-user/workspace",
+            workspaceFixupRunner = { ws, _ -> fixedWorkspaces += ws },
+        )
+        nonRootSupervisor.fixupWorkspaceOwnership(rootLifetime = null)
+        assertEquals(1, fixedWorkspaces.size)
     }
 }

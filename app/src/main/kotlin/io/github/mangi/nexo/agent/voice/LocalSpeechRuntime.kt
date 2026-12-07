@@ -10,6 +10,9 @@ import com.google.mediapipe.tasks.audio.texttospeech.TextToSpeech
 import com.google.mediapipe.tasks.audio.texttospeech.TextToSpeechOptions
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.core.Delegate
+import io.github.mangi.nexo.agent.model.LocalVoiceReservation
+import io.github.mangi.nexo.agent.model.LocalVoiceSlotMode
+import io.github.mangi.nexo.agent.model.NexoLocalEngines
 import io.github.mangi.nexo.core.AndroidAgentLogger
 import io.github.mangi.nexo.data.model.SpeechSettings
 import io.github.mangi.nexo.data.repository.LocalModelFormat
@@ -52,12 +55,43 @@ internal object LocalSpeechRuntime {
     private val mutableStates = MutableStateFlow<Map<LocalSpeechKind, LocalSpeechRuntimeSnapshot>>(emptyMap())
     val states: StateFlow<Map<LocalSpeechKind, LocalSpeechRuntimeSnapshot>> = mutableStates.asStateFlow()
     @Volatile private var appContext: Context? = null
+    @Volatile private var defaultSlotMode: LocalVoiceSlotMode = LocalVoiceSlotMode.COOPERATIVE
 
     fun initialize(context: Context) {
         appContext = context.applicationContext
+        NexoLocalEngines.bindContext(context.applicationContext)
         LocalModelRepository.init(context)
         LocalSpeechNativeCrashGuard.initialize(context)
     }
+
+    fun setDefaultSlotMode(mode: LocalVoiceSlotMode) { defaultSlotMode = mode }
+    fun currentSlotMode(): LocalVoiceSlotMode = defaultSlotMode
+
+    private fun voiceOwnerId(kind: LocalSpeechKind, recordId: String): String =
+        "local-speech:${kind.name.lowercase()}:$recordId"
+
+    private suspend fun reserveVoiceSlot(
+        kind: LocalSpeechKind,
+        recordId: String,
+        slotMode: LocalVoiceSlotMode = defaultSlotMode,
+    ): LocalVoiceReservation? {
+        val ramBytes = LocalModelRepository.record(recordId)?.sizeBytes ?: 0L
+        return runCatching {
+            NexoLocalEngines.arbiter.reserveVoice(voiceOwnerId(kind, recordId), slotMode, ramBytes)
+        }.getOrNull()
+    }
+
+    private suspend fun releaseVoiceSlot(kind: LocalSpeechKind, recordId: String) {
+        runCatching { NexoLocalEngines.arbiter.releaseVoiceByOwner(voiceOwnerId(kind, recordId)) }
+    }
+
+    suspend fun reserveSlot(
+        kind: LocalSpeechKind,
+        recordId: String,
+        slotMode: LocalVoiceSlotMode = defaultSlotMode,
+    ): LocalVoiceReservation? = reserveVoiceSlot(kind, recordId, slotMode)
+
+    suspend fun releaseSlot(kind: LocalSpeechKind, recordId: String) = releaseVoiceSlot(kind, recordId)
 
     fun isLocalTtsReady(settings: SpeechSettings): Boolean {
         val record = LocalModelRepository.record(settings.localTtsModelId) ?: return false
@@ -99,6 +133,7 @@ internal object LocalSpeechRuntime {
                         }
                         SherpaSpeechRuntime.release(kind, recordId)
                         stoppedState(kind, recordId)
+                        releaseVoiceSlot(kind, recordId)
                     }
                 }
             }
@@ -116,14 +151,23 @@ internal object LocalSpeechRuntime {
         if (current == null || current == recordId) updateState(kind, null, LocalSpeechRuntimePhase.STOPPED)
     }
 
-    private suspend fun <T> operate(kind: LocalSpeechKind, recordId: String, block: suspend () -> T): T = operations.run(recordId, kind) {
+    internal suspend fun <T> operate(
+        kind: LocalSpeechKind,
+        recordId: String,
+        slotMode: LocalVoiceSlotMode = defaultSlotMode,
+        block: suspend () -> T,
+    ): T = operations.run(recordId, kind) {
         cancelIdleRelease(kind)
         val mutex = if (kind == LocalSpeechKind.TTS) ttsMutex else asrMutex
         mutex.withLock {
+            var reserved = false
+            var succeeded = false
             try {
                 currentCoroutineContext().ensureActive()
+                reserved = reserveVoiceSlot(kind, recordId, slotMode) != null
                 block().also {
                     currentCoroutineContext().ensureActive()
+                    succeeded = true
                     scheduleIdleRelease(kind, recordId)
                 }
             } catch (cancelled: CancellationException) {
@@ -139,6 +183,12 @@ internal object LocalSpeechRuntime {
                     record?.runtimeSettings?.backend?.name.orEmpty(), current?.activeBackend.orEmpty(),
                     failure.message?.take(180) ?: failure.javaClass.simpleName)
                 throw failure
+            } finally {
+                if (reserved && !succeeded) {
+                    withContext(kotlinx.coroutines.NonCancellable) {
+                        releaseVoiceSlot(kind, recordId)
+                    }
+                }
             }
         }
     }
@@ -158,17 +208,22 @@ internal object LocalSpeechRuntime {
                     else asr?.engine?.let(::discardAsr)
                     SherpaSpeechRuntime.release(kind, recordId)
                     stoppedState(kind, recordId)
+                    releaseVoiceSlot(kind, recordId)
                 }
             }
         }
     }
 
     /** Loads and prewarms the selected local speech model without routing it through chat. */
-    suspend fun warmUp(settings: SpeechSettings, kind: LocalSpeechKind) = withContext(Dispatchers.Default) {
+    suspend fun warmUp(
+        settings: SpeechSettings,
+        kind: LocalSpeechKind,
+        slotMode: LocalVoiceSlotMode = defaultSlotMode,
+    ) = withContext(Dispatchers.Default) {
         val context = requireNotNull(appContext) { "本地语音运行时尚未初始化" }
         val id = if (kind == LocalSpeechKind.TTS) settings.localTtsModelId else settings.localAsrModelId
         val record = requireLocal(id, kind)
-        operate(kind, record.id) {
+        operate(kind, record.id, slotMode) {
             if (record.format == LocalModelFormat.ONNX) return@operate onnx(record, kind, manualStart = true) { Unit }
             updateState(kind, record.id, LocalSpeechRuntimePhase.STARTING, record.runtimeSettings.backend.name, message = "正在加载")
             try {
@@ -238,19 +293,24 @@ internal object LocalSpeechRuntime {
         (listOfNotNull(cachedRecordId(LocalSpeechKind.ASR)) + operations.records(LocalSpeechKind.ASR)).distinct().forEach { release(it) }
     }
 
-    suspend fun synthesize(settings: SpeechSettings, text: String, onAudio: (ByteArray) -> Unit) =
-        measured(settings.localTtsModelId, LocalSpeechKind.TTS) { meter ->
-            synthesizeNative(settings, text) { bytes -> meter.output(bytes); onAudio(bytes) }
-        }
+    suspend fun synthesize(
+        settings: SpeechSettings,
+        text: String,
+        onAudio: (ByteArray) -> Unit,
+        slotMode: LocalVoiceSlotMode = defaultSlotMode,
+    ) = measured(settings.localTtsModelId, LocalSpeechKind.TTS) { meter ->
+        synthesizeNative(settings, text, slotMode) { bytes -> meter.output(bytes); onAudio(bytes) }
+    }
 
     private suspend fun synthesizeNative(
         settings: SpeechSettings,
         text: String,
+        slotMode: LocalVoiceSlotMode,
         onAudio: (ByteArray) -> Unit,
     ) = withContext(Dispatchers.Default) {
         val context = requireNotNull(appContext) { "本地语音运行时尚未初始化" }
         val record = requireLocal(settings.localTtsModelId, LocalSpeechKind.TTS)
-        operate(LocalSpeechKind.TTS, record.id) {
+        operate(LocalSpeechKind.TTS, record.id, slotMode) {
             if (record.format == LocalModelFormat.ONNX) return@operate onnx(record, LocalSpeechKind.TTS) { SherpaSpeechRuntime.synthesize(settings, text, onAudio) }
             val engine = ensureTts(context, record, settings).also { tts = it }
             val options = SynthesisOptions(settings.localTtsVoiceId.ifBlank { null }, settings.localTtsLocale.ifBlank { null })
@@ -314,22 +374,27 @@ internal object LocalSpeechRuntime {
         }
     }
 
-    suspend fun transcribe(settings: SpeechSettings, pcm16: ByteArray, onProgress: (String) -> Unit = {}): String =
-        measured(settings.localAsrModelId, LocalSpeechKind.ASR) { meter ->
-            meter.input(pcm16)
-            transcribeNative(settings, pcm16) { text -> if (text.isNotBlank()) meter.result(); onProgress(text) }
-        }
+    suspend fun transcribe(
+        settings: SpeechSettings,
+        pcm16: ByteArray,
+        onProgress: (String) -> Unit = {},
+        slotMode: LocalVoiceSlotMode = defaultSlotMode,
+    ): String = measured(settings.localAsrModelId, LocalSpeechKind.ASR) { meter ->
+        meter.input(pcm16)
+        transcribeNative(settings, pcm16, slotMode) { text -> if (text.isNotBlank()) meter.result(); onProgress(text) }
+    }
 
     private suspend fun transcribeNative(
         settings: SpeechSettings,
         pcm16: ByteArray,
+        slotMode: LocalVoiceSlotMode,
         onProgress: (String) -> Unit = {},
     ): String = withContext(Dispatchers.Default) {
         if (pcm16.size < 2) throw SpeechFailure(SpeechErrorCode.NO_SPEECH, "没有录到语音，请重试")
         LocalSpeechInputBudget().accept(pcm16)
         val context = requireNotNull(appContext) { "本地语音运行时尚未初始化" }
         val record = requireLocal(settings.localAsrModelId, LocalSpeechKind.ASR)
-        operate(LocalSpeechKind.ASR, record.id) {
+        operate(LocalSpeechKind.ASR, record.id, slotMode) {
             if (record.format == LocalModelFormat.ONNX) return@operate onnx(record, LocalSpeechKind.ASR) {
                 val frames = speechFrameChannel().also { it.trySend(pcm16); it.close() }
                 SherpaSpeechRuntime.transcribe(frames, 0, onProgress)
@@ -382,9 +447,14 @@ internal object LocalSpeechRuntime {
     }
 
     /** Streams captured PCM through the transcriber and can end on local voice activity. */
-    suspend fun transcribeStream(settings: SpeechSettings, frames: ReceiveChannel<ByteArray>, endpointSilenceMs: Int,
-        onProgress: (String) -> Unit): String = measured(settings.localAsrModelId, LocalSpeechKind.ASR) { meter ->
-        transcribeStreamNative(settings, frames, endpointSilenceMs, { text -> if (text.isNotBlank()) meter.result(); onProgress(text) }, meter)
+    suspend fun transcribeStream(
+        settings: SpeechSettings,
+        frames: ReceiveChannel<ByteArray>,
+        endpointSilenceMs: Int,
+        onProgress: (String) -> Unit,
+        slotMode: LocalVoiceSlotMode = defaultSlotMode,
+    ): String = measured(settings.localAsrModelId, LocalSpeechKind.ASR) { meter ->
+        transcribeStreamNative(settings, frames, endpointSilenceMs, { text -> if (text.isNotBlank()) meter.result(); onProgress(text) }, meter, slotMode)
     }
 
     private suspend fun transcribeStreamNative(
@@ -393,10 +463,11 @@ internal object LocalSpeechRuntime {
         endpointSilenceMs: Int,
         onProgress: (String) -> Unit,
         meter: SpeechMetricsMeasurement,
+        slotMode: LocalVoiceSlotMode,
     ): String = withContext(Dispatchers.Default) {
         val context = requireNotNull(appContext) { "本地语音运行时尚未初始化" }
         val record = requireLocal(settings.localAsrModelId, LocalSpeechKind.ASR)
-        operate(LocalSpeechKind.ASR, record.id) {
+        operate(LocalSpeechKind.ASR, record.id, slotMode) {
             if (record.format == LocalModelFormat.ONNX) return@operate onnx(record, LocalSpeechKind.ASR) {
                 SherpaSpeechRuntime.transcribe(frames, endpointSilenceMs, onProgress, meter::input)
             }

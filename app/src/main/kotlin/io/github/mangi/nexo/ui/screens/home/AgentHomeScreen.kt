@@ -5,7 +5,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
@@ -31,7 +30,6 @@ import io.github.mangi.nexo.ui.model.AgentModelPickerUiState
 import io.github.mangi.nexo.ui.model.SkillChoiceUi
 import io.github.mangi.nexo.ui.model.TailOverlayList
 import io.github.mangi.nexo.ui.model.roleplayChatUi
-import io.github.mangi.nexo.ui.components.NexoNotepadDialog
 import io.github.zhh_lgtm.nexo.application.api.WorkflowSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -59,6 +57,8 @@ internal fun AgentHomeScreen(
     isLoadingConversation: Boolean = false,
     conversationLoadFailed: Boolean = false,
     historyLoadState: ConversationHistoryLoadState = ConversationHistoryLoadState.Idle,
+    isDrawerOpen: Boolean = false,
+    pauseEmptyStage: Boolean = isDrawerOpen,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -105,31 +105,26 @@ internal fun AgentHomeScreen(
             .filterNot { selectedId -> availableSkills.any { it.id == selectedId } }
             .map { id -> SkillChoiceUi(id, "$id · $unavailableLabel") }
     }
-    val tracksWorkflow = state.workflowMode in setOf(
-        io.github.zhh_lgtm.nexo.application.api.WorkflowMode.PLAN,
-        io.github.zhh_lgtm.nexo.application.api.WorkflowMode.GOAL,
-    )
+    val tracksWorkflow = state.workflowMode != io.github.zhh_lgtm.nexo.application.api.WorkflowMode.SIMPLE
     val workflowSnapshot by produceState<WorkflowSnapshot?>(null, conversationKey, tracksWorkflow) {
         value = null
         val id = conversationKey?.takeIf { tracksWorkflow && it.isNotBlank() } ?: return@produceState
         GoalPlanNotepadStore.get(context).observeSnapshot(id).collect { value = it }
     }
-    // key 内保持完整分支，避免提前返回遗留无法转换为 DEX 的编译器标记。
+    // LocalWorkflowGoalEditor 是 staticCompositionLocalOf；未记忆化的挂起 lambda 会在每次流式重组时强行失效整棵聊天子树。
     val saveGoal: (suspend (io.github.mangi.nexo.agent.workflow.OwnerGoalEdit) -> Unit)? =
-        if (conversationKey != null && onSaveWorkflowGoal != null) ({ edit ->
-            onSaveWorkflowGoal(conversationKey, edit)
-        }) else null
+        remember(conversationKey, onSaveWorkflowGoal) {
+            if (conversationKey != null && onSaveWorkflowGoal != null) {
+                { edit -> onSaveWorkflowGoal(conversationKey, edit) }
+            } else {
+                null
+            }
+        }
     androidx.compose.runtime.CompositionLocalProvider(
         io.github.mangi.nexo.ui.screens.control.LocalRunInputChatId provides conversationKey,
         io.github.mangi.nexo.ui.components.LocalWorkflowGoalEditor provides saveGoal,
     ) {
-    ConversationStage(ConversationSubject.chat(conversationKey), onDshCommand = { name, args ->
-        if (args.isNotBlank()) false else when (name) {
-            "stop" -> { onAction(AgentHomeAction.StopRun); true }
-            "compact" -> if (state.canCompactContext && !state.isStreaming) { onAction(AgentHomeAction.CompactContext); true } else false
-            else -> false
-        }
-    }) {
+    ConversationStage(ConversationSubject.chat(conversationKey)) {
         if (!state.isConversationLoaded) {
             AgentConversationLoadState(
                 isLoading = isLoadingConversation,
@@ -229,6 +224,8 @@ internal fun AgentHomeScreen(
                     historyLoadState = historyLoadState,
                     onLoadEarlierMessages = { onAction(AgentHomeAction.LoadEarlierMessages) },
                     onHistoryViewportChanged = { onAction(AgentHomeAction.HistoryViewportChanged(it)) },
+                    isDrawerOpen = isDrawerOpen,
+                    pauseEmptyStage = pauseEmptyStage,
                     modifier = modifier,
                 )
                 }

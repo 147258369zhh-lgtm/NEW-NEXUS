@@ -12,7 +12,15 @@ import android.os.Looper
 import io.github.mangi.nexo.R
 
 /** Overlay 不等同于前台 Activity；只在可见浮窗采集或播放音频期间提升服务类型。 */
-internal class AssistantSpeechForeground(private val service: Service) {
+internal class AssistantSpeechForeground(
+    private val service: Service,
+    private val startForegroundAction: (Int, Notification, Int) -> Unit = { id, notification, type ->
+        service.startForeground(id, notification, type)
+    },
+    private val stopForegroundAction: () -> Unit = {
+        service.stopForeground(Service.STOP_FOREGROUND_REMOVE)
+    },
+) {
     private val handler = Handler(Looper.getMainLooper())
     private var recordingActive = false
     private var monitorReservations = 0
@@ -21,21 +29,24 @@ internal class AssistantSpeechForeground(private val service: Service) {
 
     @Synchronized
     fun recording() {
+        handler.removeCallbacks(demote)
+        promote(capturing = true, playing = playbackActive)
         recordingActive = true
-        promote()
     }
 
     /** 朗读期间为打断而开麦：与识别共用麦克风前台类型。 */
     @Synchronized
     fun monitoring() {
+        handler.removeCallbacks(demote)
+        promote(capturing = true, playing = playbackActive)
         monitorReservations++
-        promote()
     }
 
     @Synchronized
     fun playback() {
+        handler.removeCallbacks(demote)
+        promote(capturing = recordingActive || monitorActive, playing = true)
         playbackActive = true
-        promote()
     }
 
     @Synchronized
@@ -62,14 +73,20 @@ internal class AssistantSpeechForeground(private val service: Service) {
         recordingActive = false
         monitorReservations = 0
         playbackActive = false
-        runCatching { service.stopForeground(Service.STOP_FOREGROUND_REMOVE) }
+        runCatching { stopForegroundAction() }
     }
 
-    private fun promote() {
-        val capturing = recordingActive || monitorActive
+    internal val isRecordingActive: Boolean @Synchronized get() = recordingActive
+    internal val isMonitoringActive: Boolean @Synchronized get() = monitorActive
+    internal val isPlaybackActive: Boolean @Synchronized get() = playbackActive
+
+    private fun promote(
+        capturing: Boolean = recordingActive || monitorActive,
+        playing: Boolean = playbackActive,
+    ) {
         val type = (if (capturing) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
-            (if (playbackActive) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0)
-        val title = if (capturing && playbackActive) "Nexo 正在语音对话"
+            (if (playing) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0)
+        val title = if (capturing && playing) "Nexo 正在语音对话"
         else if (capturing) "Nexo 正在聆听" else "Nexo 正在朗读"
         start(type, title)
     }
@@ -84,9 +101,12 @@ internal class AssistantSpeechForeground(private val service: Service) {
         }
     }
 
-    private val demote = Runnable {
+    private val demote = Runnable(::demoteIfUnused)
+
+    @Synchronized
+    private fun demoteIfUnused() {
         if (!recordingActive && !monitorActive && !playbackActive) {
-            runCatching { service.stopForeground(Service.STOP_FOREGROUND_REMOVE) }
+            runCatching { stopForegroundAction() }
         }
     }
 
@@ -106,7 +126,7 @@ internal class AssistantSpeechForeground(private val service: Service) {
             .addAction(Notification.Action.Builder(null, "停止", stop).build())
             .build()
         try {
-            service.startForeground(NOTIFICATION_ID, notification, type)
+            startForegroundAction(NOTIFICATION_ID, notification, type)
         } catch (_: RuntimeException) {
             throw SpeechFailure(SpeechErrorCode.PERMISSION, "系统不允许当前浮窗使用音频，请检查麦克风权限和默认数字助理设置")
         }

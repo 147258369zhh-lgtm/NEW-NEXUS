@@ -45,6 +45,21 @@ internal class WirelessAdbWireClient internal constructor(
     }
 
     @Synchronized
+    fun shellWithInput(command: String, stdin: ByteArray, admit: () -> Boolean = { true }): ShellResult {
+        if (command.length > MAX_COMMAND_CHARS) return ShellResult.failed("COMMAND_TOO_LONG")
+        if (stdin.size > MAX_STDIN_BYTES) return ShellResult.failed("ADB_STDIN_TOO_LARGE")
+        if (!admit()) return ShellResult.failed("WIRELESS_ADB_REVOKED")
+        return runCatching {
+            executeShellWithInput(command, stdin).also {
+                RuntimeInvocationScope.recordDeviceExecution(DeviceExecutionChannel.WIRELESS_ADB, DeviceExecutionStage.REPLY_RECEIVED)
+            }
+        }.getOrElse {
+            close()
+            ShellResult.failed("ADB_TRANSPORT_FAILED", outcomeUnknown = true)
+        }
+    }
+
+    @Synchronized
     fun execOut(command: String, maxBytes: Int, admit: () -> Boolean = { true }): ShellResult {
         if (command.length > MAX_COMMAND_CHARS || maxBytes !in 1..MAX_SCREEN_BYTES) {
             return ShellResult.failed("ADB_RAW_REQUEST_INVALID")
@@ -69,6 +84,66 @@ internal class WirelessAdbWireClient internal constructor(
     private fun executeShell(command: String): ShellResult {
         val stream = openService("shell,v2,raw:$command")
         val decoder = ShellV2Decoder(MAX_OUTPUT_BYTES, MAX_PACKET_BYTES)
+        while (true) {
+            val packet = readPacket()
+            when (packet.command) {
+                WRTE -> {
+                    requireStreamPacket(packet, stream)
+                    decoder.accept(packet.payload)
+                    writePacket(OKAY, packet.arg1, packet.arg0, EMPTY_PAYLOAD)
+                }
+                CLSE -> {
+                    requireStreamPacket(packet, stream)
+                    acknowledgeClose(stream)
+                    return decoder.finish()
+                }
+                else -> throw IOException("Unexpected ADB stream packet")
+            }
+        }
+    }
+
+    private fun executeShellWithInput(command: String, stdin: ByteArray): ShellResult {
+        val stream = openService("shell,v2,raw:$command")
+        val decoder = ShellV2Decoder(MAX_OUTPUT_BYTES, MAX_PACKET_BYTES)
+        var offset = 0
+        while (offset < stdin.size) {
+            val len = minOf(MAX_STDIN_CHUNK_BYTES, stdin.size - offset)
+            val chunk = stdin.copyOfRange(offset, offset + len)
+            val closed = sendStreamWrite(stream, encodeShellV2Frame(SHELL_V2_ID_STDIN, chunk), decoder)
+            if (closed) return decoder.finish()
+            offset += len
+        }
+        if (sendStreamWrite(stream, encodeShellV2Frame(SHELL_V2_ID_CLOSE_STDIN, EMPTY_PAYLOAD), decoder)) {
+            return decoder.finish()
+        }
+        return drainShellStream(stream, decoder)
+    }
+
+    private fun sendStreamWrite(stream: ADBStream, payload: ByteArray, decoder: ShellV2Decoder): Boolean {
+        writePacket(WRTE, stream.localId, stream.remoteId, payload)
+        while (true) {
+            val packet = readPacket()
+            when (packet.command) {
+                OKAY -> {
+                    requireStreamPacket(packet, stream)
+                    return false
+                }
+                WRTE -> {
+                    requireStreamPacket(packet, stream)
+                    decoder.accept(packet.payload)
+                    writePacket(OKAY, packet.arg1, packet.arg0, EMPTY_PAYLOAD)
+                }
+                CLSE -> {
+                    requireStreamPacket(packet, stream)
+                    acknowledgeClose(stream)
+                    return true
+                }
+                else -> throw IOException("Unexpected ADB stream packet")
+            }
+        }
+    }
+
+    private fun drainShellStream(stream: ADBStream, decoder: ShellV2Decoder): ShellResult {
         while (true) {
             val packet = readPacket()
             when (packet.command) {
@@ -232,7 +307,23 @@ internal class WirelessAdbWireClient internal constructor(
         private const val MAX_OUTPUT_BYTES = 256 * 1024
         private const val MAX_SCREEN_BYTES = 12 * 1024 * 1024
         private const val MAX_COMMAND_CHARS = 8192
+        private const val MAX_STDIN_BYTES = 64 * 1024
+        private const val MAX_STDIN_CHUNK_BYTES = 32 * 1024
+        internal const val SHELL_V2_ID_STDIN = 0
+        internal const val SHELL_V2_ID_CLOSE_STDIN = 4
         private const val MAX_OPEN_REPLY_PACKETS = 8
+
+        internal fun encodeShellV2Frame(frameId: Int, payload: ByteArray): ByteArray {
+            val length = payload.size
+            val frame = ByteArray(5 + length)
+            frame[0] = (frameId and 0xff).toByte()
+            frame[1] = (length and 0xff).toByte()
+            frame[2] = ((length ushr 8) and 0xff).toByte()
+            frame[3] = ((length ushr 16) and 0xff).toByte()
+            frame[4] = ((length ushr 24) and 0xff).toByte()
+            System.arraycopy(payload, 0, frame, 5, length)
+            return frame
+        }
         private const val SOCKET_TIMEOUT_MS = 12_000
         private const val CONNECT_TIMEOUT_MS = 3_000
         private const val NO_CHECKSUM = 0

@@ -27,7 +27,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -139,7 +139,7 @@ internal fun ToolActivityRow(
     // 只有「当前浏览器」条目订阅实时会话快照，避免每个工具行都跟随快照重组。
     val browser = LocalAgentBrowserSession.current
     val browserSnapshot = if (showBrowserShortcut && browser != null) {
-        browser.snapshots.collectAsState().value
+        browser.snapshots.collectAsStateWithLifecycle().value
     } else {
         null
     }
@@ -432,7 +432,7 @@ private fun BrowserPagePreview(
 ) {
     val browser = LocalAgentBrowserSession.current ?: return
     var preview by remember(snapshot.url) { mutableStateOf<ImageBitmap?>(null) }
-    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.CREATED)
     LaunchedEffect(browser, snapshot.url, snapshot.isLoading, snapshot.title, snapshot.hasCommittedPage,
         snapshot.lastAgentRunId, snapshot.lastAgentToolCallId, lifecycle) {
         if (lifecycle.isAtLeast(Lifecycle.State.RESUMED)) {

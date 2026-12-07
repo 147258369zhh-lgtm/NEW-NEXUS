@@ -7,10 +7,13 @@ import io.github.mangi.nexo.data.model.McpProtocolMode
 import io.github.mangi.nexo.data.model.McpCredential
 import io.github.mangi.nexo.data.model.McpServerSetting
 import io.github.mangi.nexo.data.model.McpToolDefinition
+import io.github.mangi.nexo.data.model.McpTransportType
 import io.github.mangi.nexo.data.repository.McpServerRepository
 import io.github.mangi.nexo.data.repository.McpCredentialsUnavailable
 import io.github.mangi.nexo.core.AndroidAgentLogger
 import io.github.mangi.nexo.core.safeLogType
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import io.github.zhh_lgtm.nexo.application.api.HostAdapter
 import io.github.zhh_lgtm.nexo.application.api.HostStatus
@@ -211,26 +214,45 @@ private fun McpRunTool.matchesServer(current: McpServerSetting): Boolean =
     current.createdAt == server.createdAt && current.enabled && current.sameConnectionAs(server) &&
         (resourceReader || current.activeTools.any { it == definition })
 
-private fun isToolStillAvailable(frozen: McpRunTool): Boolean = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+private suspend fun isToolStillAvailableSuspend(frozen: McpRunTool): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
     val grant = frozen.oauthGrantRevision
     if (grant != null) {
         val current = runCatching { McpServerRepository.oauthServerIfGrantCurrent(frozen.server.id, grant) }.getOrNull()
-        return@runBlocking current?.let(frozen::matchesServer) == true
+        return@withContext current?.let(frozen::matchesServer) == true
     }
     val connection = runCatching { McpServerRepository.connectionSnapshot(frozen.server.id) }.getOrNull()
     connection != null && frozen.matchesServer(connection.server) &&
         connection.token == frozen.bearerToken && connection.credentialRevision == frozen.credentialRevision
 }
 
+private fun isToolStillAvailable(frozen: McpRunTool): Boolean = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+    isToolStillAvailableSuspend(frozen)
+}
+
 internal class McpToolExecutor(
     private val snapshot: McpRunSnapshot,
-    private val available: (McpRunTool) -> Boolean = ::isToolStillAvailable,
+    private val available: suspend (McpRunTool) -> Boolean = ::isToolStillAvailableSuspend,
+    private val clientFactory: (McpRunTool, ((JSONObject) -> JSONObject)?, McpRecoveryContext?) -> McpClient = { activeTool, elicitation, recovery ->
+        McpClientFactory.create(
+            server = activeTool.server,
+            bearerToken = activeTool.bearerToken,
+            credential = activeTool.credential,
+            elicitation = elicitation,
+            recovery = recovery,
+        )
+    },
+    private val appContextProvider: () -> android.content.Context? = { runCatching { McpServerRepository.appContext() }.getOrNull() },
 ) : CapabilityToolProvider {
+    private data class PersistentStdioKey(
+        val serverId: String,
+        val credentialRevision: String?,
+    )
     private val lifecycleLock = Any()
     private val clients = mutableSetOf<McpClient>()
+    private val persistentStdioClients = mutableMapOf<PersistentStdioKey, McpClient>()
     private var closed = false
 
-    override fun execute(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
+    override suspend fun execute(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
         val tool = snapshot.resolve(toolCall.name) ?: return failure(
             code = "UNKNOWN_MCP_TOOL",
             message = "MCP 工具未在本次运行中启用",
@@ -238,12 +260,12 @@ internal class McpToolExecutor(
         val arguments = runCatching { JSONObject(toolCall.argumentsJson.ifBlank { "{}" }) }
             .getOrElse { return failure("INVALID_ARGUMENT", "MCP 工具参数不是 JSON object") }
         if (synchronized(lifecycleLock) { closed }) return failure("MCP_EXECUTOR_CLOSED", "MCP 工具执行器已关闭")
+        val controller = io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope.controller
         return runCatching {
-            val controller = io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope.controller
-            controller?.throwIfCancelled()
+            controller?.awaitIfPaused()
             if (!available(tool)) return failure("MCP_TOOL_UNAVAILABLE", "MCP 工具已停用或配置发生变化")
             if (tool.server.launchCommand.isNotBlank()) {
-                kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO + io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope.coroutineContext()) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     McpProcessManager.ensureReady(McpServerRepository.appContext(), tool.server) {
                         check(!synchronized(lifecycleLock) { closed }) { "MCP 工具执行器已关闭" }
                     }
@@ -253,45 +275,122 @@ internal class McpToolExecutor(
                 return failure("MCP_TOOL_UNAVAILABLE", "MCP 工具已停用或配置发生变化")
             }
             val oauth = tool.oauthGrantRevision?.let { grant ->
-                kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO + io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope.coroutineContext()) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     McpServerRepository.oauthConnectionSnapshot(tool.server.id, grant)
                 }?.takeIf { tool.matchesServer(it.server) }
                     ?: return failure("MCP_TOOL_UNAVAILABLE", "MCP 授权已更改，请重新开始运行")
             }
             val activeTool = if (oauth == null) tool else McpRunTool(tool.modelName, oauth.server, tool.definition, oauth.token,
                 tool.resourceReader, oauth.credential, oauth.credentialRevision, oauth.oauthGrantRevision)
+            val appContext = appContextProvider()
+            val elicitationHandler: ((JSONObject) -> JSONObject)? = appContext?.let { ctx ->
+                McpElicitationBridge(ctx, activeTool.server)::handle
+            }
+            val recoveryContext: McpRecoveryContext? = appContext?.let { ctx ->
+                McpRecoveryContext(ctx, activeTool, toolCall)
+            }
+            val isPersistentStdio = activeTool.server.transportType == McpTransportType.STDIO
+            val stdioKey = if (isPersistentStdio) PersistentStdioKey(activeTool.server.id, activeTool.credentialRevision) else null
+            var staleStdioClient: McpClient? = null
             val client = synchronized(lifecycleLock) {
                 if (closed) return failure("MCP_EXECUTOR_CLOSED", "MCP 工具执行器已关闭")
-                McpClientFactory.create(
-                    server = activeTool.server,
-                    bearerToken = activeTool.bearerToken,
-                    credential = activeTool.credential,
-                    elicitation = McpElicitationBridge(McpServerRepository.appContext(), activeTool.server)::handle,
-                    recovery = McpRecoveryContext(McpServerRepository.appContext(), activeTool, toolCall),
-                ).also { clients += it }
+                if (stdioKey != null) {
+                    val existing = persistentStdioClients[stdioKey]
+                    val reusable = existing != null && ((existing as? McpStdioClient)?.isReusable() ?: true)
+                    if (reusable) {
+                        checkNotNull(existing)
+                    } else {
+                        if (existing != null) {
+                            persistentStdioClients.remove(stdioKey)
+                            clients.remove(existing)
+                            staleStdioClient = existing
+                        }
+                        clientFactory(activeTool, elicitationHandler, recoveryContext).also { created ->
+                            persistentStdioClients[stdioKey] = created
+                            clients += created
+                        }
+                    }
+                } else {
+                    clientFactory(activeTool, elicitationHandler, recoveryContext).also { clients += it }
+                }
             }
-            val cancellation = io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope.controller?.register(client::close)
+            staleStdioClient?.let { runCatching { it.close() } }
+            val cancellation = if (isPersistentStdio) null else controller?.register(client::close)
             try {
                 controller?.throwIfCancelled()
                 if (!io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope.isEgressRecipientCurrent()) {
                     return failure("SENSITIVE_DATA_EGRESS_REQUIRES_APPROVAL", "MCP 连接或授权已变化，本次未发送数据")
                 }
-                val result = if (tool.resourceReader) {
+                val result = if (client is McpStdioClient) {
+                    coroutineScope {
+                        val callDeferred = async {
+                            if (tool.resourceReader) {
+                                val contents = client.readResourceContentsSuspend(
+                                    uri = arguments.getString("uri"),
+                                    elicitationOverride = elicitationHandler,
+                                    recoveryOverride = recoveryContext,
+                                )
+                                JSONObject().put("resultType", "complete").put("content", JSONArray().apply {
+                                    for (index in 0 until contents.length()) contents.optJSONObject(index)?.let { resource ->
+                                        put(JSONObject().put("type", "resource").put("resource", resource))
+                                    }
+                                })
+                            } else {
+                                client.callToolSuspend(
+                                    tool = tool.definition,
+                                    arguments = arguments,
+                                    elicitationOverride = elicitationHandler,
+                                    recoveryOverride = recoveryContext,
+                                )
+                            }
+                        }
+                        val callCancellation = controller?.register { callDeferred.cancel() }
+                        try {
+                            callDeferred.await()
+                        } finally {
+                            callCancellation?.close()
+                        }
+                    }
+                } else if (tool.resourceReader) {
                     val contents = client.readResourceContents(arguments.getString("uri"))
                     JSONObject().put("resultType", "complete").put("content", JSONArray().apply {
                         for (index in 0 until contents.length()) contents.optJSONObject(index)?.let { resource ->
                             put(JSONObject().put("type", "resource").put("resource", resource))
                         }
                     })
-                } else client.callTool(tool.definition, arguments)
+                } else {
+                    client.callTool(tool.definition, arguments)
+                }
                 adaptResult(tool, result, client.protocolVersion).also { controller?.throwIfCancelled() }
+            } finally {
+                cancellation?.close()
+                if (!isPersistentStdio) {
+                    synchronized(lifecycleLock) { clients.remove(client) }
+                    client.close()
+                } else {
+                    val shouldEvict = synchronized(lifecycleLock) {
+                        val dead = (client as? McpStdioClient)?.isReusable() == false
+                        if (closed || dead) {
+                            if (stdioKey != null && persistentStdioClients[stdioKey] === client) {
+                                persistentStdioClients.remove(stdioKey)
+                            }
+                            clients.remove(client)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (shouldEvict) runCatching { client.close() }
+                }
             }
-            finally { cancellation?.close(); synchronized(lifecycleLock) { clients.remove(client) }; client.close() }
         }.getOrElse { failure ->
-            if (failure is kotlinx.coroutines.CancellationException ||
-                failure is io.github.mangi.nexo.agent.runtime.AgentRunCancelledException ||
+            if (failure is kotlinx.coroutines.CancellationException) {
+                controller?.throwIfCancelled()
+                throw failure
+            }
+            if (failure is io.github.mangi.nexo.agent.runtime.AgentRunCancelledException ||
                 failure is io.github.mangi.nexo.agent.runtime.AgentRunPauseException) throw failure
-            io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope.controller?.throwIfCancelled()
+            controller?.throwIfCancelled()
             if (failure is McpToolCallUnconfirmed) {
                 return failure("ACTION_OUTCOME_UNKNOWN", "MCP 工具操作未取得确认回执。请核对远端状态，避免重复执行。",
                     outcomeUnknown = true)
@@ -306,7 +405,12 @@ internal class McpToolExecutor(
         val closing = synchronized(lifecycleLock) {
             if (closed) return
             closed = true
-            clients.toList().also { clients.clear() }
+            val all = LinkedHashSet<McpClient>(clients.size + persistentStdioClients.size)
+            all.addAll(clients)
+            all.addAll(persistentStdioClients.values)
+            clients.clear()
+            persistentStdioClients.clear()
+            all.toList()
         }
         closing.forEach { runCatching { it.close() } }
     }
@@ -484,7 +588,7 @@ internal class RoutingToolExecutor(
         mcp: McpToolExecutor,
     ) : this(local, listOf(mcp))
 
-    override fun execute(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult =
+    override suspend fun execute(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult =
         providers.firstOrNull { it.contains(toolCall.name) }?.execute(toolCall)
             ?: local.execute(toolCall)
 

@@ -10,10 +10,10 @@ import sys
 import tarfile
 import zipfile
 
-REVISION = 'v0.1.4745'
+REVISION = 'v0.1.5803'
 GO_VERSION = 'go1.26.8'
 REPO = Path(__file__).resolve().parents[1]
-SOURCE_SHA = '4aff73825d34f7f9f787e7e1ce4f6addfc0db82212ced8b22725a94fb1e489ec'
+SOURCE_SHA = '5874c58a4c9aa2d525059a821a95926218fa7c6bc5f68f2c3bed37abed11a385'
 GO_ARCHIVES = {
     'win32': ('windows-amd64.zip', 'b92c3b2adae85a11ba71fe7216daf0d84e82af4c8ab6c5625807f28622043a59'),
     'linux': ('linux-amd64.tar.gz', 'd0f743b33e8d8945e6b1f432edd15785c70507121d6e2a723b21285eddf8b57b'),
@@ -73,7 +73,7 @@ def main():
     version = subprocess.check_output([go, 'version'], env=env, text=True).split()
     if version[:3] != ['go', 'version', GO_VERSION]:
         raise SystemExit(f'Magpie requires {GO_VERSION}')
-    archive = fetch(root/'magpie.tar.gz', f'https://codeload.github.com/yetone/magpie/tar.gz/refs/tags/{REVISION}', SOURCE_SHA)
+    archive = fetch(root/f'magpie-{REVISION}.tar.gz', f'https://codeload.github.com/yetone/magpie/tar.gz/refs/tags/{REVISION}', SOURCE_SHA)
     source = root/f'magpie-{REVISION[1:]}'
     # Re-extract the pinned source (and thus restore the anchors) before patching.
     with tarfile.open(archive) as src:
@@ -122,6 +122,8 @@ def main():
     subprocess.run([go, 'build', '-buildvcs=false', '-trimpath', '-tags', 'nogui', '-ldflags', '-s -w', '-o', staged,
                     './cmd/nexo-magpie'], check=True, cwd=source, env=env)
     notices = args.assets.resolve()/'licenses/embedded-magpie'
+    if notices.exists():
+        shutil.rmtree(notices)
     notices.mkdir(parents=True, exist_ok=True)
     output = subprocess.check_output([go, 'list', '-deps', '-tags', 'nogui',
         '-f', '{{if .Module}}{{.Module.Path}}{{"\t"}}{{.Module.Version}}{{"\t"}}{{.Module.Dir}}{{end}}',

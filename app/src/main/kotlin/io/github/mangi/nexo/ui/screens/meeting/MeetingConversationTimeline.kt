@@ -15,6 +15,7 @@ import io.github.mangi.nexo.agent.model.AgentSensitiveToolPolicy
 import io.github.mangi.nexo.ui.components.ConversationAuthorRole
 import io.github.mangi.nexo.ui.components.ConversationMessageIdentity
 import io.github.mangi.nexo.ui.components.AgentIdentityPalette
+import io.github.mangi.nexo.ui.components.MeetingSpeechDigestExtractor
 import io.github.mangi.nexo.ui.model.AgentChatMessageUi
 import io.github.mangi.nexo.ui.model.AgentMessageUi
 import io.github.mangi.nexo.ui.model.SystemNoticeCode
@@ -118,6 +119,23 @@ internal fun MeetingRoomUiState.conversationTimeline(
             } else ConversationAuthorRole.System
         }
         val summary = message.id == summaryId
+        val isCompletedSpeech = stream == null && tool == null &&
+            (message.authorType == MeetingAuthorType.AGENT || message.authorType == MeetingAuthorType.HOST)
+        val speechDigest = if (isCompletedSpeech) {
+            MeetingSpeechDigestExtractor.extract(message.content)
+        } else {
+            null
+        }
+        val roleBadge = when {
+            summary -> "主持人 · 总结汇总"
+            role == ConversationAuthorRole.Host -> "主持人"
+            role == ConversationAuthorRole.Agent -> message.authorProfile?.let { profile ->
+                participants.firstOrNull { it.profileName == profile }?.displayName
+                    ?.takeIf { it.isNotBlank() && it != message.authorName }
+                    ?.let { "$it · 专家观点" }
+            } ?: "专家观点"
+            else -> null
+        }
         identities[message.id] = ConversationMessageIdentity(
             name = message.authorName,
             role = role,
@@ -127,6 +145,9 @@ internal fun MeetingRoomUiState.conversationTimeline(
             workGroup = stream?.runId ?: tool?.runId ?: message.taskId ?: message.authorProfile,
             avatarSeed = message.authorProfile ?: message.authorName,
             avatarPalette = AgentIdentityPalette.MeetingVivid,
+            compactSpeechByDefault = isCompletedSpeech && (speechDigest != null || summary),
+            speechDigest = speechDigest,
+            roleBadge = roleBadge,
         )
         if (stream != null) {
             val task = message.taskId?.let(tasksById::get)

@@ -12,7 +12,7 @@ import androidx.activity.compose.ReportDrawnWhen
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,7 +59,7 @@ open class MainActivity : ComponentActivity() {
             appliedPredictiveBackEnabled = initialAppearance.predictiveBackEnabled
             setContent {
                 ReportDrawnWhen(firstFrameReady)
-                val appearance by settings.collectAsState(initial = initialAppearance)
+                val appearance by settings.collectAsStateWithLifecycle(initialValue = initialAppearance)
 
                 LaunchedEffect(appearance.themeMode) {
                     updateApplicationNightMode(appearance.themeMode)

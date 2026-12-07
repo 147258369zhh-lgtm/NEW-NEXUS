@@ -16,6 +16,7 @@ import io.github.mangi.nexo.config.Prefs
 import io.github.mangi.nexo.core.AgentLogger
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -30,7 +31,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36])
 class AgentLocalToolsPermissionTest {
     @Test
-    fun releaseAndUserTakeoverInvalidateBothNodesAndRawScreenCoordinates() {
+    fun releaseAndUserTakeoverInvalidateBothNodesAndRawScreenCoordinates(): Unit = runBlocking {
         val coordinator = GuiControlCoordinator()
         val control = coordinator.openRun("gui-test", AgentRunController())
         val tools = tools(
@@ -41,7 +42,7 @@ class AgentLocalToolsPermissionTest {
                 else ToolExecutionDecision.Reject("ACTION_REACHED", "动作执行前测试边界")
             },
         )
-        fun call(name: String, arguments: String = "{}") = JSONObject(
+        suspend fun call(name: String, arguments: String = "{}") = JSONObject(
             tools.execute(AgentModelClient.ToolCall(name, name, arguments)).content,
         )
         tools.use {
@@ -60,7 +61,7 @@ class AgentLocalToolsPermissionTest {
     }
 
     @Test
-    fun backgroundToolsDoNotAcquireAnotherRunsGuiControl() {
+    fun backgroundToolsDoNotAcquireAnotherRunsGuiControl(): Unit = runBlocking {
         val coordinator = GuiControlCoordinator()
         val owner = coordinator.openRun("owner", AgentRunController())
         owner.withAction { }
@@ -77,13 +78,13 @@ class AgentLocalToolsPermissionTest {
     }
 
     @Test
-    fun explicitSessionArgumentsRejectConflictsAndForeignSessionsBeforePlatformStartup() {
+    fun explicitSessionArgumentsRejectConflictsAndForeignSessionsBeforePlatformStartup(): Unit = runBlocking {
         var platformStartupCalls = 0
         val tools = tools(
             beforeToolExecution = { ToolExecutionDecision.Allow },
             screenObservationProvider = { platformStartupCalls++; observation("should-not-observe", false) },
         )
-        fun call(name: String, arguments: String) = JSONObject(
+        suspend fun call(name: String, arguments: String) = JSONObject(
             tools.execute(AgentModelClient.ToolCall(name, name, arguments)).content,
         )
         tools.use {
@@ -133,7 +134,7 @@ class AgentLocalToolsPermissionTest {
     }
 
     @Test
-    fun revokedRootRejectsOldPrivilegedCallsBeforeAnyOperation() {
+    fun revokedRootRejectsOldPrivilegedCallsBeforeAnyOperation(): Unit = runBlocking {
         val root = AtomicBoolean(true)
         val tools = tools(
             rootAvailable = root::get,
@@ -154,7 +155,7 @@ class AgentLocalToolsPermissionTest {
     }
 
     @Test
-    fun personalContextRechecksSensitiveReadPermissionAndRedactsDeniedCalls() {
+    fun personalContextRechecksSensitiveReadPermissionAndRedactsDeniedCalls(): Unit = runBlocking {
         val enabled = AtomicBoolean(true)
         val tools = tools(rootAvailable = { true }, sensitiveReadEnabled = enabled::get,
             beforeToolExecution = { error("已关闭个人信息读取时不能进入数据源执行阶段") })
@@ -167,7 +168,7 @@ class AgentLocalToolsPermissionTest {
     }
 
     @Test
-    fun terminalPermissionIsRecheckedImmediatelyBeforeExecution() {
+    fun terminalPermissionIsRecheckedImmediatelyBeforeExecution(): Unit = runBlocking {
         val enabled = AtomicBoolean(true)
         val tools = tools(terminalEnabled = enabled::get)
         enabled.set(false)
@@ -189,7 +190,7 @@ class AgentLocalToolsPermissionTest {
     }
 
     @Test
-    fun browserPermissionIsRecheckedImmediatelyBeforeExecution() {
+    fun browserPermissionIsRecheckedImmediatelyBeforeExecution(): Unit = runBlocking {
         val enabled = AtomicBoolean(true)
         val tools = tools(browserEnabled = enabled::get)
         enabled.set(false)
@@ -211,7 +212,7 @@ class AgentLocalToolsPermissionTest {
     }
 
     @Test
-    fun memoryPermissionIsRecheckedImmediatelyBeforeExecution() {
+    fun memoryPermissionIsRecheckedImmediatelyBeforeExecution(): Unit = runBlocking {
         val enabled = AtomicBoolean(true)
         val tools = tools(memoryEnabled = enabled::get)
         enabled.set(false)
@@ -230,7 +231,7 @@ class AgentLocalToolsPermissionTest {
     }
 
     @Test
-    fun roleplayCannotWriteRealMemoryEvenWithAStaleToolDeclaration() {
+    fun roleplayCannotWriteRealMemoryEvenWithAStaleToolDeclaration(): Unit = runBlocking {
         val tools = tools(memoryEnabled = { true }, memoryWritable = false)
         try {
             val result = tools.execute(AgentModelClient.ToolCall("write", "memory_write", "{}"))
@@ -242,7 +243,7 @@ class AgentLocalToolsPermissionTest {
     }
 
     @Test
-    fun foregroundToolIsRejectedWhenEntrySurfaceIsNotReady() {
+    fun foregroundToolIsRejectedWhenEntrySurfaceIsNotReady(): Unit = runBlocking {
         val tools = tools(
             beforeToolExecution = {
                 ToolExecutionDecision.Reject(
@@ -265,7 +266,7 @@ class AgentLocalToolsPermissionTest {
     }
 
     @Test
-    fun foregroundToolPropagatesAccessibilityGateFailure() {
+    fun foregroundToolPropagatesAccessibilityGateFailure(): Unit = runBlocking {
         for (code in listOf("ACCESSIBILITY_PROTECTION_UNAVAILABLE", "ACCESSIBILITY_DISCONNECTED")) {
             val tools = tools(
                 beforeToolExecution = {
@@ -295,7 +296,7 @@ class AgentLocalToolsPermissionTest {
     }
 
     @Test
-    fun screenshotCoordinatesRequireACurrentScreenshotCoordinateSpace() {
+    fun screenshotCoordinatesRequireACurrentScreenshotCoordinateSpace(): Unit = runBlocking {
         val tools = tools()
 
         val result = tools.execute(
@@ -311,7 +312,7 @@ class AgentLocalToolsPermissionTest {
     }
 
     @Test
-    fun missingActionArgumentsDoNotBecomeZeroCoordinatesOrEmptyText() {
+    fun missingActionArgumentsDoNotBecomeZeroCoordinatesOrEmptyText(): Unit = runBlocking {
         val tools = tools()
         try {
             listOf(
@@ -327,7 +328,7 @@ class AgentLocalToolsPermissionTest {
     }
 
     @Test
-    fun missingAndNonTextInputDoNotChangeClipboardOrReachDeviceActions() {
+    fun missingAndNonTextInputDoNotChangeClipboardOrReachDeviceActions(): Unit = runBlocking {
         val context = RuntimeEnvironment.getApplication() as Context
         val clipboard = context.getSystemService(ClipboardManager::class.java)
         clipboard.setPrimaryClip(ClipData.newPlainText("test", "existing text"))
@@ -346,7 +347,7 @@ class AgentLocalToolsPermissionTest {
     }
 
     @Test
-    fun coordinateToolsRequireExplicitCoordinateSpace() {
+    fun coordinateToolsRequireExplicitCoordinateSpace(): Unit = runBlocking {
         val tools = tools()
         listOf(
             "{\"x\":100,\"y\":200}",
@@ -360,7 +361,7 @@ class AgentLocalToolsPermissionTest {
     }
 
     @Test
-    fun typeTextRejectsInvalidModesBeforeTouchingTheScreen() {
+    fun typeTextRejectsInvalidModesBeforeTouchingTheScreen(): Unit = runBlocking {
         val tools = tools()
         listOf(
             "{\"text\":\"hi\",\"mode\":\"paste\"}",
@@ -377,7 +378,7 @@ class AgentLocalToolsPermissionTest {
     }
 
     @Test
-    fun textInputWithoutAccessibilityDoesNotSendBlindShellKeys() {
+    fun textInputWithoutAccessibilityDoesNotSendBlindShellKeys(): Unit = runBlocking {
         val tools = tools()
 
         val result = tools.execute(
@@ -393,7 +394,7 @@ class AgentLocalToolsPermissionTest {
     }
 
     @Test
-    fun defaultScreenObservationReturnsTreeWithoutImage() {
+    fun defaultScreenObservationReturnsTreeWithoutImage(): Unit = runBlocking {
         var received: AgentScreenObservationContract.Options? = null
         val tools = tools(
             screenObservationProvider = { options ->
@@ -424,7 +425,7 @@ class AgentLocalToolsPermissionTest {
     }
 
     @Test
-    fun explicitScreenshotRefreshesTreeAndReturnsImage() {
+    fun explicitScreenshotRefreshesTreeAndReturnsImage(): Unit = runBlocking {
         var received: AgentScreenObservationContract.Options? = null
         val image = AgentModelClient.ModelImage(
             reference = "data:image/webp;base64,AA==",
@@ -461,7 +462,7 @@ class AgentLocalToolsPermissionTest {
     }
 
     @Test
-    fun currentScreenOcrRequiresFreshMatchingObservationAndConsumesScreenshotOnce() {
+    fun currentScreenOcrRequiresFreshMatchingObservationAndConsumesScreenshotOnce(): Unit = runBlocking {
         val coordinator = GuiControlCoordinator()
         val control = coordinator.openRun("screen-ocr-test", AgentRunController())
         val image = screenOcrImage()
@@ -483,7 +484,7 @@ class AgentLocalToolsPermissionTest {
                 } else ToolExecutionDecision.Allow
             },
         )
-        fun call(name: String, arguments: String = "{}") = JSONObject(
+        suspend fun call(name: String, arguments: String = "{}") = JSONObject(
             tools.execute(AgentModelClient.ToolCall(name, name, arguments)).content,
         )
         val base = "\"operation\":\"ocr\",\"request_id\":\"screen-request-0001\",\"input_source\":\"current_screen\""
@@ -512,7 +513,7 @@ class AgentLocalToolsPermissionTest {
     }
 
     @Test
-    fun currentScreenOcrRequiresOriginalVirtualDisplayLeaseAndLivePolicy() {
+    fun currentScreenOcrRequiresOriginalVirtualDisplayLeaseAndLivePolicy(): Unit = runBlocking {
         val coordinator = GuiControlCoordinator()
         val control = coordinator.openRun("test-run", AgentRunController())
         val originalDisplay = VirtualDisplaySnapshot(
@@ -552,10 +553,10 @@ class AgentLocalToolsPermissionTest {
                     ToolExecutionDecision.Allow
                 },
             ).use { executor ->
-                fun call(name: String, args: String) =
+                suspend fun call(name: String, args: String) =
                     JSONObject(executor.execute(AgentModelClient.ToolCall(name, name, args)).content)
 
-                fun prepareOcr(): String {
+                suspend fun prepareOcr(): String {
                     snapshots.value = originalDisplay
                     leaseField.set(executor, originalDisplay.lease)
                     displayField.setInt(executor, originalDisplay.displayId)
@@ -620,7 +621,7 @@ class AgentLocalToolsPermissionTest {
         assertEquals("STALE_OBSERVATION", policy.validateCloudOcr("o2", "o1", true, 100, 101))
     }
 
-    @Test fun invalidOrRevokedCallsDoNotStartAccessibilityRecoveryOrAcquireGui() {
+    @Test fun invalidOrRevokedCallsDoNotStartAccessibilityRecoveryOrAcquireGui(): Unit = runBlocking {
         val coordinator = GuiControlCoordinator()
         val control = coordinator.openRun("preflight", AgentRunController())
         tools(guiControl = control, beforeGuiAcquisition = { error("Must reject before recovery") }).use { executor ->
@@ -636,7 +637,7 @@ class AgentLocalToolsPermissionTest {
         }
     }
 
-    @Test fun recoveryRejectionClearsPublishedObservationBeforeNextCall() {
+    @Test fun recoveryRejectionClearsPublishedObservationBeforeNextCall(): Unit = runBlocking {
         val coordinator = GuiControlCoordinator()
         val control = coordinator.openRun("recovered", AgentRunController())
         val restored = AtomicBoolean(false)
@@ -648,7 +649,7 @@ class AgentLocalToolsPermissionTest {
             }, beforeToolExecution = { name ->
                 if (name == "observe_screen") ToolExecutionDecision.Allow else ToolExecutionDecision.Reject("ACTION_REACHED", "Boundary")
             }).use { executor ->
-            fun call(name: String, args: String = "{}") = JSONObject(executor.execute(AgentModelClient.ToolCall(name, name, args)).content)
+            suspend fun call(name: String, args: String = "{}") = JSONObject(executor.execute(AgentModelClient.ToolCall(name, name, args)).content)
             assertTrue(call("observe_screen").getBoolean("ok"))
             restored.set(true)
             val tap = "{\"x\":1,\"y\":1,\"coordinate_space\":\"screen\"}"
@@ -659,7 +660,7 @@ class AgentLocalToolsPermissionTest {
         }
     }
 
-    @Test fun transientDisconnectEvenWhenReconnectedInvalidatesSameOwnerObservation() {
+    @Test fun transientDisconnectEvenWhenReconnectedInvalidatesSameOwnerObservation(): Unit = runBlocking {
         val coordinator = GuiControlCoordinator()
         val control = coordinator.openRun("transient", AgentRunController())
         val count = java.util.concurrent.atomic.AtomicInteger(0)
@@ -667,7 +668,7 @@ class AgentLocalToolsPermissionTest {
             accessibilityDisconnectCount = count::get,
             beforeToolExecution = { name -> if (name == "observe_screen") ToolExecutionDecision.Allow else ToolExecutionDecision.Reject("ACTION_REACHED", "Boundary") }
         ).use { executor ->
-            fun call(name: String, args: String = "{}") = JSONObject(executor.execute(AgentModelClient.ToolCall(name, name, args)).content)
+            suspend fun call(name: String, args: String = "{}") = JSONObject(executor.execute(AgentModelClient.ToolCall(name, name, args)).content)
             assertTrue(call("observe_screen").getBoolean("ok"))
             count.incrementAndGet()
             assertEquals("NO_OBSERVATION", call("type_text", "{\"text\":\"stale\"}").getString("code"))
@@ -676,7 +677,7 @@ class AgentLocalToolsPermissionTest {
         }
     }
 
-    @Test fun disconnectDuringObservationDoesNotPublishOrAttachStaleImage() {
+    @Test fun disconnectDuringObservationDoesNotPublishOrAttachStaleImage(): Unit = runBlocking {
         val coordinator = GuiControlCoordinator()
         val control = coordinator.openRun("observe-disconnect", AgentRunController())
         val count = java.util.concurrent.atomic.AtomicInteger(0)
@@ -713,7 +714,7 @@ class AgentLocalToolsPermissionTest {
             browserRunId = "test-run",
             terminalToolsEnabled = terminalEnabled,
             browserToolsEnabled = browserEnabled,
-            memoryToolsEnabled = memoryEnabled,
+            memoryToolsEnabled = { memoryEnabled() },
             memoryWritable = memoryWritable,
             rootAvailable = rootAvailable,
             deviceSensitiveReadToolsEnabled = sensitiveReadEnabled,

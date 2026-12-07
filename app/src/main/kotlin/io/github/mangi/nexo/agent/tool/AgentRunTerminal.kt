@@ -47,6 +47,7 @@ internal class AgentRunTerminal(
             workspaceBinding = projectWorkspace?.binding,
             limits = linuxLimits,
             attachedAndroidPaths = attachedAndroidPaths.toSet(),
+            linuxBackendOverride = selectedLinux.backend,
         )
     }
     private val shellSupervisor = ShellProcessSupervisor(workspacePath = projectWorkspace?.binding?.hostPath, linuxLimits = linuxLimits)
@@ -65,6 +66,7 @@ internal class AgentRunTerminal(
             rootAvailable = rootAvailable,
             workspacePath = projectWorkspace?.binding?.hostPath,
             linuxLimits = linuxLimits,
+            linuxBackend = selectedLinux.backend,
         ),
         linuxSharedMountsProvider = { SharedFolderMounts.current() },
     )
@@ -84,11 +86,9 @@ internal class AgentRunTerminal(
         terminalController::sessionEnvironment, activeProcesses = shellSupervisor::activeProcessCount,
     )
 
-    private fun checkRoot(): String {
+    private suspend fun checkRoot(): String {
         val probe = RootAccess.request(processContext())
-        kotlinx.coroutines.runBlocking {
-            while (probe.isActive && !isClosed()) kotlinx.coroutines.delay(100)
-        }
+        while (probe.isActive && !isClosed()) kotlinx.coroutines.delay(100)
         if (isClosed()) return JSONObject().put("ok", false).put("code", "CANCELLED").put("message", "已取消等待 Root 检测").toString()
         val state = RootAccess.state.value
         return JSONObject().put("ok", true).put("tool", "terminal").put("action", "check_root")

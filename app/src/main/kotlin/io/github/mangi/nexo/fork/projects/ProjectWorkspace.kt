@@ -6,6 +6,7 @@ import android.provider.DocumentsContract
 import io.github.mangi.nexo.agent.runtime.AgentRunController
 import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
 import io.github.mangi.nexo.agent.terminal.TerminalPrivateStorage
+import io.github.mangi.nexo.agent.terminal.TerminalRuntime
 import io.github.zhh_lgtm.nexo.application.api.WorkspaceBinding
 import java.io.File
 import java.io.FileOutputStream
@@ -30,6 +31,11 @@ internal class ProjectWorkspace private constructor(
 ) {
     private val files = File(binding.hostPath).canonicalFile
     private val manifest = File(stateDirectory, "binding.json")
+
+    /** Computes the guest path `/workspace/<rel>` relative to the mounted project worktree root. */
+    fun guestPathFor(hostFile: File): String? =
+        resolveGuestPath(hostFile, files, binding.guestPath)
+
     fun ensurePrepared() {
         if (!manifest.isFile) prepare(context, project, binding.runId, tree, projectAvailable)
         ensureActive()
@@ -220,9 +226,39 @@ internal class ProjectWorkspace private constructor(
             projectAvailable: () -> Boolean = { true }): ProjectWorkspace {
             require(project.archivedAt == null && project.source == "SAF") { "项目不是可用的授权目录" }
             val parent = File(TerminalPrivateStorage.workspace(context.filesDir), "projects/${hash(project.id)}/${hash(runId)}").canonicalFile
-            val binding = WorkspaceBinding("workspace-${hash(project.id + ":" + runId)}", project.id, runId,
-                File(parent, "files").absolutePath, sourceReference = project.rootIdentityKey)
+            val worktreeFiles = File(parent, "files")
+            val binding = WorkspaceBinding(
+                id = "workspace-${hash(project.id + ":" + runId)}",
+                projectId = project.id,
+                runId = runId,
+                hostPath = worktreeFiles.absolutePath,
+                guestPath = TerminalRuntime.LINUX_WORKSPACE_PATH,
+                sourceReference = project.rootIdentityKey,
+            )
             return ProjectWorkspace(context.applicationContext, binding, parent, tree, projectAvailable, project)
+        }
+
+        internal fun resolveGuestPath(
+            hostFile: File,
+            mountedWorkspaceRoot: File,
+            guestMountRoot: String = TerminalRuntime.LINUX_WORKSPACE_PATH,
+            fallbackInputsRoot: File? = null,
+            inputsGuestRoot: String = TerminalRuntime.LINUX_INPUTS_PATH,
+        ): String? {
+            val target = runCatching { hostFile.canonicalFile }.getOrNull() ?: return null
+            val mounted = runCatching { mountedWorkspaceRoot.canonicalFile }.getOrNull()
+            if (mounted != null && target.toPath().startsWith(mounted.toPath())) {
+                val rel = mounted.toPath().relativize(target.toPath()).toString().replace(File.separatorChar, '/')
+                val base = guestMountRoot.trimEnd('/')
+                return if (rel.isEmpty()) base.ifEmpty { "/" } else "$base/$rel"
+            }
+            val inputs = fallbackInputsRoot?.let { runCatching { it.canonicalFile }.getOrNull() }
+            if (inputs != null && target.toPath().startsWith(inputs.toPath())) {
+                val rel = inputs.toPath().relativize(target.toPath()).toString().replace(File.separatorChar, '/')
+                val base = inputsGuestRoot.trimEnd('/')
+                return if (rel.isEmpty()) base.ifEmpty { "/" } else "$base/$rel"
+            }
+            return null
         }
         fun prepare(context: Context, project: ProjectEntity, runId: String,
             tree: SafProjectTree = SafProjectTree(context, Uri.parse(project.rootIdentityKey)),

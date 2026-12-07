@@ -9,7 +9,7 @@ internal object AgentConversationIdentity {
     private const val PERSISTED_VOICE_ARCHIVE_NAMESPACE = "eta_voice"
 
     fun fromHandoff(handoff: AgentRuntimeWire.EntryHandoff?, fallbackRunId: String): String {
-        (RuntimeDirectMediaActions.subject(handoff) ?: RuntimePackageActions.subject(handoff))?.let {
+        RuntimeDirectMediaActions.subject(handoff)?.let {
             return if (it.kind == io.github.mangi.nexo.data.model.ConversationSubject.Kind.CHAT) it.id else it.key
         }
         if (handoff?.source == AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE) {

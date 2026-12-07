@@ -218,6 +218,28 @@ class ChatToolCallHistoryTest {
         assertTrue(callIds(source).all { it == "duplicate" })
     }
 
+    @Test
+    fun trailingAssistantPrefillIsPreservedCleanlyAndNonTrailingPrefillIsStripped() {
+        val source = JSONArray()
+            .put(message("system", "系统规则"))
+            .put(message("developer", "开发规则"))
+            .put(message("user", "问题"))
+            .put(message("assistant", "旧预填").put("_nexo_prompt_injection", true))
+            .put(assistant("call_1"))
+            .put(result("call_1", "结果"))
+            .put(message("assistant", "新预填").put("_nexo_prompt_injection", true))
+
+        val projected = OpenAiRequestMessages.forChatCompletions(source)
+        val roles = (0 until projected.length()).map { projected.getJSONObject(it).getString("role") }
+        assertEquals(listOf("system", "developer", "user", "assistant", "tool", "assistant"), roles)
+        assertFalse(projected.toString().contains("旧预填"))
+        assertEquals("新预填", projected.getJSONObject(projected.length() - 1).getString("content"))
+        assertFalse(projected.getJSONObject(projected.length() - 1).has("_nexo_prompt_injection"))
+
+        val stripped = OpenAiRequestMessages.forChatCompletions(source, preserveAssistantPrefill = false)
+        assertEquals("tool", stripped.getJSONObject(stripped.length() - 1).getString("role"))
+    }
+
     private fun message(role: String, content: String): JSONObject =
         JSONObject().put("role", role).put("content", content)
 

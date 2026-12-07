@@ -48,10 +48,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -167,6 +170,7 @@ internal fun NexoVoicePanel(
     onStop: () -> Unit,
     onClose: () -> Unit,
     onOpenConversation: () -> Unit,
+    onToggleDuplexMute: (Boolean) -> Unit = {},
 ) {
     val colors = rememberNexoVoicePanelColors()
     val keyboard = LocalSoftwareKeyboardController.current
@@ -334,6 +338,7 @@ internal fun NexoVoicePanel(
                 onStop = onStop,
                 onClose = onClose,
                 onOpenConversation = onOpenConversation,
+                onToggleDuplexMute = onToggleDuplexMute,
             )
         }
     }
@@ -366,6 +371,7 @@ private fun BoxScope.AssistantPanel(
     onStop: () -> Unit,
     onClose: () -> Unit,
     onOpenConversation: () -> Unit,
+    onToggleDuplexMute: (Boolean) -> Unit = {},
 ) {
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
@@ -425,9 +431,6 @@ private fun BoxScope.AssistantPanel(
     val nearFullscreen = sheetHeightPx >= maxContentHeightPx * 0.88f
     // 接管只认把手发起的过顶拉取：列表滚动与惯性 fling 不再触发，避免读回复时误入本体。
     val handoffReady = canOpenConversation && nearFullscreen && handoffPullPx >= handoffThresholdPx
-    // 过顶拉取的橡皮筋位移要肉眼可见，用户才知道继续拉会进入本体。
-    val sheetTranslationPx = dismissPullPx * 0.28f - (handoffPullPx * 0.36f)
-        .coerceAtMost(with(density) { 40.dp.toPx() })
 
     LaunchedEffect(hasMessages, minimumContentHeightPx, maxContentHeightPx) {
         settledHeightPx = if (hasMessages) {
@@ -607,27 +610,42 @@ private fun BoxScope.AssistantPanel(
     }
 
     val messageRevealOffsetPx = with(density) { 12.dp.toPx() }
-    val sheetShape = smoothShape(34.dp)
+    val sheetShape = remember { smoothShape(34.dp) }
+    val maxHandoffTranslationPx = with(density) { 40.dp.toPx() }
+    val sheetSurfaceMod = remember(sheetShape, colors.content, colors.panelStroke, sheetBackgroundAlpha) {
+        Modifier
+            .clip(sheetShape)
+            .drawWithCache {
+                val strokePx = 0.75.dp.toPx()
+                val stroke = Stroke(width = strokePx)
+                val outline = sheetShape.createOutline(size, layoutDirection, this)
+                onDrawWithContent {
+                    val bgAlpha = colors.content.alpha * sheetBackgroundAlpha.value
+                    if (bgAlpha > 0.001f) {
+                        drawRect(colors.content.copy(alpha = bgAlpha))
+                    }
+                    drawContent()
+                    val strokeAlpha = colors.panelStroke.alpha * sheetBackgroundAlpha.value
+                    if (strokeAlpha > 0.001f) {
+                        drawOutline(
+                            outline = outline,
+                            color = colors.panelStroke.copy(alpha = strokeAlpha),
+                            style = stroke,
+                        )
+                    }
+                }
+            }
+    }
     Column(
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
             // IME 已由系统逐帧插值；布局阶段直接消费，避免组合阶段旧值或二次动画造成追赶。
             .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom))
-            .offset(y = with(density) { sheetTranslationPx.toDp() })
-            .clip(sheetShape)
-            .drawBehind {
-                drawRect(
-                    colors.content.copy(
-                        alpha = colors.content.alpha * sheetBackgroundAlpha.value,
-                    ),
-                )
+            .graphicsLayer {
+                translationY = dismissPullPx * 0.28f - (handoffPullPx * 0.36f).coerceAtMost(maxHandoffTranslationPx)
             }
-            .border(
-                width = 0.75.dp,
-                color = colors.panelStroke.copy(alpha = colors.panelStroke.alpha * sheetBackgroundAlpha.value),
-                shape = sheetShape,
-            ),
+            .then(sheetSurfaceMod),
     ) {
         Column(
             modifier = Modifier
@@ -697,6 +715,7 @@ private fun BoxScope.AssistantPanel(
             onInputChange = onInputChange,
             onSubmit = onSubmit,
             onStop = onStop,
+            onToggleDuplexMute = onToggleDuplexMute,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(

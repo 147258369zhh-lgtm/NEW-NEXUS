@@ -54,7 +54,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONArray
 import org.json.JSONObject
-import kotlinx.coroutines.runBlocking
 
 internal class ToolPreconditionException(
     val code: String,
@@ -81,8 +80,8 @@ internal class AgentLocalTools(
     private val deviceSensitiveActionToolsEnabled: () -> Boolean = {
         Prefs.isEnabled(Prefs.Keys.AGENT_DEVICE_SENSITIVE_ACTION_TOOLS)
     },
-    private val memoryToolsEnabled: () -> Boolean = {
-        runBlocking { AgentMemoryRepository.isEnabled() }
+    private val memoryToolsEnabled: suspend () -> Boolean = {
+        AgentMemoryRepository.isEnabled()
     },
     private val memoryWritable: Boolean = true,
     private val memoryScope: AgentMemoryScope = AgentMemoryScope.GLOBAL,
@@ -152,32 +151,24 @@ internal class AgentLocalTools(
     private var activeDisplayLease: VirtualDisplayLease? = null
         set(value) {
             field = value
-            if (value != null) ownedDisplayLeases[value.sessionId] = value
+            if (value != null) { ownedDisplayLeases[value.sessionId] = value; VirtualDisplayController.snapshotFor(value)?.let { io.github.mangi.nexo.agent.artifact.ArtifactBusEndpointBridges.projectActiveVirtualDisplay(snapshot = it) } }
         }
     private class DisplayRoutingException : IllegalStateException("虚拟屏已断开；本次未操作主屏，请重新打开目标应用并观察")
     private class DisplayOwnedByAnotherRunException : IllegalStateException(
         "虚拟屏正由另一个运行使用；本次未操作屏幕，请等待该运行结束或由用户释放。",
     )
     private val browserSessionRef = lazy { browserSession ?: AgentBrowserSession() }
-    private val deviceController = RootShellDeviceController(
-        logger,
-        screenshotExcludedPackages,
-        rootAvailable,
-        context = context,
-    )
+    private val deviceController = RootShellDeviceController(logger, screenshotExcludedPackages, rootAvailable, context = context)
     private val rootCommandExecutor = BoundedRootCommandExecutor(logger, rootAvailable = rootAvailable)
     private val structuredDeviceTools = AgentStructuredDeviceTools(
-        context = context,
-        logger = logger,
-        root = rootCommandExecutor,
-        rootAvailable = rootAvailable,
-        foregroundAction = ::executeForegroundIntent,
+        context = context, logger = logger, root = rootCommandExecutor, rootAvailable = rootAvailable,
+        foregroundAction = ::executeForegroundIntent, runIdProvider = { OtpRunKeyNormalizer.current(browserRunId) },
     )
     private val imageTools = AgentImageTools(context, rootCommandExecutor, rootAvailable)
     private val webTools = AgentWebTools(
         transport = WebHttpTransport(AgentHttpClient.client),
         localNetworkAccess = { LocalNetworkPermission.accessState(context).name.lowercase(Locale.ROOT) },
-        runtimeConfig = { runBlocking { WebToolsSettingsRepository.resolveRuntimeConfig(context) } },
+        runtimeConfig = { WebToolsSettingsRepository.resolveRuntimeConfig(context) },
     )
     private val terminal = AgentRunTerminal(
         context = context, logger = logger, executionSelection = executionSelection, projectWorkspace = projectWorkspace,
@@ -197,7 +188,8 @@ internal class AgentLocalTools(
         override fun coordinateSpace(): RootShellDeviceController.CoordinateSpace? = publishedObservation.get().coordinateSpace
         override fun elementObservation(args: JSONObject): RootShellDeviceController.ElementObservation? = requireElementObservation(args)
         override fun observationError(args: JSONObject): String = this@AgentLocalTools.observationError(args)
-    })
+    }, runIdProvider = { OtpRunKeyNormalizer.current(browserRunId) })
+    init { if (attachedAndroidPaths.isNotEmpty()) io.github.mangi.nexo.agent.artifact.ArtifactBusEndpointBridges.registerRunAttachments(attachedAndroidPaths, OtpRunKeyNormalizer.current(browserRunId), artifactSubjectType.takeIf { artifactSubjectId != null }, artifactSubjectId) }
     private val presentToUserHandler = AgentPresentToUserHandler(object : AgentPresentToUserHandler.Host {
         override fun selectRequestedSessionError(args: JSONObject): String? = selectRequestedSession(args)
         override fun currentDisplaySnapshot(): VirtualDisplaySnapshot = this@AgentLocalTools.currentDisplaySnapshot()
@@ -353,7 +345,7 @@ internal class AgentLocalTools(
         guiControl?.close()
     }
 
-    override fun execute(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult = executeChecked(toolCall).let { result ->
+    override suspend fun execute(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult = executeChecked(toolCall).let { result ->
         val transcriptSensitive = AgentSensitiveToolPolicy.isSensitive(toolCall.name, toolCall.argumentsJson)
         val boundarySensitive = result.boundarySensitive
             ?: io.github.mangi.nexo.agent.runtime.RunDataBoundary.isSensitiveTool(toolCall.name, toolCall.argumentsJson)
@@ -364,7 +356,7 @@ internal class AgentLocalTools(
         )
     }
 
-    private fun executeChecked(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
+    private suspend fun executeChecked(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
         if (closed.get()) throw AgentRunCancelledException()
         val controller = RuntimeInvocationScope.controller
         if (!OnDeviceToolBoundary.allows(toolCall.name, controller)) {
@@ -396,7 +388,7 @@ internal class AgentLocalTools(
                 if (isCurrentScreenOcr(toolCall.name, args)) {
                     return executeCurrentScreenOcr(toolCall, args, control)
                 }
-                control.withAction { generation -> executeLocal(toolCall, generation) }
+                control.withActionSuspend { generation -> executeLocal(toolCall, generation) }
             } catch (error: org.json.JSONException) {
                 textResult(errorResult("INVALID_ARGUMENT", error.message.orEmpty()))
             } catch (error: InvalidToolArgumentException) {
@@ -407,7 +399,7 @@ internal class AgentLocalTools(
         }
     }
 
-    private fun executeCurrentScreenOcr(
+    private suspend fun executeCurrentScreenOcr(
         toolCall: AgentModelClient.ToolCall,
         args: JSONObject,
         control: GuiControlCoordinator.RunControl,
@@ -526,7 +518,7 @@ internal class AgentLocalTools(
         name == "cloud_document" && args.optString("operation") == "ocr" &&
             args.optString("input_source") == "current_screen"
 
-    private fun executeLocal(
+    private suspend fun executeLocal(
         toolCall: AgentModelClient.ToolCall,
         guiGeneration: Long?,
     ): AgentModelClient.ToolResult =
@@ -644,8 +636,8 @@ internal class AgentLocalTools(
                 in AgentTerminalFileToolDispatcher.names -> terminal.dispatcher.execute(toolCall, args)
                 "memory_get" -> textResult(memoryTools.read(args))
                 "memory_write" -> textResult(memoryTools.write(args))
-                "request_user_input" -> AgentModelClient.ToolResult(
-                    io.github.mangi.nexo.agent.runtime.RunUserInput.execute(context, args).toString(), sensitive = true)
+                in io.github.mangi.nexo.agent.memory.kb.KnowledgeBaseTools.NAMES -> textResult(io.github.mangi.nexo.agent.memory.kb.KnowledgeBaseTools.execute(context, toolCall.name, args))
+                "request_user_input" -> AgentModelClient.ToolResult(io.github.mangi.nexo.agent.runtime.RunUserInput.executeSuspend(context, args).toString(), sensitive = true)
                 "goal_manage" -> textResult(workflowTool("goal_manage", args))
                 "plan_manage" -> textResult(workflowTool("plan_manage", args))
                 "notepad_manage" -> textResult(workflowTool("notepad_manage", args))
@@ -654,17 +646,15 @@ internal class AgentLocalTools(
                 "learning_feedback" -> textResult(learningFeedback(args))
                 "schedule_create" -> {
                     val create = scheduleTools.prepareCreate(args)
-                    textResult(runBlocking { create() })
+                    textResult(create())
                 }
                 "automation_manage" -> textResult(io.github.mangi.nexo.fork.tasks.AgentAutomationTools.execute(context, args, automationWritesAllowed()))
                 "nexo_control" -> textResult(io.github.mangi.nexo.agent.control.NexoAppControlTool.execute(context, args))
-                "plugin" -> kotlinx.coroutines.runBlocking(RuntimeInvocationScope.coroutineContext()) {
-                    io.github.mangi.nexo.agent.plugin2.Plugin2AgentTool.executeResult(context, args, preparedGitHubPlugins)
-                }
+                "plugin" -> io.github.mangi.nexo.agent.plugin2.Plugin2AgentTool.executeResult(context, args, preparedGitHubPlugins)
                 "connector_call" -> textResult(io.github.mangi.nexo.agent.connector.ConnectorTool.execute(context, args).toString())
-                "schedule_list" -> textResult(runBlocking { scheduleTools.list() })
-                "schedule_pause" -> textResult(runBlocking { scheduleTools.pause(args) })
-                "schedule_delete" -> textResult(runBlocking { scheduleTools.delete(args) })
+                "schedule_list" -> textResult(scheduleTools.list())
+                "schedule_pause" -> textResult(scheduleTools.pause(args))
+                "schedule_delete" -> textResult(scheduleTools.delete(args))
                 "skills_list" -> textResult(skillTools.skillsList(args))
                 "skills_read" -> textResult(skillTools.skillsRead(args))
                 "skills_read_resource" -> textResult(skillTools.skillsReadResource(args))
@@ -680,7 +670,10 @@ internal class AgentLocalTools(
                 )
             }
         }.getOrElse { throwable ->
-            if (throwable is AgentRunCancelledException) throw throwable
+            if (throwable is AgentRunCancelledException ||
+                throwable is io.github.zhh_lgtm.nexo.kernel.api.RunSuspendedForApprovalException ||
+                throwable is kotlinx.coroutines.CancellationException
+            ) throw throwable
             textResult(
                 errorResult(
                     code = when (throwable) {
@@ -703,7 +696,7 @@ internal class AgentLocalTools(
             }
         }
 
-    private fun preflightPermissionError(name: String, args: JSONObject): AgentModelClient.ToolResult? {
+    private suspend fun preflightPermissionError(name: String, args: JSONObject): AgentModelClient.ToolResult? {
         return permissionGate.preflight(name, args)
     }
 
@@ -722,7 +715,7 @@ internal class AgentLocalTools(
         return guiControl?.withAction { execute() } ?: execute()
     }
 
-    private fun workflowTool(name: String, args: JSONObject): String {
+    private suspend fun workflowTool(name: String, args: JSONObject): String {
         val scope = workflowScopeId?.takeIf(String::isNotBlank)
             ?: return errorResult("WORKFLOW_SCOPE_REQUIRED", "当前运行没有可绑定的会话、会议或任务作用域")
         return WorkflowToolExecutor.execute(context, scope, name, args).toString()
@@ -766,13 +759,9 @@ internal class AgentLocalTools(
         context = context,
         enabled = browserToolsEnabled,
         executeBrowser = { browserContext, args, runId, toolCallId, checkCancellation, localPreviewResolver ->
-            browserSessionRef.value.execute(
-                browserContext,
-                args,
-                runId,
-                toolCallId,
-                checkCancellation,
-                localPreviewResolver,
+            BrowserSessionArtifactWiring.executeBound(
+                browserContext, browserSessionRef.value, args, runId, toolCallId, checkCancellation, localPreviewResolver,
+                listOfNotNull(projectWorkspace?.binding?.hostPath?.let { java.io.File(it) }),
             )
         },
         runId = browserRunId,

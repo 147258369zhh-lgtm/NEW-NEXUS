@@ -16,7 +16,10 @@ object AgentAccessibilityKeeper {
         val startedAt = SystemClock.elapsedRealtime()
         val result = if (!AgentAccessibilityBridge.isAvailable(context) && RootAccessibilityRecovery.canRecover(context) &&
             !(NexoApp.serviceInstance != null && AccessibilityProtectionClient.isEnabled(context))
-        ) RootAccessibilityRecovery.recoverBlocking(context) else ensureAvailable(
+        ) {
+            RootAccessibilityRecovery.onPreGuiRecovery(context)
+            RootAccessibilityRecovery.recoverBlocking(context)
+        } else ensureAvailable(
             serviceAvailable = { AgentAccessibilityBridge.isAvailable(context) },
             protectionEnabled = { AccessibilityProtectionClient.isEnabled(context) },
             requestRecovery = {

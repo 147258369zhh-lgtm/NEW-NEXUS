@@ -21,7 +21,11 @@ import org.robolectric.annotation.Config
 class RuntimePreferenceControlTest {
     private val context get() = RuntimeEnvironment.getApplication()
     private val plane get() = NexoSettingsControlPlane.get(context)
-    @Before fun setup() { Prefs.initLocal(context); Prefs.localAgentPreferences()!!.edit().clear().commit() }
+    @Before fun setup() {
+        io.github.mangi.nexo.data.datastore.SettingsDataStore.init(context)
+        Prefs.initLocal(context)
+        Prefs.localAgentPreferences()!!.edit().clear().commit()
+    }
 
     @Test fun modelPageAndDeviceSwitchesUseTheActualRuntimePreferencesAndRecordTheLocalUser() = runBlocking {
         plane.setRuntimePreferenceFromUi(Prefs.Keys.AGENT_THINKING_ENABLED, false)

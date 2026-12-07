@@ -62,51 +62,48 @@ internal data class LinuxPackageProfile(
 }
 
 internal object LinuxPackageProfiles {
+    @Suppress("DEPRECATION")
+    private fun allDistSpecs(spec: LinuxPackageSpec): Map<LinuxDistribution, LinuxPackageSpec> = mapOf(
+        LinuxDistribution.UBUNTU to spec,
+        LinuxDistribution.DEBIAN to spec,
+    )
+
+    private val PYTHON_SPEC = LinuxPackageSpec(
+        // build-essential 已移出默认 PYTHON profile，按需通过 C_CPP / BUILD_ESSENTIAL 安装。
+        packages = listOf("ca-certificates"),
+        managedTool = ManagedLinuxTool.UV,
+        setupScript = """
+            UV_PYTHON_INSTALL_DIR=/opt/nexo/python UV_PYTHON_BIN_DIR=/usr/local/bin UV_PYTHON_INSTALL_BIN=1 uv python install --default --force
+            uv venv --allow-existing --seed ${ProotCommandBuilder.DEFAULT_GLOBAL_VENV}
+        """.trimIndent(),
+    )
+
     val PYTHON = LinuxPackageProfile(
         id = "python",
-        markerName = AlpineEnvironmentPaths.PYTHON_TOOLS_MARKER,
-        revision = AlpineEnvironmentPaths.PYTHON_TOOLS_REVISION,
-        specs = mapOf(
-            LinuxDistribution.ALPINE to LinuxPackageSpec(
-                managedTool = ManagedLinuxTool.UV,
-                setupScript = """
-                    UV_PYTHON_INSTALL_DIR=/opt/nexo/python UV_PYTHON_BIN_DIR=/usr/local/bin UV_PYTHON_INSTALL_BIN=1 uv python install --default --force
-                """.trimIndent(),
-            ),
-            LinuxDistribution.DEBIAN to LinuxPackageSpec(
-                packages = listOf("build-essential", "pkg-config", "libffi-dev", "libssl-dev", "zlib1g-dev", "python3-dev"),
-                managedTool = ManagedLinuxTool.UV,
-                setupScript = """
-                    UV_PYTHON_INSTALL_DIR=/opt/nexo/python UV_PYTHON_BIN_DIR=/usr/local/bin UV_PYTHON_INSTALL_BIN=1 uv python install --default --force
-                """.trimIndent(),
-            ),
-        ),
+        markerName = LinuxEnvironmentPaths.PYTHON_TOOLS_MARKER,
+        revision = LinuxEnvironmentPaths.PYTHON_TOOLS_REVISION,
+        specs = allDistSpecs(PYTHON_SPEC),
     )
+
+    private val NODE_SPEC = LinuxPackageSpec(
+        // Node 官方 arm64 二进制仅需 libatomic1；原生 C/C++ 编译链改由 C_CPP / BUILD_ESSENTIAL 按需安装。
+        packages = listOf("libatomic1"),
+        managedTool = ManagedLinuxTool.NODE,
+    )
+
     val NODE = LinuxPackageProfile(
         id = "node",
-        markerName = AlpineEnvironmentPaths.NODE_TOOLS_MARKER,
-        revision = AlpineEnvironmentPaths.NODE_TOOLS_REVISION,
-        specs = mapOf(
-            LinuxDistribution.ALPINE to LinuxPackageSpec(
-                packages = listOf("nodejs-current", "npm"),
-            ),
-            LinuxDistribution.DEBIAN to LinuxPackageSpec(
-                // Node 官方 arm64 二进制链接 libatomic.so.1，同时补齐 node-gyp 原生扩展编译链。
-                packages = listOf("libatomic1", "build-essential", "python3", "pkg-config", "make", "g++"),
-                managedTool = ManagedLinuxTool.NODE,
-            ),
-        ),
+        markerName = LinuxEnvironmentPaths.NODE_TOOLS_MARKER,
+        revision = LinuxEnvironmentPaths.NODE_TOOLS_REVISION,
+        specs = allDistSpecs(NODE_SPEC),
     )
+
     val SSH = LinuxPackageProfile(
         id = "ssh",
-        markerName = AlpineEnvironmentPaths.SSH_TOOLS_MARKER,
-        revision = AlpineEnvironmentPaths.SSH_TOOLS_REVISION,
-        specs = mapOf(
-            LinuxDistribution.ALPINE to LinuxPackageSpec(
-                packages = listOf("openssh"),
-                setupScript = "ssh-keygen -A >/dev/null 2>&1 || true",
-            ),
-            LinuxDistribution.DEBIAN to LinuxPackageSpec(
+        markerName = LinuxEnvironmentPaths.SSH_TOOLS_MARKER,
+        revision = LinuxEnvironmentPaths.SSH_TOOLS_REVISION,
+        specs = allDistSpecs(
+            LinuxPackageSpec(
                 packages = listOf("openssh-client", "openssh-server"),
                 setupScript = "ssh-keygen -A >/dev/null 2>&1 || true",
             ),
@@ -125,13 +122,10 @@ internal object LinuxPackageProfiles {
 
     val KIMI = LinuxPackageProfile(
         id = "kimi",
-        markerName = AlpineEnvironmentPaths.KIMI_TOOLS_MARKER,
-        revision = AlpineEnvironmentPaths.KIMI_TOOLS_REVISION,
+        markerName = LinuxEnvironmentPaths.KIMI_TOOLS_MARKER,
+        revision = LinuxEnvironmentPaths.KIMI_TOOLS_REVISION,
         dependsOn = NODE,
-        specs = mapOf(
-            LinuxDistribution.ALPINE to LinuxPackageSpec(setupScript = KIMI_INSTALL_SCRIPT),
-            LinuxDistribution.DEBIAN to LinuxPackageSpec(setupScript = KIMI_INSTALL_SCRIPT),
-        ),
+        specs = allDistSpecs(LinuxPackageSpec(setupScript = KIMI_INSTALL_SCRIPT)),
     )
     val ALL: List<LinuxPackageProfile> by lazy { listOf(PYTHON, NODE, SSH) + LinuxCapabilityCatalog.ALL }
 }

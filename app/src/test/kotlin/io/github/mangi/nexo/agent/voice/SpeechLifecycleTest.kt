@@ -84,6 +84,15 @@ class SpeechLifecycleTest {
             ?: error("Speech recognition session was not created: ${target.state.value}")
     }
 
+    private fun awaitMainCondition(condition: () -> Boolean) {
+        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(3)
+        while (!condition() && System.nanoTime() < deadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(1)
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
     @Test fun dictationWaitsForUserConfirmationBeforeSubmitting() {
         val session = start()
         session.emitPreview("可编辑的草稿")
@@ -93,7 +102,7 @@ class SpeechLifecycleTest {
         controller.finish()
         controller.finish()
         session.complete("可编辑的草稿")
-        shadowOf(Looper.getMainLooper()).idle()
+        awaitMainCondition { !controller.state.value.active }
         assertEquals(listOf("可编辑的草稿"), results)
         assertTrue(RuntimePhase.VOICE_CAPTURE_AND_ASR in phases)
         assertFalse(controller.state.value.active)
@@ -110,7 +119,7 @@ class SpeechLifecycleTest {
         assertEquals("新草稿", controller.state.value.preview)
         controller.finish()
         current.complete("新结果")
-        shadowOf(Looper.getMainLooper()).idle()
+        awaitMainCondition { !controller.state.value.active }
         assertEquals(listOf("新结果"), results)
     }
 
@@ -249,7 +258,7 @@ class SpeechLifecycleTest {
             val session = start(overlay, SpeechSettings())
             assertEquals(SpeechSettings.DEFAULT_AUTO_SEND_SILENCE_MS, session.endpointSilenceMs)
             session.serverEndpoint("打开设置")
-            shadowOf(Looper.getMainLooper()).idle()
+            awaitMainCondition { !overlay.state.value.active }
             assertTrue(session.finished)
             assertEquals(listOf("打开设置"), results)
         } finally {
@@ -272,7 +281,7 @@ class SpeechLifecycleTest {
                 assertTrue(results.isEmpty())
                 overlay.finish()
                 session.complete("还没说完")
-                shadowOf(Looper.getMainLooper()).idle()
+                awaitMainCondition { !overlay.state.value.active }
                 assertTrue(session.finished)
                 assertEquals(listOf("还没说完"), results)
             } finally {

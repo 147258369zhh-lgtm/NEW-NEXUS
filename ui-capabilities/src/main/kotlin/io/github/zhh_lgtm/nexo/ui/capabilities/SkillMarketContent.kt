@@ -1,5 +1,6 @@
 package io.github.zhh_lgtm.nexo.ui.capabilities
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -7,16 +8,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalNexoThemeTokens
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -137,8 +141,9 @@ fun LazyListScope.skillMarketSearchItem(
     onShowFilters: () -> Unit,
 ) {
     item("market_search") {
+        val spacing = LocalNexoThemeTokens.current.spacing
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = spacing.pageHorizontal, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             chrome.Query(
@@ -267,11 +272,18 @@ private fun CapabilityBadge(
     text: String,
     color: Color,
 ) {
+    val themeTokens = LocalNexoThemeTokens.current
+    val shape = RoundedCornerShape(themeTokens.radius.xs)
     Text(
         text = text,
         style = MiuixTheme.textStyles.footnote1.copy(fontSize = 12.sp, lineHeight = 16.sp),
         color = color,
-        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .clip(shape)
+            .background(color.copy(alpha = if (themeTokens.isDark) 0.16f else 0.10f), shape)
+            .padding(horizontal = 7.dp, vertical = 2.dp),
     )
 }
 

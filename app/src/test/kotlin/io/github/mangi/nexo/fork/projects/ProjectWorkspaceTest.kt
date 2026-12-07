@@ -27,6 +27,7 @@ import io.github.zhh_lgtm.nexo.kernel.api.RunSource
 import io.github.mangi.nexo.config.Prefs
 import io.github.mangi.nexo.core.AgentLogger
 import java.io.File
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Before
@@ -73,13 +74,13 @@ class ProjectWorkspaceTest {
         assertEquals(listOf("valid-listing"), copies.map { it.runId })
     }
 
-    @Test fun localOnlyReadsExistingPayrollCopyWithoutContactingDocumentProvider() {
+    @Test fun localOnlyReadsExistingPayrollCopyWithoutContactingDocumentProvider(): Unit = runBlocking {
         provider.seed("payroll.csv", "provider-only")
         val workspace = workspace()
         val parent = AgentRunController()
         val child = AgentRunController(parent)
         AgentLocalTools(context, Logger, terminalToolsEnabled = { true }, rootAvailable = { false }, projectWorkspace = workspace).use { tools ->
-            fun call(name: String, path: String) = RuntimeInvocationScope.withController(child) {
+            suspend fun call(name: String, path: String) = RuntimeInvocationScope.withControllerSuspend(child) {
                 JSONObject(tools.execute(AgentModelClient.ToolCall("fixture", name, JSONObject().put("path", path).toString())).content)
             }
             parent.requireOnDeviceProcessing()
@@ -95,7 +96,7 @@ class ProjectWorkspaceTest {
         }
     }
 
-    @Test fun actualAgentFileToolsOperateOnTheBoundCopyAndPublishOnlySelectedVerifiedFiles() {
+    @Test fun actualAgentFileToolsOperateOnTheBoundCopyAndPublishOnlySelectedVerifiedFiles(): Unit = runBlocking {
         provider.seed("docs/source.txt", "original")
         val workspace = workspace()
         assertFalse(File(workspace.binding.hostPath).exists())
@@ -120,7 +121,7 @@ class ProjectWorkspaceTest {
         }
     }
 
-    @Test fun actualProjectFileReceiptIsRegisteredOnlyForItsMeeting() {
+    @Test fun actualProjectFileReceiptIsRegisteredOnlyForItsMeeting(): Unit = runBlocking {
         val workspace = workspace("meeting-capture")
         val controller = AgentRunController().apply {
             bindExecutionIdentity(RunRequest(RunId("meeting-capture"), RunSource.MEETING_PARTICIPANT,
@@ -128,7 +129,7 @@ class ProjectWorkspaceTest {
         }
         AgentLocalTools(context, Logger, terminalToolsEnabled = { true }, rootAvailable = { false },
             projectWorkspace = workspace, artifactSubjectType = "meeting", artifactSubjectId = "meeting-a").use { tools ->
-            RuntimeInvocationScope.withController(controller) {
+            RuntimeInvocationScope.withControllerSuspend(controller) {
                 val call = AgentModelClient.ToolCall("meeting-write", "write_file",
                     JSONObject().put("path", "reports/result.txt").put("content", "meeting result").toString())
                 val result = JSONObject(tools.execute(call).content)
@@ -274,7 +275,7 @@ class ProjectWorkspaceTest {
         assertTrue(payload.lineSequence().any { it.trim() == escapedMount })
         assertFalse(payload.lineSequence().any { "/workspace\" bind" in it && it.contains("nexo_mount_required /data/local/tmp/") })
         val workspace = workspace()
-        val terminal = TerminalExecutionContext(TerminalEnvironment.ALPINE, "/rootfs", userWorkspacePath = workspace.binding.hostPath, workspaceBinding = workspace.binding)
+        val terminal = TerminalExecutionContext(TerminalEnvironment.DEBIAN, "/rootfs", userWorkspacePath = workspace.binding.hostPath, workspaceBinding = workspace.binding)
         assertEquals(workspace.binding.hostPath, terminal.linuxHostWorkspacePath)
         assertTrue(terminal.description(false).contains("project_workspace_publish"))
         val supervisor = io.github.mangi.nexo.agent.terminal.DetachedTaskSupervisor(Logger, File(context.cacheDir, "fixture-daemons.json"), workspacePath = workspace.binding.hostPath)
@@ -283,6 +284,57 @@ class ProjectWorkspaceTest {
         val task = io.github.mangi.nexo.agent.terminal.DetachedTask("daemon", 1, "token", "fixture", "/workspace", "root",
             TerminalEnvironment.DEBIAN, "/workspace/daemon/fixture.log", 1, hostWorkspace = host)
         assertEquals("${workspace.binding.hostPath}/daemon/fixture.log", supervisor.hostDaemonPath(task, task.logPath))
+    }
+
+    @Test fun projectWorktreeGuestPathAndDeliverFileMapRelativeToMountedWorkspaceWithoutLeakingProjectHashPath(): Unit = runBlocking {
+        val workspace = workspace("guest-path-run").apply { ensurePrepared() }
+        val projectFile = File(workspace.binding.hostPath, "reports/summary.md").apply {
+            parentFile!!.mkdirs()
+            writeText("# Summary")
+        }
+        assertEquals("/workspace/reports/summary.md", workspace.guestPathFor(projectFile))
+
+        val sharedRoot = TerminalPrivateStorage.workspace(context.filesDir)
+        val sharedInput = File(sharedRoot, "shared-input.txt").apply {
+            parentFile!!.mkdirs()
+            writeText("shared-input-body")
+        }
+        val controller = AgentRunController().apply {
+            bindExecutionIdentity(RunRequest(RunId("guest-path-run"), RunSource.CHAT, RunMode.CHAT, HostId("native-android"), projectId = project.id))
+        }
+        AgentLocalTools(context, Logger, terminalToolsEnabled = { true }, rootAvailable = { false }, projectWorkspace = workspace).use { tools ->
+            RuntimeInvocationScope.withControllerSuspend(controller) {
+                val delivered = JSONObject(
+                    tools.execute(
+                        AgentModelClient.ToolCall(
+                            "deliver-project-file",
+                            "deliver_file",
+                            JSONObject().put("path", "reports/summary.md").toString(),
+                        ),
+                    ).content,
+                )
+                assertTrue(delivered.toString(), delivered.getBoolean("ok"))
+                assertEquals("/workspace/reports/summary.md", delivered.getString("guest_path"))
+                val busHandle = io.github.mangi.nexo.agent.artifact.NexoArtifactBus.shared.get(delivered.getString("handle_id"))
+                assertNotNull(busHandle)
+                assertEquals("/workspace/reports/summary.md", busHandle!!.guestPath)
+                assertFalse(busHandle.guestPath!!.contains("/workspace/projects/"))
+
+                // Linux /nexo-inputs/... resolves to shared workspace without being shadowed by project mount.
+                val deliveredInput = JSONObject(
+                    tools.execute(
+                        AgentModelClient.ToolCall(
+                            "deliver-inputs-file",
+                            "deliver_file",
+                            JSONObject().put("environment", "linux").put("path", "/nexo-inputs/shared-input.txt").toString(),
+                        ),
+                    ).content,
+                )
+                assertTrue(deliveredInput.toString(), deliveredInput.getBoolean("ok"))
+                assertEquals("/nexo-inputs/shared-input.txt", deliveredInput.getString("guest_path"))
+                assertTrue(sharedInput.isFile)
+            }
+        }
     }
     private object Logger : AgentLogger {
         override fun debug(message: () -> String) = Unit

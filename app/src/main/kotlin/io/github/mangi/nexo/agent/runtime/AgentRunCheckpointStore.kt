@@ -2,18 +2,11 @@ package io.github.mangi.nexo.agent.runtime
 
 import android.content.Context
 import io.github.mangi.nexo.agent.model.AgentContextSnapshot
-import io.github.mangi.nexo.agent.model.AgentConversationCodec
 import io.github.mangi.nexo.agent.model.AgentModelClient
-import io.github.mangi.nexo.agent.model.AgentToolBatchRecovery
-import io.github.mangi.nexo.data.db.NexoDatabase
-import io.github.mangi.nexo.data.db.RuntimeInFlightEventEntity
-import io.github.mangi.nexo.data.db.RuntimeInFlightRunEntity
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
 
 /**
  * 在途 run 的 UI 事件、完整脱敏 transcript 与模型上下文快照。
- * 三者用途独立；配置和密钥不落盘，敏感工具原始数据由会话 codec 过滤。
+ * 统一委托给单事实源 [RunJournal]（`nexo_run.db`），全 suspend，零 `runBlocking`。
  */
 internal object AgentRunCheckpointStore {
     data class Checkpoint(
@@ -29,107 +22,29 @@ internal object AgentRunCheckpointStore {
         val rewriteTargetMessageId: String? = null,
     )
 
-    fun start(
+    suspend fun start(
         context: Context,
         request: AgentRuntimeWire.RunRequest,
         ownerInstanceId: String = AgentRuntimeProcessIdentity.id,
         now: Long = System.currentTimeMillis(),
-    ): Boolean {
-        val handoff = request.handoff ?: return false
-        if (handoff.source != AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE &&
-            !(request.operation == AgentRuntimeWire.OP_DIRECT_MEDIA && RuntimeDirectMediaActions.subjectOrNull(handoff) != null)
-        ) return false
-        val runId = request.runId.takeIf(String::isNotBlank) ?: return false
-        runBlocking(Dispatchers.IO) {
-            NexoDatabase.get(context.applicationContext).runtimeRunDao().replaceInFlightRun(
-                RuntimeInFlightRunEntity(
-                    runId = runId,
-                    ownerInstanceId = ownerInstanceId,
-                    operation = request.operation,
-                    rewriteTargetMessageId = request.rewriteTargetMessageId,
-                    handoffId = handoff.id,
-                    handoffSource = handoff.source,
-                    handoffPayload = handoff.payload,
-                    dismissEntrySurface = handoff.dismissEntrySurfaceOnForegroundOperation,
-                    createdAt = now,
-                    updatedAt = now,
-                )
-            )
-        }
-        return true
-    }
+    ): Boolean = RunJournal.get(context).startInFlight(request, ownerInstanceId, now)
 
-    fun append(
+    suspend fun append(
         context: Context,
         runId: String,
         sortIndex: Int,
         event: AgentEvent,
         now: Long = System.currentTimeMillis(),
-    ) {
-        val durableEvent = event.recoveryProjection() ?: return
-        runBlocking(Dispatchers.IO) {
-            NexoDatabase.get(context.applicationContext).runtimeRunDao().appendInFlightEvent(
-                event = RuntimeInFlightEventEntity(
-                    runId = runId,
-                    sortIndex = sortIndex,
-                    eventJson = AgentEventJsonCodec.encode(durableEvent),
-                ),
-                updatedAt = now,
-            )
-        }
-    }
+    ) = RunJournal.get(context).appendInFlightEvent(runId, sortIndex, event, now)
 
     /** 返回所有未确认 run；是否 active 或已完成由恢复协调器结合 Runtime 状态判断。 */
-    fun list(context: Context): List<Checkpoint> =
-        runBlocking(Dispatchers.IO) {
-            NexoDatabase.get(context.applicationContext)
-                .runtimeRunDao()
-                .inFlightRuns()
-                .asSequence()
-                .map { stored ->
-                    Checkpoint(
-                        runId = stored.run.runId,
-                        ownerInstanceId = stored.run.ownerInstanceId,
-                        contextSnapshot = AgentContextSnapshot.decode(stored.run.contextSnapshotJson),
-                        operation = stored.run.operation,
-                        rewriteTargetMessageId = stored.run.rewriteTargetMessageId,
-                        transcript = AgentToolBatchRecovery.completeInterrupted(AgentConversationCodec.decodeTranscript(stored.run.transcriptJson)),
-                        handoff = AgentRuntimeWire.EntryHandoff(
-                            id = stored.run.handoffId,
-                            source = stored.run.handoffSource,
-                            payload = stored.run.handoffPayload,
-                            dismissEntrySurfaceOnForegroundOperation =
-                                stored.run.dismissEntrySurface,
-                        ),
-                        events = stored.events
-                            .sortedBy { it.sortIndex }
-                            .mapNotNull { AgentEventJsonCodec.decode(it.eventJson) },
-                        createdAt = stored.run.createdAt,
-                        updatedAt = stored.run.updatedAt,
-                    )
-                }
-                .toList()
-        }
+    suspend fun list(context: Context): List<Checkpoint> = RunJournal.get(context).listInFlight()
 
-    fun saveTranscript(context: Context, runId: String, transcript: List<AgentModelClient.ConversationMessage>) {
-        runBlocking(Dispatchers.IO) {
-            NexoDatabase.get(context.applicationContext).runtimeRunDao()
-                .updateTranscript(runId, AgentConversationCodec.encodeTranscriptForStorage(transcript))
-        }
-    }
+    suspend fun saveTranscript(context: Context, runId: String, transcript: List<AgentModelClient.ConversationMessage>) =
+        RunJournal.get(context).saveInFlightTranscript(runId, transcript)
 
-    fun saveContext(context: Context, runId: String, snapshot: AgentContextSnapshot) {
-        runBlocking(Dispatchers.IO) {
-            NexoDatabase.get(context.applicationContext).runtimeRunDao().updateContextSnapshot(runId, snapshot.encode())
-        }
-    }
+    suspend fun saveContext(context: Context, runId: String, snapshot: AgentContextSnapshot) =
+        RunJournal.get(context).saveInFlightContext(runId, snapshot)
 
-    fun remove(context: Context, runId: String) {
-        if (runId.isBlank()) return
-        runBlocking(Dispatchers.IO) {
-            NexoDatabase.get(context.applicationContext)
-                .runtimeRunDao()
-                .deleteInFlightRun(runId)
-        }
-    }
+    suspend fun remove(context: Context, runId: String) = RunJournal.get(context).removeInFlight(runId)
 }

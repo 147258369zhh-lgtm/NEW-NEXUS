@@ -109,7 +109,9 @@ class AgentMetricScopeTest {
             emit(ProviderEvent.Usage(AgentTokenUsage(inputTokens = 100, outputTokens = 20, billingBasis = AgentBillingTokens.OPENAI)))
             response("不完整", "length")
         }, AgentRunController(), false, recorder.scope)
-        assertThrows(AgentModelFailure::class.java) { summarizer.summarize(listOf(AgentModelClient.ConversationMessage("user", "资料"))) }
+        assertThrows(AgentModelFailure::class.java) {
+            kotlinx.coroutines.runBlocking { summarizer.summarize(listOf(AgentModelClient.ConversationMessage("user", "资料"))) }
+        }
         val child = recorder.finish(false).children.single()
         assertEquals(AgentMetricStatus.FAILED, child.status)
         assertEquals(100L, child.metrics.inputTokens)

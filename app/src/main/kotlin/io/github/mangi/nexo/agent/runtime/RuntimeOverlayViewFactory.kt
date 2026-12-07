@@ -7,7 +7,6 @@ import io.github.mangi.nexo.agent.overlay.AgentOverlayState
 import io.github.mangi.nexo.agent.virtualdisplay.VirtualDisplayGestureTarget
 import io.github.mangi.nexo.agent.virtualdisplay.VirtualDisplayPreviewSource
 import io.github.mangi.nexo.agent.virtualdisplay.VirtualDisplaySnapshot
-import io.github.mangi.nexo.agent.voice.RunVoiceSupplementState
 import kotlinx.coroutines.flow.StateFlow
 
 /** Creates presentation views. The service retains window ownership and performs all run operations. */
@@ -24,7 +23,6 @@ internal interface RuntimeOverlayViewFactory {
 
     class CapsuleBindings(
         val guiState: StateFlow<GuiControlCoordinator.State>,
-        val voiceState: StateFlow<RunVoiceSupplementState>,
         val shownRunId: () -> String?,
         val virtualDisplay: () -> VirtualDisplaySnapshot,
         val previewSource: (String) -> VirtualDisplayPreviewSource?,
@@ -40,9 +38,6 @@ internal interface RuntimeOverlayViewFactory {
         val onStop: (String?) -> Unit,
         val onSupplementModeChange: (Boolean) -> Unit,
         val onSupplement: (String?, String) -> Unit,
-        val onVoiceStart: (String) -> Unit,
-        val onVoiceFinish: (String) -> Unit,
-        val onVoiceCancel: (String) -> Unit,
         val onSelectSession: (String?, String) -> Unit,
         val onTakeOver: (String?, VirtualDisplaySnapshot) -> Unit,
         val onResumeAuto: (String?, VirtualDisplaySnapshot) -> Unit,
@@ -50,6 +45,10 @@ internal interface RuntimeOverlayViewFactory {
         val onMove: (String?, VirtualDisplaySnapshot) -> Unit,
         val onRetry: (String?, VirtualDisplaySnapshot) -> Unit,
         val onGesture: (VirtualDisplayGestureTarget, Float, Float, Float, Float, Int?, Boolean) -> Unit,
+        val onReturnToBackground: (String?, VirtualDisplaySnapshot) -> Unit = { _, _ -> },
+        val onCompleteIntervention: (String?, VirtualDisplaySnapshot) -> Unit = { _, _ -> },
+        val onDragBy: (Float, Float) -> Unit = { _, _ -> },
+        val onDragEnd: () -> Unit = {},
     )
 
     data class CompactState(val state: AgentOverlayState, val expanded: Boolean, val yielded: Boolean)

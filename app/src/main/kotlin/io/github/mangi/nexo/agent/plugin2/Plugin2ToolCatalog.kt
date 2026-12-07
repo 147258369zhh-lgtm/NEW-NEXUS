@@ -48,6 +48,7 @@ internal object Plugin2ToolCatalog {
                                                     "uninstall",
                                                     "open",
                                                     "inspect",
+                                                    "audit",
                                                     "logs",
                                                     "permissions",
                                                     "export",
@@ -91,7 +92,7 @@ internal object Plugin2ToolCatalog {
                                     JSONObject()
                                         .put("type", "string")
                                         .put("enum", JSONArray(Plugin2Scaffold.TEMPLATES.toList()))
-                                        .put("description", "脚手架模板（mini-app：独立全屏应用 / tool-only：无界面专业工具 / ui-app / tool-card / style-mod / provider-gateway / hybrid）"),
+                                        .put("description", "脚手架模板（mini-app：独立全屏应用 / tool-only：QuickJS 无界面工具 / python-tool：Ubuntu Python 工具 / node-tool：Ubuntu Node 工具 / ui-app / tool-card / style-mod / provider-gateway / hybrid）"),
                                 )
                                 .put(
                                     "path",

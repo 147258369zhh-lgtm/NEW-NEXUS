@@ -3,7 +3,7 @@ package io.github.mangi.nexo.ui.voice
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.platform.LocalContext
 import io.github.mangi.nexo.data.repository.LocalModelRecord
 import io.github.mangi.nexo.data.repository.LocalModelRepository
@@ -18,5 +18,5 @@ internal fun rememberLocalModelRecords(): State<List<LocalModelRecord>> {
     LaunchedEffect(context) {
         withContext(Dispatchers.IO) { LocalModelRepository.init(context) }
     }
-    return LocalModelRepository.models.collectAsState()
+    return LocalModelRepository.models.collectAsStateWithLifecycle()
 }

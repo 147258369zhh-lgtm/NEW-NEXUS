@@ -6,6 +6,8 @@ import android.view.View
 import io.github.mangi.nexo.core.HookRegistrar
 import io.github.mangi.nexo.core.HookSupport
 import io.github.mangi.nexo.core.safeLogType
+import io.github.mangi.nexo.hook.HookCircuitGuards
+import io.github.zhh_lgtm.nexo.kernel.api.HookModuleId
 import java.util.WeakHashMap
 
 internal object HyperOsLegacyGesture {
@@ -24,7 +26,13 @@ internal object HyperOsLegacyGesture {
         }
         // View 回调在所属 UI 线程串行执行；弱键和值中的弱引用共同避免已销毁视图泄漏。
         val gestures = WeakHashMap<View, HyperOsLongPressGesture>()
-        hooks.intercept("hyperos.legacy-touch", touch, "NavStubView.onTouchEvent") { chain ->
+        hooks.interceptGuarded(
+            moduleId = HookModuleId.XIAOAI_TAKEOVER,
+            id = "hyperos.legacy-touch",
+            executable = touch,
+            description = "NavStubView.onTouchEvent",
+            guard = HookCircuitGuards.hyperOsGesture,
+        ) { chain ->
             val view = chain.getThisObject() as View
             val event = chain.getArg(0) as MotionEvent
             val gesture = gestures.getOrPut(view) {
@@ -58,7 +66,13 @@ internal object HyperOsLegacyGesture {
 
         val prepare = HookSupport.findMethod(type, "startRecentsAnimationPre")
         if (prepare?.returnType == Void.TYPE) {
-            hooks.intercept("hyperos.legacy-recents", prepare, "NavStubView.startRecentsAnimationPre") { chain ->
+            hooks.interceptGuarded(
+                moduleId = HookModuleId.XIAOAI_TAKEOVER,
+                id = "hyperos.legacy-recents",
+                executable = prepare,
+                description = "NavStubView.startRecentsAnimationPre",
+                guard = HookCircuitGuards.hyperOsGesture,
+            ) { chain ->
                 if (HyperOsSearchTrigger.isEnabled() && gestures[chain.getThisObject()]?.pending == true) null
                 else chain.proceed()
             }

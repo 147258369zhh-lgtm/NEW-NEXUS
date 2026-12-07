@@ -5,13 +5,15 @@ internal data class AccessibilitySettingsSnapshot(val enabled: Boolean, val serv
 internal interface AccessibilitySettingsAccess {
     fun read(): AccessibilitySettingsSnapshot
     fun writeServices(value: String)
+    fun writeMasterEnabled(enabled: Boolean) {}
 }
 
 internal enum class AccessibilityRebindOutcome { REQUESTED, NOT_CONFIGURED, MANUAL_REQUIRED, CANCELLED, FAILED, UNCONFIRMED }
 
 /**
- * 只重绑已经由用户启用的目标，绝不切换总开关。恢复阶段重新读取列表，保留期间新增的服务。
- * SettingsProvider 不提供比较交换，因此不声称能与其他设置写入者构成全局原子事务。
+ * 重绑或恢复已经由用户授权的无障碍目标。支持单服务重绑（临时清空 -> 短暂等待 -> 写回组件与总开关），
+ * 以及在 ColorOS 静默摘除服务时基于持久化 `userAuthorized` 标记写回恢复。
+ * 恢复阶段重新读取列表，保留期间新增的其他无障碍服务。
  */
 internal class AccessibilityRebindTransaction(
     private val settings: AccessibilitySettingsAccess,
@@ -21,30 +23,39 @@ internal class AccessibilityRebindTransaction(
     private val completeMutation: () -> Boolean,
     private val pause: () -> Unit,
     private val restoreAllowed: () -> Boolean = allowed,
+    private val userAuthorized: () -> Boolean = { false },
 ) {
     fun execute(): AccessibilityRebindOutcome {
         var removed = false
         var journaled = false
         var restored = false
         var journalCleared = true
+        var reassertMasterSwitch = false
         return try {
             if (!allowed()) return AccessibilityRebindOutcome.CANCELLED
             val before = settings.read()
-            if (!before.enabled || !contains(before.services)) return AccessibilityRebindOutcome.NOT_CONFIGURED
-            // AOSP 会在最后一个服务被移除后派生关闭总开关，无法与用户主动关闭可靠地区分。
-            if (!hasOtherService(before.services)) return AccessibilityRebindOutcome.MANUAL_REQUIRED
+            val configuredBefore = before.enabled && contains(before.services)
+            if (!configuredBefore && !userAuthorized()) return AccessibilityRebindOutcome.NOT_CONFIGURED
             if (!beginMutation()) return AccessibilityRebindOutcome.CANCELLED
             journaled = true
             journalCleared = false
             // 记录恢复标记之后再次读取，不能用早先缓存覆盖新配置。
             val latest = settings.read()
             if (!allowed()) return AccessibilityRebindOutcome.CANCELLED
-            if (!latest.enabled || !contains(latest.services)) return AccessibilityRebindOutcome.NOT_CONFIGURED
-            if (!hasOtherService(latest.services)) return AccessibilityRebindOutcome.MANUAL_REQUIRED
+            val configuredLatest = latest.enabled && contains(latest.services)
+            if (!configuredLatest) {
+                if (!userAuthorized()) return AccessibilityRebindOutcome.NOT_CONFIGURED
+                removed = true
+                reassertMasterSwitch = true
+                restored = restore(reassertMasterSwitch = true)
+                return if (restored) AccessibilityRebindOutcome.REQUESTED else AccessibilityRebindOutcome.CANCELLED
+            }
+            val singleService = !hasOtherService(latest.services)
+            reassertMasterSwitch = singleService || userAuthorized()
             removed = true // 即使写入抛错也可能已经生效，finally 必须核对实际状态。
             settings.writeServices(entries(latest.services).filterNot(::matches).joinToString(":"))
             pause()
-            restored = restore()
+            restored = restore(reassertMasterSwitch = reassertMasterSwitch)
             if (restored) AccessibilityRebindOutcome.REQUESTED else AccessibilityRebindOutcome.CANCELLED
         } catch (_: Exception) {
             AccessibilityRebindOutcome.FAILED
@@ -52,26 +63,34 @@ internal class AccessibilityRebindTransaction(
             // 业务取消不代表可以把服务遗留在临时关闭状态；只在授权仍有效时合并恢复。
             if (journaled) {
                 val settled = runCatching {
-                    if (!removed || restored) true else restore()
+                    if (!removed || restored) true else restore(reassertMasterSwitch = reassertMasterSwitch)
                 }.getOrDefault(false)
                 if (settled) journalCleared = runCatching { completeMutation() }.getOrDefault(false)
             }
         }.let { result ->
             if (!journalCleared || (removed && runCatching(restoreAllowed).getOrDefault(false) &&
-                !runCatching { contains(settings.read().services) }.getOrDefault(false)
+                !runCatching {
+                    val snapshot = settings.read()
+                    contains(snapshot.services) && (!reassertMasterSwitch || snapshot.enabled)
+                }.getOrDefault(false)
             )) {
                 AccessibilityRebindOutcome.UNCONFIRMED
             } else result
         }
     }
 
-    private fun restore(): Boolean {
+    private fun restore(reassertMasterSwitch: Boolean): Boolean {
         if (!restoreAllowed()) return false
         val current = settings.read()
-        // 总开关被用户关闭时，不擅自打开，也不再添加 Nexo。
-        if (!current.enabled || !restoreAllowed()) return false
+        // 多服务场景且未显式允许重申总开关时，总开关被用户关闭则不擅自打开。
+        if (!current.enabled && !reassertMasterSwitch) return false
+        if (!restoreAllowed()) return false
         if (!contains(current.services)) {
             settings.writeServices((entries(current.services) + target).joinToString(":"))
+        }
+        val afterServices = settings.read()
+        if (!afterServices.enabled && reassertMasterSwitch) {
+            settings.writeMasterEnabled(true)
         }
         val verified = settings.read()
         return verified.enabled && contains(verified.services)
@@ -109,8 +128,8 @@ internal class MapAccessibilityRecoveryBudgetStore(
 ) : AccessibilityRecoveryBudgetStore {
     override fun load() = AccessibilityRecoveryBudgetRecord(
         attempts = (values[KEY_ATTEMPTS] as? Number)?.toLong()?.let { stored ->
-            if (stored !in 0L..DELAYS_COUNT.toLong()) DELAYS_COUNT else stored.toInt()
-        } ?: if (values.containsKey(KEY_ATTEMPTS)) DELAYS_COUNT else 0,
+            if (stored !in 0L..MAX_STORED_ATTEMPTS.toLong()) MAX_STORED_ATTEMPTS else stored.toInt()
+        } ?: if (values.containsKey(KEY_ATTEMPTS)) MAX_STORED_ATTEMPTS else 0,
         lastAttemptAtEpochMs = (values[KEY_ATTEMPT_AT_EPOCH_MS] as? Number)?.toLong(),
         lastAttemptBootCount = (values[KEY_ATTEMPT_BOOT_COUNT] as? Number)?.toInt()?.takeIf { it >= 0 },
     )
@@ -126,7 +145,7 @@ internal class MapAccessibilityRecoveryBudgetStore(
     }
 
     companion object {
-        private const val DELAYS_COUNT = 3
+        const val MAX_STORED_ATTEMPTS = 6
         const val KEY_ATTEMPTS = "recovery_attempts"
         const val KEY_ATTEMPT_AT_EPOCH_MS = "recovery_attempt_at_epoch_ms"
         const val KEY_ATTEMPT_BOOT_COUNT = "recovery_attempt_boot_count"
@@ -143,7 +162,10 @@ private class MemoryAccessibilityRecoveryBudgetStore(
     }
 }
 
-/** 最多三次，只有持续连接一分钟后才重置，避免快速连接/崩溃导致无限重启。 */
+/**
+ * 有界冷却退避（0s -> 5s -> 20s -> 60s -> 180s -> 300s 封顶），不再在第 3 次后永久锁死。
+ * 亮屏解锁、前台回到应用、GUI 工具调用或稳定连接 1 分钟后自动重置退避计数。
+ */
 internal class AccessibilityRecoveryBudget(
     private val store: AccessibilityRecoveryBudgetStore = MemoryAccessibilityRecoveryBudgetStore(),
 ) {
@@ -171,17 +193,14 @@ internal class AccessibilityRecoveryBudget(
 
     @Synchronized
     fun acquire(nowEpochMs: Long, bootCount: Int? = 0): Long? {
-        if (record.attempts >= DELAYS.size) return null
-        if (record.attempts > 0 && record.lastAttemptAtEpochMs == null) return null
         val wait = cooldownRemaining(nowEpochMs, bootCount, record.attempts)
         if (wait > 0L) return wait
         val next = record.copy(
-            attempts = record.attempts + 1,
+            attempts = (record.attempts + 1).coerceAtMost(DELAYS.size),
             lastAttemptAtEpochMs = nowEpochMs,
             lastAttemptBootCount = bootCount.takeIf { nowEpochMs > 0L },
         )
-        // Fail closed if the attempt cannot be durably recorded; a process restart must not reopen the
-        // budget merely because persistence failed after a Root request was issued.
+        // Fail closed if the attempt cannot be durably recorded.
         if (!store.save(next)) return null
         record = next
         return 0L
@@ -202,14 +221,18 @@ internal class AccessibilityRecoveryBudget(
     }
 
     private fun cooldownRemaining(nowEpochMs: Long, bootCount: Int?, attempts: Int): Long {
+        if (attempts <= 0) return 0L
+        val delay = DELAYS[attempts.coerceAtMost(DELAYS.lastIndex)]
         val attemptedAt = record.lastAttemptAtEpochMs
-            ?: return 0L
+        if (attemptedAt == null) {
+            // Corrupt/incomplete record: charge a conservative bounded delay rather than locking forever.
+            if (nowEpochMs > 0L && bootCount != null) {
+                val rebased = record.copy(lastAttemptAtEpochMs = nowEpochMs, lastAttemptBootCount = bootCount)
+                if (store.save(rebased)) record = rebased
+            }
+            return delay
+        }
         val attemptedBoot = record.lastAttemptBootCount
-        val delay = DELAYS[attempts]
-        // Wall time is meaningful only within one known boot. A reboot, a backwards clock, or a boot
-        // identity that changed after persistence is ambiguous, so start a fresh conservative delay
-        // from the first observed timestamp in the new time domain. Persisting it prevents every
-        // retry in the same boot from charging the full delay forever.
         if (nowEpochMs > 0L && bootCount != null && (attemptedBoot == null || attemptedBoot != bootCount || nowEpochMs < attemptedAt)) {
             val rebased = record.copy(lastAttemptAtEpochMs = nowEpochMs, lastAttemptBootCount = bootCount)
             if (store.save(rebased)) record = rebased
@@ -221,8 +244,6 @@ internal class AccessibilityRecoveryBudget(
     }
 
     private fun sanitize(value: AccessibilityRecoveryBudgetRecord): AccessibilityRecoveryBudgetRecord {
-        // A negative value cannot be a valid persisted budget. Treat it as exhausted so
-        // corrupted/overflowed storage never resets the automatic recovery allowance.
         val attempts = if (value.attempts < 0) DELAYS.size else value.attempts.coerceAtMost(DELAYS.size)
         val hasTimestamp = (value.lastAttemptAtEpochMs ?: 0L) > 0L && (value.lastAttemptBootCount ?: -1) >= 0
         if (!hasTimestamp) return AccessibilityRecoveryBudgetRecord(attempts = attempts)
@@ -236,6 +257,7 @@ internal class AccessibilityRecoveryBudget(
 
     companion object {
         const val STABLE_MS = 60_000L
-        private val DELAYS = longArrayOf(0L, 5_000L, 20_000L)
+        val DELAYS = longArrayOf(0L, 5_000L, 20_000L, 60_000L, 180_000L, 300_000L)
+        const val MAX_ATTEMPT_TIER = 6
     }
 }

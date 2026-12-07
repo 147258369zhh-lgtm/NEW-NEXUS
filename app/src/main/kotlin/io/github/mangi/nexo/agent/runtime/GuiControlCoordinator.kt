@@ -3,6 +3,7 @@ package io.github.mangi.nexo.agent.runtime
 import java.util.ArrayDeque
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -162,6 +163,62 @@ internal class GuiControlCoordinator {
                 }
                 activeActions++
                 generation
+            }
+            try {
+                if (acquired) notifyStatus(GuiControlStatus.Acquired)
+                if (controller.isCancelled) throw AgentRunCancelledException()
+                return block(actionGeneration)
+            } finally {
+                val status = lock.withLock {
+                    activeActions--
+                    changed.signalAll()
+                    when {
+                        activeActions != 0 -> null
+                        releaseRequested || closed -> releaseLocked()
+                        userPauseRequested -> {
+                            mutableState.value = snapshotState(runId, userPaused = true)
+                            GuiControlStatus.UserPaused
+                        }
+                        else -> null
+                    }
+                }
+                status?.let(::notifyStatus)
+            }
+        }
+
+        suspend fun <T> withActionSuspend(block: suspend (generation: Long) -> T): T {
+            controller.awaitIfPaused()
+            val queued = lock.withLock {
+                checkOpen()
+                if (owner !== this && !waiting.contains(this)) {
+                    waiting.addLast(this)
+                    owner != null || userPauseRequested || accessibilityInterventions.isNotEmpty() || waiting.first() !== this
+                } else {
+                    false
+                }
+            }
+            if (queued) notifyStatus(GuiControlStatus.Waiting)
+            var acquired = false
+            var actionGeneration: Long? = null
+            while (actionGeneration == null) {
+                actionGeneration = lock.withLock {
+                    checkOpen()
+                    if (owner === this && !userPauseRequested && userActions == 0 && accessibilityInterventions.isEmpty()) {
+                        activeActions++
+                        generation
+                    } else if (owner == null && !userPauseRequested && userActions == 0 && accessibilityInterventions.isEmpty() && waiting.peekFirst() === this) {
+                        waiting.removeFirst()
+                        owner = this
+                        generation++
+                        acquired = true
+                        mutableState.value = snapshotState(runId)
+                        activeActions++
+                        generation
+                    } else {
+                        null
+                    }
+                }
+                if (actionGeneration == null) delay(25L)
             }
             try {
                 if (acquired) notifyStatus(GuiControlStatus.Acquired)

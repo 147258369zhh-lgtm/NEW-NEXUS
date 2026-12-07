@@ -1,0 +1,245 @@
+package io.github.mangi.nexo.ui.components
+
+import android.app.Application
+import android.os.Looper
+import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import io.github.mangi.nexo.data.model.AppearanceGlassStyle
+import io.github.mangi.nexo.data.model.AppearanceSettings
+import io.github.mangi.nexo.data.model.AppearanceSkin
+import io.github.mangi.nexo.data.model.AppearanceThemeMode
+import io.github.mangi.nexo.ui.app.AgentAppTheme
+import io.github.mangi.nexo.ui.app.LocalNexoThemeTokens
+import java.time.Duration
+import kotlin.math.max
+import kotlin.math.min
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
+import top.yukonga.miuix.kmp.squircle.LocalSquircleEnabled
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class, qualifiers = "zh-rCN-w390dp-h844dp-xxhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class NexoControlsUnificationTest {
+
+    @Test
+    fun settingsThemePreservesCanonicalSurfacePaletteAndMeetsWcagAaContrast() {
+        val configs = listOf(
+            AppearanceSettings(skin = AppearanceSkin.CLASSIC, themeMode = AppearanceThemeMode.LIGHT, blurEnabled = false),
+            AppearanceSettings(skin = AppearanceSkin.CLASSIC, themeMode = AppearanceThemeMode.DARK, blurEnabled = false),
+            AppearanceSettings(skin = AppearanceSkin.LIQUID_GLASS, glassStyle = AppearanceGlassStyle.CLEAR, themeMode = AppearanceThemeMode.LIGHT, blurEnabled = false),
+            AppearanceSettings(skin = AppearanceSkin.LIQUID_GLASS, glassStyle = AppearanceGlassStyle.FROSTED, themeMode = AppearanceThemeMode.DARK, blurEnabled = false),
+        )
+        configs.forEach { appearance ->
+            var expectedCanvas: Color? = null
+            var actualBg: Color? = null
+            var summaryColor: Color? = null
+            var actionsColor: Color? = null
+            var cardColor: Color? = null
+            renderInTheme(appearance) {
+                expectedCanvas = LocalNexoThemeTokens.current.surface.canvas
+                cardColor = LocalNexoThemeTokens.current.surface.card.copy(alpha = 1f)
+                NexoSettingsTheme {
+                    actualBg = MiuixTheme.colorScheme.background
+                    summaryColor = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    actionsColor = MiuixTheme.colorScheme.onSurfaceVariantActions
+                }
+            }
+            assertEquals("Settings background must not diverge from canonical canvas ($appearance)", expectedCanvas, actualBg)
+            val summaryContrast = contrastRatio(requireNotNull(summaryColor), requireNotNull(cardColor))
+            val actionContrast = contrastRatio(requireNotNull(actionsColor), requireNotNull(cardColor))
+            assertTrue("Summary contrast $summaryContrast < 4.5 for $appearance", summaryContrast >= 4.5)
+            assertTrue("Action contrast $actionContrast < 3.0 for $appearance", actionContrast >= 3.0)
+        }
+    }
+
+    @Test
+    fun classicSkinSkipsTopBarBackdropAllocationEvenWhenBlurIsEnabled() {
+        var classicBackdrop: LayerBackdrop? = null
+        renderInTheme(
+            AppearanceSettings(
+                skin = AppearanceSkin.CLASSIC,
+                themeMode = AppearanceThemeMode.LIGHT,
+                blurEnabled = true,
+            ),
+        ) {
+            classicBackdrop = rememberTopBarBackdrop()
+        }
+        assertNull("Classic skin must not allocate full-viewport top-bar LayerBackdrop", classicBackdrop)
+    }
+
+    @Test
+    fun dialogActionsAndUnifiedControlsRenderWithDiyScalingKnobs() {
+        val appearance = AppearanceSettings(
+            skin = AppearanceSkin.CLASSIC,
+            themeMode = AppearanceThemeMode.LIGHT,
+            blurEnabled = false,
+            cornerRadiusScale = 1.3f,
+            buttonCornerScale = 1.35f,
+            buttonHeightScale = 1.18f,
+            switchScale = 1.15f,
+            inputCornerScale = 0.65f,
+            rowVerticalPaddingDp = 18f,
+            dialogCornerRadiusDp = 18f,
+            dividerThicknessDp = 1.2f,
+            dividerAlphaScale = 1.5f,
+        )
+        renderInTheme(
+            appearance = appearance,
+            inspect = { nodes ->
+                val cancelBounds = findClickableButtonBounds(nodes, "取消操作")
+                val confirmBounds = findClickableButtonBounds(nodes, "确认操作")
+                assertTrue("Cancel button must be laid out", cancelBounds.height > 0f)
+                assertTrue("Confirm button must be laid out", confirmBounds.height > 0f)
+                assertEquals(
+                    "Cancel and Confirm dialog buttons must have identical height",
+                    cancelBounds.height,
+                    confirmBounds.height,
+                    1.0f,
+                )
+                assertEquals(
+                    "Cancel and Confirm dialog buttons must have identical width in equal-weight row",
+                    cancelBounds.width,
+                    confirmBounds.width,
+                    1.0f,
+                )
+            },
+        ) {
+            NexoSettingsTheme {
+                Column(Modifier.fillMaxWidth()) {
+                    NexoSettingsCard {
+                        NexoSettingsSwitchPreference(
+                            checked = true,
+                            onCheckedChange = {},
+                            title = "缩放开关",
+                        )
+                        NexoSettingsDropdownPreference(
+                            items = listOf("紧凑", "标准"),
+                            selectedIndex = 0,
+                            title = "下拉行高",
+                            onSelectedIndexChange = {},
+                        )
+                        DetailListRow(
+                            title = "详情行标题",
+                            subtitle = "副标题可读性",
+                            value = "一段较长的右侧状态摘要用于验证宽度约束",
+                            onClick = {},
+                        )
+                    }
+                    NexoChoiceChip(text = "芯片标签", selected = true, onClick = {})
+                    NexoStatusPill(text = "状态胶囊", tone = NexoStatusTone.Positive)
+                    NexoButton(onClick = {}) { Text("标准按钮") }
+                    NexoTextField(value = "输入文本", onValueChange = {}, label = "标题")
+                    MiuixDialogActions(
+                        confirmText = "确认操作",
+                        cancelText = "取消操作",
+                        onCancel = {},
+                        onConfirm = {},
+                    )
+                }
+            }
+        }
+    }
+
+    private fun renderInTheme(
+        appearance: AppearanceSettings,
+        inspect: (List<SemanticsNode>) -> Unit = {},
+        content: @androidx.compose.runtime.Composable () -> Unit,
+    ) {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
+        val activity = controller.get()
+        val clock = BroadcastFrameClock()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + clock)
+        val recomposer = Recomposer(scope.coroutineContext)
+        val view = ComposeView(activity)
+        try {
+            scope.launch { recomposer.runRecomposeAndApplyChanges() }
+            view.setParentCompositionContext(recomposer)
+            view.setContent {
+                CompositionLocalProvider(LocalSquircleEnabled provides false) {
+                    AgentAppTheme(appearance = appearance, applyInterfaceScale = false) {
+                        content()
+                    }
+                }
+            }
+            activity.setContentView(view)
+            var root: ViewRootForTest? = null
+            repeat(12) {
+                Snapshot.sendApplyNotifications()
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                clock.sendFrame(SystemClock.uptimeMillis() * 1_000_000L)
+                root = findRoot(activity.window.decorView)
+                root?.measureAndLayoutForTest()
+            }
+            val collected = mutableListOf<SemanticsNode>()
+            root?.semanticsOwner?.unmergedRootSemanticsNode?.let { collectNodes(it, collected) }
+            inspect(collected)
+        } finally {
+            view.disposeComposition()
+            recomposer.cancel()
+            scope.cancel()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    private fun findClickableButtonBounds(nodes: List<SemanticsNode>, text: String) =
+        generateSequence(
+            nodes.first { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == text }
+            },
+        ) { it.parent }.first { it.config.getOrNull(SemanticsActions.OnClick) != null }.boundsInRoot
+
+    private fun collectNodes(node: SemanticsNode, out: MutableList<SemanticsNode>) {
+        out += node
+        node.children.forEach { collectNodes(it, out) }
+    }
+
+    private fun findRoot(view: View): ViewRootForTest? {
+        if (view is ViewRootForTest) return view
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) {
+                findRoot(view.getChildAt(index))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun contrastRatio(foreground: Color, background: Color): Double {
+        val l1 = foreground.luminance().toDouble()
+        val l2 = background.luminance().toDouble()
+        return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+    }
+}

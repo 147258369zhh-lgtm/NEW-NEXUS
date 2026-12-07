@@ -6,7 +6,7 @@ package io.github.mangi.nexo.ui.markdown
  * inline formulas that must remain in the same paragraph as surrounding text.
  */
 internal object LatexToUnicodeFormatter {
-    private val commands = mapOf(
+    private val commandMap = mapOf(
         "\\alpha" to "α", "\\beta" to "β", "\\gamma" to "γ", "\\delta" to "δ",
         "\\epsilon" to "ε", "\\varepsilon" to "ε", "\\zeta" to "ζ", "\\eta" to "η",
         "\\theta" to "θ", "\\vartheta" to "ϑ", "\\iota" to "ι", "\\kappa" to "κ",
@@ -25,35 +25,67 @@ internal object LatexToUnicodeFormatter {
         "\\gg" to "≫", "\\in" to "∈", "\\notin" to "∉", "\\subset" to "⊂",
         "\\supset" to "⊃", "\\subseteq" to "⊆", "\\supseteq" to "⊇",
         "\\cup" to "∪", "\\cap" to "∩", "\\forall" to "∀", "\\exists" to "∃",
-        "\\to" to "→", "\\rightarrow" to "→", "\\leftarrow" to "←",
+        "\\to" to "→", "\\top" to "⊤", "\\rightarrow" to "→", "\\leftarrow" to "←",
         "\\leftrightarrow" to "↔", "\\Rightarrow" to "⇒", "\\Leftarrow" to "⇐",
         "\\Leftrightarrow" to "⇔", "\\perp" to "⊥", "\\parallel" to "∥",
         "\\angle" to "∠", "\\triangle" to "△", "\\degree" to "°",
         "\\ldots" to "…", "\\cdots" to "⋯", "\\vdots" to "⋮", "\\ddots" to "⋱",
         "\\quad" to "  ", "\\qquad" to "    ", "\\," to " ", "\\:" to " ",
         "\\;" to " ", "\\!" to "", "\\left" to "", "\\right" to "",
-    ).entries.sortedByDescending { it.key.length }
+    )
 
-    fun format(source: String): String {
+    private const val ESCAPED_LBRACE = '\uE000'
+    private const val ESCAPED_RBRACE = '\uE001'
+    private val COMMAND_TOKEN_REGEX = Regex("""\\(?:[A-Za-z]+|[,:;!])""")
+    private val REMAINING_COMMAND_REGEX = Regex("""\\[A-Za-z]+\s*""")
+    private val BRACES_REGEX = Regex("""[{}]""")
+    private val WHITESPACE_REGEX = Regex("""\s+""")
+    private val BRACED_SUPERSCRIPT_REGEX = Regex("""\^\{([0-9A-Za-z+\-=()]+)\}""")
+    private val BRACED_SUBSCRIPT_REGEX = Regex("""_\{([0-9A-Za-z+\-=()]+)\}""")
+    private val UNBRACED_SUPERSCRIPT_REGEX = Regex("""\^(-?[0-9]+|[A-Za-z])""")
+    private val UNBRACED_SUBSCRIPT_REGEX = Regex("""_(-?[0-9]+|[A-Za-z])""")
+    private val SINGLE_ARG_COMMANDS = setOf("\\sqrt", "\\text", "\\mathrm", "\\mathbf")
+
+    fun format(source: String): String =
+        formatInternal(source)
+            .replace(ESCAPED_LBRACE, '{')
+            .replace(ESCAPED_RBRACE, '}')
+
+    private fun formatInternal(source: String): String {
         var value = source.trim()
-        value = replaceGroupCommand(value, "\\frac") { numerator, denominator ->
-            "(${format(numerator)})/(${format(denominator)})"
+        if (value.isEmpty()) return ""
+        if ('\\' in value) {
+            value = replaceGroupCommand(value, "\\frac") { numerator, denominator ->
+                "(${formatInternal(numerator)})/(${formatInternal(denominator)})"
+            }
+            value = replaceGroupCommand(value, "\\dfrac") { numerator, denominator ->
+                "(${formatInternal(numerator)})/(${formatInternal(denominator)})"
+            }
+            value = replaceGroupCommand(value, "\\tfrac") { numerator, denominator ->
+                "${formatInternal(numerator)}/${formatInternal(denominator)}"
+            }
+            value = replaceGroupCommand(value, "\\sqrt") { radicand, _ -> "√(${formatInternal(radicand)})" }
+            value = replaceGroupCommand(value, "\\text") { text, _ -> formatInternal(text) }
+            value = replaceGroupCommand(value, "\\mathrm") { text, _ -> formatInternal(text) }
+            value = replaceGroupCommand(value, "\\mathbf") { text, _ -> formatInternal(text) }
+            if ("\\begin{" in value) value = stripEnvironmentWrappers(value)
+            // Replace LaTeX linebreaks and escaped literal braces before command lookup so
+            // sequences like `a\\\alpha` split cleanly and `\{` / `\}` survive brace stripping.
+            value = value
+                .replace("\\\\", "\n")
+                .replace("\\{", ESCAPED_LBRACE.toString())
+                .replace("\\}", ESCAPED_RBRACE.toString())
+            if ('\\' in value) {
+                value = COMMAND_TOKEN_REGEX.replace(value) { match ->
+                    commandMap[match.value] ?: match.value
+                }
+            }
+            if ('\\' in value) value = value.replace(REMAINING_COMMAND_REGEX, "")
         }
-        value = replaceGroupCommand(value, "\\dfrac") { numerator, denominator ->
-            "(${format(numerator)})/(${format(denominator)})"
-        }
-        value = replaceGroupCommand(value, "\\tfrac") { numerator, denominator ->
-            "${format(numerator)}/${format(denominator)}"
-        }
-        value = replaceGroupCommand(value, "\\sqrt") { radicand, _ -> "√(${format(radicand)})" }
-        value = replaceGroupCommand(value, "\\text") { text, _ -> format(text) }
-        value = replaceGroupCommand(value, "\\mathrm") { text, _ -> format(text) }
-        value = replaceGroupCommand(value, "\\mathbf") { text, _ -> format(text) }
-        commands.forEach { (command, display) -> value = value.replace(command, display) }
-        value = stripEnvironmentWrappers(value)
-        value = value.replace("\\\\", "\n").replace("\\{", "{").replace("\\}", "}")
-        return applyScripts(value.replace(Regex("""\\[A-Za-z]+\s*"""), "").replace(Regex("""[{}]"""), ""))
-            .replace(Regex("""\s+"""), " ")
+        val scripted = applyScripts(value)
+        val unbraced = if ('{' in scripted || '}' in scripted) scripted.replace(BRACES_REGEX, "") else scripted
+        return unbraced
+            .replace(WHITESPACE_REGEX, " ")
             .trim()
     }
 
@@ -65,19 +97,38 @@ internal object LatexToUnicodeFormatter {
         var value = input
         var start = value.indexOf(command)
         while (start >= 0) {
-            val firstOpen = value.indexOf('{', start + command.length)
-            if (firstOpen < 0) break
+            val afterCommand = start + command.length
+            if (afterCommand < value.length && value[afterCommand].isLetter()) {
+                start = value.indexOf(command, afterCommand)
+                continue
+            }
+            var cursor = skipWhitespace(value, afterCommand)
+            if (command == "\\sqrt" && cursor < value.length && value[cursor] == '[') {
+                val closeBracket = value.indexOf(']', cursor + 1)
+                if (closeBracket < 0) break
+                cursor = skipWhitespace(value, closeBracket + 1)
+            }
+            if (cursor >= value.length || value[cursor] != '{') {
+                start = value.indexOf(command, afterCommand)
+                continue
+            }
+            val firstOpen = cursor
             val firstClose = matchingBrace(value, firstOpen) ?: break
             val first = value.substring(firstOpen + 1, firstClose)
-            var replacement = if (command == "\\sqrt") transform(first, "") else first
-            if (command != "\\sqrt") {
-                val secondOpen = value.indexOf('{', firstClose + 1)
-                if (secondOpen < 0) break
+            val isSingleArg = command in SINGLE_ARG_COMMANDS
+            val replacement: String
+            if (!isSingleArg) {
+                val secondOpen = skipWhitespace(value, firstClose + 1)
+                if (secondOpen >= value.length || value[secondOpen] != '{') {
+                    start = value.indexOf(command, firstClose + 1)
+                    continue
+                }
                 val secondClose = matchingBrace(value, secondOpen) ?: break
                 val second = value.substring(secondOpen + 1, secondClose)
                 replacement = transform(first, second)
                 value = value.replaceRange(start, secondClose + 1, replacement)
             } else {
+                replacement = transform(first, "")
                 value = value.replaceRange(start, firstClose + 1, replacement)
             }
             start = value.indexOf(command, start + replacement.length)
@@ -85,10 +136,18 @@ internal object LatexToUnicodeFormatter {
         return value
     }
 
+    private fun skipWhitespace(value: String, from: Int): Int {
+        var index = from
+        while (index < value.length && value[index].isWhitespace()) index += 1
+        return index
+    }
+
     private fun matchingBrace(value: String, open: Int): Int? {
         var depth = 0
         for (index in open until value.length) {
-            when (value[index]) {
+            val ch = value[index]
+            if ((ch == '{' || ch == '}') && isEscaped(value, index)) continue
+            when (ch) {
                 '{' -> depth += 1
                 '}' -> {
                     depth -= 1
@@ -97,6 +156,16 @@ internal object LatexToUnicodeFormatter {
             }
         }
         return null
+    }
+
+    private fun isEscaped(value: String, index: Int): Boolean {
+        var backslashes = 0
+        var cursor = index - 1
+        while (cursor >= 0 && value[cursor] == '\\') {
+            backslashes += 1
+            cursor -= 1
+        }
+        return (backslashes and 1) == 1
     }
 
     /**
@@ -128,11 +197,29 @@ internal object LatexToUnicodeFormatter {
 
     private fun applyScripts(value: String): String {
         var result = value
-        result = Regex("""\^\{?([0-9A-Za-z+\-=()]+)\}?""").replace(result) { match ->
-            match.groupValues[1].map(::superscript).joinToString("")
+        if ('^' in result) {
+            if ('{' in result) {
+                result = BRACED_SUPERSCRIPT_REGEX.replace(result) { match ->
+                    match.groupValues[1].map(::superscript).joinToString("")
+                }
+            }
+            if ('^' in result) {
+                result = UNBRACED_SUPERSCRIPT_REGEX.replace(result) { match ->
+                    match.groupValues[1].map(::superscript).joinToString("")
+                }
+            }
         }
-        result = Regex("""_\{?([0-9A-Za-z+\-=()]+)\}?""").replace(result) { match ->
-            match.groupValues[1].map(::subscript).joinToString("")
+        if ('_' in result) {
+            if ('{' in result) {
+                result = BRACED_SUBSCRIPT_REGEX.replace(result) { match ->
+                    match.groupValues[1].map(::subscript).joinToString("")
+                }
+            }
+            if ('_' in result) {
+                result = UNBRACED_SUBSCRIPT_REGEX.replace(result) { match ->
+                    match.groupValues[1].map(::subscript).joinToString("")
+                }
+            }
         }
         return result
     }

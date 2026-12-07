@@ -30,18 +30,18 @@ internal object AgentConversationRevisionReducer {
         if (targetUserOrdinal < 0) return null
 
         val source = state.journal.ifEmpty { state.history }
-        val historyUserIndices = source.indices.filter { source[it].role == "user" }
+        val historyUserIndices = source.indices.filter { source[it].role == "user" && !source[it].contextSummary }
         // 旧版本可能已经丢失前缀；只能对已有记录做尾部对齐，不能伪造恢复。
         val retainedUserOrdinal = historyUserIndices.size - (userMessageIndices.size - targetUserOrdinal)
         val historyIndex = historyUserIndices.lastOrNull { source[it].messageId == userMessage.id }
             ?: historyUserIndices.getOrNull(retainedUserOrdinal)
         val matchedUser = historyIndex?.let(source::get)?.takeIf { it.messageId == userMessage.id }
         val rawPrefix = historyIndex?.let(source::take).orEmpty()
-        val targetTurn = rawPrefix.sumOf { it.compactedUserTurns + if (it.role == "user") 1 else 0 } + 1
+        val targetTurn = rawPrefix.sumOf { it.compactedUserTurns + if (it.role == "user" && !it.contextSummary) 1 else 0 } + 1
         var turns = 0
         val prefix = rawPrefix.filter { message ->
             val keep = !message.contextSummary || turns + message.summaryThroughUserTurn < targetTurn
-            turns += message.compactedUserTurns + if (message.role == "user") 1 else 0
+            turns += message.compactedUserTurns + if (message.role == "user" && !message.contextSummary) 1 else 0
             keep
         }
         val retained = historyIndex?.let { index ->

@@ -28,12 +28,12 @@ class ConversationFolderRepositoryTest {
     @Before fun setUp() {
         context = RuntimeEnvironment.getApplication()
         ConversationExtensionDatabase.closeForTests()
-        context.deleteDatabase(ConversationExtensionDatabase.DATABASE_NAME)
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
     }
 
     @After fun tearDown() {
         ConversationExtensionDatabase.closeForTests()
-        context.deleteDatabase(ConversationExtensionDatabase.DATABASE_NAME)
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
     }
 
     private suspend fun folder(name: String, parent: String? = null) =

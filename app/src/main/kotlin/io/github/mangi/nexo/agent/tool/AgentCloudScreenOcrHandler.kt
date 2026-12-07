@@ -12,7 +12,7 @@ internal class AgentCloudScreenOcrHandler(
     private val beforeUpload: () -> ToolExecutionDecision,
     private val isClosed: () -> Boolean,
     private val isDisplayCurrent: (Any) -> Boolean,
-    private val executeCloudDocumentOcr: (AgentModelClient.ToolCall, JSONObject, AgentModelClient.ModelImage) -> AgentModelClient.ToolResult,
+    private val executeCloudDocumentOcr: suspend (AgentModelClient.ToolCall, JSONObject, AgentModelClient.ModelImage) -> AgentModelClient.ToolResult,
 ) {
     data class ScreenshotClaim(
         val token: Any,
@@ -20,7 +20,7 @@ internal class AgentCloudScreenOcrHandler(
         val error: String? = null,
     )
 
-    fun execute(call: AgentModelClient.ToolCall, args: JSONObject): AgentModelClient.ToolResult {
+    suspend fun execute(call: AgentModelClient.ToolCall, args: JSONObject): AgentModelClient.ToolResult {
         val initial = claimScreenshot(args, null, false)
         initial.error?.let { return text(it) }
 

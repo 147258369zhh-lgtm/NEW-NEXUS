@@ -71,6 +71,17 @@ internal class McpOAuthCredentialStore internal constructor(
         }
     }
 
+    /** Store an opaque OAuth secret payload under this server slot using the same AES-GCM Keystore file. */
+    fun saveOpaque(serverId: String, secret: String) = synchronized(lock) {
+        oauthCheck(secret.isNotBlank(), McpOAuthError.INVALID_CONFIGURATION)
+        guarded { writeRaw(slot(serverId), custodianBindingData(serverId), secret.toByteArray(Charsets.UTF_8)) }
+    }
+
+    /** Read an opaque OAuth secret payload written via [saveOpaque], returning null if absent or provider-bound. */
+    fun loadOpaque(serverId: String): String? = synchronized(lock) {
+        guarded { readRaw(slot(serverId), custodianBindingData(serverId))?.toString(Charsets.UTF_8) }
+    }
+
     /** Remove on unlink, server removal or intentional binding change; no decryption required. */
     fun remove(serverId: String): Unit = synchronized(lock) { guarded { delete(slot(serverId)) } }
 
@@ -90,7 +101,7 @@ internal class McpOAuthCredentialStore internal constructor(
         return input.use { it.readNBytes(MAX_BYTES + 1) }.also { check(it.size in HEADER_BYTES + IV_BYTES + 16..MAX_BYTES) }
     }
 
-    private fun read(file: Path, aad: ByteArray, binding: McpOAuthBinding): McpOAuthCredential? {
+    private fun readRaw(file: Path, aad: ByteArray): ByteArray? {
         val payload = readPayload(file) ?: return null
         val expectedHeader = sha256(aad)
         // Clean miss for a different binding; the same header is authenticated as AAD below.
@@ -98,26 +109,34 @@ internal class McpOAuthCredentialStore internal constructor(
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, keyProvider(false), GCMParameterSpec(128, payload, HEADER_BYTES, IV_BYTES))
         cipher.updateAAD(aad)
-        val json = parseOAuthJson(cipher.doFinal(payload, HEADER_BYTES + IV_BYTES, payload.size - HEADER_BYTES - IV_BYTES)
-            .toString(Charsets.UTF_8))
+        return cipher.doFinal(payload, HEADER_BYTES + IV_BYTES, payload.size - HEADER_BYTES - IV_BYTES)
+    }
+
+    private fun read(file: Path, aad: ByteArray, binding: McpOAuthBinding): McpOAuthCredential? {
+        val decrypted = readRaw(file, aad) ?: return null
+        val json = parseOAuthJson(decrypted.toString(Charsets.UTF_8))
         val expiry = json["expires_at"]?.let { (it as? JsonPrimitive)?.longOrNull ?: error("Invalid expiry") }
         return oauthCredential(binding, json.oauthString("access"), json.oauthString("refresh"), expiry,
             json.oauthString("scope")?.let(::parseScopes).orEmpty())
     }
 
     private fun write(file: Path, aad: ByteArray, credential: McpOAuthCredential) {
-        check(directory.isDirectory || directory.mkdirs())
         val tokenPayload = buildJsonObject {
             put("access", credential.accessToken)
             credential.refreshToken?.let { put("refresh", it) }
             credential.expiresAtMillis?.let { put("expires_at", it) }
             if (credential.scopes.isNotEmpty()) put("scope", credential.scopes.joinToString(" "))
         }.toString().toByteArray(Charsets.UTF_8)
+        writeRaw(file, aad, tokenPayload)
+    }
+
+    private fun writeRaw(file: Path, aad: ByteArray, plaintext: ByteArray) {
+        check(directory.isDirectory || directory.mkdirs())
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, keyProvider(true))
         check(cipher.iv.size == IV_BYTES)
         cipher.updateAAD(aad)
-        val encrypted = sha256(aad) + cipher.iv + cipher.doFinal(tokenPayload)
+        val encrypted = sha256(aad) + cipher.iv + cipher.doFinal(plaintext)
         check(encrypted.size <= MAX_BYTES)
         recoverLegacyBackup(file)
         val staged = file.sidecar(".new")
@@ -151,6 +170,11 @@ internal class McpOAuthCredentialStore internal constructor(
         JsonArray(listOf("nexo-mcp-oauth-v1", serverId, resource, issuer, clientId, redirectUri, tokenEndpoint.toString())
             .map { JsonPrimitive(it) }).toString().toByteArray(Charsets.UTF_8)
     }
+
+    private fun custodianBindingData(serverId: String): ByteArray =
+        JsonArray(listOf("nexo-mcp-oauth-custodian-v1", serverId).map { JsonPrimitive(it) })
+            .toString()
+            .toByteArray(Charsets.UTF_8)
 
     private inline fun <T> guarded(block: () -> T): T = try {
         block()

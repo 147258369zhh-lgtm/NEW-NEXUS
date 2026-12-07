@@ -30,6 +30,10 @@ internal interface ProviderDao {
 
     @Transaction
     @Query("SELECT * FROM model_providers WHERE id = :id")
+    fun providerByIdSync(id: String): ProviderWithModels?
+
+    @Transaction
+    @Query("SELECT * FROM model_providers WHERE id = :id")
     fun providerByIdFlow(id: String): Flow<ProviderWithModels?>
 
     @Transaction

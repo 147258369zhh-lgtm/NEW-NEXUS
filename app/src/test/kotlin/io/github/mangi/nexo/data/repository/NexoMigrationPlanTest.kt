@@ -1,23 +1,34 @@
 package io.github.mangi.nexo.data.repository
 
+import io.github.mangi.nexo.storage.DatabaseRegistry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NexoMigrationPlanTest {
     @Test
-    fun keepsNewDatabasesInBackupSections() {
-        assertEquals("projects", NexoMigrationPlan.sectionForDatabase("nexo_projects.db"))
-        assertEquals("tasks", NexoMigrationPlan.sectionForDatabase("tasks"))
-        assertEquals("conversation_extensions", NexoMigrationPlan.sectionForDatabase("nexo_fork.db"))
-        assertEquals("core", NexoMigrationPlan.sectionForDatabase("nexo.db"))
-        assertEquals("runtime", NexoMigrationPlan.sectionForDatabase("nexo_run_metrics.db"))
-        assertEquals(io.github.mangi.nexo.data.db.NEXO_DATABASE_VERSION, NexoMigrationPlan.entries.single { it.name == "core" }.currentVersion)
-        assertEquals(7, NexoMigrationPlan.entries.single { it.name == "conversation_extensions" }.currentVersion)
-        assertEquals(2, NexoMigrationPlan.entries.single { it.name == "projects" }.currentVersion)
-        assertEquals(7, NexoMigrationPlan.entries.single { it.name == "meeting" }.currentVersion)
-        assertEquals(io.github.mangi.nexo.fork.learning.LEARNING_DATABASE_VERSION, NexoMigrationPlan.entries.single { it.name == "learning" }.currentVersion)
-        assertEquals(6, NexoMigrationPlan.entries.single { it.name == "tasks" }.currentVersion)
-        assertEquals(5, NexoMigrationPlan.entries.single { it.name == "a2a" }.currentVersion)
+    fun derivesEntriesDirectlyFromDatabaseRegistryFourPlusOneArchitecture() {
+        assertEquals(DatabaseRegistry.descriptors.size, NexoMigrationPlan.entries.size)
+        assertEquals(5, NexoMigrationPlan.entries.size)
+
+        assertEquals("core", NexoMigrationPlan.sectionForDatabase(DatabaseRegistry.CORE_DB_NAME))
+        assertEquals("runtime", NexoMigrationPlan.sectionForDatabase(DatabaseRegistry.RUN_DB_NAME))
+        assertEquals("automation", NexoMigrationPlan.sectionForDatabase(DatabaseRegistry.AUTOMATION_DB_NAME))
+        assertEquals("metrics", NexoMigrationPlan.sectionForDatabase(DatabaseRegistry.METRICS_DB_NAME))
+        assertEquals("a2a", NexoMigrationPlan.sectionForDatabase(DatabaseRegistry.A2A_DB_NAME))
         assertEquals("runtime", NexoMigrationPlan.sectionForDatabase("unknown.db"))
+
+        assertEquals(DatabaseRegistry.CORE_DB_VERSION, NexoMigrationPlan.entries.single { it.name == "core" }.currentVersion)
+        assertEquals(DatabaseRegistry.RUN_DB_VERSION, NexoMigrationPlan.entries.single { it.name == "run" }.currentVersion)
+        assertEquals(DatabaseRegistry.AUTOMATION_DB_VERSION, NexoMigrationPlan.entries.single { it.name == "automation" }.currentVersion)
+        assertEquals(DatabaseRegistry.METRICS_DB_VERSION, NexoMigrationPlan.entries.single { it.name == "metrics" }.currentVersion)
+        assertEquals(DatabaseRegistry.A2A_DB_VERSION, NexoMigrationPlan.entries.single { it.name == "a2a" }.currentVersion)
+
+        assertTrue(NexoMigrationPlan.entries.single { it.name == "core" }.backedUp)
+        assertTrue(NexoMigrationPlan.entries.single { it.name == "automation" }.backedUp)
+        assertTrue(NexoMigrationPlan.entries.single { it.name == "a2a" }.backedUp)
+        assertFalse(NexoMigrationPlan.entries.single { it.name == "run" }.backedUp)
+        assertFalse(NexoMigrationPlan.entries.single { it.name == "metrics" }.backedUp)
     }
 }

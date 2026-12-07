@@ -10,8 +10,16 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.ui.Alignment
+import io.github.mangi.nexo.ui.components.NexoDialogActionSpec
+import io.github.mangi.nexo.ui.components.NexoEqualButtonRow
+import io.github.mangi.nexo.ui.components.NexoIconTile
+import io.github.mangi.nexo.ui.components.NexoIconTone
+import io.github.zhh_lgtm.nexo.ui.foundation.NexoHairlineDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -175,7 +183,13 @@ internal fun McpCatalogScreen(serverId: String, onBack: () -> Unit) {
                         serversLoad == McpServersLoadState.Failed -> stringResource(R.string.mcp_servers_load_failed)
                         else -> stringResource(R.string.mcp_catalog_server_missing)
                     }
-                    Text(serverTitle, style = MiuixTheme.textStyles.body1)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        NexoIconTile(Icons.Rounded.Hub, tone = NexoIconTone.TOOL)
+                        Text(serverTitle, style = MiuixTheme.textStyles.body1)
+                    }
                     if (serversLoad == McpServersLoadState.Failed) {
                         TextButton(
                             text = stringResource(R.string.action_retry),
@@ -324,10 +338,15 @@ internal fun McpCatalogScreen(serverId: String, onBack: () -> Unit) {
                     }
                 }
             }
-            TextButton(
-                text = stringResource(if (reading) R.string.action_cancel else R.string.action_close),
-                onClick = ::closePreview,
-                modifier = Modifier.fillMaxWidth(),
+            NexoHairlineDivider()
+            NexoEqualButtonRow(
+                actions = listOf(
+                    NexoDialogActionSpec(
+                        text = stringResource(if (reading) R.string.action_cancel else R.string.action_close),
+                        onClick = ::closePreview,
+                        primary = !reading,
+                    ),
+                ),
             )
         }
     }

@@ -15,6 +15,8 @@ import io.github.mangi.nexo.agent.runtime.NexoRunMapper
 import io.github.mangi.nexo.agent.skill.SkillContext
 import io.github.mangi.nexo.agent.tool.AgentToolCapabilities
 import io.github.zhh_lgtm.nexo.application.api.ExecutionStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -42,7 +44,7 @@ internal object AgentRuntimeLocalFallback {
                 "Agent Runtime 无法准备请求",
             )
 
-    fun run(
+    suspend fun run(
         request: AgentRuntimeWire.RunRequest,
         runController: AgentRunController,
         executionStore: ExecutionStore,
@@ -50,9 +52,9 @@ internal object AgentRuntimeLocalFallback {
         onTelemetry: (AgentRunTelemetrySnapshot) -> Unit = {},
         priceResolver: (String, String) -> AgentTokenPrice? = { _, _ -> null },
         onEvent: (AgentEvent) -> Unit,
-    ): AgentRuntimeWire.RunResult {
+    ): AgentRuntimeWire.RunResult = withContext(Dispatchers.IO) {
         if (request.onDeviceOnly) runController.requireOnDeviceProcessing()
-        if (io.github.mangi.nexo.data.repository.NexoBackupOperations.dataOperationActive) return AgentRuntimeWire.RunResult(
+        if (io.github.mangi.nexo.data.repository.NexoBackupOperations.dataOperationActive) return@withContext AgentRuntimeWire.RunResult(
             request.runId, false, "", "备份或恢复正在处理，请完成后再运行任务", failureCode = "BACKUP_IN_PROGRESS")
         val safeConfig = request.config.copy(
             systemPrompt = request.config.systemPrompt + "\n\n" +
@@ -72,19 +74,17 @@ internal object AgentRuntimeLocalFallback {
         )
         val compactionConfig = runCatching {
             val appContext = io.github.mangi.nexo.data.datastore.SettingsDataStore.applicationContext()
-            kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
-                val meetingRoomId = request.promptScope.meetingRoomId.takeIf(String::isNotBlank)
-                val conversationId = request.promptScope.conversationId.takeIf(String::isNotBlank)
-                    ?: request.handoff?.takeIf { it.source == AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE }
-                        ?.let { io.github.mangi.nexo.agent.runtime.AgentUiHandoffPayload.from(it.payload).conversationId }
-                        ?.takeIf(String::isNotBlank)
-                val scopedBinding = meetingRoomId?.let {
-                    io.github.mangi.nexo.fork.meeting.MeetingRepository.roomCompactionBinding(appContext, it)
-                } ?: conversationId?.let {
-                    io.github.mangi.nexo.fork.conversations.ConversationExtensionRepository.compactionBinding(appContext, it)
-                }
-                io.github.mangi.nexo.data.repository.RuntimeConfigRepository.compactionRuntimeConfig(safeConfig, scopedBinding)
+            val meetingRoomId = request.promptScope.meetingRoomId.takeIf(String::isNotBlank)
+            val conversationId = request.promptScope.conversationId.takeIf(String::isNotBlank)
+                ?: request.handoff?.takeIf { it.source == AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE }
+                    ?.let { io.github.mangi.nexo.agent.runtime.AgentUiHandoffPayload.from(it.payload).conversationId }
+                    ?.takeIf(String::isNotBlank)
+            val scopedBinding = meetingRoomId?.let {
+                io.github.mangi.nexo.fork.meeting.MeetingRepository.roomCompactionBinding(appContext, it)
+            } ?: conversationId?.let {
+                io.github.mangi.nexo.fork.conversations.ConversationExtensionRepository.compactionBinding(appContext, it)
             }
+            io.github.mangi.nexo.data.repository.RuntimeConfigRepository.compactionRuntimeConfig(safeConfig, scopedBinding)
         }.getOrDefault(safeConfig)
         val recorder = try {
             val ledgerRequest = NexoRunMapper.fromLegacy(
@@ -92,12 +92,12 @@ internal object AgentRuntimeLocalFallback {
             ).request
             NexoExecutionRecorder(executionStore, ledgerRequest).also { it.start() }
         } catch (failure: Exception) {
-            return ledgerFailure(request, "本地回复未能建立执行记录", failure)
+            return@withContext ledgerFailure(request, "本地回复未能建立执行记录", failure)
         }
         var terminal = false
         val telemetry = AgentRunTelemetry(request, onSnapshot = onTelemetry, recordId = "${request.runId}:local-reply", priceResolver = priceResolver)
         val result = runCatching {
-            val response = AgentModelClient.complete(
+            val response = AgentModelClient.completeSuspend(
                 config = safeConfig,
                 compactionConfig = compactionConfig,
                 prompt = request.prompt,
@@ -127,7 +127,7 @@ internal object AgentRuntimeLocalFallback {
                 initialUserMessageId = "user-${request.runId}",
                 textOnlyFallback = true,
                 onEvent = { event ->
-                    if (terminal) return@complete
+                    if (terminal) return@completeSuspend
                     when (event) {
                         is AgentEvent.ToolStarted -> {
                             recorder.record(event)
@@ -190,10 +190,10 @@ internal object AgentRuntimeLocalFallback {
             recorder.finish(result, cancelled)
         } catch (failure: Exception) {
             telemetry.finish(false, cancelled)
-            return ledgerFailure(request, "本地回复未能写入最终执行记录", failure)
+            return@withContext ledgerFailure(request, "本地回复未能写入最终执行记录", failure)
         }
         telemetry.finish(result.ok, cancelled)
-        return result
+        result
     }
 
     private fun ledgerFailure(

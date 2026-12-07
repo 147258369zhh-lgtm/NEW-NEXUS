@@ -143,4 +143,115 @@ class DuplexSpeechControllerTest {
             assertFalse(SpeechAudioLease.occupied.value)
         } finally { duplex.stop(); scope.cancel() }
     }
+
+    @Test fun synchronousFastExitInSpeechInputStillResetsDuplexRecognizingState() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val group = Any()
+        val monitor = Monitor()
+        var utteranceCount = 0
+        lateinit var duplex: DuplexSpeechController
+        val input = SpeechInputController(
+            context = app,
+            scope = scope,
+            duplexAudioGroup = group,
+            createRecorder = { error("Duplex must share capture") },
+            onSessionFinished = { duplex.recognitionFinished() },
+            onResult = { fail("Disabled recognition should not emit a result") },
+        )
+        duplex = DuplexSpeechController(
+            context = app,
+            scope = scope,
+            audioGroup = group,
+            foreground = {},
+            onUtterance = { capture ->
+                utteranceCount++
+                // Synchronous fast-exit: recognitionEnabled = false completes before any StateFlow collector sees STARTING.
+                input.start(
+                    settings = SpeechSettings(recognitionEnabled = false),
+                    capturedAudio = capture,
+                )
+            },
+            onInterrupted = {},
+            onUnavailable = { fail(it) },
+            playbackActive = { false },
+            monitorFactory = { frames, ended, _ -> monitor.apply { this.frames = frames; this.ended = ended } },
+        )
+        try {
+            duplex.start()
+            monitor.frames(byteArrayOf(1, 2, 3, 4))
+            monitor.trigger()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(1, utteranceCount)
+            assertFalse("Duplex must not stay stuck in recognizing=true after fast exit", duplex.userSpeaking)
+
+            // Because recognitionFinished() ran, a subsequent utterance is accepted cleanly.
+            monitor.frames(byteArrayOf(5, 6, 7, 8))
+            monitor.trigger()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(2, utteranceCount)
+            assertFalse(duplex.userSpeaking)
+        } finally {
+            input.cancel()
+            duplex.stop()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(900))
+            scope.cancel()
+        }
+    }
+
+    @Test fun setMutedPausesBargeInCaptureWithoutStoppingMonitorOrPlaybackAndResumesCleanly() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val group = Any()
+        val monitor = Monitor()
+        var utteranceCount = 0
+        var interruptCount = 0
+        val captureStatuses = mutableListOf<Boolean>()
+        val duplex = DuplexSpeechController(
+            context = app,
+            scope = scope,
+            audioGroup = group,
+            foreground = {},
+            onUtterance = { capture ->
+                utteranceCount++
+                capture.finish()
+            },
+            onInterrupted = { interruptCount++ },
+            onUnavailable = { fail(it) },
+            playbackActive = { true },
+            monitorFactory = { frames, ended, _ -> monitor.apply { this.frames = frames; this.ended = ended } },
+            onCaptureStatus = captureStatuses::add,
+        )
+        try {
+            duplex.start()
+            assertTrue(duplex.active)
+            assertFalse(duplex.muted)
+            assertEquals(listOf(true), captureStatuses)
+
+            // Muting pauses barge-in without stopping the monitor or releasing duplex session.
+            duplex.setMuted(true)
+            assertTrue(duplex.muted)
+            assertTrue(duplex.active)
+            assertFalse(monitor.stopped)
+            assertEquals(listOf(true, false), captureStatuses)
+
+            monitor.frames(byteArrayOf(1, 2, 3, 4))
+            monitor.trigger()
+            duplex.transcript("should be ignored while muted")
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(0, utteranceCount)
+            assertEquals(0, interruptCount)
+
+            // Unmuting restores barge-in cleanly.
+            duplex.setMuted(false)
+            assertFalse(duplex.muted)
+            assertEquals(listOf(true, false, true), captureStatuses)
+            monitor.frames(byteArrayOf(5, 6, 7, 8))
+            monitor.trigger()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(1, utteranceCount)
+        } finally {
+            duplex.stop()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(900))
+            scope.cancel()
+        }
+    }
 }

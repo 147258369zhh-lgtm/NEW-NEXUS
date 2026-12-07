@@ -52,6 +52,18 @@ internal class AgentColorOsMemoryTools(
     fun searchSavedPlaces(args: JSONObject): AgentModelClient.ToolResult =
         query(ColorOsMemoryBridgeProtocol.OPERATION_PLACES, args)
 
+    fun syncIncremental(
+        sinceMs: Long = 0L,
+        lastMemoryId: String = "",
+        limit: Int = 25,
+    ): AgentModelClient.ToolResult = query(
+        ColorOsMemoryBridgeProtocol.OPERATION_SYNC_INCREMENTAL,
+        JSONObject()
+            .put("since_ms", sinceMs.coerceAtLeast(0L))
+            .put("last_memory_id", lastMemoryId.trim())
+            .put("limit", limit.coerceIn(1, 50)),
+    )
+
     private fun query(operation: String, args: JSONObject): AgentModelClient.ToolResult {
         queryHook(operation, args)?.let { return sensitive(it) }
         return querySnapshot { database ->

@@ -52,7 +52,7 @@ class GeminiProviderConfigurationTest {
     @Before
     fun setUp() {
         NexoDatabase.closeForTests()
-        context.deleteDatabase("nexo.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         SettingsDataStore.init(context)
         ProviderRepository.init(context, testProviderApiKeyCipher())
         AgentMemoryRepository.init(context)

@@ -4,6 +4,10 @@ import android.content.Context
 import io.github.mangi.nexo.R
 import io.github.mangi.nexo.agent.device.LocalNetworkFailureInterceptor
 import io.github.mangi.nexo.agent.device.LocalNetworkPermission
+import io.github.mangi.nexo.agent.network.NexoGlobalTailscaleManager
+import io.github.mangi.nexo.agent.network.NexoNetworkProxyProvider
+import io.github.mangi.nexo.agent.network.TailscaleTrafficScope
+import io.github.mangi.nexo.data.repository.AgentRuntimeLimitsStore
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -16,7 +20,11 @@ internal object AgentHttpClient {
 
     @Volatile private var appContext: Context? = null
 
-    fun initialize(context: Context) { appContext = context.applicationContext }
+    fun initialize(context: Context) {
+        val app = context.applicationContext
+        appContext = app
+        runCatching { NexoGlobalTailscaleManager.initializeAsync(app) }
+    }
 
     private const val CONNECT_TIMEOUT_MS = 15_000L
     private const val READ_TIMEOUT_MS = 60_000L
@@ -28,34 +36,54 @@ internal object AgentHttpClient {
     // enough for reasoning models to start producing data, without leaving a dead provider
     // socket stalled for five minutes on every attempt.
 
-    val modelClient: OkHttpClient by lazy {
+    private val baseModelClient: OkHttpClient by lazy {
         ModelHttpTransport.httpsOnly(client.newBuilder())
+            .proxySelector(NexoNetworkProxyProvider.proxySelector(TailscaleTrafficScope.MODELS))
             .readTimeout(AgentModelFailure.MODEL_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(false)
             .build()
     }
 
-    private val compactionClient: OkHttpClient by lazy {
-        modelClient.newBuilder()
-            .callTimeout(AgentModelFailure.MODEL_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+    @Volatile private var cachedModelClientPair: Pair<Int, OkHttpClient>? = null
+
+    val modelClient: OkHttpClient
+        get() {
+            val timeoutSec = AgentRuntimeLimitsStore.current().modelReadTimeoutSeconds
+            val existing = cachedModelClientPair
+            if (existing != null && existing.first == timeoutSec) return existing.second
+            val built = if (timeoutSec.toLong() * 1_000L == AgentModelFailure.MODEL_READ_TIMEOUT_MS) {
+                baseModelClient
+            } else {
+                baseModelClient.newBuilder()
+                    .readTimeout(timeoutSec.toLong(), TimeUnit.SECONDS)
+                    .build()
+            }
+            cachedModelClientPair = timeoutSec to built
+            return built
+        }
+
+    private fun compactionClient(): OkHttpClient {
+        val timeoutSec = AgentRuntimeLimitsStore.current().modelReadTimeoutSeconds
+        return modelClient.newBuilder()
+            .callTimeout(timeoutSec.toLong(), TimeUnit.SECONDS)
             .build()
     }
 
     private val memoryClient: OkHttpClient by lazy {
-        modelClient.newBuilder().callTimeout(90, TimeUnit.SECONDS).build()
+        baseModelClient.newBuilder().callTimeout(90, TimeUnit.SECONDS).build()
     }
 
     private val approvalClient: OkHttpClient by lazy {
-        modelClient.newBuilder().callTimeout(30, TimeUnit.SECONDS).build()
+        baseModelClient.newBuilder().callTimeout(30, TimeUnit.SECONDS).build()
     }
 
     private val titleClient: OkHttpClient by lazy {
-        modelClient.newBuilder().callTimeout(AutomaticTitleGenerator.TIMEOUT_MS, TimeUnit.MILLISECONDS).build()
+        baseModelClient.newBuilder().callTimeout(AutomaticTitleGenerator.TIMEOUT_MS, TimeUnit.MILLISECONDS).build()
     }
 
     fun modelClient(purpose: ProviderRequestPurpose): OkHttpClient =
         when (purpose) {
-            ProviderRequestPurpose.COMPACTION -> compactionClient
+            ProviderRequestPurpose.COMPACTION -> compactionClient()
             ProviderRequestPurpose.MEMORY_EXTRACTION, ProviderRequestPurpose.SKILL_REVIEW -> memoryClient
             ProviderRequestPurpose.APPROVAL_REVIEW -> approvalClient
             ProviderRequestPurpose.TITLE_GENERATION -> titleClient
@@ -66,6 +94,7 @@ internal object AgentHttpClient {
 
     val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .proxySelector(NexoNetworkProxyProvider.proxySelector(TailscaleTrafficScope.GENERAL))
             .addInterceptor(LocalNetworkFailureInterceptor(
                 accessDenied = { appContext?.let(LocalNetworkPermission::accessState) == LocalNetworkPermission.AccessState.DENIED },
                 permissionMessage = { requireNotNull(appContext).getString(R.string.compat_lan_connection_permission) },

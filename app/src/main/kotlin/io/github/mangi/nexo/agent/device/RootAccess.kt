@@ -2,7 +2,9 @@ package io.github.mangi.nexo.agent.device
 
 import android.content.Context
 import android.content.SharedPreferences
+import io.github.mangi.nexo.agent.device.privileged.NexoPrivilegedServerClient
 import io.github.mangi.nexo.core.AndroidAgentLogger
+import io.github.zhh_lgtm.nexo.kernel.api.PrivilegedTier
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -69,6 +71,7 @@ internal object RootAccess {
             }
             if (!confirmedLoss) {
                 mutableState.value = state
+                if (state.isGranted) NexoPrivilegedServerClient.default().onTierGranted(PrivilegedTier.TIER_1_ROOT)
                 return
             }
             val processes = lifetime.revoke()
@@ -78,6 +81,7 @@ internal object RootAccess {
         }
         // Do not start another privileged command to stop a revoked transport.
         revoked.forEach { process -> runCatching { if (process.isAlive) process.destroyForcibly() } }
+        NexoPrivilegedServerClient.default().revokeTier(PrivilegedTier.TIER_1_ROOT, "root_revoked")
     }
 
     private fun startProbe(context: Context, explicit: Boolean): Job = synchronized(this) {

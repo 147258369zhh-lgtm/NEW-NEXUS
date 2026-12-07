@@ -8,6 +8,7 @@ import io.github.mangi.nexo.data.db.NexoDatabase
 import io.github.mangi.nexo.data.db.RuntimeInFlightRunEntity
 import io.github.mangi.nexo.data.repository.AgentMemoryRepository
 import io.github.mangi.nexo.fork.learning.LearningDatabase
+import io.github.mangi.nexo.storage.DatabaseRegistry
 import io.github.zhh_lgtm.nexo.memory.AgentMemoryScope
 import io.github.zhh_lgtm.nexo.memory.MemoryDomain
 import io.github.zhh_lgtm.nexo.memory.MemoryRetrievalMode
@@ -42,8 +43,7 @@ class MemoryV2BenchmarkTest {
 
     @Before
     fun setUp() {
-        LearningDatabase.closeForTests()
-        context.deleteDatabase("nexo_learning.db")
+        DatabaseRegistry.deleteAllForTests(context)
         MemoryEmbeddingRegistry.provider = null
         SettingsDataStore.init(context)
         runBlocking {
@@ -55,7 +55,7 @@ class MemoryV2BenchmarkTest {
     @After
     fun tearDown() {
         MemoryEmbeddingRegistry.provider = null
-        LearningDatabase.closeForTests()
+        DatabaseRegistry.closeAllForTests(context)
     }
 
     /** Benchmark 1: Long-term recall after many unrelated distractor entries. */
@@ -222,7 +222,7 @@ class MemoryV2BenchmarkTest {
         repo.writeActive(scope, "project", "发布规范", "每次发布必须先运行 checkNexoArchitecture", "每次发布必须先运行 checkNexoArchitecture", "msg/1", MemoryWriteOrigin.USER)
 
         val runId = "run-resume-1"
-        NexoDatabase.get(context).runtimeRunDao().replaceInFlightRun(
+        io.github.mangi.nexo.storage.NexoRunDatabase.get(context).runtimeRunDao().replaceInFlightRun(
             RuntimeInFlightRunEntity(
                 runId = runId,
                 ownerInstanceId = "proc-test",

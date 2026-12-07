@@ -1,5 +1,6 @@
 package io.github.mangi.nexo.fork.tasks
 
+import io.github.zhh_lgtm.nexo.kernel.api.CliBridgeCommand
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -20,9 +21,15 @@ internal data class AutomationCondition(val charging: Boolean? = null, val netwo
     val minimumBattery: Int = 0, val maximumBattery: Int = 0, val any: Boolean = false,
     val groups: List<AutomationCondition> = emptyList(),
     val location: LocationAutomationConfig? = null, val outsideLocation: Boolean = false,
-    val wifiSsid: String? = null) {
+    val wifiSsid: String? = null,
+    val timeWindowStart: String? = null,
+    val timeWindowEnd: String? = null,
+    val weekdaysMask: Int = 0,
+    val payloadContains: String? = null,
+    val skipOnUnmet: Boolean = false) {
     fun usesLocation(): Boolean = location != null || groups.any(AutomationCondition::usesLocation)
     fun usesWifiName(): Boolean = wifiSsid != null || groups.any(AutomationCondition::usesWifiName)
+    fun hasDeterministicClauses(): Boolean = ownClauseCount() > 0 || groups.any(AutomationCondition::hasDeterministicClauses)
     fun matches(state: AutomationState): Boolean = evaluate(state).matched
 
     /** Explains why the condition does not hold, or null when it matches. */
@@ -78,14 +85,22 @@ internal data class AutomationCondition(val charging: Boolean? = null, val netwo
                 "电量下限不能高于上限"
             }
             require(node.wifiSsid == null || node.wifiSsid.isNotBlank() && node.wifiSsid.toByteArray(Charsets.UTF_8).size <= 32) { "Wi-Fi 名称无效" }
+            require((node.timeWindowStart == null) == (node.timeWindowEnd == null)) { "时间窗口起止时间需同时配置" }
+            node.timeWindowStart?.let { require(HH_MM_PATTERN.matches(it)) { "时间窗口开始格式应为 HH:mm" } }
+            node.timeWindowEnd?.let { require(HH_MM_PATTERN.matches(it)) { "时间窗口结束格式应为 HH:mm" } }
+            require(node.weekdaysMask in 0..127) { "星期掩码应在 0–127 之间" }
+            require(node.payloadContains == null || (node.payloadContains.isNotBlank() && node.payloadContains.length <= 160)) {
+                "触发载荷匹配关键字无效"
+            }
             clauses += node.ownClauseCount() + node.groups.size
             require(clauses <= MAX_CLAUSES) { "条件最多 $MAX_CLAUSES 项" }
             node.groups.forEach { queue.add(it to depth + 1) }
         }
     }
 
-    private fun ownClauseCount(): Int = listOfNotNull(charging, network, unlocked, headset, airplaneMode, location, wifiSsid).size +
-        (if (minimumBattery > 0) 1 else 0) + (if (maximumBattery > 0) 1 else 0)
+    private fun ownClauseCount(): Int = listOfNotNull(
+        charging, network, unlocked, headset, airplaneMode, location, wifiSsid, timeWindowStart, payloadContains,
+    ).size + (if (minimumBattery > 0) 1 else 0) + (if (maximumBattery > 0) 1 else 0) + (if (weekdaysMask in 1..126) 1 else 0)
 
     fun json(): JSONObject = JSONObject().put("charging", charging ?: JSONObject.NULL).put("network", network ?: JSONObject.NULL)
         .put("unlocked", unlocked ?: JSONObject.NULL).put("headset", headset ?: JSONObject.NULL)
@@ -95,14 +110,21 @@ internal data class AutomationCondition(val charging: Boolean? = null, val netwo
             if (groups.isNotEmpty()) put("groups", JSONArray(groups.map { it.json() }))
             location?.let { put("location", it.encode()); put("outsideLocation", outsideLocation) }
             wifiSsid?.let { put("wifiSsid", it) }
+            timeWindowStart?.let { put("timeWindowStart", it) }
+            timeWindowEnd?.let { put("timeWindowEnd", it) }
+            if (weekdaysMask != 0) put("weekdaysMask", weekdaysMask)
+            payloadContains?.let { put("payloadContains", it) }
+            if (skipOnUnmet) put("skipOnUnmet", true)
         }
 
     companion object {
         private const val MAX_DEPTH = 3
         private const val MAX_NODES = 16
         private const val MAX_CLAUSES = 32
+        private val HH_MM_PATTERN = Regex("^([01]\\d|2[0-3]):[0-5]\\d$")
         private val KEYS = setOf("charging", "network", "unlocked", "headset", "airplaneMode",
-            "minimumBattery", "maximumBattery", "any", "groups", "location", "outsideLocation", "wifiSsid")
+            "minimumBattery", "maximumBattery", "any", "groups", "location", "outsideLocation", "wifiSsid",
+            "timeWindowStart", "timeWindowEnd", "weekdaysMask", "payloadContains", "skipOnUnmet")
 
         fun parse(j: JSONObject, depth: Int = 0): AutomationCondition {
             require(depth <= MAX_DEPTH) { "条件最多嵌套 $MAX_DEPTH 层" }
@@ -126,6 +148,11 @@ internal data class AutomationCondition(val charging: Boolean? = null, val netwo
                 location = j.optString("location").takeIf(String::isNotBlank)?.let(LocationAutomationConfig::parse),
                 outsideLocation = j.optBoolean("outsideLocation"),
                 wifiSsid = j.optString("wifiSsid").takeIf(String::isNotBlank),
+                timeWindowStart = j.optString("timeWindowStart").takeIf { it.isNotBlank() && it != "null" },
+                timeWindowEnd = j.optString("timeWindowEnd").takeIf { it.isNotBlank() && it != "null" },
+                weekdaysMask = j.optInt("weekdaysMask", 0),
+                payloadContains = j.optString("payloadContains").takeIf { it.isNotBlank() && it != "null" },
+                skipOnUnmet = j.optBoolean("skipOnUnmet", false),
             ).also { it.validate() }
         }
     }
@@ -173,6 +200,8 @@ internal enum class AutomationTrigger(val label: String) {
     TASK_SUCCEEDED("任务 · 执行成功"),
     TASK_FAILED("任务 · 执行失败"),
     MEMORY_UPDATED("记忆 · 内容更新"),
+    NOTIFICATION_RECEIVED("通知 · 收到指定通知"),
+    HOOK_EVENT("Hook · 收到模块事件"),
     STATE("条件 · 满足设备条件")
 }
 
@@ -216,28 +245,77 @@ internal object AutomationTriggerConfig {
             AutomationTrigger.BLUETOOTH_CONNECTED, AutomationTrigger.BLUETOOTH_DISCONNECTED -> {
                 require(source.length <= 248 && source.none(Char::isISOControl)) { "蓝牙设备地址或名称无效" }
             }
+            AutomationTrigger.NOTIFICATION_RECEIVED -> {
+                require(source.length <= 512 && source.none(Char::isISOControl)) { "通知触发规则无效" }
+                val trimmed = source.trim()
+                if (trimmed.startsWith("{")) {
+                    val obj = runCatching { JSONObject(trimmed) }.getOrElse { error("通知触发 JSON 格式无效") }
+                    val pkg = obj.optString("packageName").trim()
+                    if (pkg.isNotEmpty() && pkg != "*") {
+                        require(pkg.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))) { "通知监听包名无效" }
+                    }
+                } else if (trimmed.isNotEmpty() && trimmed != "*") {
+                    require(trimmed.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))) { "通知监听包名无效" }
+                }
+            }
+            AutomationTrigger.HOOK_EVENT -> {
+                val trimmed = source.trim()
+                require(trimmed.matches(Regex("[A-Za-z0-9_.-]{1,64}(:[A-Za-z0-9_.-]{1,64})?"))) {
+                    "Hook 触发源格式应为 moduleId 或 moduleId:eventType"
+                }
+            }
             else -> Unit
         }
     }
 }
 
-internal enum class WorkflowStepKind(val label: String) { AGENT("Agent 执行"), SKILL("调用 Skill"), WAIT("等待"), CONDITION("条件分支"), NOTIFY("发送通知") }
+internal enum class WorkflowStepKind(val label: String, val isDeterministic: Boolean) {
+    AGENT("Agent 执行", false),
+    SKILL("调用 Skill", false),
+    WAIT("等待", true),
+    CONDITION("条件分支", true),
+    NOTIFY("发送通知", true),
+    CLI("执行 CLI", true),
+    CAPABILITY("调用能力", true),
+    PLUGIN2("调用插件", true),
+}
 internal enum class WorkflowLoopMode(val label: String) { COUNT("固定次数"), WHILE("条件满足时重复"), UNTIL("执行到条件满足") }
 internal enum class WorkflowFailure(val label: String) { STOP("停止流程"), CONTINUE("继续下一步") }
 internal data class WorkflowStep(val id: String, val kind: WorkflowStepKind, val title: String,
     val prompt: String = "", val target: String = "default", val skillId: String = "", val waitSeconds: Int = 0,
     val conditions: AutomationCondition = AutomationCondition(), val skipOnFalse: Int = 1,
     val repeats: Int = 1, val retries: Int = 0, val timeoutSeconds: Int = 120, val failure: WorkflowFailure = WorkflowFailure.STOP,
-    val loopMode: WorkflowLoopMode = WorkflowLoopMode.COUNT) {
+    val loopMode: WorkflowLoopMode = WorkflowLoopMode.COUNT,
+    val cliNamespace: String = "",
+    val cliAction: String = "",
+    val capabilityId: String = "",
+    val pluginId: String = "",
+    val actionArgsJson: String = "{}") {
     fun json() = JSONObject().put("id", id).put("kind", kind.name).put("title", title).put("prompt", prompt)
         .put("target", target).put("skillId", skillId).put("waitSeconds", waitSeconds).put("conditions", conditions.json())
         .put("skipOnFalse", skipOnFalse).put("repeats", repeats).put("retries", retries).put("timeoutSeconds", timeoutSeconds).put("failure", failure.name).put("loopMode", loopMode.name)
+        .apply {
+            if (cliNamespace.isNotBlank()) put("cliNamespace", cliNamespace)
+            if (cliAction.isNotBlank()) put("cliAction", cliAction)
+            if (capabilityId.isNotBlank()) put("capabilityId", capabilityId)
+            if (pluginId.isNotBlank()) put("pluginId", pluginId)
+            if (actionArgsJson.isNotBlank() && actionArgsJson.trim() != "{}") put("actionArgsJson", actionArgsJson)
+        }
     companion object {
         fun parse(j: JSONObject) = WorkflowStep(j.getString("id"), WorkflowStepKind.valueOf(j.getString("kind")), j.getString("title"),
             j.optString("prompt"), j.optString("target", "default"), j.optString("skillId"), j.optInt("waitSeconds"),
             AutomationCondition.parse(j.optJSONObject("conditions") ?: JSONObject()), j.optInt("skipOnFalse", 1),
             j.optInt("repeats", 1), j.optInt("retries"), j.optInt("timeoutSeconds", 120), WorkflowFailure.valueOf(j.optString("failure", "STOP")),
-            WorkflowLoopMode.valueOf(j.optString("loopMode", "COUNT")))
+            WorkflowLoopMode.valueOf(j.optString("loopMode", "COUNT")),
+            cliNamespace = j.optString("cliNamespace", "").trim(),
+            cliAction = j.optString("cliAction", j.optString("handler", "")).trim(),
+            capabilityId = j.optString("capabilityId", "").trim(),
+            pluginId = j.optString("pluginId", "").trim(),
+            actionArgsJson = when (val raw = j.opt("actionArgsJson") ?: j.opt("args")) {
+                is JSONObject -> raw.toString()
+                is String -> raw.ifBlank { "{}" }
+                else -> "{}"
+            })
     }
 }
 
@@ -245,6 +323,9 @@ internal data class AutomationSpec(val steps: List<WorkflowStep> = emptyList(), 
     val timeoutSeconds: Int = 540, val allowedTools: List<String>? = null, val disallowedTools: List<String> = emptyList(), val projectId: String? = null,
     val maxEventRunsPerDay: Int = 20, val quietProgress: Boolean = false,
     val memorySubject: String? = null) {
+    fun isPureDeterministic(): Boolean = steps.isNotEmpty() && steps.all { it.kind.isDeterministic }
+    fun requiresModel(): Boolean = steps.isEmpty() || steps.any { !it.kind.isDeterministic }
+
     fun validate() {
         condition.validate()
         require(memorySubject == null || subjectTarget(memorySubject) != null) { "记忆来源必须是会话或会议室" }
@@ -258,14 +339,32 @@ internal data class AutomationSpec(val steps: List<WorkflowStep> = emptyList(), 
             require(it.repeats in 1..5 && it.retries in 0..2 && it.timeoutSeconds in 10..300)
             require(it.waitSeconds in 0..300 && it.skipOnFalse in 0..20)
             require(it.prompt.length <= 12000 && it.skillId.length <= 64)
+            require(it.actionArgsJson.length <= 8_192) { "确定性步骤参数过长" }
+            if (it.actionArgsJson.isNotBlank() && it.actionArgsJson.trim() != "{}") {
+                require(runCatching { JSONObject(it.actionArgsJson) }.isSuccess) { "确定性步骤参数必须是有效 JSON 对象" }
+            }
             it.conditions.validate()
             if (it.kind == WorkflowStepKind.CONDITION) require(it.loopMode == WorkflowLoopMode.COUNT) { "条件分支不支持循环模式" }
-            require(it.kind != WorkflowStepKind.CONDITION || it.loopMode == WorkflowLoopMode.COUNT) {
-                "条件分支步骤不能配置循环模式"
-            }
             require(it.target.length in 1..120)
-            if (it.kind == WorkflowStepKind.SKILL) require(it.skillId.isNotBlank()) { "请选择 Skill" }
-            if (it.kind in setOf(WorkflowStepKind.AGENT, WorkflowStepKind.SKILL)) require(it.prompt.isNotBlank()) { "步骤缺少任务内容" }
+            when (it.kind) {
+                WorkflowStepKind.SKILL -> {
+                    require(it.skillId.isNotBlank()) { "请选择 Skill" }
+                    require(it.prompt.isNotBlank()) { "步骤缺少任务内容" }
+                }
+                WorkflowStepKind.AGENT -> require(it.prompt.isNotBlank()) { "步骤缺少任务内容" }
+                WorkflowStepKind.CLI -> {
+                    require(it.cliNamespace.matches(CliBridgeCommand.NAMESPACE_PATTERN)) { "CLI 命名空间无效" }
+                    require(it.cliAction.matches(CliBridgeCommand.ACTION_PATTERN)) { "CLI 动作名无效" }
+                }
+                WorkflowStepKind.CAPABILITY -> {
+                    require(it.capabilityId.isNotBlank() && it.capabilityId.length <= 128) { "能力 ID 无效" }
+                }
+                WorkflowStepKind.PLUGIN2 -> {
+                    require(it.pluginId.isNotBlank() && it.pluginId.length <= 128) { "插件 ID 无效" }
+                    require(it.cliAction.isNotBlank() && it.cliAction.length <= 128) { "插件动作名无效" }
+                }
+                else -> Unit
+            }
         }
     }
     fun json() = JSONObject().put("automationVersion", 1).put("steps", JSONArray(steps.map { it.json() }))

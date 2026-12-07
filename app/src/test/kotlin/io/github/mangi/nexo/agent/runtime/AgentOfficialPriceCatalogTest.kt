@@ -25,7 +25,7 @@ class AgentOfficialPriceCatalogTest {
 
     @Before fun setup() {
         AgentMetricsDatabase.closeForTests()
-        context.deleteDatabase(AgentMetricsDatabase.NAME)
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         context.getSharedPreferences("official_token_price_tombstones", 0).edit().clear().commit()
         AgentTokenPriceStore.resetForTests()
     }
@@ -35,7 +35,7 @@ class AgentOfficialPriceCatalogTest {
         AgentTokenPriceStore.resetForTests()
     }
 
-    @Test fun verifiedOfficialRatesSeedWithoutReplacingManualRatesOrDeletedPrices() = runBlocking {
+    @Test fun verifiedOfficialRatesSeedWithoutReplacingManualRatesOrDeletedPrices() = runBlocking(kotlinx.coroutines.Dispatchers.IO) {
         val seeded = AgentTokenPriceStore.resolve(context, BuiltinProviders.OPENAI_ID, "gpt-6.1-sol")!!
         assertEquals("USD", seeded.currency)
         assertEquals("2", seeded.input)
@@ -95,7 +95,7 @@ class AgentOfficialPriceCatalogTest {
         assertEquals("0.003", schedule.rate("deepseek-flash", Instant.parse("2026-11-14T02:00:00Z").toEpochMilli())?.cacheHit)
     }
 
-    @Test fun deepSeekOfficialScheduleIsDynamicButManualAndDeletionStillWin() = runBlocking {
+    @Test fun deepSeekOfficialScheduleIsDynamicButManualAndDeletionStillWin() = runBlocking(kotlinx.coroutines.Dispatchers.IO) {
         val peak = AgentDeepSeekPriceSchedule.currentPrice(
             context,
             BuiltinProviders.DEEPSEEK_ID,

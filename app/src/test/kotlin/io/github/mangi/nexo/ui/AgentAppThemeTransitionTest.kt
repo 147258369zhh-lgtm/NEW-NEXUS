@@ -27,8 +27,8 @@ class AgentAppThemeTransitionTest {
         var isDark = false
         var surface: Color? = null
         var background: Color? = null
-        val lightCanvas = Color(0xFFF2F3F6)
-        val darkCanvas = Color(0xFF0D0F14)
+        val lightCanvas = Color(0xFFF5F6F8)
+        val darkCanvas = Color(0xFF0F1115)
         Panel {
             AgentAppTheme(AppearanceSettings(themeMode = mode, blurEnabled = false), applyInterfaceScale = false,
                 onResolvedDarkModeChange = { isDark = it }) {

@@ -5,9 +5,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,19 +39,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.OpenInBrowser
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -66,11 +61,14 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -93,15 +91,22 @@ import io.github.mangi.nexo.data.provider.ProviderConnectionProfile
 import io.github.mangi.nexo.data.repository.ModelRepository
 import io.github.mangi.nexo.data.repository.ProviderCredentialRepository
 import io.github.mangi.nexo.data.repository.ProviderRepository
+import io.github.mangi.nexo.data.repository.maskGatewayDisplayUrl
+import io.github.mangi.nexo.data.repository.normalizeGatewayDisplayName
+import io.github.mangi.nexo.data.repository.sanitizeGatewayLabel
 import io.github.mangi.nexo.data.repository.ProviderSettingsService
 import io.github.mangi.nexo.data.repository.RemoteModelFetcher
 import io.github.mangi.nexo.data.repository.RuntimeConfigRepository
 import io.github.mangi.nexo.data.repository.SoftwareAccountConnection
 import io.github.mangi.nexo.ui.ProviderSettingsLoadState
 import io.github.mangi.nexo.ui.asProviderSettingsLoadState
+import io.github.mangi.nexo.ui.app.LocalNexoThemeTokens
 import io.github.mangi.nexo.ui.components.MiuixDialogActions
 import io.github.mangi.nexo.ui.components.MiuixScaffoldPage
-import io.github.mangi.nexo.ui.components.NexoCompactAction
+import io.github.mangi.nexo.ui.components.NexoDialogActionSpec
+import io.github.mangi.nexo.ui.components.NexoDialogActionStack
+import io.github.mangi.nexo.ui.components.NexoEqualButtonRow
+import io.github.mangi.nexo.ui.components.NexoInputField
 import io.github.mangi.nexo.ui.components.NexoSegmentedTabs
 import io.github.mangi.nexo.ui.components.NexoSettingsArrowPreference
 import io.github.mangi.nexo.ui.components.NexoSettingsCard
@@ -109,6 +114,8 @@ import io.github.mangi.nexo.ui.components.NexoSettingsSmallTitle
 import io.github.mangi.nexo.ui.components.NexoTextButton
 import io.github.mangi.nexo.ui.components.NexoTextField
 import io.github.mangi.nexo.ui.components.NexoWindowDialog
+import io.github.mangi.nexo.ui.components.UnifiedBrandAvatar
+import io.github.mangi.nexo.ui.components.magpieBrandLogoRes
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -125,7 +132,6 @@ private data class MagpieOAuthOption(
     val id: String,
     val agent: String,
     val site: String = "",
-    val badge: String,
     val accent: Color,
     val authTag: String,
     val title: String,
@@ -136,66 +142,59 @@ private val MagpieOAuthOptions = listOf(
     MagpieOAuthOption(
         id = "codex-oauth",
         agent = "codex",
-        badge = "CX",
         accent = Color(0xFF10A37F),
-        authTag = "浏览器 OAuth",
-        title = "Codex · ChatGPT（浏览器授权）",
-        summary = "系统浏览器 / Custom Tabs 授权回跳，支持粘贴回调链接兜底",
+        authTag = "OAuth",
+        title = "Codex · 浏览器授权",
+        summary = "浏览器授权回跳，支持粘贴回调",
     ),
     MagpieOAuthOption(
         id = "codex-device",
         agent = "codex",
         site = "device",
-        badge = "CD",
         accent = Color(0xFF0E8F6E),
         authTag = "设备码",
-        title = "Codex · ChatGPT（设备码登录）",
-        summary = "免本地回调，输入 8 位一次性设备码接入",
+        title = "Codex · 设备码",
+        summary = "输入 8 位一次性设备码快速接入",
     ),
     MagpieOAuthOption(
         id = "chatgpt-api",
         agent = "chatgpt-api",
-        badge = "OA",
         accent = Color(0xFF1A7F64),
-        authTag = "ChatGPT API",
-        title = "ChatGPT API（Sign in with ChatGPT）",
-        summary = "接入官方 ChatGPT 账号并统一汇总至喜鹊路由池",
+        authTag = "OAuth",
+        title = "ChatGPT API",
+        summary = "接入官方账号至网关路由池",
     ),
     MagpieOAuthOption(
         id = "copilot",
         agent = "copilot",
-        badge = "GH",
         accent = Color(0xFF6E56CF),
         authTag = "设备码",
-        title = "GitHub Copilot（设备码登录）",
-        summary = "输入 GitHub 设备码授权，反代 Copilot 全系编码与对话模型",
+        title = "GitHub Copilot",
+        summary = "设备码授权接入 Copilot 模型",
     ),
     MagpieOAuthOption(
         id = "gemini",
         agent = "gemini",
-        badge = "GM",
         accent = Color(0xFF3B82F6),
-        authTag = "浏览器 OAuth",
-        title = "Gemini · Google（浏览器授权）",
-        summary = "使用 Google 账号通过喜鹊反代调用 Gemini 模型",
+        authTag = "OAuth",
+        title = "Google Gemini",
+        summary = "Google 账号授权接入 Gemini",
     ),
     MagpieOAuthOption(
         id = "antigravity",
         agent = "antigravity",
-        badge = "AG",
         accent = Color(0xFF0284C7),
-        authTag = "浏览器 OAuth",
-        title = "Antigravity · Google（浏览器授权）",
-        summary = "接入 Google Antigravity 账号额度并参与统一路由",
+        authTag = "OAuth",
+        title = "Antigravity",
+        summary = "接入 Antigravity 账号统一路由",
     ),
     MagpieOAuthOption(
         id = "claude",
         agent = "claude",
-        badge = "CL",
         accent = Color(0xFFD97706),
-        authTag = "浏览器 OAuth",
-        title = "Claude · Anthropic（浏览器授权）",
-        summary = "接入 Claude Pro/Max 账号额度",
+        authTag = "OAuth",
+        title = "Claude",
+        summary = "接入 Claude Pro / Max 额度",
     ),
 )
 
@@ -203,136 +202,126 @@ private val MagpieCNAccountOptions = listOf(
     MagpieOAuthOption(
         id = "workbuddy",
         agent = "workbuddy",
-        badge = "WB",
-        accent = Color(0xFF0EA5E9),
-        authTag = "内置 WebView",
-        title = "WorkBuddy · 腾讯国内版",
-        summary = "微信 / 手机 / 企微登录 CodeBuddy（copilot.tencent.com）",
+        accent = Color(0xFF006EFF),
+        authTag = "WebView",
+        title = "WorkBuddy 国内版",
+        summary = "微信 / 手机 / 企微快捷登录",
     ),
     MagpieOAuthOption(
         id = "workbuddy-ai",
         agent = "workbuddy-ai",
-        badge = "WA",
         accent = Color(0xFF0284C7),
-        authTag = "内置 WebView",
-        title = "WorkBuddy AI · 国际版",
-        summary = "登录 www.workbuddy.ai 国际账号接入 GPT / Gemini / GLM",
+        authTag = "WebView",
+        title = "WorkBuddy 国际版",
+        summary = "国际版账号接入多旗舰模型",
     ),
     MagpieOAuthOption(
         id = "trae-cn",
         agent = "trae-cn",
-        badge = "TR",
         accent = Color(0xFF10B981),
-        authTag = "内置 WebView",
-        title = "TRAE CN · 个人版",
-        summary = "内置 WebView 自动拦截回调与绑定设备签发 Cloud-IDE-JWT",
+        authTag = "WebView",
+        title = "TRAE CN 个人版",
+        summary = "自动拦截回调并签发设备凭据",
     ),
     MagpieOAuthOption(
         id = "trae-cn-ent",
         agent = "trae-cn",
         site = "enterprise",
-        badge = "TE",
         accent = Color(0xFF059669),
-        authTag = "企业控制台",
-        title = "TRAE CN · 企业版（SaaS）",
-        summary = "通过 console.enterprise.trae.cn 登录企业席位",
+        authTag = "WebView",
+        title = "TRAE 企业版",
+        summary = "通过企业控制台登录企业席位",
     ),
     MagpieOAuthOption(
         id = "qoder-cn",
         agent = "qoder-cn",
-        badge = "QC",
         accent = Color(0xFFFF6A00),
-        authTag = "PKCE WebView",
-        title = "Qoder CN · 阿里国内版",
-        summary = "阿里云账号 / 手机号授权（qoder.cn · COSY 信封）",
+        authTag = "PKCE",
+        title = "Qoder 国内版",
+        summary = "阿里云账号 / 手机号授权接入",
     ),
     MagpieOAuthOption(
         id = "qoder",
         agent = "qoder",
-        badge = "QD",
         accent = Color(0xFFEA580C),
-        authTag = "PKCE WebView",
-        title = "Qoder · 国际版",
-        summary = "登录 qoder.com 接入 Ultimate / Qwen / DeepSeek 等模型",
+        authTag = "PKCE",
+        title = "Qoder 国际版",
+        summary = "国际版接入 Ultimate 与多模型",
     ),
     MagpieOAuthOption(
         id = "qwenwork",
         agent = "qwenwork",
-        badge = "QW",
         accent = Color(0xFF615CED),
-        authTag = "PKCE WebView",
-        title = "千问办公 · QwenWork",
-        summary = "登录 gateway.qwenwork.cn 接入千问办公标准 / 高级模型",
+        authTag = "PKCE",
+        title = "千问办公",
+        summary = "千问办公标准与高级模型接入",
     ),
     MagpieOAuthOption(
         id = "mimo-app",
         agent = "mimo-app",
-        badge = "XM",
         accent = Color(0xFFFF6900),
-        authTag = "小米账号",
+        authTag = "扫码",
         title = "小米 MiMo",
-        summary = "小米账号 / 扫码授权，支持 MiMo Pro / Flash 与 Token Plan 回退",
+        summary = "小米账号 / 扫码授权接入",
     ),
     MagpieOAuthOption(
         id = "zcode-bigmodel",
         agent = "zcode",
         site = "bigmodel",
-        badge = "ZC",
         accent = Color(0xFF3366FF),
-        authTag = "内置 WebView",
-        title = "ZCode · 智谱 GLM Coding Plan",
-        summary = "BigModel 授权自动签发 Coding Plan / 团队席位 / Start Plan",
+        authTag = "WebView",
+        title = "智谱 ZCode",
+        summary = "智谱 Coding Plan 自动签发",
     ),
     MagpieOAuthOption(
         id = "zcode-zai",
         agent = "zcode",
         site = "zai",
-        badge = "ZA",
         accent = Color(0xFF2563EB),
-        authTag = "内置 WebView",
-        title = "ZCode · Z.ai（国际版）",
-        summary = "Z.ai 账号授权接入 GLM Coding Plan",
+        authTag = "WebView",
+        title = "Z.ai 国际版",
+        summary = "Z.ai 账号接入 GLM 编程套餐",
     ),
 )
 
 private data class BrandVisualSpec(
     val displayName: String,
-    val badge: String,
     val accent: Color,
     val tagline: String,
 )
 
 private fun brandSpecForPreset(preset: MagpiePresetEntry): BrandVisualSpec = when (preset.id) {
-    "deepseek" -> BrandVisualSpec("DeepSeek 深度求索", "DS", Color(0xFF4D6BFE), "官方按量 API · OpenAI / Anthropic 协议")
-    "moonshot-cn" -> BrandVisualSpec("Kimi · Moonshot 中国站", "KM", Color(0xFF1F2937), "月之暗面国内节点（platform.kimi.com）")
-    "kimi-code-cn" -> BrandVisualSpec("Kimi Code 会员（中国站）", "KC", Color(0xFF111827), "Kimi 会员编码端点（k3 / kimi-for-coding）")
-    "zhipu" -> BrandVisualSpec("智谱 GLM · BigModel", "GLM", Color(0xFF3366FF), "支持 GLM Coding Plan 套餐与按量 API")
-    "minimax-cn" -> BrandVisualSpec("MiniMax 海螺（中国站）", "MM", Color(0xFFE11D48), "国内节点 · Text / Coding 统一反代")
-    "stepfun-cn" -> BrandVisualSpec("阶跃星辰 StepFun（国内）", "SF", Color(0xFF0EA5E9), "支持 Step Plan 订阅与按量 API")
-    "xiaomi" -> BrandVisualSpec("小米 MiMo", "XM", Color(0xFFFF6900), "支持 MiMo Token Plan（中国/新加坡/欧洲）与按量")
-    "longcat" -> BrandVisualSpec("美团 LongCat", "LC", Color(0xFFFAAD14), "longcat.chat 开放平台 · 支持双协议")
-    "baidu-qianfan" -> BrandVisualSpec("百度千帆 Qianfan", "QF", Color(0xFF2468F2), "支持 Token Plan 个人版/企业版 与 V2 按量")
-    "tencent-cloud" -> BrandVisualSpec("腾讯云 TokenHub", "TX", Color(0xFF0052D9), "支持 Token Plan 中国/国际企业版与按量（混元/DS/GLM/Kimi）")
-    "huaweicloud" -> BrandVisualSpec("华为云 MaaS", "HW", Color(0xFFC7000B), "西南-贵阳一 Token Plan 与按量")
-    "volcengine" -> BrandVisualSpec("火山方舟 Ark · 豆包", "HS", Color(0xFF165DFF), "支持 Coding Plan、Agent Plan 与按量 API")
-    "qwen-cn" -> BrandVisualSpec("通义千问 DashScope（国内）", "QW", Color(0xFF615CED), "阿里云灵积国内按量接入")
-    "qwen-token-plan" -> BrandVisualSpec("通义 Qwen AI Token Plan", "QP", Color(0xFF6D28D9), "Qwen AI 平台 Token Plan 订阅")
-    "bailian-token-plan" -> BrandVisualSpec("阿里云百炼 Token Plan", "BL", Color(0xFFFF6A00), "阿里云百炼北京订阅端点（含决策模型）")
-    "siliconflow" -> BrandVisualSpec("硅基流动 SiliconFlow", "SF", Color(0xFF7C3AED), "国内/国际高性价比开源模型聚合")
-    "modelscope" -> BrandVisualSpec("魔搭社区 ModelScope", "MS", Color(0xFF624AFF), "阿里魔搭推理 API")
-    "302ai" -> BrandVisualSpec("302.AI", "302", Color(0xFF8B5CF6), "国内直连全模型按量中转")
-    "aihubmix" -> BrandVisualSpec("AiHubMix", "AH", Color(0xFF059669), "国内可直连多模型中转池")
-    "cherryin" -> BrandVisualSpec("CherryIN", "CI", Color(0xFFEC4899), "聚合中转平台")
-    "yylx" -> BrandVisualSpec("鱼鱼连线", "YY", Color(0xFF06B6D4), "支持国内专线与全球加速节点")
-    "openai" -> BrandVisualSpec("OpenAI", "OA", Color(0xFF10A37F), "官方 Chat / Responses API")
-    "anthropic" -> BrandVisualSpec("Anthropic Claude", "AN", Color(0xFFD97706), "官方 Claude Messages API")
-    "google" -> BrandVisualSpec("Google Gemini", "GG", Color(0xFF2563EB), "AI Studio Developer API")
-    "openrouter" -> BrandVisualSpec("OpenRouter", "OR", Color(0xFF4F46E5), "全球聚合路由平台")
+    "deepseek" -> BrandVisualSpec("DeepSeek 深度求索", Color(0xFF4D6BFE), "官方按量 · 双协议反代")
+    "moonshot-cn" -> BrandVisualSpec("Kimi · 月之暗面", Color(0xFF1F2937), "月之暗面中国站节点")
+    "kimi-code-cn" -> BrandVisualSpec("Kimi Code 会员", Color(0xFF111827), "Kimi 会员专属编码端点")
+    "zhipu" -> BrandVisualSpec("智谱 GLM", Color(0xFF3366FF), "Coding Plan 与按量 API")
+    "minimax-cn" -> BrandVisualSpec("MiniMax 海螺", Color(0xFFE11D48), "中国站文本与编码反代")
+    "stepfun-cn" -> BrandVisualSpec("阶跃星辰 StepFun", Color(0xFF0EA5E9), "Step Plan 订阅与按量")
+    "xiaomi" -> BrandVisualSpec("小米 MiMo", Color(0xFFFF6900), "Token Plan 与按量节点")
+    "longcat" -> BrandVisualSpec("美团 LongCat", Color(0xFFF0B429), "开放平台双协议接入")
+    "baidu-qianfan" -> BrandVisualSpec("百度千帆", Color(0xFF2468F2), "Token Plan 与 V2 按量")
+    "tencent-cloud" -> BrandVisualSpec("腾讯云 TokenHub", Color(0xFF0052D9), "混元与多模型统一接入")
+    "huaweicloud" -> BrandVisualSpec("华为云 MaaS", Color(0xFFC7000B), "Token Plan 与按量节点")
+    "volcengine" -> BrandVisualSpec("火山方舟 · 豆包", Color(0xFF165DFF), "Coding Plan 与按量 API")
+    "volcengine-decision" -> BrandVisualSpec("火山方舟 · 决策模型", Color(0xFF165DFF), "豆包决策推理专用端点")
+    "qwen-cn" -> BrandVisualSpec("通义千问 DashScope", Color(0xFF615CED), "阿里云灵积国内节点")
+    "qwen-token-plan" -> BrandVisualSpec("通义 Token Plan", Color(0xFF6D28D9), "Qwen AI 订阅套餐节点")
+    "bailian-token-plan" -> BrandVisualSpec("阿里云百炼", Color(0xFFFF6A00), "百炼北京订阅与决策模型")
+    "bailian-decision" -> BrandVisualSpec("阿里云百炼决策", Color(0xFFFF6A00), "百炼决策专用推理端点")
+    "siliconflow" -> BrandVisualSpec("硅基流动", Color(0xFF7C3AED), "高性价比开源模型聚合")
+    "modelscope" -> BrandVisualSpec("魔搭社区 ModelScope", Color(0xFF624AFF), "阿里魔搭模型推理 API")
+    "302ai" -> BrandVisualSpec("302.AI", Color(0xFF7C5CFF), "国内直连全模型中转")
+    "aihubmix" -> BrandVisualSpec("AiHubMix", Color(0xFF059669), "国内直连多模型中转池")
+    "cherryin" -> BrandVisualSpec("CherryIN", Color(0xFFE11D48), "多模型聚合中转平台")
+    "yylx" -> BrandVisualSpec("鱼鱼连线", Color(0xFF0284C7), "国内专线与全球加速节点")
+    "openai" -> BrandVisualSpec("OpenAI", Color(0xFF10A37F), "官方 Chat / Responses API")
+    "anthropic" -> BrandVisualSpec("Anthropic Claude", Color(0xFFD97706), "官方 Claude Messages API")
+    "google" -> BrandVisualSpec("Google Gemini", Color(0xFF2563EB), "AI Studio 官方开发者 API")
+    "openrouter" -> BrandVisualSpec("OpenRouter", Color(0xFF4F46E5), "全球多模型聚合路由")
     else -> BrandVisualSpec(
-        displayName = preset.name,
-        badge = (preset.shortName.ifBlank { preset.name }).take(3).uppercase(),
-        accent = if (preset.regionGroup == "cn") Color(0xFF2563EB) else Color(0xFF6366F1),
-        tagline = preset.note.ifBlank { if (preset.regions.isNotEmpty()) "${preset.regions.size} 个区域/套餐可选" else "API Key 多池反代" },
+        displayName = sanitizeGatewayLabel(preset.name),
+        accent = if (preset.regionGroup == "cn") Color(0xFF2E6BFF) else Color(0xFF6366F1),
+        tagline = sanitizeGatewayLabel(preset.note).ifBlank { if (preset.regions.isNotEmpty()) "${preset.regions.size} 个区域/套餐可选" else "API Key 多池反代" },
     )
 }
 
@@ -340,9 +329,10 @@ private fun brandSpecForPreset(preset: MagpiePresetEntry): BrandVisualSpec = whe
 @Composable
 internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -> Unit) {
     val context = LocalContext.current
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
     val accountNameFormat = stringResource(R.string.magpie_account_name)
     val scope = rememberCoroutineScope()
-    val catalog by remember { ProviderRepository.settingsCatalog() }.collectAsState()
+    val catalog by remember { ProviderRepository.settingsCatalog() }.collectAsStateWithLifecycle()
     val loadState = catalog.asProviderSettingsLoadState()
     val providers = (loadState as? ProviderSettingsLoadState.Loaded)?.providers.orEmpty()
 
@@ -352,7 +342,7 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { refreshTrigger++ }
 
     var daemonOnline by remember { mutableStateOf(false) }
-    var daemonStatusMessage by remember { mutableStateOf("正在唤醒喜鹊常驻反代网关…") }
+    var daemonStatusMessage by remember { mutableStateOf("正在唤醒账号常驻反代网关…") }
     var daemonAccounts by remember { mutableStateOf<List<MagpieAccountEntry>>(emptyList()) }
     var daemonProviders by remember { mutableStateOf<List<MagpieProviderEntry>>(emptyList()) }
     var daemonPresets by remember { mutableStateOf<List<MagpiePresetEntry>>(emptyList()) }
@@ -366,15 +356,16 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
     var syncingModels by remember { mutableStateOf(false) }
 
     suspend fun syncMagpieGatewayProvider(): String {
-        val gatewayProvider = (withContext(Dispatchers.IO) {
+        val existingGateway = withContext(Dispatchers.IO) {
             ProviderRepository.providerById(EmbeddedMagpieConnection.GATEWAY_PROVIDER_ID)
-        }
-            as? OpenAiCompatibleProviderSetting)?.copy(
+        } as? OpenAiCompatibleProviderSetting
+        val gatewayProvider = existingGateway?.copy(
+            name = normalizeGatewayDisplayName(existingGateway.id, EmbeddedMagpieConnection.GATEWAY_MODE, existingGateway.name),
             isEnabled = true,
             endpointMode = EmbeddedMagpieConnection.GATEWAY_MODE,
         ) ?: OpenAiCompatibleProviderSetting(
             id = EmbeddedMagpieConnection.GATEWAY_PROVIDER_ID,
-            name = "喜鹊网关 · Magpie",
+            name = "账号网关",
             baseUrl = EmbeddedMagpieConnection.GATEWAY_DEFAULT_BASE_URL,
             sourceType = ProviderSourceTypes.CUSTOM,
             apiKey = "",
@@ -389,7 +380,7 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
         val catalog = RemoteModelFetcher.fetchCatalog(saved).getOrThrow()
         val result = ModelRepository.syncRemoteCatalog(catalog)
         RuntimeConfigRepository.syncToRemotePreferences(NexoApp.serviceInstance)
-        return "已同步 ${result.fetchedCount} 个喜鹊反代模型到模型选择器"
+        return "已同步 ${result.fetchedCount} 个网关反代模型到模型选择器"
     }
 
     suspend fun refreshDaemonState() {
@@ -412,7 +403,7 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
             throw cancelled
         } catch (error: Throwable) {
             daemonOnline = false
-            daemonStatusMessage = "喜鹊守护进程暂未就绪：${error.message ?: error.javaClass.simpleName}"
+            daemonStatusMessage = "网关守护进程暂未就绪：${sanitizeGatewayLabel(error.message ?: error.javaClass.simpleName)}"
         }
     }
 
@@ -555,7 +546,8 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
         val q = searchQuery.trim().lowercase()
         if (q.isEmpty()) MagpieCNAccountOptions
         else MagpieCNAccountOptions.filter {
-            it.title.lowercase().contains(q) || it.agent.lowercase().contains(q) || it.summary.lowercase().contains(q)
+            it.id.lowercase().contains(q) || it.title.lowercase().contains(q) ||
+                it.agent.lowercase().contains(q) || it.summary.lowercase().contains(q)
         }
     }
 
@@ -573,7 +565,7 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
     var pendingDirect by remember { mutableStateOf<OpenAiCompatibleProviderSetting?>(null) }
     val activeDirect = pendingDirect
     val directStore = remember(activeDirect?.id) { activeDirect?.let { ProviderLoginStore(it.id, scope) } }
-    val directState = directStore?.state?.collectAsState()?.value
+    val directState = directStore?.state?.collectAsStateWithLifecycle()?.value
     var directBrowserError by remember(activeDirect?.id) { mutableStateOf<String?>(null) }
     DisposableEffect(directStore) { onDispose { directStore?.close() } }
     LaunchedEffect(directStore) {
@@ -593,8 +585,13 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
         val q = searchQuery.trim().lowercase()
         if (q.isEmpty()) MagpieOAuthOptions
         else MagpieOAuthOptions.filter {
-            it.title.lowercase().contains(q) || it.agent.lowercase().contains(q) || it.summary.lowercase().contains(q)
+            it.id.lowercase().contains(q) || it.title.lowercase().contains(q) ||
+                it.agent.lowercase().contains(q) || it.summary.lowercase().contains(q)
         }
+    }
+    val showGrokOption = remember(searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        q.isEmpty() || "grok".contains(q) || "xai".contains(q) || "设备码".contains(q)
     }
 
     fun openPresetDialog(preset: MagpiePresetEntry) {
@@ -625,7 +622,7 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                 tabs = listOf("国内平台", "海外账号", "已接池 ($totalPoolCount)"),
                 selectedTabIndex = selectedTab.coerceIn(0, 2),
                 onTabSelected = { selectedTab = it },
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                modifier = Modifier.padding(horizontal = pageHorizontal, vertical = 6.dp),
             )
         },
         overlay = {
@@ -705,7 +702,8 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                         NexoTextField(
                             value = addBaseUrl,
                             onValueChange = { addBaseUrl = it.trim() },
-                            label = "服务地址（如 https://api.example.com/v1）",
+                            label = "服务地址",
+                            supportingText = "例如 https://api.example.com/v1",
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -722,7 +720,12 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                     NexoTextField(
                         value = addApiKeys,
                         onValueChange = { addApiKeys = it },
-                        label = if (editingPreset?.noKey == true) "API Key（可选，留空用免费凭证）" else "API Key（支持每行一个，多 Key 自动池化轮询）",
+                        label = "API Key",
+                        supportingText = if (editingPreset?.noKey == true) {
+                            "可选，留空使用免费凭证"
+                        } else {
+                            "支持每行一个，多 Key 自动池化轮询"
+                        },
                         singleLine = false,
                         minLines = 2,
                         maxLines = 5,
@@ -800,7 +803,7 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                 show = signIn != null,
                 title = signIn?.let { "连接 ${agentDisplayName(it.agent)}" } ?: "账号授权",
                 summary = if (signIn?.code?.isNotBlank() == true) "请复制下方设备码并在浏览器中确认授权"
-                else "授权后将自动回跳 Nexo 并把可用模型汇入喜鹊网关",
+                else "授权后将自动回跳 Nexo 并把可用模型汇入账号网关",
                 onDismissRequest = {
                     signIn?.let { s ->
                         scope.launch {
@@ -843,44 +846,6 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                         browserError?.let { err ->
                             Text(err, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error)
                         }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            if (signIn.url.isNotBlank()) {
-                                NexoTextButton(
-                                    text = "内置 WebView",
-                                    modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        launchWebViewLogin(
-                                            signIn,
-                                            activeSignInTitle.ifBlank { agentDisplayName(signIn.agent) },
-                                        )
-                                    },
-                                )
-                                NexoTextButton(
-                                    text = "外部浏览器",
-                                    modifier = Modifier.weight(1f),
-                                    onClick = { browserError = openProviderAccountLink(context, signIn.url) },
-                                )
-                            }
-                            if (signIn.code.isNotBlank()) {
-                                NexoTextButton(
-                                    text = "复制设备码",
-                                    modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        copyTextToClipboard(context, "Device Code", signIn.code)
-                                        busyMessage = "设备码 ${signIn.code} 已复制"
-                                    },
-                                )
-                            } else if (signIn.url.isNotBlank()) {
-                                NexoTextButton(
-                                    text = "复制链接",
-                                    modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        copyTextToClipboard(context, "Magpie OAuth URL", signIn.url)
-                                        busyMessage = "授权链接已复制"
-                                    },
-                                )
-                            }
-                        }
                         if (signIn.pasteCallback) {
                             Row(
                                 modifier = Modifier
@@ -901,38 +866,60 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                                 NexoTextField(
                                     value = pastedCallbackUrl,
                                     onValueChange = { pastedCallbackUrl = it.take(4_096) },
-                                    label = "粘贴 http://localhost:.../auth/callback?... 链接",
+                                    label = "回调链接",
+                                    supportingText = "粘贴授权后跳转的完整回调链接",
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                             }
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    MiuixDialogActions(
-                        confirmText = if (signIn.pasteCallback && showCallbackInput && pastedCallbackUrl.isNotBlank()) "提交回调" else "等待浏览器回跳…",
-                        confirmEnabled = signIn.pasteCallback && showCallbackInput && pastedCallbackUrl.isNotBlank(),
-                        cancelText = "取消登录",
-                        onCancel = {
-                            scope.launch {
-                                EmbeddedMagpieDaemon.cancelSignIn(signIn.id)
-                                activeSignIn = null
-                                pastedCallbackUrl = ""
-                            }
-                        },
-                        onConfirm = {
-                            scope.launch {
-                                try {
-                                    EmbeddedMagpieDaemon.submitSignInCallback(signIn.id, pastedCallbackUrl)
-                                    isErrorBanner = false
-                                    busyMessage = "已提交回调，正在换取凭据…"
-                                } catch (error: Throwable) {
-                                    isErrorBanner = true
-                                    busyMessage = "回调提交失败：${error.message ?: "请检查链接是否完整"}"
+                    Spacer(Modifier.height(12.dp))
+                    val cancelSignInAction: () -> Unit = {
+                        scope.launch {
+                            EmbeddedMagpieDaemon.cancelSignIn(signIn.id)
+                            activeSignIn = null; pastedCallbackUrl = ""; showCallbackInput = false
+                        }
+                    }
+                    val openWebViewAction = { launchWebViewLogin(signIn, activeSignInTitle.ifBlank { agentDisplayName(signIn.agent) }) }
+                    val openExternalAction = { browserError = openProviderAccountLink(context, signIn.url) }
+                    val copySecondaryAction = if (signIn.code.isNotBlank()) {
+                        NexoDialogActionSpec("复制设备码", onClick = {
+                            copyTextToClipboard(context, "Device Code", signIn.code)
+                            busyMessage = "设备码 ${signIn.code} 已复制"
+                        })
+                    } else {
+                        NexoDialogActionSpec("复制链接", onClick = {
+                            copyTextToClipboard(context, "网关 OAuth 链接", signIn.url)
+                            busyMessage = "授权链接已复制"
+                        })
+                    }
+                    val submittingCallback = signIn.pasteCallback && showCallbackInput
+                    val primaryAction = when {
+                        submittingCallback -> NexoDialogActionSpec(
+                            text = "提交回调",
+                            enabled = pastedCallbackUrl.isNotBlank(),
+                            primary = true,
+                            onClick = {
+                                scope.launch {
+                                    runCatching { EmbeddedMagpieDaemon.submitSignInCallback(signIn.id, pastedCallbackUrl) }
+                                        .onSuccess { isErrorBanner = false; busyMessage = "已提交回调，正在换取凭据…" }
+                                        .onFailure { isErrorBanner = true; busyMessage = "回调提交失败：${it.message ?: "请检查链接是否完整"}" }
                                 }
-                            }
-                        },
-                    )
+                            },
+                        )
+                        signIn.url.isNotBlank() -> NexoDialogActionSpec("内置 WebView 授权", primary = true, onClick = openWebViewAction)
+                        else -> copySecondaryAction.copy(primary = signIn.code.isNotBlank())
+                    }
+                    val secondaryPair = when {
+                        signIn.url.isBlank() -> emptyList()
+                        submittingCallback -> listOf(
+                            NexoDialogActionSpec("内置 WebView", onClick = openWebViewAction),
+                            NexoDialogActionSpec("外部浏览器", onClick = openExternalAction),
+                        )
+                        else -> listOf(NexoDialogActionSpec("外部浏览器", onClick = openExternalAction), copySecondaryAction)
+                    }
+                    NexoDialogActionStack(primary = primaryAction, secondaryPair = secondaryPair, dismissText = "取消登录", onDismiss = cancelSignInAction)
                 }
             }
         },
@@ -947,6 +934,7 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                 modelCount = syncedModelCount,
                 syncing = syncingModels,
                 gatewayProviderName = gatewayProvider?.name,
+                pageHorizontal = pageHorizontal,
                 onSyncModels = {
                     scope.launch {
                         syncingModels = true
@@ -967,13 +955,13 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                 },
                 onRestartGateway = {
                     scope.launch {
-                        busyMessage = "正在重启喜鹊内核…"
+                        busyMessage = "正在重启网关内核…"
                         isErrorBanner = false
                         runCatching {
                             withContext(Dispatchers.IO) { EmbeddedMagpieDaemon.restart(context.applicationContext) }
                             refreshDaemonState()
                         }.onSuccess {
-                            busyMessage = "喜鹊反代内核已重启"
+                            busyMessage = "网关反代内核已重启"
                         }.onFailure { err ->
                             isErrorBanner = true
                             busyMessage = "重启失败：${err.message}"
@@ -993,10 +981,10 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .padding(horizontal = pageHorizontal, vertical = 4.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(bg)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -1036,19 +1024,21 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
             }
         }
 
-        // 发现 Tab 下的搜索框
+        // 发现 Tab 下的搜索框（与模型提供商页面 ColorOS 搜索胶囊严格对齐）
         if (selectedTab != 2) {
             item(key = "search-bar") {
-                Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                    NexoTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it.take(40) },
-                        label = if (selectedTab == 0) "搜索国内平台" else "搜索海外账号",
-                        singleLine = true,
-                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                NexoInputField(
+                    query = searchQuery,
+                    onQueryChange = { searchQuery = it.take(40) },
+                    onSearch = {},
+                    expanded = false,
+                    onExpandedChange = {},
+                    label = if (selectedTab == 0) "搜索国内平台" else "搜索海外账号",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = pageHorizontal)
+                        .padding(top = 6.dp, bottom = 4.dp),
+                )
             }
         }
 
@@ -1061,13 +1051,13 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                     }
                     item(key = "cn-accounts-list") {
                         NexoSettingsCard(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 4.dp),
                             insideMargin = PaddingValues(0.dp),
                         ) {
                             filteredCNAccounts.forEachIndexed { index, option ->
                                 val count = daemonAccounts.count { it.agent.equals(option.agent, ignoreCase = true) }
                                 MagpieBrandRow(
-                                    badge = option.badge,
+                                    logoRes = magpieBrandLogoRes(option.id),
                                     accent = option.accent,
                                     title = option.title,
                                     subtitle = option.summary,
@@ -1107,9 +1097,9 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                 }
                 if (cnPresets.isEmpty()) {
                     item(key = "cn-empty") {
-                        NexoSettingsCard(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        NexoSettingsCard(Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 4.dp)) {
                             BasicComponent(
-                                title = if (daemonOnline) "未找到匹配的国内平台" else "等待喜鹊内核加载国内预设",
+                                title = if (daemonOnline) "未找到匹配的国内平台" else "等待网关内核加载国内预设",
                                 summary = if (daemonOnline) "请换个关键词试试，或点击下方接入自定义国内中转站" else daemonStatusMessage,
                             )
                         }
@@ -1117,18 +1107,18 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                 } else {
                     item(key = "cn-presets-list") {
                         NexoSettingsCard(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 4.dp),
                             insideMargin = PaddingValues(0.dp),
                         ) {
                             cnPresets.forEachIndexed { index, preset ->
                                 val spec = brandSpecForPreset(preset)
                                 val connectedCount = daemonProviders.count { it.preset == preset.id }
                                 MagpieBrandRow(
-                                    badge = spec.badge,
+                                    logoRes = magpieBrandLogoRes(preset.id),
                                     accent = spec.accent,
                                     title = spec.displayName,
                                     subtitle = spec.tagline,
-                                    tagText = if (preset.regions.size > 1) "${preset.regions.size} 种套餐/区域" else "API Key",
+                                    tagText = if (preset.regions.size > 1) "${preset.regions.size} 节点" else "API Key",
                                     connectedCount = connectedCount,
                                     showDivider = index > 0,
                                     onClick = { openPresetDialog(preset) },
@@ -1140,15 +1130,16 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                 item(key = "cn-custom-relay") {
                     NexoSettingsSmallTitle("自定义服务")
                     NexoSettingsCard(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 4.dp),
                         insideMargin = PaddingValues(0.dp),
                     ) {
                         MagpieBrandRow(
-                            badge = "+",
+                            logoRes = null,
+                            fallbackIcon = Icons.Rounded.Add,
                             accent = MiuixTheme.colorScheme.primary,
-                            title = "自定义国内 API / 中转站",
-                            subtitle = "兼容 OpenAI / Anthropic / Responses，支持多 Key 自动轮询",
-                            tagText = "自定义 URL",
+                            title = "自定义 API / 中转站",
+                            subtitle = "兼容双协议，支持多 Key 轮询",
+                            tagText = "自定义",
                             connectedCount = daemonProviders.count { it.preset.isBlank() },
                             showDivider = false,
                             onClick = { openCustomDialog() },
@@ -1159,66 +1150,70 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
 
             // Tab 1: 海外账号
             1 -> {
-                item(key = "global-oauth-title") {
-                    NexoSettingsSmallTitle("OAuth / 设备码账号")
-                }
-                item(key = "global-oauth-list") {
-                    NexoSettingsCard(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                        insideMargin = PaddingValues(0.dp),
-                    ) {
-                        filteredOAuth.forEachIndexed { index, option ->
-                            val count = daemonAccounts.count { it.agent.equals(option.agent, ignoreCase = true) }
-                            MagpieBrandRow(
-                                badge = option.badge,
-                                accent = option.accent,
-                                title = option.title,
-                                subtitle = option.summary,
-                                tagText = option.authTag,
-                                connectedCount = count,
-                                showDivider = index > 0,
-                                onClick = {
-                                    scope.launch {
-                                        isErrorBanner = false
-                                        busyMessage = "正在发起 ${option.title} 授权…"
-                                        browserError = null
-                                        pastedCallbackUrl = ""
-                                        showCallbackInput = false
-                                        try {
-                                            val started = EmbeddedMagpieDaemon.startSignIn(option.agent, option.site)
-                                            activeSignIn = started
-                                            activeSignInTitle = option.title
-                                            busyMessage = null
-                                            if (started.url.isNotBlank()) {
-                                                browserError = openProviderAccountLink(context, started.url)
+                if (filteredOAuth.isNotEmpty() || showGrokOption) {
+                    item(key = "global-oauth-title") {
+                        NexoSettingsSmallTitle("OAuth / 设备码账号")
+                    }
+                    item(key = "global-oauth-list") {
+                        NexoSettingsCard(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 4.dp),
+                            insideMargin = PaddingValues(0.dp),
+                        ) {
+                            filteredOAuth.forEachIndexed { index, option ->
+                                val count = daemonAccounts.count { it.agent.equals(option.agent, ignoreCase = true) }
+                                MagpieBrandRow(
+                                    logoRes = magpieBrandLogoRes(option.id),
+                                    accent = option.accent,
+                                    title = option.title,
+                                    subtitle = option.summary,
+                                    tagText = option.authTag,
+                                    connectedCount = count,
+                                    showDivider = index > 0,
+                                    onClick = {
+                                        scope.launch {
+                                            isErrorBanner = false
+                                            busyMessage = "正在发起 ${option.title} 授权…"
+                                            browserError = null
+                                            pastedCallbackUrl = ""
+                                            showCallbackInput = false
+                                            try {
+                                                val started = EmbeddedMagpieDaemon.startSignIn(option.agent, option.site)
+                                                activeSignIn = started
+                                                activeSignInTitle = option.title
+                                                busyMessage = null
+                                                if (started.url.isNotBlank()) {
+                                                    browserError = openProviderAccountLink(context, started.url)
+                                                }
+                                            } catch (cancelled: CancellationException) {
+                                                throw cancelled
+                                            } catch (err: Throwable) {
+                                                isErrorBanner = true
+                                                busyMessage = "无法发起登录：${err.message ?: err.javaClass.simpleName}"
                                             }
-                                        } catch (cancelled: CancellationException) {
-                                            throw cancelled
-                                        } catch (err: Throwable) {
-                                            isErrorBanner = true
-                                            busyMessage = "无法发起登录：${err.message ?: err.javaClass.simpleName}"
                                         }
-                                    }
-                                },
-                            )
+                                    },
+                                )
+                            }
+                            if (showGrokOption) {
+                                MagpieBrandRow(
+                                    logoRes = magpieBrandLogoRes("grok"),
+                                    accent = Color(0xFF111827),
+                                    title = "Grok · xAI",
+                                    subtitle = "原生 xAI 设备码接入 Grok 订阅",
+                                    tagText = "设备码",
+                                    connectedCount = softwareAccounts.count { it.authMode == ProviderAuthModes.XAI_GROK },
+                                    showDivider = filteredOAuth.isNotEmpty(),
+                                    onClick = {
+                                        val profile = ProviderConnectionProfile.XAI_GROK
+                                        val used = providers.mapTo(hashSetOf()) { it.name }
+                                        val name = generateSequence(1) { it + 1 }
+                                            .map { String.format(Locale.getDefault(), accountNameFormat, profile.displayName, it) }
+                                            .first { it !in used }
+                                        pendingDirect = SoftwareAccountConnection.draft(profile, name)
+                                    },
+                                )
+                            }
                         }
-                        MagpieBrandRow(
-                            badge = "GK",
-                            accent = Color(0xFF111827),
-                            title = "Grok · xAI（设备码登录）",
-                            subtitle = "通过 Nexo 原生 xAI 设备码通道接入 Grok 订阅",
-                            tagText = "原生设备码",
-                            connectedCount = softwareAccounts.count { it.authMode == ProviderAuthModes.XAI_GROK },
-                            showDivider = filteredOAuth.isNotEmpty(),
-                            onClick = {
-                                val profile = ProviderConnectionProfile.XAI_GROK
-                                val used = providers.mapTo(hashSetOf()) { it.name }
-                                val name = generateSequence(1) { it + 1 }
-                                    .map { String.format(Locale.getDefault(), accountNameFormat, profile.displayName, it) }
-                                    .first { it !in used }
-                                pendingDirect = SoftwareAccountConnection.draft(profile, name)
-                            },
-                        )
                     }
                 }
                 if (globalPresets.isNotEmpty()) {
@@ -1227,13 +1222,13 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                     }
                     item(key = "global-api-list") {
                         NexoSettingsCard(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 4.dp),
                             insideMargin = PaddingValues(0.dp),
                         ) {
                             globalPresets.forEachIndexed { index, preset ->
                                 val spec = brandSpecForPreset(preset)
                                 MagpieBrandRow(
-                                    badge = spec.badge,
+                                    logoRes = magpieBrandLogoRes(preset.id),
                                     accent = spec.accent,
                                     title = spec.displayName,
                                     subtitle = spec.tagline,
@@ -1252,16 +1247,20 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
             2 -> {
                 if (daemonProviders.isEmpty() && daemonAccounts.isEmpty() && softwareAccounts.isEmpty() && relayAccounts.isEmpty()) {
                     item(key = "pool-empty") {
-                        NexoSettingsCard(Modifier.padding(16.dp)) {
+                        NexoSettingsCard(Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 6.dp)) {
                             Column(
                                 modifier = Modifier.fillMaxWidth().padding(20.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Icon(Icons.Rounded.Hub, contentDescription = null, modifier = Modifier.size(36.dp), tint = MiuixTheme.colorScheme.primary)
+                                UnifiedBrandAvatar(
+                                    logoRes = R.drawable.brand_logo_magpie,
+                                    size = 44.dp,
+                                    cornerRadius = 12.dp,
+                                )
                                 Text("反代账号与 Key 池为空", style = MiuixTheme.textStyles.body1, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "去「国内平台」或「海外账号」接入账号后，所有通道会自动汇聚到喜鹊网关并参与智能轮询与容灾。",
+                                    "去「国内平台」或「海外账号」接入账号后，所有通道会自动汇聚到账号网关并参与智能轮询与容灾。",
                                     style = MiuixTheme.textStyles.footnote1,
                                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                 )
@@ -1277,7 +1276,7 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                     }
                     item(key = "pool-key-providers") {
                         NexoSettingsCard(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 4.dp),
                             insideMargin = PaddingValues(0.dp),
                         ) {
                             daemonProviders.forEachIndexed { index, item ->
@@ -1287,18 +1286,16 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(RoundedCornerShape(11.dp))
-                                            .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f)),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp), tint = MiuixTheme.colorScheme.primary)
-                                    }
+                                    UnifiedBrandAvatar(
+                                        logoRes = item.preset.takeIf(String::isNotBlank)?.let(::magpieBrandLogoRes),
+                                        fallbackIcon = Icons.Rounded.Key,
+                                        tint = MiuixTheme.colorScheme.primary,
+                                        size = 36.dp,
+                                        cornerRadius = 10.dp,
+                                    )
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Text(item.name, style = MiuixTheme.textStyles.body2, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(sanitizeGatewayLabel(item.name), style = MiuixTheme.textStyles.body2, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             if (item.region.isNotBlank()) {
                                                 StatusBadge(item.region, MiuixTheme.colorScheme.primary)
                                             }
@@ -1307,7 +1304,7 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                                             text = buildString {
                                                 append("${item.keyCount} 个 Key")
                                                 if (item.keyPreview.isNotBlank()) append(" (${item.keyPreview})")
-                                                val ep = item.chatUrl.ifBlank { item.anthropicUrl }
+                                                val ep = maskGatewayDisplayUrl(item.chatUrl.ifBlank { item.anthropicUrl })
                                                 if (ep.isNotBlank()) append(" · ${ep.removePrefix("https://")}")
                                             },
                                             style = MiuixTheme.textStyles.footnote2,
@@ -1359,7 +1356,7 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                     }
                     item(key = "pool-oauth-list") {
                         NexoSettingsCard(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 4.dp),
                             insideMargin = PaddingValues(0.dp),
                         ) {
                             daemonAccounts.forEachIndexed { index, account ->
@@ -1369,20 +1366,11 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(RoundedCornerShape(11.dp))
-                                            .background(Color(0xFF10A37F).copy(alpha = 0.14f)),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = account.agent.take(2).uppercase(),
-                                            style = MiuixTheme.textStyles.footnote1,
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color(0xFF10A37F),
-                                        )
-                                    }
+                                    UnifiedBrandAvatar(
+                                        logoRes = magpieBrandLogoRes(account.agent),
+                                        size = 36.dp,
+                                        cornerRadius = 10.dp,
+                                    )
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Text(
@@ -1464,6 +1452,7 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                                 NexoSettingsArrowPreference(
                                     title = provider.name,
                                     summary = summary,
+                                    startAction = { ProviderIcon(provider) },
                                     enabled = directState?.isBusy != true,
                                     onClick = { onOpenProvider(provider.id) },
                                 )
@@ -1479,6 +1468,7 @@ internal fun MagpieAccountsScreen(onBack: () -> Unit, onOpenProvider: (String) -
                                 NexoSettingsArrowPreference(
                                     title = provider.name,
                                     summary = stringResource(R.string.magpie_legacy_account_summary),
+                                    startAction = { ProviderIcon(provider) },
                                     enabled = directState?.isBusy != true,
                                     onClick = { onOpenProvider(provider.id) },
                                 )
@@ -1500,25 +1490,28 @@ private fun MagpieHeroGatewayCard(
     modelCount: Int,
     syncing: Boolean,
     gatewayProviderName: String?,
+    pageHorizontal: Dp,
     onSyncModels: () -> Unit,
     onRestartGateway: () -> Unit,
     onOpenGatewayDetail: (() -> Unit)?,
 ) {
     val colors = MiuixTheme.colorScheme
-    val pulseTransition = rememberInfiniteTransition(label = "magpie-dot")
-    val dotAlpha by pulseTransition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1100), RepeatMode.Reverse),
-        label = "dot-alpha",
-    )
+    val dotAlphaState = if (online && io.github.mangi.nexo.ui.components.rememberIsForegroundAnimationActive()) {
+        val pulseTransition = rememberInfiniteTransition(label = "magpie-dot")
+        pulseTransition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(1100), RepeatMode.Reverse),
+            label = "dot-alpha",
+        )
+    } else null
     val dotColor by animateColorAsState(
         targetValue = if (online) Color(0xFF10B981) else Color(0xFFF59E0B),
         label = "dot-color",
     )
 
     NexoSettingsCard(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 6.dp),
         insideMargin = PaddingValues(0.dp),
     ) {
         Column(
@@ -1540,18 +1533,14 @@ private fun MagpieHeroGatewayCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(colors.primary.copy(alpha = 0.16f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Rounded.Hub, contentDescription = null, modifier = Modifier.size(24.dp), tint = colors.primary)
-                }
+                UnifiedBrandAvatar(
+                    logoRes = R.drawable.brand_logo_magpie,
+                    size = 40.dp,
+                    cornerRadius = 11.dp,
+                )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("喜鹊多账号反代网关", style = MiuixTheme.textStyles.body1, fontWeight = FontWeight.Bold)
+                        Text("多账号反代网关", style = MiuixTheme.textStyles.body1, fontWeight = FontWeight.Bold)
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
@@ -1560,7 +1549,12 @@ private fun MagpieHeroGatewayCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            Box(Modifier.size(6.dp).alpha(if (online) dotAlpha else 1f).background(dotColor, CircleShape))
+                            Box(
+                                Modifier
+                                    .size(6.dp)
+                                    .graphicsLayer { alpha = if (online) dotAlphaState?.value ?: 1f else 1f }
+                                    .background(dotColor, CircleShape),
+                            )
                             Text(
                                 text = if (online) "在线" else "启动中",
                                 style = MiuixTheme.textStyles.footnote2,
@@ -1584,19 +1578,13 @@ private fun MagpieHeroGatewayCard(
                 HeroKpiPill("已同步模型", modelCount.toString(), Modifier.weight(1f))
             }
 
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                NexoTextButton(
-                    text = if (syncing) "同步中…" else "同步可用模型",
-                    enabled = !syncing,
-                    modifier = Modifier.weight(1f),
-                    onClick = onSyncModels,
-                )
-                NexoTextButton(
-                    text = "重启网关",
-                    enabled = !syncing,
-                    onClick = onRestartGateway,
-                )
-            }
+            NexoEqualButtonRow(
+                actions = listOf(
+                    NexoDialogActionSpec(if (syncing) "同步中…" else "同步可用模型", enabled = !syncing, primary = true, onClick = onSyncModels),
+                    NexoDialogActionSpec("重启网关", enabled = !syncing, onClick = onRestartGateway),
+                ),
+                buttonHeight = 42.dp,
+            )
 
             if (gatewayProviderName != null && onOpenGatewayDetail != null) {
                 Row(
@@ -1640,7 +1628,8 @@ private fun HeroKpiPill(label: String, value: String, modifier: Modifier = Modif
 
 @Composable
 private fun MagpieBrandRow(
-    badge: String,
+    @DrawableRes logoRes: Int?,
+    fallbackIcon: ImageVector = Icons.Rounded.Hub,
     accent: Color,
     title: String,
     subtitle: String,
@@ -1656,7 +1645,7 @@ private fun MagpieBrandRow(
                 Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
-                    .height(0.6.dp)
+                    .height(0.5.dp)
                     .background(colors.dividerLine.copy(alpha = 0.24f)),
             )
         }
@@ -1664,26 +1653,18 @@ private fun MagpieBrandRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = 13.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(accent.copy(alpha = 0.14f))
-                    .border(0.8.dp, accent.copy(alpha = 0.28f), RoundedCornerShape(13.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = badge,
-                    fontSize = if (badge.length >= 3) 11.sp else 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = accent,
-                )
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            UnifiedBrandAvatar(
+                logoRes = logoRes,
+                fallbackIcon = fallbackIcon,
+                tint = accent,
+                size = 38.dp,
+                cornerRadius = 10.dp,
+            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = title,
                     style = MiuixTheme.textStyles.body1,
@@ -1701,7 +1682,7 @@ private fun MagpieBrandRow(
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (connectedCount > 0) {
                     StatusBadge("已接 $connectedCount", Color(0xFF10B981))
@@ -1723,9 +1704,9 @@ private fun MagpieBrandRow(
 private fun StatusBadge(text: String, accent: Color) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(accent.copy(alpha = 0.13f))
-            .padding(horizontal = 8.dp, vertical = 3.dp),
+            .clip(RoundedCornerShape(7.dp))
+            .background(accent.copy(alpha = 0.12f))
+            .padding(horizontal = 7.dp, vertical = 2.5.dp),
     ) {
         Text(
             text = text,
@@ -1764,17 +1745,17 @@ private fun agentDisplayName(agent: String): String = when (agent.lowercase()) {
     "codex" -> "Codex · ChatGPT"
     "chatgpt-api" -> "ChatGPT API"
     "copilot" -> "GitHub Copilot"
-    "gemini" -> "Gemini · Google"
-    "antigravity" -> "Antigravity · Google"
-    "claude" -> "Claude · Anthropic"
-    "workbuddy" -> "WorkBuddy · 腾讯国内版"
-    "workbuddy-ai" -> "WorkBuddy AI · 国际版"
+    "gemini" -> "Google Gemini"
+    "antigravity" -> "Antigravity"
+    "claude" -> "Claude"
+    "workbuddy" -> "WorkBuddy 国内版"
+    "workbuddy-ai" -> "WorkBuddy 国际版"
     "trae-cn" -> "TRAE CN"
-    "qoder-cn" -> "Qoder CN · 国内版"
-    "qoder" -> "Qoder · 国际版"
-    "qwenwork" -> "千问办公 · QwenWork"
+    "qoder-cn" -> "Qoder 国内版"
+    "qoder" -> "Qoder 国际版"
+    "qwenwork" -> "千问办公"
     "mimo-app" -> "小米 MiMo"
-    "zcode" -> "ZCode · 智谱 / Z.ai"
+    "zcode" -> "智谱 ZCode"
     else -> agent
 }
 

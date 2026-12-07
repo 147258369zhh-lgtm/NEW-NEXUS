@@ -1,10 +1,10 @@
 <resources>
-    <string name="provider_magpie_mode">内置喜鹊 · 对话 API</string>
-    <string name="provider_magpie_summary">由 Nexo 在手机上运行喜鹊核心，向所选提供商发送请求。需要提供商授权的 API Key，不等于订阅账号登录。</string>
+    <string name="provider_magpie_mode">内置网关 · 对话 API</string>
+    <string name="provider_magpie_summary">由 Nexo 在手机上运行网关核心，向所选提供商发送请求。需要提供商授权的 API Key，不等于订阅账号登录。</string>
     <string name="provider_magpie_https_required">请填写公网 HTTPS API 基础地址，地址不得含凭据或查询参数。</string>
     <string name="provider_magpie_key_required">请填写此服务商授权的 API Key。</string>
-    <string name="provider_magpie_no_custom_fields">内置喜鹊不使用自定义请求头或请求体，请移除这些设置或改用标准对话 API。</string>
-    <string name="magpie_accounts_title">喜鹊</string>
+    <string name="provider_magpie_no_custom_fields">内置网关不使用自定义请求头或请求体，请移除这些设置或改用标准对话 API。</string>
+    <string name="magpie_accounts_title">网关</string>
     <string name="magpie_accounts_entry_summary">连接和管理软件账号，不用填 API Key</string>
     <string name="magpie_account_add_heading">接入软件账号</string>
     <string name="magpie_account_intro">授权、同步目录并确认试跑成功后，账号才会出现在已配置提供商。</string>
@@ -20,7 +20,7 @@
     <string name="magpie_account_reauthorize">打开检查账号或重新授权</string>
     <string name="magpie_account_model_count">%1$d 个已启用模型</string>
     <string name="magpie_account_named_model_count">%1$s · %2$d 个已启用模型</string>
-    <string name="magpie_legacy_accounts">已有喜鹊 API 转接</string>
+    <string name="magpie_legacy_accounts">已有网关 API 转接</string>
     <string name="magpie_legacy_account_summary">使用原有 API Key，不是软件账号授权</string>
     <string name="magpie_trial_title">验证一个模型</string>
     <string name="magpie_trial_summary">请选择一个模型发送短文本试跑，可能消耗该账号的额度。首次仅启用试跑通过的模型。</string>

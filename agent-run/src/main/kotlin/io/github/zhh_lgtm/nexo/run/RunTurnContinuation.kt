@@ -6,17 +6,17 @@ class RunTurnContinuation {
 
     enum class ToolBatchProgress { CONTINUE, GUIDE, STOP }
 
-    private var previousChecks = emptyList<FileCheck>()
-    private var unchangedCount = 0
+    @PublishedApi internal var previousChecks = emptyList<FileCheck>()
+    @PublishedApi internal var unchangedCount = 0
 
-    fun consumeSteering(acceptsSteering: Boolean, consume: () -> Boolean): Boolean {
+    inline fun consumeSteering(acceptsSteering: Boolean, consume: () -> Boolean): Boolean {
         if (!acceptsSteering || !consume()) return false
         resetProgress()
         return true
     }
 
     /** User steering precedes a workflow step; only then can the host seal the steering queue. */
-    fun afterModelReply(
+    inline fun afterModelReply(
         acceptsSteering: Boolean,
         consumePending: () -> Boolean,
         advanceWorkflow: () -> Boolean,
@@ -25,7 +25,7 @@ class RunTurnContinuation {
         advanceWorkflow() || consumeSteering(acceptsSteering, consumeOrSeal)
 
     /** A missing comparable receipt represents a failed check or another tool, and resets the streak. */
-    fun afterFileCheckBatch(
+    inline fun afterFileCheckBatch(
         receipts: List<FileCheck?>,
         beforeStop: () -> Unit,
         consumePending: () -> Boolean,
@@ -47,7 +47,8 @@ class RunTurnContinuation {
         }
     }
 
-    private fun resetProgress() {
+    @PublishedApi
+    internal fun resetProgress() {
         previousChecks = emptyList()
         unchangedCount = 0
     }

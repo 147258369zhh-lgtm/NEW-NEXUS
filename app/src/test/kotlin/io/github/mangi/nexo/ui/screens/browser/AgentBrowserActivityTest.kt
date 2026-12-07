@@ -3,6 +3,7 @@ package io.github.mangi.nexo.ui.screens.browser
 import android.app.Application
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -23,6 +24,12 @@ class AgentBrowserActivityTest {
         val info = context.packageManager.getActivityInfo(component, 0)
         assertFalse(info.exported)
         assertEquals(context.applicationInfo.processName ?: context.packageName, info.processName ?: context.packageName)
+        val requiredChanges = ActivityInfo.CONFIG_ORIENTATION or
+            ActivityInfo.CONFIG_SCREEN_SIZE or
+            ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE or
+            ActivityInfo.CONFIG_SCREEN_LAYOUT or
+            ActivityInfo.CONFIG_KEYBOARD_HIDDEN
+        assertEquals(requiredChanges, info.configChanges and requiredChanges)
     }
 
     @Test

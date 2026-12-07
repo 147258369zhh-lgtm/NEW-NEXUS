@@ -1,7 +1,9 @@
 package io.github.mangi.nexo.agent.model
 
 import io.github.mangi.nexo.agent.runtime.AgentRunController
+import io.github.mangi.nexo.agent.runtime.AgentRunMetricsStore
 import io.github.mangi.nexo.agent.runtime.AgentTokenUsage
+import io.github.mangi.nexo.agent.runtime.mergeCumulative
 import io.github.mangi.nexo.data.repository.LocalModelPerformanceResult
 import io.github.mangi.nexo.data.repository.LocalModelRecord
 import io.github.mangi.nexo.data.repository.LocalModelRepository
@@ -56,14 +58,25 @@ internal object LocalModelNativeBenchmark {
                     withContext(Dispatchers.IO) {
                         val started = System.nanoTime()
                         var usage: AgentTokenUsage? = null
-                        val response = provider.complete(request, controller) { event ->
-                            if (event is ProviderEvent.Usage) usage = event.usage
+                        val response = provider.completeSuspend(request, controller) { event ->
+                            if (event is ProviderEvent.Usage) {
+                                usage = usage?.mergeCumulative(event.usage) ?: event.usage
+                            }
                         }
                         controller.throwIfCancelled()
                         require(response.assistantMessage.optString("content").isNotBlank()) {
                             "本地模型测速没有返回文本"
                         }
                         val elapsed = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
+                        AgentRunMetricsStore.recordUtilityModelUsage(
+                            operation = "local_benchmark",
+                            providerId = config.providerId,
+                            modelId = record.id,
+                            modelName = record.displayName.ifBlank { record.id },
+                            usage = usage,
+                            durationMs = elapsed,
+                            succeeded = true,
+                        )
                         val tokens = usage?.outputTokens?.takeIf { it > 0 }
                         val metrics = usage?.localRuntime
                         LocalModelPerformanceResult(

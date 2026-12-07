@@ -128,7 +128,7 @@ internal object EmbeddedMagpieDaemon {
             stopLocked()
             val binary = File(context.applicationInfo.nativeLibraryDir, "libnexo_magpie_exec.so")
             if (!binary.isFile || !binary.canExecute()) {
-                throw AgentModelFailure("EMBEDDED_MAGPIE_UNAVAILABLE", false, "当前安装包缺少可执行的喜鹊内核。")
+                throw AgentModelFailure("EMBEDDED_MAGPIE_UNAVAILABLE", false, "当前安装包缺少可执行的网关内核。")
             }
             val magpieHome = context.filesDir.resolve("magpie").apply { mkdirs() }
             val magpieCache = context.cacheDir.resolve("magpie-daemon-cache").apply { mkdirs() }
@@ -150,7 +150,7 @@ internal object EmbeddedMagpieDaemon {
                     }
                     .start()
             } catch (_: IOException) {
-                throw AgentModelFailure("EMBEDDED_MAGPIE_UNAVAILABLE", false, "无法启动喜鹊守护进程。")
+                throw AgentModelFailure("EMBEDDED_MAGPIE_UNAVAILABLE", false, "无法启动网关守护进程。")
             }
             val handshakeTask = FutureTask {
                 val payload = JSONObject()
@@ -165,16 +165,16 @@ internal object EmbeddedMagpieDaemon {
                 handshakeTask.get(10, TimeUnit.SECONDS)
             } catch (_: TimeoutException) {
                 process.destroyForcibly()
-                throw AgentModelFailure("EMBEDDED_MAGPIE_UNAVAILABLE", false, "喜鹊网关启动超时。")
+                throw AgentModelFailure("EMBEDDED_MAGPIE_UNAVAILABLE", false, "账号网关启动超时。")
             } catch (_: ExecutionException) {
                 process.destroyForcibly()
-                throw AgentModelFailure("EMBEDDED_MAGPIE_UNAVAILABLE", false, "喜鹊网关启动失败或提前退出。")
+                throw AgentModelFailure("EMBEDDED_MAGPIE_UNAVAILABLE", false, "账号网关启动失败或提前退出。")
             } finally {
                 handshakeTask.cancel(true)
             }
             val port = EmbeddedMagpieConnection.daemonPortFromHandshake(line) ?: run {
                 process.destroyForcibly()
-                throw AgentModelFailure("EMBEDDED_MAGPIE_UNAVAILABLE", false, "喜鹊网关握手格式无效。")
+                throw AgentModelFailure("EMBEDDED_MAGPIE_UNAVAILABLE", false, "账号网关握手格式无效。")
             }
             val session = Session(port, capability)
             activeProcess = process

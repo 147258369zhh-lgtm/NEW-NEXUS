@@ -1,13 +1,18 @@
 package io.github.mangi.nexo.ui.screens.memory
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DataUsage
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -18,11 +23,19 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import io.github.mangi.nexo.R
 import io.github.mangi.nexo.ui.components.NexoSettingsTabs
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.agent.memory.*
 import io.github.mangi.nexo.agent.skill.SkillEvolution
 import io.github.mangi.nexo.agent.control.NexoSettingsControlPlane
+import io.github.mangi.nexo.application.memory.MemoryWorkspaceFacade
+import io.github.mangi.nexo.data.model.ModelRoleSettings
+import io.github.mangi.nexo.data.model.ProviderSetting
+import io.github.mangi.nexo.data.repository.ProviderRepository
+import io.github.mangi.nexo.data.repository.RuntimeConfigRepository
 import io.github.zhh_lgtm.nexo.application.api.SettingsActorKind
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalNexoThemeTokens
+import io.github.zhh_lgtm.nexo.ui.foundation.NexoHairlineDivider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -32,14 +45,13 @@ import org.json.JSONObject
 import io.github.mangi.nexo.ui.components.NexoCompactAction
 import io.github.mangi.nexo.ui.components.NexoIconTile
 import io.github.mangi.nexo.ui.components.NexoIconTone
+import io.github.mangi.nexo.ui.components.NexoSettingsArrowPreference
 import io.github.mangi.nexo.ui.components.NexoStatusPill
 import io.github.mangi.nexo.ui.components.NexoStatusTone
-import io.github.mangi.nexo.ui.components.nexoCardSurface
 import top.yukonga.miuix.kmp.basic.*
 import io.github.mangi.nexo.ui.components.NexoSettingsCard as Card
 import io.github.mangi.nexo.ui.components.NexoSettingsSwitchPreference as SwitchPreference
 import io.github.mangi.nexo.ui.components.NexoSettingsDropdownPreference as OverlayDropdownPreference
-import top.yukonga.miuix.kmp.preference.*
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** Compact settings for the memory workspace; the learning screen still uses its own maintenance panel. */
@@ -47,16 +59,30 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal fun MemoryAutomationSettingsPanel(
     memoryEnabled: Boolean? = null,
     onMemoryEnabledChange: ((Boolean) -> Unit)? = null,
+    onOpenSystemEnhance: (() -> Unit)? = null,
+    onOpenModelSettings: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current.applicationContext
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
     val scope = rememberCoroutineScope()
     val codec = remember { Json { encodeDefaults = true } }
+    val workspaceFacade = remember(context) { MemoryWorkspaceFacade(context) }
+    val masterOn = memoryEnabled != false
     var settings by remember(context) { mutableStateOf(MemoryAutomationSettingsStore.read(context)) }
     var diagnostics by remember(context) { mutableStateOf(MemoryAutomationSettingsStore.readDiagnostics(context)) }
-    val queueSize by remember(context) {
-        io.github.mangi.nexo.fork.learning.LearningDatabase.get(context).memoryDao().observeQueueSize()
-    }.collectAsState(initial = 0)
+    val queueSize by remember(workspaceFacade) {
+        workspaceFacade.observeQueueSize()
+    }.collectAsStateWithLifecycle(initialValue = 0)
+    val modelRoles by remember(context) { RuntimeConfigRepository.modelRoleSettingsFlow() }
+        .collectAsStateWithLifecycle(initialValue = ModelRoleSettings())
+    val providers by remember(context) { ProviderRepository.providersFlow() }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val extractionModelLabel by produceState("检测中…", modelRoles, providers) {
+        value = withContext(Dispatchers.IO) { resolveMemoryExtractionModelLabel(modelRoles, providers) }
+    }
     var skillEnabled by remember(context) { mutableStateOf(SkillEvolution.enabled(context)) }
+    var episodicEnabled by remember(context) { mutableStateOf(EpisodicCapsuleSettingsStore.isEnabled(context)) }
+    var showConditions by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -66,7 +92,10 @@ internal fun MemoryAutomationSettingsPanel(
     LaunchedEffect(context) {
         MemoryAutomationSettingsStore.observeDiagnostics(context).collect { diagnostics = it }
     }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { skillEnabled = SkillEvolution.enabled(context) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        skillEnabled = SkillEvolution.enabled(context)
+        episodicEnabled = EpisodicCapsuleSettingsStore.isEnabled(context)
+    }
 
     fun persist(errorMessage: String, write: suspend () -> Unit) {
         if (busy) return
@@ -82,6 +111,7 @@ internal fun MemoryAutomationSettingsPanel(
             } finally {
                 settings = MemoryAutomationSettingsStore.read(context)
                 skillEnabled = SkillEvolution.enabled(context)
+                episodicEnabled = EpisodicCapsuleSettingsStore.isEnabled(context)
                 busy = false
             }
         }
@@ -102,30 +132,41 @@ internal fun MemoryAutomationSettingsPanel(
         Modifier.fillMaxWidth().padding(vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp), insideMargin = PaddingValues(0.dp)) {
+        Card(Modifier.fillMaxWidth().padding(horizontal = pageHorizontal), insideMargin = PaddingValues(0.dp)) {
             if (memoryEnabled != null) {
                 SwitchPreference(
                     title = stringResource(R.string.ui_enable_memory_4b69b7),
-                    summary = "在对话中自动检索并注入分层长期记忆与工作笔记",
                     checked = memoryEnabled,
                     enabled = onMemoryEnabledChange != null,
                     onCheckedChange = { onMemoryEnabledChange?.invoke(it) },
                 )
+                NexoHairlineDivider(Modifier.padding(horizontal = 16.dp))
             }
             SwitchPreference(
                 title = "主动记忆提取",
-                summary = "回合结束后在后台自动沉淀用户偏好、项目决策与经验",
                 checked = settings.extractMemory,
-                enabled = !busy,
+                enabled = !busy && masterOn,
                 onCheckedChange = { enabled ->
                     if (settings.extractMemory != enabled) {
                         updateSettings(settings.copy(extractMemory = enabled))
                     }
                 },
             )
+            NexoHairlineDivider(Modifier.padding(horizontal = 16.dp))
+            SwitchPreference(
+                title = "夜间情景胶囊",
+                summary = "按日提炼通知、笔记与日程为情景时间线",
+                checked = episodicEnabled,
+                enabled = !busy && masterOn,
+                onCheckedChange = { enabled ->
+                    persist("情景胶囊设置未能应用，请重试。") {
+                        EpisodicCapsuleSettingsStore.setEnabled(context, enabled)
+                    }
+                },
+            )
+            NexoHairlineDivider(Modifier.padding(horizontal = 16.dp))
             SwitchPreference(
                 title = "Skill 自进化",
-                summary = "从真实工具回执中提炼并升级可复用的操作技能",
                 checked = skillEnabled,
                 enabled = !busy,
                 onCheckedChange = { enabled ->
@@ -134,64 +175,149 @@ internal fun MemoryAutomationSettingsPanel(
                     }
                 },
             )
+            NexoHairlineDivider(Modifier.padding(horizontal = 16.dp))
+            NexoSettingsArrowPreference(
+                title = "记忆整理模型",
+                summary = "在云端模型与路由的「模型策略」中可单独指定",
+                trailingValue = extractionModelLabel,
+                enabled = !busy,
+                onClick = onOpenModelSettings,
+            )
         }
 
         MemoryPolicyGroup(
             title = "提取类型",
             icon = Icons.Rounded.Memory,
             tone = NexoIconTone.MEMORY,
-            status = if (settings.extractMemory) "自动提取" else "已暂停",
-            statusTone = if (settings.extractMemory) NexoStatusTone.Positive else NexoStatusTone.Neutral,
+            status = when {
+                !masterOn -> "记忆已关闭"
+                settings.extractMemory -> "自动提取"
+                else -> "已暂停"
+            },
+            statusTone = if (masterOn && settings.extractMemory) NexoStatusTone.Positive else NexoStatusTone.Neutral,
         ) {
             SwitchPreference(
                 title = "偏好与习惯",
-                summary = "长期稳定的沟通风格与个人偏好",
                 checked = settings.capturePreferences,
-                enabled = !busy && settings.extractMemory,
+                enabled = !busy && masterOn && settings.extractMemory,
                 onCheckedChange = { updateSettings(settings.copy(capturePreferences = it)) },
             )
             SwitchPreference(
                 title = "事实与会话决定",
-                summary = "项目架构约定、关键事实与明确决定",
                 checked = settings.captureDecisions,
-                enabled = !busy && settings.extractMemory,
+                enabled = !busy && masterOn && settings.extractMemory,
                 onCheckedChange = { updateSettings(settings.copy(captureDecisions = it)) },
             )
             SwitchPreference(
-                title = "从真实回执积累经验",
-                summary = "排障路径、工具验证与可复用操作步骤",
+                title = "经验与排错方法",
                 checked = settings.captureProcedures,
-                enabled = !busy && settings.extractMemory,
+                enabled = !busy && masterOn && settings.extractMemory,
                 onCheckedChange = { updateSettings(settings.copy(captureProcedures = it)) },
             )
         }
 
+        val conditionSummary = remember(settings.chargingOnly, settings.screenOffOnly, settings.unmeteredOnly) {
+            listOfNotNull(
+                "仅充电".takeIf { settings.chargingOnly },
+                "仅熄屏".takeIf { settings.screenOffOnly },
+                "仅 Wi-Fi".takeIf { settings.unmeteredOnly },
+            ).ifEmpty { listOf("无额外限制") }.joinToString(" · ")
+        }
         MemoryPolicyGroup(
             title = "空闲整理与预算",
             icon = Icons.Rounded.Schedule,
             tone = NexoIconTone.AUTOMATION,
-            status = if (settings.idleEnabled) "每日 ${settings.dailyLimit} 次" else "仅手动",
-            statusTone = if (settings.idleEnabled) NexoStatusTone.Positive else NexoStatusTone.Neutral,
+            status = when {
+                !masterOn -> "记忆已关闭"
+                settings.idleEnabled -> "每日 ${settings.dailyLimit} 次"
+                else -> "仅手动"
+            },
+            statusTone = if (masterOn && settings.idleEnabled) NexoStatusTone.Positive else NexoStatusTone.Neutral,
         ) {
             SwitchPreference(
                 title = "空闲时自动整理",
-                summary = "设备空闲时自动归并重复记忆并清理过期便签",
                 checked = settings.idleEnabled,
-                enabled = !busy,
+                enabled = !busy && masterOn,
                 onCheckedChange = { updateSettings(settings.copy(idleEnabled = it)) },
             )
             NumberChoice(
                 "每日请求上限",
-                listOf(1, 3, 6, 12, 20),
+                listOf(6, 12, 24, 36, 50),
                 settings.dailyLimit,
                 "次",
-                enabled = !busy && settings.idleEnabled,
+                enabled = !busy && masterOn,
             ) {
                 updateSettings(settings.copy(dailyLimit = it))
             }
-            NumberChoice("局部记忆有效期", listOf(7, 14, 30, 90, 180), settings.retentionDays, "天", enabled = !busy) {
+            NumberChoice("局部记忆有效期", listOf(7, 14, 30, 90, 180), settings.retentionDays, "天", enabled = !busy && masterOn) {
                 updateSettings(settings.copy(retentionDays = it))
             }
+            NexoHairlineDivider(Modifier.padding(horizontal = 16.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = !busy && masterOn) { showConditions = !showConditions }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "后台整理条件",
+                        style = MiuixTheme.textStyles.body1,
+                        color = if (masterOn) MiuixTheme.colorScheme.onSurface else MiuixTheme.colorScheme.disabledOnSurface,
+                    )
+                    Text(
+                        text = "$conditionSummary · 每 ${settings.intervalMinutes} 分钟",
+                        style = MiuixTheme.textStyles.footnote2,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Icon(
+                    imageVector = if (showConditions) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (showConditions) "收起后台整理条件" else "展开后台整理条件",
+                    tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                )
+            }
+            AnimatedVisibility(visible = showConditions) {
+                Column(Modifier.fillMaxWidth()) {
+                    SwitchPreference(
+                        title = "仅充电时",
+                        checked = settings.chargingOnly,
+                        enabled = !busy && masterOn && settings.idleEnabled,
+                        onCheckedChange = { updateSettings(settings.copy(chargingOnly = it)) },
+                    )
+                    SwitchPreference(
+                        title = "仅熄屏时",
+                        checked = settings.screenOffOnly,
+                        enabled = !busy && masterOn && settings.idleEnabled,
+                        onCheckedChange = { updateSettings(settings.copy(screenOffOnly = it)) },
+                    )
+                    SwitchPreference(
+                        title = "仅非计费网络 (Wi-Fi)",
+                        checked = settings.unmeteredOnly,
+                        enabled = !busy && masterOn && settings.idleEnabled,
+                        onCheckedChange = { updateSettings(settings.copy(unmeteredOnly = it)) },
+                    )
+                    NumberChoice(
+                        "检查间隔",
+                        listOf(15, 30, 60, 180, 360),
+                        settings.intervalMinutes,
+                        "分钟",
+                        enabled = !busy && masterOn && settings.idleEnabled,
+                    ) { updateSettings(settings.copy(intervalMinutes = it)) }
+                    NumberChoice(
+                        "任务结束后等待",
+                        listOf(1, 5, 10, 30, 60),
+                        settings.quietMinutes,
+                        "分钟",
+                        enabled = !busy && masterOn && settings.idleEnabled,
+                    ) { updateSettings(settings.copy(quietMinutes = it)) }
+                }
+            }
+            NexoHairlineDivider(Modifier.padding(horizontal = 16.dp))
             Column(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -222,7 +348,7 @@ internal fun MemoryAutomationSettingsPanel(
                 ) {
                     NexoCompactAction(
                         text = "立即整理与提取",
-                        enabled = !busy && settings.extractMemory,
+                        enabled = !busy && masterOn && settings.extractMemory,
                         onClick = {
                             MemoryAutomationSettingsStore.status(context, "已触发手动整理…")
                             MemoryMaintenanceScheduler.enqueue(context, manual = true)
@@ -231,6 +357,8 @@ internal fun MemoryAutomationSettingsPanel(
                 }
             }
         }
+
+        ColorOsBreenoSyncCard(onOpenSystemEnhance = onOpenSystemEnhance)
 
         error?.let {
             Text(
@@ -241,6 +369,23 @@ internal fun MemoryAutomationSettingsPanel(
             )
         }
     }
+}
+
+private suspend fun resolveMemoryExtractionModelLabel(
+    roles: ModelRoleSettings,
+    providers: List<ProviderSetting>,
+): String {
+    val config = runCatching { MemoryMaintenanceWorker.resolveBackgroundLightModelConfig() }.getOrNull()
+        ?: return "未配置"
+    val provider = providers.firstOrNull { it.id == config.providerId }
+    val model = provider?.models?.firstOrNull { it.modelId == config.model || it.id == config.model }
+    val modelName = model?.displayName?.ifBlank { model.modelId } ?: config.model.ifBlank { "默认模型" }
+    val roleHint = when {
+        !roles.memoryModelId.isNullOrBlank() -> "专属"
+        !roles.auxiliaryModelId.isNullOrBlank() -> "辅助"
+        else -> "主模型"
+    }
+    return "$modelName · $roleHint"
 }
 
 internal class MemoryAutomationSettingsPanelState(
@@ -337,7 +482,7 @@ internal fun rememberMemoryAutomationSettingsPanel(): MemoryAutomationSettingsPa
             tone = NexoIconTone.DATA,
             status = "每日 ${settings.dailyLimit} 次",
         ) {
-            NumberChoice("每日请求上限", listOf(1, 3, 6, 12, 20), settings.dailyLimit, "次") { update(settings.copy(dailyLimit = it)) }
+            NumberChoice("每日请求上限", listOf(6, 12, 24, 36, 50), settings.dailyLimit, "次") { update(settings.copy(dailyLimit = it)) }
             NumberChoice("每次整理来源数", listOf(1, 2, 3, 5), settings.batchSize, "个") { update(settings.copy(batchSize = it)) }
             NumberChoice("局部记忆有效期", listOf(7, 14, 30, 90, 180), settings.retentionDays, "天") { update(settings.copy(retentionDays = it)) }
         }
@@ -355,8 +500,9 @@ private fun MemoryPolicyGroup(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
     Card(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        Modifier.fillMaxWidth().padding(horizontal = pageHorizontal),
         colors = CardDefaults.defaultColors(colors.surfaceContainer, colors.onSurface),
     ) {
         Column {
@@ -369,7 +515,7 @@ private fun MemoryPolicyGroup(
                 Text(title, Modifier.weight(1f), style = MiuixTheme.textStyles.body1, fontWeight = FontWeight.SemiBold)
                 NexoStatusPill(status, tone = statusTone)
             }
-            HorizontalDivider(color = colors.dividerLine.copy(alpha = .55f))
+            NexoHairlineDivider()
             Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), content = content)
         }
     }

@@ -7,6 +7,7 @@ import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import io.github.libxposed.api.XposedModuleInterface.SystemServerStartingParam
 import io.github.mangi.nexo.config.Prefs
 import io.github.mangi.nexo.core.HookInstallation
+import io.github.mangi.nexo.core.HookModuleGuard
 import io.github.mangi.nexo.core.ModuleConfig
 import io.github.mangi.nexo.core.ModuleLogger
 import io.github.mangi.nexo.core.safeLogType
@@ -30,6 +31,7 @@ class ModuleMain : XposedModule() {
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
         currentProcessName = param.processName
+        HookModuleGuard.currentProcessName = param.processName
         if (!shouldKeepLifecycleCallbacks(param)) {
             detach()
             return

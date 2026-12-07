@@ -15,6 +15,7 @@ import io.github.mangi.nexo.core.ModuleLogger
 import io.github.mangi.nexo.core.isPlaintextColorOsMemoryDatabase
 import io.github.mangi.nexo.core.safeLogType
 import io.github.libxposed.api.XposedModule
+import io.github.zhh_lgtm.nexo.kernel.api.HookModuleId
 import java.io.File
 import org.json.JSONObject
 
@@ -26,7 +27,7 @@ internal object ColorOsMemoryHooks {
         applicationInfo: ApplicationInfo,
     ): HookInstallation {
         val hooks = HookRegistrar(module, rootLogger, "ColorOsMemory")
-        return hooks.install {
+        val installation = hooks.install {
             val providerClass = HookSupport.findClassOrNull(
                 classLoader,
                 ColorOsMemoryBridgeProtocol.PROVIDER_CLASS,
@@ -69,14 +70,15 @@ internal object ColorOsMemoryHooks {
                     detail = "小布记忆加密连接未就绪，请检查前面的 DexKit 加载与目标定位日志",
                 )
             }
-            hooks.intercept(
+            hooks.interceptGuarded(
+                moduleId = HookModuleId.COLOROS_BREENO_MEMORY_SYNC,
                 id = "coloros-memory.provider-call",
                 executable = callMethod,
                 description = "小布记忆进程内只读查询桥",
             ) { chain ->
                 val method = chain.args.getOrNull(0) as? String
                 if (method != ColorOsMemoryBridgeProtocol.METHOD) {
-                    return@intercept chain.proceed()
+                    return@interceptGuarded chain.proceed()
                 }
                 handleBridgeCall(
                     provider = chain.thisObject as? ContentProvider,
@@ -86,6 +88,8 @@ internal object ColorOsMemoryHooks {
                 )
             }
         }
+        hooks.reportTelemetry(moduleId = HookModuleId.COLOROS_BREENO_MEMORY_SYNC)
+        return installation
     }
 
     private fun handleBridgeCall(

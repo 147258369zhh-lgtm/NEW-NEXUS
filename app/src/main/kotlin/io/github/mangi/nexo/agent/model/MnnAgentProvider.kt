@@ -1,12 +1,12 @@
 package io.github.mangi.nexo.agent.model
 
+import android.os.SystemClock
 import io.github.mangi.nexo.agent.runtime.AgentBillingTokens
 import io.github.mangi.nexo.agent.runtime.AgentRunController
 import io.github.mangi.nexo.agent.runtime.AgentTokenUsage
-import android.os.SystemClock
 import org.json.JSONObject
 
-internal object MnnAgentProvider : AgentProviderClient {
+internal object MnnAgentProvider : SuspendingAgentProviderClient {
     override val id: String = "mnn_builtin"
 
     override val capabilities: ProviderCapabilities = ProviderCapabilities(
@@ -20,6 +20,31 @@ internal object MnnAgentProvider : AgentProviderClient {
     )
 
     override fun complete(
+        request: ProviderRequest,
+        runController: AgentRunController,
+        onEvent: (ProviderEvent) -> Unit,
+    ): ProviderResponse {
+        val config = request.effectiveConfig
+        require(config.model.isNotBlank()) { "本地模型记录 ID 为空" }
+        onEvent(ProviderEvent.RequestStarted)
+        onEvent(ProviderEvent.ResponseHeaders(200))
+        val (_, exposedTools) = LocalTextToolProtocol.projectMessages(
+            source = request.messages,
+            tools = request.effectiveTools,
+            contextWindow = config.knownContextWindow,
+        )
+        LocalTextToolProtocol.bootstrapCall(request.messages, request.effectiveTools)?.let { call ->
+            val decoded = LocalTextToolProtocol.Decoded("", listOf(call), exposedTools)
+            onEvent(ProviderEvent.BlockStart(AssistantBlockKind.TEXT, 0))
+            LocalTextToolProtocol.emitCalls(decoded.calls, decoded.visibleText, onEvent = onEvent)
+            val assistant = LocalTextToolProtocol.assistantMessage(decoded, "stop")
+            onEvent(ProviderEvent.Completed(assistant.optString("finish_reason")))
+            return ProviderResponse(assistant)
+        }
+        throw UnsupportedOperationException("MnnAgentProvider requires completeSuspend")
+    }
+
+    override suspend fun completeSuspend(
         request: ProviderRequest,
         runController: AgentRunController,
         onEvent: (ProviderEvent) -> Unit,

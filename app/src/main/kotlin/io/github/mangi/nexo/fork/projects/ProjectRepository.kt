@@ -15,7 +15,7 @@ internal object ProjectRepository {
         val db = ProjectDatabase.get(context)
         db.withTransaction {
             val dao = db.projectDao()
-            if (dao.hasBranchSetupReceipt(setup.setupId)) return@withTransaction
+            if (dao.hasBranchSetupReceipt(setup.setupId, io.github.mangi.nexo.data.db.BranchSetupReceiptEntity.SCOPE_PROJECT)) return@withTransaction
             if (!useCurrent) {
                 val projectId = setup.projectId
                 if (projectId == null) dao.deleteBinding(ProjectSubjectType.CONVERSATION, setup.conversationId)
@@ -26,7 +26,14 @@ internal object ProjectRepository {
                         setup.conversationId, setup.createdAt, setup.createdAt))
                 }
             }
-            dao.insertBranchSetupReceipt(io.github.mangi.nexo.data.db.BranchSetupReceiptEntity(setup.setupId, setup.conversationId, setup.createdAt))
+            dao.insertBranchSetupReceipt(
+                io.github.mangi.nexo.data.db.BranchSetupReceiptEntity(
+                    setupId = setup.setupId,
+                    scope = io.github.mangi.nexo.data.db.BranchSetupReceiptEntity.SCOPE_PROJECT,
+                    conversationId = setup.conversationId,
+                    createdAt = setup.createdAt,
+                ),
+            )
         }
     }
 

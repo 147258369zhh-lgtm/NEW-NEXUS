@@ -14,7 +14,7 @@ object ModelRequestRetry {
         val code: String,
     )
 
-    fun complete(
+    inline fun complete(
         initialRound: Int,
         purpose: ProviderRequestPurpose,
         useRelayEmptyCompletionHandling: () -> Boolean,
@@ -22,7 +22,7 @@ object ModelRequestRetry {
         waitBeforeRetry: (Long) -> Unit,
         onRoundStarted: (Int) -> Unit,
         onRetryScheduled: (ScheduledRetry) -> Unit,
-        onProviderEvent: (Int, ProviderEvent) -> Unit,
+        crossinline onProviderEvent: (Int, ProviderEvent) -> Unit,
         discardAttemptReasoning: () -> Unit,
         completeAttempt: (AttemptOptions, (ProviderEvent) -> Unit) -> ProviderResponse,
     ): Result {
@@ -106,16 +106,24 @@ object ModelRequestRetry {
         }
     }
 
-    private const val DEFAULT_MAX_RETRIES = 3
-    private const val BASE_DELAY_MS = 2_000L
-    private const val MAX_RETRY_AFTER_MS = 60_000L
+    @PublishedApi internal const val DEFAULT_MAX_RETRIES = 3
+    @PublishedApi internal const val BASE_DELAY_MS = 2_000L
+    @PublishedApi internal const val MAX_RETRY_AFTER_MS = 60_000L
 
-    private fun maxRetriesFor(failure: AgentModelFailure): Int = when (failure.code) {
-        // The provider first retries these as a non-stream request. If that also fails,
-        // another multi-minute sequence only makes chat feel hung.
-        "MODEL_TIMEOUT", "HTTP_408", "STREAM_INCOMPLETE" -> 1
-        "MODEL_CONNECTION_FAILED" -> 2
-        AnthropicAdaptiveRetry.FAILURE_CODE, "MODEL_EMPTY_RESPONSE" -> 1
-        else -> DEFAULT_MAX_RETRIES
+    @Volatile
+    var configuredDefaultMaxRetries: Int = DEFAULT_MAX_RETRIES
+
+    @PublishedApi
+    internal fun maxRetriesFor(failure: AgentModelFailure): Int {
+        val configured = configuredDefaultMaxRetries.coerceIn(0, 10)
+        if (configured == 0) return 0
+        return when (failure.code) {
+            // The provider first retries these as a non-stream request. If that also fails,
+            // another multi-minute sequence only makes chat feel hung.
+            "MODEL_TIMEOUT", "HTTP_408", "STREAM_INCOMPLETE" -> minOf(1, configured)
+            "MODEL_CONNECTION_FAILED" -> minOf(2, configured)
+            AnthropicAdaptiveRetry.FAILURE_CODE, "MODEL_EMPTY_RESPONSE" -> minOf(1, configured)
+            else -> configured
+        }
     }
 }

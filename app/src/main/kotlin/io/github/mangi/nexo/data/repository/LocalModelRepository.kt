@@ -463,16 +463,6 @@ internal data class LocalModelPreset(
             fallbackUrls = listOf("https://ghproxy.net/https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2"),
             expectedSizeBytes = 349_886_476, expectedSha256 = "60703707bc05ccd48d60e1eb723f38b07d6e474795a0b6a588d7220400e0f7a4",
             license = "Apache-2.0", inputModalities = listOf("text"), outputModalities = listOf("audio"), displayName = "Kokoro 多语种多音色 · ONNX")
-        val WakeZipformer = LocalModelPreset("wake-zipformer-3m-onnx",
-            "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01-mobile.tar.bz2",
-            fallbackUrls = listOf("https://ghproxy.net/https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01-mobile.tar.bz2"),
-            expectedSizeBytes = 15_292_881, expectedSha256 = "b812a043aef628a6915f89cb9a94e55f8e87e89ff904b516f822d7e0a3e6de2b",
-            license = "见模型仓库", inputModalities = listOf("audio"), outputModalities = listOf("keyword"), displayName = "Zipformer 3.3M 中文唤醒")
-        val SpeakerCampPlus = LocalModelPreset("speaker-campplus-zh-en-onnx",
-            "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
-            fallbackUrls = listOf("https://ghproxy.net/https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"),
-            expectedSizeBytes = 28_281_164, expectedSha256 = "aa3cfc16963a10586a9393f5035d6d6b57e98d358b347f80c2a30bf4f00ceba2",
-            license = "见模型仓库", inputModalities = listOf("audio"), outputModalities = listOf("speaker_embedding"), displayName = "CAMPPlus 中英声纹")
 
         val all = listOf(
             Qwen3DynamicInt4,
@@ -492,8 +482,6 @@ internal data class LocalModelPreset(
             WhisperTinyOnnx,
             VitsChineseOnnx,
             KokoroOnnx,
-            WakeZipformer,
-            SpeakerCampPlus,
             EmbeddingGemma2,
             Qwen3NpuSm8650,
             Qwen25Small,
@@ -517,8 +505,6 @@ internal data class LocalModelPreset(
             Qwen3Asr06B,
             ZipformerChineseOnnx,
             ParakeetTdt06B,
-            WakeZipformer,
-            SpeakerCampPlus,
             KokoroOnnx,
             Kokoro82M,
             VitsChineseOnnx,
@@ -991,8 +977,8 @@ internal object LocalModelRepository {
                 sha256 = sha,
                 sourceUrl = uri.toString(),
                 license = null,
-                inputModalities = if (format == LocalModelFormat.ONNX && fileName.contains("speaker", true)) listOf("audio") else listOf(Model.TEXT_MODALITY),
-                outputModalities = if (format == LocalModelFormat.ONNX && fileName.contains("speaker", true)) listOf("speaker_embedding") else listOf(Model.TEXT_MODALITY),
+                inputModalities = listOf(Model.TEXT_MODALITY),
+                outputModalities = listOf(Model.TEXT_MODALITY),
             )
         } catch (failure: Exception) {
             part.delete()
@@ -1244,8 +1230,7 @@ internal object LocalModelRepository {
             format = LocalModelFormat.ONNX, sizeBytes = size, sha256 = hash, sourceUrl = sourceUrl, license = license, archiveSha256 = archiveSha256,
             runtime = LocalModelRuntime.BUILT_IN_PENDING,
             inputModalities = listOf(if (spec.kind == io.github.mangi.nexo.agent.voice.LocalSpeechKind.TTS) "text" else "audio"),
-            outputModalities = listOf(when(spec.architecture) { "keyword-spotter" -> "keyword"; "speaker-embedding" -> "speaker_embedding"
-                else -> if (spec.kind == io.github.mangi.nexo.agent.voice.LocalSpeechKind.TTS) "audio" else "text" }))
+            outputModalities = listOf(if (spec.kind == io.github.mangi.nexo.agent.voice.LocalSpeechKind.TTS) "audio" else "text"))
         try {
             withCatalogWrite(context) {
                 val current = readCatalog(context)
@@ -2541,7 +2526,7 @@ internal class LocalModelDownloadWorker(
         // 进度回调每 4 MiB 一次，这里限制通知刷新频率，避免刷爆 NotificationManager。
         if (now - lastForegroundAt < 1_000) return
         lastForegroundAt = now
-        runCatching { setForeground(createForegroundInfo(progress)) }
+        runCatching { setForeground(createForegroundInfo(progress)) }.onFailure { if (it is CancellationException) throw it }
     }
 
     private fun createForegroundInfo(progress: Float?): ForegroundInfo {

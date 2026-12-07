@@ -2,7 +2,6 @@
 
 package io.github.mangi.nexo.ui.components
 
-import android.graphics.ImageDecoder
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -10,7 +9,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,7 +31,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -60,10 +57,9 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.TextFormat
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,9 +68,8 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -95,8 +90,6 @@ import io.github.mangi.nexo.ui.markdown.StaticMarkdown
 import io.github.mangi.nexo.ui.voice.ComposerVoiceOrb
 import java.text.DateFormat
 import java.util.Date
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -178,7 +171,7 @@ internal fun NotebookTextAction(
                 pressed = pressed,
                 shadowElevation = 0.dp,
             )
-            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
+            .clickable(interactionSource = interaction, indication = nexoRippleIndication(), role = Role.Button, onClick = onClick)
             .padding(horizontal = 13.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
@@ -222,7 +215,7 @@ internal fun NotebookOption(
                 pressed = pressed,
                 shadowElevation = 0.dp,
             )
-            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
+            .clickable(interactionSource = interaction, indication = nexoRippleIndication(), role = Role.Button, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(11.dp),
@@ -279,7 +272,7 @@ internal fun NotebookPill(
                 pressed = pressed && enabled,
                 shadowElevation = if (primary) 1.5.dp else 0.5.dp,
             )
-            .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+            .clickable(interactionSource = interaction, indication = nexoRippleIndication(), enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 15.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
@@ -338,7 +331,7 @@ internal fun NotebookPrimaryAction(
                 color = Color.White.copy(alpha = if (enabled) 0.38f else 0.14f),
                 shape = shape,
             )
-            .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+            .clickable(interactionSource = interaction, indication = nexoRippleIndication(), enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
@@ -372,7 +365,7 @@ internal fun NotebookComposeButton(onClick: () -> Unit, modifier: Modifier = Mod
                 pressed = pressed,
                 shadowElevation = 4.dp,
             )
-            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
+            .clickable(interactionSource = interaction, indication = nexoRippleIndication(), role = Role.Button, onClick = onClick)
             .semantics { contentDescription = "手动新建笔记" },
         contentAlignment = Alignment.Center,
     ) {
@@ -421,7 +414,7 @@ internal fun NotebookRecordButton(active: Boolean, level: () -> Float, onClick: 
                     ),
                 )
                 .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape)
-                .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClickLabel = label, onClick = onClick)
+                .clickable(interactionSource = interaction, indication = nexoRippleIndication(), role = Role.Button, onClickLabel = label, onClick = onClick)
                 .semantics { contentDescription = label },
             contentAlignment = Alignment.Center,
         ) {
@@ -490,7 +483,7 @@ internal fun NotebookFilter(label: String, selected: Boolean, onClick: () -> Uni
                 pressed = pressed,
                 shadowElevation = if (selected) 1.dp else 0.dp,
             )
-            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
+            .clickable(interactionSource = interaction, indication = nexoRippleIndication(), role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -576,7 +569,7 @@ internal fun NotebookSearch(query: String, onChange: (String) -> Unit) {
                     .background(colors.onSurface.copy(alpha = 0.09f))
                     .clickable(
                         interactionSource = clearInteraction,
-                        indication = null,
+                        indication = nexoRippleIndication(),
                         role = Role.Button,
                         onClickLabel = "清空搜索",
                     ) { onChange("") },
@@ -633,6 +626,7 @@ private val LegacyRecordingTitle = Regex("^\\d{1,2} 月 \\d{1,2} 日 .*的语音
 @Composable
 internal fun NotebookCard(
     note: NotebookSummary,
+    uniformHeight: Boolean,
     selected: Boolean,
     repository: NotebookRepository,
     onClick: () -> Unit,
@@ -660,14 +654,18 @@ internal fun NotebookCard(
     }
     val muted = colors.onSurfaceVariantSummary
 
+    val cardSize = if (uniformHeight) {
+        Modifier.height(92.dp + with(LocalDensity.current) { 120.sp.toDp() })
+    } else Modifier
     Column(
         Modifier
             .fillMaxWidth()
+            .then(cardSize)
             .nexoTactileBounce(pressedScale = 0.968f, label = "nb-card-${note.id}")
             .notebookPaper(selected = selected, radius = 20)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp),
+        verticalArrangement = Arrangement.spacedBy(if (uniformHeight) 6.dp else 9.dp),
     ) {
         if (note.pinned || selected) {
             Row(
@@ -722,26 +720,33 @@ internal fun NotebookCard(
             overflow = TextOverflow.Ellipsis,
         )
 
-        if (excerpt.isNotBlank()) {
-            Text(
-                text = excerpt,
-                style = MiuixTheme.textStyles.body2.copy(fontSize = 13.sp, lineHeight = 18.5.sp),
-                maxLines = 4,
-                overflow = TextOverflow.Ellipsis,
-                color = muted,
-            )
-        }
-
-        note.thumbnail?.let { thumb ->
-            NotebookThumbnail(
-                repository = repository,
-                name = thumb,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(96.dp)
-                    .clip(smoothShape(13.dp))
-                    .border(0.5.dp, Color.White.copy(alpha = 0.28f), smoothShape(13.dp)),
-            )
+        if (uniformHeight || excerpt.isNotBlank() || note.thumbnail != null) {
+            Column(
+                modifier = if (uniformHeight) Modifier.weight(1f) else Modifier,
+                verticalArrangement = Arrangement.spacedBy(if (uniformHeight) 4.dp else 9.dp),
+            ) {
+                if (excerpt.isNotBlank()) {
+                    Text(
+                        text = excerpt,
+                        modifier = if (uniformHeight && note.thumbnail != null) Modifier.weight(1f, fill = false) else Modifier,
+                        style = MiuixTheme.textStyles.body2.copy(fontSize = 13.sp, lineHeight = 18.5.sp),
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                        color = muted,
+                    )
+                }
+                note.thumbnail?.let { thumb ->
+                    NotebookThumbnail(
+                        repository = repository,
+                        name = thumb,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (uniformHeight) Modifier.weight(1.5f) else Modifier.height(96.dp))
+                            .clip(smoothShape(13.dp))
+                            .border(0.5.dp, Color.White.copy(alpha = 0.28f), smoothShape(13.dp)),
+                    )
+                }
+            }
         }
 
         note.recording?.let { audio ->
@@ -762,7 +767,7 @@ internal fun NotebookCard(
                         )
                         .clickable(
                             interactionSource = playInteraction,
-                            indication = null,
+                            indication = nexoRippleIndication(),
                             role = Role.Button,
                             onClickLabel = playLabel,
                         ) { onPlay(audio) }
@@ -954,7 +959,7 @@ internal fun NotebookEditor(
                                 .fillMaxWidth()
                                 .nexoPressScale(taskInteraction, enabled = true, pressedScale = 0.97f, label = "nb-todo")
                                 .clip(smoothShape(10.dp))
-                                .clickable(interactionSource = taskInteraction, indication = null) {
+                                .clickable(interactionSource = taskInteraction, indication = nexoRippleIndication()) {
                                     val at = task.range.first + 3
                                     model.change(
                                         entry.copy(
@@ -1015,7 +1020,7 @@ internal fun NotebookEditor(
 
         val organized by remember(entry.id, entry.revision) {
             model.repository.autoResult(entry.id, entry.revision)
-        }.collectAsState(initial = null)
+        }.collectAsStateWithLifecycle(initialValue = null)
         organized?.let { NotebookAutoResultCard(it) }
 
         notebookSourceLinks(entry.text).forEach { source ->
@@ -1131,8 +1136,8 @@ internal fun NotebookEditorToolbar(
                         .weight(1f)
                         .heightIn(min = 48.dp)
                         .nexoPressScale(interaction, enabled = true, pressedScale = 0.89f, label = "nb-tb-$label")
-                        .nexoEmbeddedIconSurface(cornerRadius = 16.dp, pressed = pressed)
-                        .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = callback)
+                        .nexoEmbeddedIconSurface(cornerRadius = 16.dp, pressed = pressed).clip(smoothShape(16.dp))
+                        .clickable(interactionSource = interaction, indication = nexoRippleIndication(), role = Role.Button, onClick = callback)
                         .padding(vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -1148,47 +1153,3 @@ internal fun NotebookEditorToolbar(
         }
     }
 }
-
-@Composable
-internal fun NotebookThumbnail(
-    repository: NotebookRepository,
-    name: String,
-    modifier: Modifier,
-    maxEdge: Int = 400,
-) {
-    val bitmap by produceState<android.graphics.Bitmap?>(null, name, maxEdge) {
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                ImageDecoder.decodeBitmap(ImageDecoder.createSource(repository.attachment(name))) { decoder, info, _ ->
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    val width = info.size.width
-                    val height = info.size.height
-                    require(width in 1..100_000 && height in 1..100_000)
-                    val scale = (maxEdge.toFloat() / maxOf(width, height)).coerceAtMost(1f)
-                    decoder.setTargetSize(
-                        (width * scale).toInt().coerceAtLeast(1),
-                        (height * scale).toInt().coerceAtLeast(1),
-                    )
-                }
-            }.getOrNull()
-        }
-    }
-    bitmap?.let {
-        Image(
-            bitmap = it.asImageBitmap(),
-            contentDescription = "笔记图片",
-            modifier = modifier.clip(RoundedCornerShape(12.dp)),
-            contentScale = ContentScale.Crop,
-        )
-    }
-}
-
-internal fun notebookDate(time: Long): String =
-    DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(time))
-
-internal fun notebookSourceLinks(text: String): List<NotebookAiSource> =
-    Regex("\\[([^]\\n]{1,300})]\\(notepad-note:([^()\\s]{1,512})\\)")
-        .findAll(text)
-        .map { NotebookAiSource(android.net.Uri.decode(it.groupValues[2]), it.groupValues[1]) }
-        .distinctBy { it.id }
-        .toList()

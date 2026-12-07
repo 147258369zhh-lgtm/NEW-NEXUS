@@ -21,11 +21,19 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.SocketAddress
+import java.net.URI
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import io.github.mangi.nexo.agent.capability.CapabilityHttpSession
 import io.github.mangi.nexo.agent.capability.guardSingleHttpDispatch
 import io.github.mangi.nexo.agent.capability.withSingleHttpDispatch
+import io.github.mangi.nexo.agent.network.NexoNetworkProxyProvider
 
 /** HTTP client for the A2A 1.0 JSON-RPC binding. All URLs pass through [A2APeerPolicy]. */
 internal class A2AHttpClient(
@@ -33,11 +41,40 @@ internal class A2AHttpClient(
     baseClient: OkHttpClient = OkHttpClient(),
     private val json: Json = A2A_JSON,
     private val requestIdFactory: () -> String = { UUID.randomUUID().toString() },
+    private val clockSeconds: () -> Long = { System.currentTimeMillis() / 1_000L },
+    private val nonceFactory: () -> String = { UUID.randomUUID().toString() },
 ) : AutoCloseable {
+    private val proxySelector = object : ProxySelector() {
+        override fun select(uri: URI?): List<Proxy> {
+            val host = uri?.host?.trim().orEmpty()
+            if (host.isEmpty()) return listOf(Proxy.NO_PROXY)
+            val proxy = NexoNetworkProxyProvider.proxyForHost(host)
+            val addr = proxy.address() as? InetSocketAddress
+            if (proxy != Proxy.NO_PROXY && addr != null && addr.isUnresolved) {
+                val resolved = runCatching {
+                    InetSocketAddress(InetAddress.getByName(addr.hostString), addr.port)
+                }.getOrNull()
+                if (resolved != null) return listOf(Proxy(proxy.type(), resolved))
+            }
+            return listOf(proxy)
+        }
+
+        override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) = Unit
+    }
+
     private val client: OkHttpClient = baseClient.newBuilder()
         .guardSingleHttpDispatch()
-        .dns(policy.a2aDns(baseClient.dns))
-        .proxy(java.net.Proxy.NO_PROXY)
+        .dns(
+            policy.a2aDns(
+                delegate = baseClient.dns,
+                skipSystemDns = { host ->
+                    NexoNetworkProxyProvider.isTailscaleActive() &&
+                        (isTailnetDomain(host) || NexoNetworkProxyProvider.isTailnetHost(host))
+                },
+            ),
+        )
+        .proxy(null)
+        .proxySelector(proxySelector)
         .followRedirects(false)
         .followSslRedirects(false)
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -177,6 +214,7 @@ internal class A2AHttpClient(
             .header("Accept", A2A_JSON_CONTENT_TYPE)
             .header("A2A-Version", A2A_PROTOCOL_VERSION)
             .applyBearer(bearerToken)
+            .applyReplayHeaders(bearerToken)
             .build()
         val outgoing = if (method == "SendMessage" || method == "CancelTask") request.withSingleHttpDispatch() else request
         http.executeSuspending(outgoing) { response ->
@@ -203,6 +241,7 @@ internal class A2AHttpClient(
             .header("Accept", "text/event-stream")
             .header("A2A-Version", A2A_PROTOCOL_VERSION)
             .applyBearer(bearerToken)
+            .applyReplayHeaders(bearerToken)
             .build()
         val outgoing = if (method == "SendStreamingMessage") request.withSingleHttpDispatch() else request
         streamingHttp.executeSuspending(outgoing) { response ->
@@ -298,6 +337,13 @@ internal class A2AHttpClient(
 
     private fun Request.Builder.applyBearer(token: String?): Request.Builder = apply {
         token?.takeIf(String::isNotBlank)?.let { header("Authorization", "Bearer $it") }
+    }
+
+    private fun Request.Builder.applyReplayHeaders(token: String?): Request.Builder = apply {
+        if (!token.isNullOrBlank()) {
+            header(A2AReplayGuard.HEADER_TIMESTAMP, clockSeconds().toString())
+            header(A2AReplayGuard.HEADER_NONCE, nonceFactory())
+        }
     }
 
     companion object {

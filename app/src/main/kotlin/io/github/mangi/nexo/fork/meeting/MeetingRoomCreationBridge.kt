@@ -3,14 +3,25 @@ package io.github.mangi.nexo.fork.meeting
 import android.content.Context
 import io.github.mangi.nexo.agent.subagent.SubagentProfile
 import io.github.mangi.nexo.agent.subagent.SubagentProfileCatalog
+import io.github.mangi.nexo.application.model.CatalogLoadState
+import io.github.mangi.nexo.application.model.NexoModelCatalog
 import io.github.mangi.nexo.data.model.CatalogCapability
+import io.github.mangi.nexo.data.model.ProviderSetting
+import io.github.mangi.nexo.data.model.ProviderSourceTypes
+import io.github.mangi.nexo.data.model.SubagentSettings
 import io.github.mangi.nexo.data.model.catalogCapabilities
 import io.github.mangi.nexo.data.model.chatSelectionIssue
 import io.github.mangi.nexo.data.model.modelCatalogSource
-import io.github.mangi.nexo.data.repository.ProviderRepository
+import io.github.mangi.nexo.data.provider.ProviderSourceRegistry
+import io.github.mangi.nexo.data.repository.RuntimeConfigRepository
 import io.github.mangi.nexo.fork.a2a.A2ADatabase
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.withContext
 
 internal data class MeetingProfileOption(
@@ -36,6 +47,7 @@ internal data class MeetingModelOption(
     val capabilities: List<CatalogCapability> = emptyList(),
     val source: String = "在线",
     val selectionIssue: String? = null,
+    val providerSourceType: String = ProviderSourceTypes.CUSTOM,
 ) {
     val label: String get() = "$providerName · ${displayName.ifBlank { modelName }}"
     /** Provider aliases of the same advertised model do not create independent models. */
@@ -77,8 +89,40 @@ internal data class MeetingRoomSelectionDraft(
 }
 
 internal object MeetingRoomCreationBridge {
+    fun optionsFlow(context: Context): Flow<MeetingRoomCreationOptions> = combine(
+        NexoModelCatalog.snapshot.onStart { NexoModelCatalog.ensureLoadedSnapshot() }
+            .filter { it.loadState == CatalogLoadState.LOADED },
+        A2ADatabase.get(context).dao().observeAgents(),
+        RuntimeConfigRepository.subagentSettingsFlow(),
+        MeetingSettingsStore.get(context.applicationContext).settings,
+    ) { catalogSnapshot, agents, settings, meetingSettings ->
+        buildCreationOptions(
+            providers = catalogSnapshot.providers,
+            remoteAgents = agents.filter { it.enabled },
+            settings = settings,
+            meetingDefaultHostProfileId = meetingSettings.defaultHostProfileId,
+        )
+    }.flowOn(Dispatchers.IO)
+
     suspend fun loadOptions(context: Context): MeetingRoomCreationOptions = withContext(Dispatchers.IO) {
-        ProviderRepository.ensureBuiltInsMerged()
+        val snapshot = NexoModelCatalog.ensureLoadedSnapshot()
+        val remoteAgents = A2ADatabase.get(context).dao().observeAgents().first().filter { it.enabled }
+        val settings = RuntimeConfigRepository.subagentSettings()
+        val meetingSettings = MeetingSettingsStore.get(context.applicationContext).current
+        buildCreationOptions(
+            providers = snapshot.providers,
+            remoteAgents = remoteAgents,
+            settings = settings,
+            meetingDefaultHostProfileId = meetingSettings.defaultHostProfileId,
+        )
+    }
+
+    private fun buildCreationOptions(
+        providers: List<ProviderSetting>,
+        remoteAgents: List<io.github.mangi.nexo.fork.a2a.A2AAgentEntity>,
+        settings: SubagentSettings,
+        meetingDefaultHostProfileId: String? = null,
+    ): MeetingRoomCreationOptions {
         val localProfiles = SubagentProfileCatalog.listAll()
             .map { profile ->
                 MeetingProfileOption(
@@ -88,20 +132,19 @@ internal object MeetingRoomCreationBridge {
                     displayName = profile.displayName,
                 )
             }
-        val remoteProfiles = A2ADatabase.get(context).dao().observeAgents().first()
-            .filter { it.enabled }
-            .map { agent ->
-                MeetingProfileOption(
-                    name = "${agent.displayName} · A2A",
-                    summary = agent.endpointUrl,
-                    builtIn = false,
-                    remoteAgentId = agent.id,
-                )
-            }
+        val remoteProfiles = remoteAgents.map { agent ->
+            MeetingProfileOption(
+                name = "${agent.displayName} · A2A",
+                summary = agent.endpointUrl,
+                builtIn = false,
+                remoteAgentId = agent.id,
+            )
+        }
         val profiles = mergeMeetingProfiles(localProfiles, remoteProfiles)
-        val catalog = ProviderRepository.allProviders()
+        val catalog = providers
             .sortedBy { it.sortOrder }
             .flatMap { provider ->
+                val resolvedSourceType = ProviderSourceRegistry.resolve(provider)
                 provider.models
                     .sortedBy { it.sortOrder }
                     .map { model ->
@@ -120,21 +163,26 @@ internal object MeetingRoomCreationBridge {
                             capabilities = model.catalogCapabilities(),
                             source = provider.modelCatalogSource(model),
                             selectionIssue = provider.chatSelectionIssue(model),
+                            providerSourceType = resolvedSourceType,
                         )
                     }
             }
             .distinctBy { option -> option.providerId to option.modelId }
         val models = catalog.filter { it.selectionIssue == null }
-        val settings = io.github.mangi.nexo.data.repository.RuntimeConfigRepository.subagentSettings()
         val bindings = settings.profiles
             .filterValues { !it.modelId.isNullOrBlank() || !it.providerId.isNullOrBlank() }
         val preferred = profiles.mapNotNull { profile -> bindings[profile.name.lowercase()]?.let { binding ->
             models.firstOrNull { (binding.providerId.isNullOrBlank() || it.providerId == binding.providerId) &&
                 (binding.modelId.isNullOrBlank() || it.modelId == binding.modelId) }?.let { profile.name to it }
         } }.toMap()
-        MeetingRoomCreationOptions(profiles, models, preferred,
+        val effectiveDefaultHost = resolvePreferredDefaultHost(
+            meetingDefaultHostProfileId = meetingDefaultHostProfileId,
+            legacySubagentDefaultHost = settings.defaultMeetingHostProfile,
+            profiles = profiles,
+        )
+        return MeetingRoomCreationOptions(profiles, models, preferred,
             profiles.map { it.name }.filter { it.lowercase() in bindings && it !in preferred }.toSet(),
-            resolveDefaultHost(settings.defaultMeetingHostProfile, profiles), catalogModels = catalog)
+            effectiveDefaultHost, catalogModels = models)
     }
 
     suspend fun createRoom(
@@ -228,6 +276,18 @@ internal object MeetingRoomCreationBridge {
                 displayName = profile.displayName,
             )
         }
+
+    internal fun resolvePreferredDefaultHost(
+        meetingDefaultHostProfileId: String?,
+        legacySubagentDefaultHost: String,
+        profiles: List<MeetingProfileOption>,
+    ): String {
+        val primary = meetingDefaultHostProfileId?.trim()?.takeIf(String::isNotBlank)
+        if (primary != null && profiles.any { it.name == primary && it.remoteAgentId == null }) {
+            return primary
+        }
+        return resolveDefaultHost(legacySubagentDefaultHost, profiles)
+    }
 
     internal fun resolveDefaultHost(preferred: String, profiles: List<MeetingProfileOption>): String =
         profiles.firstOrNull { it.name == preferred && it.remoteAgentId == null }?.name

@@ -48,6 +48,8 @@ internal object RunMetricsActions {
             .map(::summarizeRuntimePhases))
     }.flowOn(Dispatchers.IO)
 
+    fun dailyRollups(context: Context) = AgentRunMetricsStore.dailyRollups(context.applicationContext)
+
     fun localModelSamples(context: Context, modelId: String? = null, limit: Int = 200): kotlinx.coroutines.flow.Flow<List<LocalModelMetricSample>> =
         LocalModelMetricsStore.samples(context.applicationContext, modelId = modelId, limit = limit)
 

@@ -24,17 +24,43 @@ internal object MeetingRunCoordinator {
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
         acquire = { context, id, stop -> AgentExecutionService.acquire(context, id, onStop = stop) },
         release = AgentExecutionService::release,
-        execute = { context, room, turn -> MeetingRuntime.runTurn(context, room, turn.text, turn.attachments, userMessageId = turn.id) },
+        execute = { context, room, turn ->
+            MeetingJobBridge.withMeetingTurnJob(context, room, turn.id) {
+                MeetingRuntime.runTurn(
+                    context = context,
+                    roomId = room,
+                    rawText = turn.text,
+                    attachments = turn.attachments,
+                    userMessageId = turn.id,
+                    forceNewWorkflowRound = turn.forceNewWorkflowRound,
+                )
+            }
+        },
         retain = { context, room, turns -> MeetingRepository.retainUnstartedTurns(context, room, turns) },
     )
     /** Live ownership only; a persisted running status may outlive a stopped process. */
     val activeRoomIds = combine(scheduledRooms, scheduler.activeRoomIds) { scheduled, manual ->
         scheduled.keys + manual
     }.distinctUntilChanged()
-    suspend fun start(context: Context, roomId: String, rawText: String, attachments: ConversationAttachments = ConversationAttachments()) =
-        MeetingRepository.lifecycleMutex.withLock { accept(context, roomId, rawText, attachments, enqueueOnly = false) }
-    suspend fun enqueue(context: Context, roomId: String, rawText: String, attachments: ConversationAttachments = ConversationAttachments()) =
-        MeetingRepository.lifecycleMutex.withLock { accept(context, roomId, rawText, attachments, enqueueOnly = true) }
+    suspend fun start(
+        context: Context,
+        roomId: String,
+        rawText: String,
+        attachments: ConversationAttachments = ConversationAttachments(),
+        forceNewWorkflowRound: Boolean = false,
+    ) = MeetingRepository.lifecycleMutex.withLock {
+        accept(context, roomId, rawText, attachments, enqueueOnly = false, forceNewWorkflowRound = forceNewWorkflowRound)
+    }
+
+    suspend fun enqueue(
+        context: Context,
+        roomId: String,
+        rawText: String,
+        attachments: ConversationAttachments = ConversationAttachments(),
+        forceNewWorkflowRound: Boolean = false,
+    ) = MeetingRepository.lifecycleMutex.withLock {
+        accept(context, roomId, rawText, attachments, enqueueOnly = true, forceNewWorkflowRound = forceNewWorkflowRound)
+    }
 
     /** Restore one tool result, never reinterpret an answer as a fresh room-wide assignment. */
     suspend fun resumeInput(context: Context, input: io.github.mangi.nexo.agent.runtime.RunInputRequest, answer: String): Boolean =
@@ -78,14 +104,21 @@ internal object MeetingRunCoordinator {
             true
         }
 
-    private suspend fun accept(context: Context, roomId: String, text: String, attachments: ConversationAttachments, enqueueOnly: Boolean): Boolean {
+    private suspend fun accept(
+        context: Context,
+        roomId: String,
+        text: String,
+        attachments: ConversationAttachments,
+        enqueueOnly: Boolean,
+        forceNewWorkflowRound: Boolean = false,
+    ): Boolean {
         if (roomId.isBlank() || text.isBlank() && attachments.isEmpty || scheduledRooms.value.containsKey(roomId) || enqueueOnly && !isRunning(roomId)) return false
-        val turn = QueuedMeetingTurn(text.trim(), attachments)
+        val turn = QueuedMeetingTurn(text.trim(), attachments, forceNewWorkflowRound = forceNewWorkflowRound)
         var accepted = false
         try {
             val owned = withContext(Dispatchers.IO) { MeetingRepository.persistPendingTurn(context, roomId, turn) }
-            accepted = if (enqueueOnly) scheduler.enqueue(roomId, owned.text, owned.attachments, owned.id)
-                else scheduler.start(context, roomId, owned.text, owned.attachments, owned.id)
+            accepted = if (enqueueOnly) scheduler.enqueue(roomId, owned.text, owned.attachments, owned.id, forceNewWorkflowRound)
+                else scheduler.start(context, roomId, owned.text, owned.attachments, owned.id, forceNewWorkflowRound)
             return accepted
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) {
@@ -99,8 +132,15 @@ internal object MeetingRunCoordinator {
     }
     fun queuedCount(roomId: String) = scheduler.queuedCount(roomId)
     fun stop(roomId: String): Boolean {
+        MeetingJobBridge.requestCancelRoomJobs(roomId, reason = "meeting_stopped")
         scheduledRooms.value[roomId]?.let { it.cancel(); return true }
         return scheduler.stop(roomId)
+    }
+
+    suspend fun stopAndCancelTree(context: Context, roomId: String): Boolean {
+        val stoppedLive = stop(roomId)
+        val reports = MeetingJobBridge.cancelRoomJobs(context, roomId, reason = "meeting_stopped")
+        return stoppedLive || reports.any { it.totalCanceled > 0 }
     }
     fun isRunning(roomId: String) = scheduledRooms.value.containsKey(roomId) || scheduler.isRunning(roomId)
 
@@ -112,9 +152,11 @@ internal object MeetingRunCoordinator {
         toolPolicy: AgentToolPolicy,
         runtime: MeetingParticipantRuntime = DefaultMeetingParticipantRuntime,
         quietProgress: Boolean = false,
+        parentJobId: String? = null,
     ): MeetingTurnOutcome = coroutineScope {
         val owner = currentCoroutineContext().job
         val leaseId = "meeting-run:$roomId"
+        val turnId = java.util.UUID.randomUUID().toString()
         var admitted = false
         var acquired = false
         try {
@@ -126,7 +168,22 @@ internal object MeetingRunCoordinator {
             acquired = AgentExecutionService.acquire(context.applicationContext, leaseId, onStop = { owner.cancel() })
             if (!acquired) return@coroutineScope MeetingTurnOutcome.REJECTED
             ensureActive()
-            MeetingRuntime.runTurnOutcome(context.applicationContext, roomId, rawText, toolPolicy = toolPolicy, runtime = runtime, quietProgress = quietProgress)
+            MeetingJobBridge.withMeetingTurnJob(
+                context = context.applicationContext,
+                roomId = roomId,
+                turnId = turnId,
+                parentJobId = parentJobId,
+            ) {
+                MeetingRuntime.runTurnOutcome(
+                    context = context.applicationContext,
+                    roomId = roomId,
+                    rawText = rawText,
+                    toolPolicy = toolPolicy,
+                    runtime = runtime,
+                    userMessageId = turnId,
+                    quietProgress = quietProgress,
+                )
+            }
         } finally {
             if (admitted) {
                 try { if (acquired) AgentExecutionService.release(leaseId) }
@@ -136,8 +193,12 @@ internal object MeetingRunCoordinator {
     }
 }
 
-internal data class QueuedMeetingTurn(val text: String, val attachments: ConversationAttachments,
-    val id: String = java.util.UUID.randomUUID().toString())
+internal data class QueuedMeetingTurn(
+    val text: String,
+    val attachments: ConversationAttachments,
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val forceNewWorkflowRound: Boolean = false,
+)
 
 internal class MeetingTurnScheduler(
     private val scope: CoroutineScope,
@@ -158,9 +219,15 @@ internal class MeetingTurnScheduler(
     private val mutableActiveRoomIds = MutableStateFlow<Set<String>>(emptySet())
     val activeRoomIds: StateFlow<Set<String>> = mutableActiveRoomIds.asStateFlow()
 
-    fun start(context: Context, roomId: String, rawText: String, attachments: ConversationAttachments,
-        turnId: String = java.util.UUID.randomUUID().toString()): Boolean {
-        val turn = QueuedMeetingTurn(rawText.trim(), attachments, turnId)
+    fun start(
+        context: Context,
+        roomId: String,
+        rawText: String,
+        attachments: ConversationAttachments,
+        turnId: String = java.util.UUID.randomUUID().toString(),
+        forceNewWorkflowRound: Boolean = false,
+    ): Boolean {
+        val turn = QueuedMeetingTurn(rawText.trim(), attachments, turnId, forceNewWorkflowRound)
         if (roomId.isBlank() || turn.text.isEmpty() && attachments.isEmpty) return false
         val appContext = context.applicationContext
         synchronized(lock) {
@@ -231,12 +298,17 @@ internal class MeetingTurnScheduler(
         }
     }
 
-    fun enqueue(roomId: String, rawText: String, attachments: ConversationAttachments,
-        turnId: String = java.util.UUID.randomUUID().toString()): Boolean = synchronized(lock) {
+    fun enqueue(
+        roomId: String,
+        rawText: String,
+        attachments: ConversationAttachments,
+        turnId: String = java.util.UUID.randomUUID().toString(),
+        forceNewWorkflowRound: Boolean = false,
+    ): Boolean = synchronized(lock) {
         val text = rawText.trim()
         val room = rooms[roomId] ?: return false
         if (!room.accepting || room.stopped || text.isEmpty() && attachments.isEmpty || room.pending.size >= 8) return false
-        room.pending.addLast(QueuedMeetingTurn(text, attachments, turnId))
+        room.pending.addLast(QueuedMeetingTurn(text, attachments, turnId, forceNewWorkflowRound))
         true
     }
 

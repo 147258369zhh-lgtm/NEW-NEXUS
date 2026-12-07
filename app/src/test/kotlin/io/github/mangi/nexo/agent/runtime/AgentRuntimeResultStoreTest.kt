@@ -1,6 +1,7 @@
 package io.github.mangi.nexo.agent.runtime
 
 import io.github.mangi.nexo.data.db.NexoDatabase
+import io.github.mangi.nexo.storage.DatabaseRegistry
 import android.content.Context
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import org.junit.Assert.assertEquals
@@ -21,7 +22,7 @@ import org.robolectric.annotation.SQLiteMode
 class AgentRuntimeResultStoreTest {
     @Test
     @Config(sdk = [36], application = android.app.Application::class)
-    fun recoveryBeyondOnePageKeepsSameTimestampResultsAndDoesNotInterruptOrAcknowledgeThem() {
+    fun recoveryBeyondOnePageKeepsSameTimestampResultsAndDoesNotInterruptOrAcknowledgeThem() = runBlocking {
         org.robolectric.Shadows.shadowOf(RuntimeEnvironment.getApplication()).declareComponentUnbindable(
             android.content.ComponentName(context, "androidx.room.MultiInstanceInvalidationService"))
         val source = AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE
@@ -39,17 +40,21 @@ class AgentRuntimeResultStoreTest {
                 val response = when (message.what) {
                     AgentRuntimeWire.MSG_DRAIN_RESULTS -> {
                         val request = message.data
-                        val page = AgentRuntimeResultStore.pendingPage(context, request.getString("handoff_source"),
-                            request.getLong(AgentRuntimeWire.KEY_RESULT_AFTER_CREATED_AT, Long.MIN_VALUE),
-                            request.getString(AgentRuntimeWire.KEY_RESULT_AFTER_RUN_ID).orEmpty())
+                        val page = runBlocking {
+                            AgentRuntimeResultStore.pendingPage(context, request.getString("handoff_source"),
+                                request.getLong(AgentRuntimeWire.KEY_RESULT_AFTER_CREATED_AT, Long.MIN_VALUE),
+                                request.getString(AgentRuntimeWire.KEY_RESULT_AFTER_RUN_ID).orEmpty())
+                        }
                         android.os.Message.obtain(null, AgentRuntimeWire.MSG_DRAIN_RESULTS_RESPONSE).apply {
                             data = AgentRuntimeWire.completedRunsToBundle(page)
                         }
                     }
                     AgentRuntimeWire.MSG_READ_CONTEXT_RESULT -> {
                         val runId = AgentRuntimeWire.runIdFromBundle(message.data)
-                        val result = AgentRuntimeResultStore.readOwned(context, runId,
-                            message.data.getString("context_owner").orEmpty())!!.result
+                        val result = runBlocking {
+                            AgentRuntimeResultStore.readOwned(context, runId,
+                                message.data.getString("context_owner").orEmpty())!!.result
+                        }
                         android.os.Message.obtain(null, AgentRuntimeWire.MSG_RESULT).apply { data = AgentRuntimeWire.toBundle(result) }
                     }
                     else -> error("Recovery cannot acknowledge before the consumer saves: ${message.what}")
@@ -96,7 +101,7 @@ class AgentRuntimeResultStoreTest {
         assertEquals(17, AgentRunCheckpointStore.list(context).size)
     }
 
-    @Test fun acknowledgementCanOnlyRemoveResultsFromTheCallingSource() {
+    @Test fun acknowledgementCanOnlyRemoveResultsFromTheCallingSource() = runBlocking {
         val runId = "source-scoped-ack"
         val result = AgentRuntimeWire.CompletedRun(AgentRuntimeWire.EntryHandoff(runId, "xiaoai", "source-test"),
             AgentRuntimeWire.RunResult(runId, true, "answer"), 10L)
@@ -107,7 +112,7 @@ class AgentRuntimeResultStoreTest {
         assertTrue(AgentRuntimeResultStore.pendingPage(context, "xiaoai").isEmpty())
     }
 
-    @Test fun resultRecoveryPageForOneEntryCannotBeStarvedByOtherEntries() {
+    @Test fun resultRecoveryPageForOneEntryCannotBeStarvedByOtherEntries() = runBlocking {
         repeat(9) { index ->
             AgentRuntimeResultStore.add(context, AgentRuntimeWire.CompletedRun(
                 AgentRuntimeWire.EntryHandoff("meeting-$index", AgentRuntimeWire.MEETING_HANDOFF_SOURCE, "room"),
@@ -124,7 +129,7 @@ class AgentRuntimeResultStoreTest {
     @Test
     // Legacy SQLite uses an in-memory backend on Windows; reopening it cannot verify persistence.
     @SQLiteMode(SQLiteMode.Mode.NATIVE)
-    fun rewriteTargetSurvivesDatabaseReopenInResultHeaderArchiveAndCheckpoint() {
+    fun rewriteTargetSurvivesDatabaseReopenInResultHeaderArchiveAndCheckpoint() = runBlocking {
         val runId = "rewrite-storage-${System.nanoTime()}"
         val target = "assistant-original-1-0"
         val handoff = AgentRuntimeWire.EntryHandoff(runId, AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE, "conversation-1")
@@ -138,7 +143,7 @@ class AgentRuntimeResultStoreTest {
         assertTrue(AgentRunCheckpointStore.start(context, request))
         AgentRunArchiveStore.add(context, AgentRunArchiveStore.ArchivedRun(handoff, emptyList(), result, 1L))
         AgentRuntimeResultStore.add(context, AgentRuntimeWire.CompletedRun(handoff, result, 1L))
-        NexoDatabase.closeForTests()
+        DatabaseRegistry.closeAllForTests(context)
 
         assertEquals(target, AgentRuntimeResultStore.pendingPage(context).single().result.rewriteTargetMessageId)
         assertEquals(target, AgentRuntimeResultStore.readOwned(context, runId, handoff.payload)!!.result.rewriteTargetMessageId)
@@ -147,7 +152,7 @@ class AgentRuntimeResultStoreTest {
     }
 
     @Test
-    fun emptyLegacyTranscriptFallsBackToSuccessfulAssistantContent() {
+    fun emptyLegacyTranscriptFallsBackToSuccessfulAssistantContent() = runBlocking {
         val runId = "legacy-${System.nanoTime()}"
         AgentRuntimeResultStore.add(
             context,
@@ -176,12 +181,11 @@ class AgentRuntimeResultStoreTest {
     @Before
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
-        NexoDatabase.closeForTests()
-        context.deleteDatabase("nexo.db")
+        DatabaseRegistry.deleteAllForTests(context)
     }
 
     @Test
-    fun acknowledgementBeforeCompletionPreventsLateResultWriteBack() {
+    fun acknowledgementBeforeCompletionPreventsLateResultWriteBack() = runBlocking {
         val runId = "ack-before-add-${System.nanoTime()}"
         val completedRun = AgentRuntimeWire.CompletedRun(
             handoff = AgentRuntimeWire.EntryHandoff(
@@ -204,7 +208,7 @@ class AgentRuntimeResultStoreTest {
     }
 
     @Test
-    fun saveAndLoadPreservesTranscript() {
+    fun saveAndLoadPreservesTranscript() = runBlocking {
         val runId = "transcript-${System.nanoTime()}"
         val transcript = listOf(
             AgentModelClient.ConversationMessage(
@@ -242,7 +246,7 @@ class AgentRuntimeResultStoreTest {
     }
 
     @Test
-    fun pausedResultKeepsPauseDetailsForADrainAfterReconnect() {
+    fun pausedResultKeepsPauseDetailsForADrainAfterReconnect() = runBlocking {
         val runId = "pause-outbox-${System.nanoTime()}"
         val handoff = AgentRuntimeWire.EntryHandoff(runId, "a2a", "context-1")
         val pause = AgentRuntimeWire.RunPause(
@@ -300,7 +304,7 @@ class AgentRuntimeResultStoreTest {
     }
 
     @Test
-    fun acknowledgementRemovesCommittedCheckpoint() {
+    fun acknowledgementRemovesCommittedCheckpoint() = runBlocking {
         val runId = "checkpoint-${System.nanoTime()}"
         val request = AgentRuntimeWire.RunRequest(
             runId = runId,
@@ -356,7 +360,7 @@ class AgentRuntimeResultStoreTest {
     }
 
     @Test
-    fun unacknowledgedResultsAndCheckpointsAreNotEvictedByCount() {
+    fun unacknowledgedResultsAndCheckpointsAreNotEvictedByCount() = runBlocking {
         val now = System.currentTimeMillis()
         repeat(9) { index ->
             val runId = "capacity-$index"
@@ -376,7 +380,7 @@ class AgentRuntimeResultStoreTest {
     }
 
     @Test
-    fun unacknowledgedResultsAndCheckpointsAreNotEvictedByAge() {
+    fun unacknowledgedResultsAndCheckpointsAreNotEvictedByAge() = runBlocking {
         val runId = "expired-result"
         createCheckpoint(runId)
 
@@ -394,7 +398,7 @@ class AgentRuntimeResultStoreTest {
         assertEquals(runId, AgentRunCheckpointStore.list(context).single().runId)
     }
 
-    private fun createCheckpoint(runId: String) {
+    private suspend fun createCheckpoint(runId: String) {
         val recorder = AgentRunCheckpointRecorder.create(
             context,
             AgentRuntimeWire.RunRequest(

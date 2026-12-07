@@ -24,7 +24,7 @@ internal object ConversationExtensionRepository {
         val db = ConversationExtensionDatabase.get(context)
         db.withTransaction {
             val dao = db.conversationExtensionDao()
-            if (dao.hasBranchSetupReceipt(setup.setupId)) return@withTransaction
+            if (dao.hasBranchSetupReceipt(setup.setupId, io.github.mangi.nexo.data.db.BranchSetupReceiptEntity.SCOPE_EXTENSION)) return@withTransaction
             if (!useCurrent) {
                 check(setup.folderId == null || dao.folder(setup.folderId) != null) { "FOLDER_UNAVAILABLE" }
                 val current = dao.extension(setup.conversationId) ?: ConversationExtensionEntity(
@@ -34,7 +34,14 @@ internal object ConversationExtensionRepository {
                     folderSortOrder = setup.folderId?.let { dao.maxFolderConversationSortOrder(it) + 1 } ?: 0,
                     contextWindowOverride = setup.contextWindow))
             }
-            dao.insertBranchSetupReceipt(io.github.mangi.nexo.data.db.BranchSetupReceiptEntity(setup.setupId, setup.conversationId, setup.createdAt))
+            dao.insertBranchSetupReceipt(
+                io.github.mangi.nexo.data.db.BranchSetupReceiptEntity(
+                    setupId = setup.setupId,
+                    scope = io.github.mangi.nexo.data.db.BranchSetupReceiptEntity.SCOPE_EXTENSION,
+                    conversationId = setup.conversationId,
+                    createdAt = setup.createdAt,
+                ),
+            )
         }
     }
 

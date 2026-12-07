@@ -7,8 +7,10 @@ import io.github.mangi.nexo.data.repository.AgentMemoryRepository
 import io.github.mangi.nexo.fork.learning.LearningDatabase
 import io.github.zhh_lgtm.nexo.memory.AgentMemoryScope
 import io.github.zhh_lgtm.nexo.memory.AgentMemoryScopeType
+import io.github.zhh_lgtm.nexo.memory.MemoryDomain
 import io.github.zhh_lgtm.nexo.memory.MemoryRouter
 import io.github.zhh_lgtm.nexo.memory.MemoryRouterCandidate
+import io.github.zhh_lgtm.nexo.memory.MemoryTier
 import io.github.zhh_lgtm.nexo.memory.TaskMemorySelector
 import kotlinx.coroutines.CancellationException
 
@@ -23,7 +25,7 @@ internal object TaskMemoryContextLoader {
         includeCrossProject: Boolean = true,
     ): AgentMemoryContext {
         val memoryEnabled = AgentMemoryRepository.isEnabled()
-        val allowed = scopes.distinctBy { it.key }
+        val allowed = MemoryExtractionApplier.resolveEffectiveScopes(context, scopes)
         val keys = allowed.map { it.key }.toSet()
         if (!memoryEnabled) {
             return AgentMemoryContext(
@@ -40,25 +42,50 @@ internal object TaskMemoryContextLoader {
         }
 
         val db = LearningDatabase.get(context)
-        val repository = MemoryReviewRepository(db)
+        val now = System.currentTimeMillis()
+        val repository = MemoryReviewRepository(db) { now }
+        val graphRepository = MemoryGraphRepository(db) { now }
         val primaryEntries = readSource("reviewed") {
             repository.forPrompt(allowed, query)
         }.orEmpty()
+        val graphBoosts = readSource("temporal_graph_boost") {
+            graphRepository.temporalGraphBoost(query = query, primaryScopes = keys, atMs = now)
+        }.orEmpty()
+        val primaryIds = primaryEntries.mapTo(hashSetOf()) { it.id }
+        val missingGraphIds = graphBoosts.entries
+            .asSequence()
+            .filter { (id, boost) -> boost > 0.0 && id !in primaryIds }
+            .sortedByDescending { it.value }
+            .take(24)
+            .map { it.key }
+            .toList()
+        val graphOnlyEntries = if (missingGraphIds.isNotEmpty()) {
+            readSource("temporal_graph_entries") {
+                repository.activeByIds(missingGraphIds, keys, now)
+            }.orEmpty()
+        } else {
+            emptyList()
+        }
 
         val candidates = mutableListOf<MemoryRouterCandidate<MemoryEntry>>()
-        primaryEntries.forEach { entry ->
-            candidates += entry.toRouterCandidate(crossProject = false, bridgeEntities = emptyList())
+        (primaryEntries + graphOnlyEntries).distinctBy { it.id }.forEach { entry ->
+            candidates += entry.toRouterCandidate(
+                crossProject = false,
+                bridgeEntities = emptyList(),
+                graphBoost = graphBoosts[entry.id] ?: 0.0,
+            )
         }
 
         val allowCrossProject = includeCrossProject && allowed.any { it.type == AgentMemoryScopeType.PROJECT }
         if (allowCrossProject) {
             val neighbors = readSource("graph") {
-                MemoryGraphRepository(db).findCrossProjectNeighbors(query = query, primaryScopes = keys, limit = 3)
+                graphRepository.findCrossProjectNeighbors(query = query, primaryScopes = keys, limit = 3)
             }.orEmpty().filter { it.entry.scope.startsWith("project:") }
             neighbors.forEach { neighbor ->
                 candidates += neighbor.entry.toRouterCandidate(
                     crossProject = true,
                     bridgeEntities = neighbor.bridgeEntities,
+                    graphBoost = neighbor.graphBoost,
                 )
             }
         }
@@ -69,7 +96,7 @@ internal object TaskMemoryContextLoader {
             allowedScopes = keys,
             query = query,
             contextWindow = contextWindow,
-            now = System.currentTimeMillis(),
+            now = now,
             semanticScorer = semanticScorer,
         )
 
@@ -96,25 +123,32 @@ internal object TaskMemoryContextLoader {
     private fun MemoryEntry.toRouterCandidate(
         crossProject: Boolean,
         bridgeEntities: List<String>,
-    ): MemoryRouterCandidate<MemoryEntry> = MemoryRouterCandidate(
-        entry = this,
-        tier = resolvedTier(),
-        domain = resolvedDomain(),
-        importance = importance,
-        confidence = confidence,
-        stability = stability,
-        accessCount = accessCount,
-        lastAccessedAt = lastAccessedAt,
-        validFrom = effectiveValidFrom(),
-        validTo = validTo,
-        sourceRef = effectiveSourceRef(),
-        crossProject = crossProject,
-        bridgeEntities = bridgeEntities,
-        residentHint = if (crossProject) false else (
-            layer in setOf("core", "working", "project") ||
-                (scope == AgentMemoryScope.GLOBAL.key && layer == "long_term")
-            ),
-    )
+        graphBoost: Double = 0.0,
+    ): MemoryRouterCandidate<MemoryEntry> {
+        val tier = resolvedTier()
+        return MemoryRouterCandidate(
+            entry = this,
+            tier = tier,
+            domain = resolvedDomain(),
+            importance = importance,
+            confidence = confidence,
+            stability = stability,
+            accessCount = accessCount,
+            lastAccessedAt = lastAccessedAt,
+            validFrom = effectiveValidFrom(),
+            validTo = validTo,
+            sourceRef = effectiveSourceRef(),
+            crossProject = crossProject,
+            bridgeEntities = bridgeEntities,
+            residentHint = if (crossProject) false else if (scope == AgentMemoryScope.GLOBAL.key) {
+                layer in setOf("core", "long_term") && resolvedDomain() != MemoryDomain.PROJECT
+            } else {
+                layer in setOf("core", "working", "project")
+            },
+            graphBoost = graphBoost,
+            pinned = !crossProject && tier == MemoryTier.L0_CORE,
+        )
+    }
 
     private suspend fun <T> readSource(name: String, block: suspend () -> T): T? = try {
         block()

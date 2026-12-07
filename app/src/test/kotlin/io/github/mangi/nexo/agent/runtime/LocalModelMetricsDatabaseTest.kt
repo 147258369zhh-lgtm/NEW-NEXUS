@@ -1,10 +1,12 @@
 package io.github.mangi.nexo.agent.runtime
 
 import androidx.room.Room
+import io.github.mangi.nexo.storage.NexoMetricsDatabase
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -16,46 +18,56 @@ import org.robolectric.annotation.Config
 class LocalModelMetricsDatabaseTest {
     private val database = Room.inMemoryDatabaseBuilder(
         RuntimeEnvironment.getApplication(),
-        LocalModelMetricsDatabase::class.java,
+        NexoMetricsDatabase::class.java,
     ).allowMainThreadQueries().build()
 
-    @After fun close() = database.close()
+    @After
+    fun close() = database.close()
 
-    @Test fun upgradePreservesOldTimingWithoutInventingSources() = runBlocking {
-        val context = RuntimeEnvironment.getApplication()
-        val name = "local-metrics-v1-upgrade.db"
-        context.deleteDatabase(name)
-        try {
-            context.openOrCreateDatabase(name, 0, null).use { db ->
-                db.execSQL("""CREATE TABLE local_model_metric_samples (
-                    sampleId TEXT NOT NULL PRIMARY KEY, runId TEXT NOT NULL, requestId TEXT NOT NULL,
-                    providerId TEXT NOT NULL, modelId TEXT NOT NULL, modelFormat TEXT NOT NULL, backend TEXT NOT NULL,
-                    backendDetail TEXT, loadMs INTEGER, firstTokenMs INTEGER, promptTokens INTEGER,
-                    generatedTokens INTEGER, tokensPerSecond REAL, promptCacheHitTokens INTEGER,
-                    promptCacheReusedTokens INTEGER, kvCacheUsedTokens INTEGER, kvCacheCapacityTokens INTEGER,
-                    contextWindow INTEGER, prefillMs INTEGER, decodeMs INTEGER, totalMs INTEGER, finishReason TEXT,
-                    failureCode TEXT, startedAt INTEGER NOT NULL, completedAt INTEGER NOT NULL)""")
-                db.execSQL("""INSERT INTO local_model_metric_samples (sampleId,runId,requestId,providerId,modelId,
-                    modelFormat,backend,startedAt,completedAt,firstTokenMs,tokensPerSecond)
-                    VALUES ('old','r','q','local','m','GGUF','CPU',100,1100,53,17.5)""")
-                db.version = 1
-            }
-            val reopened = Room.databaseBuilder(context, LocalModelMetricsDatabase::class.java, name)
-                .addMigrations(LocalModelMetricsDatabase.MIGRATION_1_2).allowMainThreadQueries().build()
-            try {
-                    val sample = reopened.dao().samplesFlow(null, 1).first().single()
-                    assertEquals("old", sample.sampleId)
-                    assertEquals(53L, sample.firstTokenMs)
-                    assertEquals(17.5, sample.tokensPerSecond)
-                    assertEquals(null, sample.observedFirstTokenMs)
-                    assertEquals(null, sample.engineFirstTokenMs)
-                    assertEquals(null, sample.decodeRateSource)
-            } finally { reopened.close() }
-        } finally { context.deleteDatabase(name) }
+    @Test
+    fun nullableTimingSourcesDefaultToNullWithoutInventingValues() = runBlocking {
+        val dao = database.localModelMetricsDao()
+        dao.put(
+            LocalModelMetricEntity(
+                sampleId = "old",
+                runId = "r",
+                requestId = "q",
+                providerId = "local",
+                modelId = "m",
+                modelFormat = "GGUF",
+                backend = "CPU",
+                backendDetail = null,
+                loadMs = null,
+                firstTokenMs = 53L,
+                promptTokens = null,
+                generatedTokens = null,
+                tokensPerSecond = 17.5,
+                promptCacheHitTokens = null,
+                promptCacheReusedTokens = null,
+                kvCacheUsedTokens = null,
+                kvCacheCapacityTokens = null,
+                contextWindow = null,
+                prefillMs = null,
+                decodeMs = null,
+                totalMs = null,
+                finishReason = null,
+                failureCode = null,
+                startedAt = 100L,
+                completedAt = 1100L,
+            ),
+        )
+        val sample = dao.samplesFlow(null, 1).first().single()
+        assertEquals("old", sample.sampleId)
+        assertEquals(53L, sample.firstTokenMs)
+        assertEquals(17.5, sample.tokensPerSecond)
+        assertNull(sample.observedFirstTokenMs)
+        assertNull(sample.engineFirstTokenMs)
+        assertNull(sample.decodeRateSource)
     }
 
-    @Test fun cacheAndKvAggregatesUseOnlyReportedSamples() = runBlocking {
-        val dao = database.dao()
+    @Test
+    fun cacheAndKvAggregatesUseOnlyReportedSamples() = runBlocking {
+        val dao = database.localModelMetricsDao()
         dao.put(entity("first", backend = "GPU", prompt = 1_000, cacheHit = 800, kvUsed = 1_024))
         dao.put(entity("second", backend = "CPU", prompt = 500, cacheHit = null, kvUsed = 2_048))
 

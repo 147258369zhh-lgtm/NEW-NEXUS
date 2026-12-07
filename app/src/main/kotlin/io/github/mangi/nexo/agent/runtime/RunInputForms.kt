@@ -14,27 +14,44 @@ internal object RunInputForms {
         val ids = hashSetOf<String>()
         return (0 until rows.length()).map { index ->
             val row = rows.getJSONObject(index)
-            val id = row.getString("id").trim().also { require(it.length in 1..100 && ids.add(it)) }
-            val title = row.optString("question", row.optString("title")).trim().also { require(it.length in 1..2000) }
-            val kind = row.optString("kind", "single").also { require(it in setOf("single", "multiple", "text")) }
+            val id = row.optString("id").trim().ifBlank { "q${index + 1}" }
+                .also { require(it.length in 1..100 && ids.add(it)) }
+            val title = row.optString("question").trim().ifBlank { row.optString("title").trim() }
+                .also { require(it.length in 1..2000) }
+            val kind = row.optString("kind").trim().ifBlank { "single" }
+                .also { require(it in setOf("single", "multiple", "text")) }
             val options = row.optJSONArray("options") ?: JSONArray()
             require(options.length() <= 12)
             val optionIds = hashSetOf<String>()
             val choices = (0 until options.length()).map { optionIndex ->
-                val option = options.getJSONObject(optionIndex)
-                UserInputOption(
-                    option.getString("id").also { require(it.length in 1..100 && optionIds.add(it)) },
-                    option.getString("label").trim().also { require(it.length in 1..200) },
-                    option.optString("description").trim().also { require(it.length <= 1000) },
-                )
+                val rawOption = options.opt(optionIndex)
+                if (rawOption is String) {
+                    val label = rawOption.trim().also { require(it.length in 1..200) }
+                    val optId = "opt_${optionIndex + 1}".also { require(optionIds.add(it)) }
+                    UserInputOption(optId, label, "")
+                } else {
+                    val option = options.getJSONObject(optionIndex)
+                    val optId = option.optString("id").trim().ifBlank { "opt_${optionIndex + 1}" }
+                        .also { require(it.length in 1..100 && optionIds.add(it)) }
+                    val label = option.optString("label").trim().ifBlank { option.optString("title").trim() }
+                        .also { require(it.length in 1..200) }
+                    val desc = option.optString("description").trim().also { require(it.length <= 1000) }
+                    UserInputOption(optId, label, desc)
+                }
             }
             val other = row.optBoolean("allow_other", kind == "text")
             require(kind == "text" || choices.isNotEmpty() || other)
             val minimum = row.optInt("min_selections", 0).also { require(it in 0..choices.size) }
-            val maximum = if (kind == "single") 1 else row.optInt("max_selections", choices.size.coerceAtLeast(1))
+            val rawMax = if (row.has("max_selections") && !row.isNull("max_selections")) row.optInt("max_selections", -1) else -1
+            val maximum = when {
+                kind == "single" -> 1
+                rawMax > 0 -> rawMax
+                else -> choices.size.coerceAtLeast(1)
+            }
             require(maximum in minimum.coerceAtLeast(1)..12)
+            val rawMaxLen = if (row.has("max_length") && !row.isNull("max_length")) row.optInt("max_length", 4000) else 4000
             UserInputQuestion(id, title, kind, choices, row.optBoolean("required", true), other,
-                minimum, maximum, row.optInt("max_length", 4000).also { require(it in 1..4000) })
+                minimum, maximum, rawMaxLen.also { require(it in 1..4000) })
         }
     }
 

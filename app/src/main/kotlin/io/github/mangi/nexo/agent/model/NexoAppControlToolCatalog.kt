@@ -8,11 +8,12 @@ internal object NexoAppControlToolCatalog {
         tools.put(
             AgentToolSchema.function(
                 name = "nexo_control",
-                description = "Discover and operate every public Nexo capability through stable ids. Use list/search before guessing. " +
+                description = "Discover and operate every public Nexo capability through stable ids (Software Steward / 软件管家). Use list/search or nexo.guide.search/nexo.guide.inspect_app before guessing where a Nexo feature or setting lives. " +
+                    "When the user gives an API Key/Base URL to configure a model, call settings.provider.upsert_connection -> settings.provider.fetch_models -> settings.provider.probe_and_activate; use settings.token_price.configure to save discovered pricing, free-tier overrides, or peak/off-peak schedules. " +
                     "get reads current values; execute performs the declared operation; audit returns recent software-butler calls with " +
                     "credentials redacted; undo restores an eligible settings auditId after checking for later changes. " +
                     "Use plugins.list/plugins.get/plugins.open or navigation.plugin_app to locate and open installed plugins and Mini Apps directly, and use the plugin tool for scaffolding, validation, inspection, and installation. " +
-                    "Parameters are schema-validated. CONFIRM capabilities follow the Run's approval policy: full access executes within its task; smart uses an independent review; manual asks the user. Agents cannot change the approval mode or issue their own authority.",
+                    "Parameters are schema-validated. CONFIRM capabilities follow the Run's approval policy: full access executes within its task; smart uses deterministic rules; manual asks the user. Agents cannot change the approval mode or issue their own authority.",
                 parameters = JSONObject()
                     .put("type", "object")
                     .put(

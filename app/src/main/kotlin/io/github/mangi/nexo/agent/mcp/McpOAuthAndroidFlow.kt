@@ -167,10 +167,16 @@ internal open class McpOAuthAndroidCoordinator(
     private suspend fun checkedConnection(context: Context, request: Pending): McpServerSetting {
         val expected = checkNotNull(request.server)
         val (current, revision) = savedConnection(context, request.serverId)
-        oauthCheck(current != null && current.enabled && current.createdAt == expected.createdAt &&
+        val enabledMatch = current != null && (current.enabled || isUnverifiedOAuthDraft(current, expected))
+        oauthCheck(enabledMatch && current.createdAt == expected.createdAt &&
             current.sameConnectionAs(expected) && revision == request.credentialRevision, McpOAuthError.BINDING_MISMATCH)
         return checkNotNull(current)
     }
+
+    private fun isUnverifiedOAuthDraft(current: McpServerSetting, expected: McpServerSetting): Boolean =
+        !current.enabled && !expected.enabled &&
+            current.authorizationType == McpAuthorizationType.OAUTH &&
+            current.lastHealthyAt == null && current.lastRefreshedAt == null
 
     /** Install once in the app process before begin; never fall back to a plain bearer credential. */
     fun installRepositoryBridge(bridge: McpOAuthRepositoryBridge) = synchronized(lock) {
@@ -182,8 +188,9 @@ internal open class McpOAuthAndroidCoordinator(
     suspend fun begin(
         context: Context, server: McpServerSetting, issuer: String, clientId: String,
         attemptId: String = UUID.randomUUID().toString(),
+        clientSecret: String? = null,
     ): String = coroutineScope {
-        beginPending(context, server, McpOAuthRegistration(issuer, clientId), attemptId)
+        beginPending(context, server, McpOAuthRegistration(issuer, clientId, clientSecret = clientSecret?.takeIf(String::isNotBlank)), attemptId)
     }
 
     suspend fun beginAutomatic(
@@ -212,7 +219,8 @@ internal open class McpOAuthAndroidCoordinator(
         try {
             registration?.let(::validateMcpOAuthRegistration)
             val (expected, revision) = withContext(Dispatchers.IO) { savedConnection(context.applicationContext, server.id) }
-            oauthCheck(expected != null && expected.enabled && expected.createdAt == server.createdAt && expected.sameConnectionAs(server) &&
+            val enabledOk = expected != null && (expected.enabled || isUnverifiedOAuthDraft(expected, server))
+            oauthCheck(enabledOk && expected.createdAt == server.createdAt && expected.sameConnectionAs(server) &&
                 server.transportType == McpTransportType.HTTP && McpConnectorAuthorization.acceptsOAuthRegistration(server),
                 McpOAuthError.BINDING_MISMATCH)
             // Match the repository's endpoint rules before discovery, not after OAuth consent.

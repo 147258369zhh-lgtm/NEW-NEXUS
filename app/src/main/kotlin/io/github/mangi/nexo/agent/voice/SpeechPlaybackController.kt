@@ -6,11 +6,16 @@ import io.github.mangi.nexo.agent.runtime.RuntimePhaseMetrics
 import io.github.mangi.nexo.agent.runtime.RuntimePhaseOutcome
 import io.github.zhh_lgtm.nexo.voice.BARGE_IN_FADE_MS
 import android.content.Context
+import io.github.mangi.nexo.agent.model.LocalVoiceSlotMode
 import io.github.mangi.nexo.core.AndroidAgentLogger
 import io.github.mangi.nexo.data.model.SpeechCredentials
 import io.github.mangi.nexo.data.model.SpeechSettings
+import io.github.mangi.nexo.data.model.TtsProvider as SettingsTtsProvider
 import io.github.mangi.nexo.data.repository.SpeechSettingsRepository
+import io.github.zhh_lgtm.nexo.kernel.api.VoiceSessionSurface
+import io.github.zhh_lgtm.nexo.kernel.api.VoiceTransportMode
 import java.io.Closeable
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -38,11 +43,16 @@ internal class SpeechPlaybackController(
     private val beforePlayback: suspend () -> Unit = {},
     private val interruptOnScreenOff: Boolean = true,
     private val afterPlayback: () -> Unit = {},
-    private val synthesize: suspend (SpeechSettings, SpeechCredentials, String, (ByteArray) -> Unit) -> Unit = ::synthesizeSpeech,
+    private val synthesize: suspend (SpeechSettings, SpeechCredentials, String, (ByteArray) -> Unit) -> Unit = DEFAULT_SYNTHESIZE,
     /** 整篇单会话流式合成；为 null 时只用逐段请求。 */
-    private val streamSynthesize: (suspend (SpeechSettings, SpeechCredentials, List<String>, (ByteArray) -> Unit) -> Unit)? = ::streamSpeech,
-    private val createOutput: () -> SpeechAudioOutput = ::SpeechPcmOutput,
+    private val streamSynthesize: (suspend (SpeechSettings, SpeechCredentials, List<String>, (ByteArray) -> Unit) -> Unit)? = DEFAULT_STREAM_SYNTHESIZE,
+    private val createOutput: () -> SpeechAudioOutput = { SpeechPcmOutput() },
     private val duplexAudioGroup: Any? = null,
+    private val vendorRegistry: SpeechVendorRegistry = SpeechVendorRegistry.shared,
+    private val sessionEngine: VoiceSessionEngine? = null,
+    private val sessionSurface: VoiceSessionSurface = VoiceSessionSurface.READ_ALOUD,
+    private val sessionOwnerId: String = "speech-playback-${UUID.randomUUID()}",
+    private val localSlotMode: LocalVoiceSlotMode = LocalVoiceSlotMode.COOPERATIVE,
 ) {
     private val mutableState = MutableStateFlow(SpeechPlaybackState())
     val state = mutableState.asStateFlow()
@@ -61,8 +71,18 @@ internal class SpeechPlaybackController(
             val playbackTiming = RuntimePhaseMetrics.Timer(context, RuntimePhase.VOICE_PLAYBACK, runId)
             val firstAudio = RuntimePhaseMetrics.Timer(context, RuntimePhase.VOICE_FIRST_AUDIO, runId)
             try {
-                lease = SpeechAudioLease(context, interruptOnScreenOff, duplexAudioGroup) { stop() }.also { it.acquire(playback = false) }
+                lease = SpeechAudioLease(
+                    context = context,
+                    interruptOnScreenOff = interruptOnScreenOff,
+                    duplexGroup = duplexAudioGroup,
+                    interruptOnBecomingNoisy = true,
+                    voiceCommunication = duplexAudioGroup != null && SpeechBargeInMonitor.isCommunicationCaptureActive,
+                    onDuckChanged = { ducked -> output?.setDucked(ducked) },
+                ) { stop() }.also { it.acquire(playback = false) }
                 val config = settings ?: SpeechSettingsRepository.settings()
+                val vendorId = vendorRegistry.vendorIdFor(config.tts)
+                val transportMode = if (config.tts == SettingsTtsProvider.LOCAL) VoiceTransportMode.LOCAL_MODEL else VoiceTransportMode.ONLINE
+                sessionEngine?.publishStarting(sessionSurface, sessionOwnerId, transportMode, ttsVendor = vendorId, turnId = runId ?: messageId)
                 val secrets = SpeechCredentialPolicy.resolve(
                     context, config, credentials ?: SpeechSettingsRepository.credentials(context), synthesis = true,
                 )
@@ -77,9 +97,11 @@ internal class SpeechPlaybackController(
                 currentCoroutineContext().ensureActive()
                 lease?.requestPlaybackFocus()
                 val player = createOutput()
+                if (lease?.isDucked == true) player.setDucked(true)
                 output = player
                 playChunks(config, secrets, SpeechText.chunks(readable), player) {
                     firstAudio.finish(RuntimePhaseOutcome.SUCCESS)
+                    sessionEngine?.publishSpeaking(sessionSurface, sessionOwnerId, ttsVendor = vendorId, transportMode = transportMode, turnId = runId ?: messageId)
                     scope.launch(Dispatchers.Main.immediate) {
                         if (session == generation) mutableState.value = SpeechPlaybackState(messageId)
                     }
@@ -98,6 +120,7 @@ internal class SpeechPlaybackController(
                     AndroidAgentLogger.warn("Nexo speech playback failed: code=${failure.code} type=${error.javaClass.simpleName}")
                     stop()
                     mutableState.value = SpeechPlaybackState(error = failure.userMessage)
+                    sessionEngine?.publishFailed(sessionSurface, sessionOwnerId, failure.code.name, failure.userMessage)
                 }
             } finally {
                 if (session == generation) stop()
@@ -162,9 +185,16 @@ internal class SpeechPlaybackController(
                 if (stream != null && supportsSpeechSession(config.tts)) {
                     try {
                         ahead.acquire()
-                        stream(config, secrets, chunks) { bytes ->
-                            streamed = true
-                            enqueueAudio(bytes)
+                        if (stream === DEFAULT_STREAM_SYNTHESIZE) {
+                            vendorRegistry.streamSynthesize(config, secrets, chunks, localSlotMode) { bytes ->
+                                streamed = true
+                                enqueueAudio(bytes)
+                            }
+                        } else {
+                            stream(config, secrets, chunks) { bytes ->
+                                streamed = true
+                                enqueueAudio(bytes)
+                            }
                         }
                         queue.send(SpeechQueueItem.ChunkEnd)
                         streamed = true
@@ -177,7 +207,11 @@ internal class SpeechPlaybackController(
                 }
                 if (!streamed) for (chunk in chunks) {
                     ahead.acquire()
-                    synthesize(config, secrets, chunk, ::enqueueAudio)
+                    if (synthesize === DEFAULT_SYNTHESIZE) {
+                        vendorRegistry.synthesize(config, secrets, chunk, localSlotMode, ::enqueueAudio)
+                    } else {
+                        synthesize(config, secrets, chunk, ::enqueueAudio)
+                    }
                     queue.send(SpeechQueueItem.ChunkEnd)
                 }
                 queue.close()
@@ -219,6 +253,7 @@ internal class SpeechPlaybackController(
     }
 
     fun stop() {
+        val wasActive = mutableState.value.messageId != null || mutableState.value.loading || job != null || playbackActive || output != null || lease != null
         generation++
         cleanupGeneration++
         val player = output
@@ -231,6 +266,7 @@ internal class SpeechPlaybackController(
         if (player != null) runCatching { player.close() }
         finishStop(oldLease, stopPlayback)
         mutableState.value = SpeechPlaybackState()
+        if (wasActive) sessionEngine?.publishCompleted(sessionSurface, sessionOwnerId)
     }
 
     /**
@@ -246,6 +282,7 @@ internal class SpeechPlaybackController(
         lease = null
         val stopPlayback = playbackActive
         job?.cancel(); job = null
+        sessionEngine?.publishStopping(sessionSurface, sessionOwnerId)
         // Let a replacement playback take over the shared foreground claim while the old track fades.
         // Close the old audio lease now so user input can acquire the duplex group immediately.
         runCatching { oldLease?.close() }
@@ -266,6 +303,7 @@ internal class SpeechPlaybackController(
                         runCatching { afterPlayback() }
                     }
                     mutableState.value = SpeechPlaybackState()
+                    sessionEngine?.publishCompleted(sessionSurface, sessionOwnerId)
                 }
             }
         }
@@ -285,6 +323,11 @@ internal class SpeechPlaybackController(
     }
 }
 
+private val DEFAULT_SYNTHESIZE: suspend (SpeechSettings, SpeechCredentials, String, (ByteArray) -> Unit) -> Unit =
+    { s, c, t, cb -> SpeechVendorRegistry.shared.synthesize(s, c, t, onAudio = cb) }
+private val DEFAULT_STREAM_SYNTHESIZE: suspend (SpeechSettings, SpeechCredentials, List<String>, (ByteArray) -> Unit) -> Unit =
+    { s, c, chunks, cb -> SpeechVendorRegistry.shared.streamSynthesize(s, c, chunks, onAudio = cb) }
+
 private sealed interface SpeechQueueItem {
     class Audio(val bytes: ByteArray, val queuedBytes: Long) : SpeechQueueItem
     data object ChunkEnd : SpeechQueueItem
@@ -298,6 +341,8 @@ internal interface SpeechAudioOutput : Closeable {
     fun write(bytes: ByteArray)
     fun finish()
     fun drained(): Boolean
+    /** 音频焦点要求降音时衰减音量；实现可以忽略。 */
+    fun setDucked(ducked: Boolean) {}
     /** 收尾前把音量线性降到 0；实现可以忽略。 */
     fun fadeOut(durationMs: Int) {}
 }

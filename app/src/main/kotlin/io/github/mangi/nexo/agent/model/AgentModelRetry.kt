@@ -6,13 +6,13 @@ import io.github.mangi.nexo.data.model.ProviderAuthModes
 
 /** Maps application provider configuration, cancellation and run events to the model retry owner. */
 internal class AgentModelRetry(
-    private val waitBeforeRetry: (AgentRunController, Long) -> Unit = { controller, delay ->
-        controller.awaitRetryDelay(delay)
+    private val waitBeforeRetry: suspend (AgentRunController, Long) -> Unit = { controller, delay ->
+        controller.awaitRetryDelaySuspend(delay)
     },
 ) {
     data class Result(val round: Int, val response: ProviderResponse)
 
-    fun complete(
+    suspend fun complete(
         initialRound: Int,
         request: ProviderRequest,
         provider: AgentProviderClient,
@@ -40,7 +40,7 @@ internal class AgentModelRetry(
                     isEmptyCompletionReplay = request.isEmptyCompletionReplay || options.emptyCompletionReplay,
                 )
             } else request
-            provider.complete(attemptRequest, controller, emit)
+            provider.completeSuspend(attemptRequest, controller, emit)
         }
         return Result(completion.round, completion.response)
     }

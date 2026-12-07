@@ -4,7 +4,7 @@ import io.github.mangi.nexo.application.capability.ConfiguredCapabilities
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,6 +25,7 @@ import io.github.mangi.nexo.ui.components.NexoSettingsDropdownPreference as Drop
 import io.github.mangi.nexo.ui.components.NexoSettingsSmallTitle as SmallTitle
 import io.github.mangi.nexo.ui.components.NexoSettingsSwitchPreference as SwitchPreference
 import io.github.mangi.nexo.ui.navigation.AppRoute
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalNexoThemeTokens
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -42,7 +43,8 @@ internal fun rememberSpeechSettingsContent(
     showCredentials: Boolean = true,
 ): LazyListScope.() -> Unit {
     val scope = rememberCoroutineScope()
-    val settings by remember { SpeechSettingsRepository.settingsFlow() }.collectAsState(initial = null)
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
+    val settings by remember { SpeechSettingsRepository.settingsFlow() }.collectAsStateWithLifecycle(initialValue = null)
     val asrStatus by rememberSpeechReadiness(settings)
     val ttsStatus by rememberSpeechReadiness(settings, synthesis = true)
     val saveMutex = remember { Mutex() }
@@ -65,42 +67,44 @@ internal fun rememberSpeechSettingsContent(
             return@content
         }
         if (showCredentials) item(key = "voice_credentials") {
-            Card(Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
-                ArrowPreference(title = "服务账户与凭据", summary = "在模型提供商中管理账号和独立凭据",
-                    onClick = { onNavigate(AppRoute.ModelProviders) })
+            Card(Modifier.padding(horizontal = pageHorizontal).padding(bottom = 8.dp)) {
+                ArrowPreference(
+                    title = "服务账户与凭据",
+                    onClick = { onNavigate(AppRoute.ServiceConnections()) },
+                )
             }
         }
         item(key = "recognition") {
             SmallTitle("说话转文字")
-            Card(Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
-                SwitchPreference(title = "启用语音识别", summary = "输入框听写与长按松手共用此设置；上滑存笔记不受影响",
+            Card(Modifier.padding(horizontal = pageHorizontal).padding(bottom = 8.dp)) {
+                SwitchPreference(title = "启用语音识别",
                     checked = current.recognitionEnabled, onCheckedChange = { value -> update { it.copy(recognitionEnabled = value) } })
                 ConfiguredSpeechPreference(current, synthesis = false, title = "识别服务", summary = asrStatus.label) { choice ->
                     update { ConfiguredCapabilities.selectSpeech(it, choice) }
                 }
-                SwitchPreference(title = "整理识别结果", summary = "听写和长按发送共用；整理失败时保留原文",
+                SwitchPreference(title = "整理识别结果",
                     checked = current.refineTranscript, enabled = current.recognitionEnabled,
                     onCheckedChange = { value -> update { it.copy(refineTranscript = value) } })
-                ArrowPreference(title = "识别试录与模型", summary = "在同一页测试麦克风并设置所选服务",
+                ArrowPreference(title = "识别试录与模型",
                     onClick = { onNavigate(AppRoute.SpeechRecognition) })
             }
         }
         item(key = "synthesis") {
             SmallTitle("回答读出来")
-            Card(Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
+            Card(Modifier.padding(horizontal = pageHorizontal).padding(bottom = 8.dp)) {
                 ConfiguredSpeechPreference(current, synthesis = true, title = "朗读服务", summary = ttsStatus.label) { choice ->
                     update { ConfiguredCapabilities.selectSpeech(it, choice) }
                 }
                 SwitchPreference(title = "自动朗读聊天回答", checked = current.chatAutoSpeak,
                     enabled = current.tts != TtsProvider.NONE,
                     onCheckedChange = { value -> update { it.copy(chatAutoSpeak = value) } })
-                ArrowPreference(title = "音色与试听", summary = "选声音、调整朗读参数和试听",
+                ArrowPreference(title = "音色与试听",
                     onClick = { onNavigate(AppRoute.SpeechSynthesis) })
             }
         }
         item(key = "assistant") {
-            SmallTitle("语音助手与唤醒")
-            Card(Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
+            SmallTitle("语音助手")
+            Card(Modifier.padding(horizontal = pageHorizontal).padding(bottom = 8.dp)) {
                 val live = current.recognitionEnabled && current.asr.supportsLiveRecognition()
                 val options = SpeechSettings.AUTO_SEND_SILENCE_OPTIONS
                 SwitchPreference(title = "自动朗读助手回答", checked = current.autoSpeak,
@@ -108,17 +112,19 @@ internal fun rememberSpeechSettingsContent(
                     onCheckedChange = { value -> update { it.copy(autoSpeak = value) } })
                 SwitchPreference(title = "连续对话", checked = current.continuousConversation, enabled = current.recognitionEnabled,
                     onCheckedChange = { value -> update { it.copy(continuousConversation = value) } })
-                DropdownPreference(title = "助手停顿后自动发送", summary = "不影响输入框听写或长按手势",
+                DropdownPreference(title = "助手停顿后自动发送",
                     items = options.map { if (it == 0) "关闭" else "${it / 1000f} 秒" },
                     selectedIndex = options.indexOf(current.autoSendSilenceMs).coerceAtLeast(0), enabled = live,
                     onSelectedIndexChange = { index -> options.getOrNull(index)?.let { millis ->
                         update { it.copy(autoSendSilenceMs = millis) }
                     } })
-                SwitchPreference(title = "双工对话", checked = current.duplexConversation,
-                    summary = if (live) "朗读时也能听到你的语音" else "需要启用支持实时识别的服务",
-                    enabled = live, onCheckedChange = { value -> update { it.copy(duplexConversation = value) } })
-                ArrowPreference(title = "唤醒词和声纹", summary = "直接设置唤醒、声纹录制和识别阈值",
-                    onClick = { onNavigate(AppRoute.SpeechWakeAndVoiceprint) })
+                SwitchPreference(
+                    title = "双工对话",
+                    checked = current.duplexConversation,
+                    summary = if (live) "仅用于系统语音助手浮层 · 随时插话" else "仅用于系统语音助手浮层 · 需实时识别",
+                    enabled = live,
+                    onCheckedChange = { value -> update { it.copy(duplexConversation = value) } },
+                )
             }
         }
         failure?.let { message -> item(key = "failure") { SpeechNote(message) } }

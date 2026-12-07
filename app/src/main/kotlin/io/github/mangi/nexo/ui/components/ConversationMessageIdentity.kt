@@ -42,6 +42,10 @@ internal data class ConversationMessageIdentity(
     val workGroup: String? = null,
     val avatarSeed: String = name,
     val avatarPalette: AgentIdentityPalette = AgentIdentityPalette.Default,
+    /** Collapses long completed meeting speeches into a compact card on small screens. */
+    val compactSpeechByDefault: Boolean = false,
+    val speechDigest: MeetingSpeechDigest? = null,
+    val roleBadge: String? = null,
 )
 
 @Composable

@@ -9,6 +9,7 @@ import android.util.Base64
 import io.github.mangi.nexo.data.model.OpenAiCompatibleProviderSetting
 import io.github.mangi.nexo.data.model.ProviderSourceTypes
 import io.github.mangi.nexo.data.repository.ProviderRepository
+import io.github.zhh_lgtm.nexo.kernel.api.PluginTrustTier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -46,6 +47,8 @@ internal data class Plugin2Record(
     val consecutiveFailures: Int = 0,
     val trippedReason: String? = null,
     val manifest: Plugin2Manifest,
+    val trustTier: PluginTrustTier = PluginTrustTier.resolveFromSourceKind(sourceKind),
+    val auditDigest: String = "",
 ) {
     fun isOperational(safeMode: Boolean): Boolean =
         !safeMode && enabled && approved && trippedReason == null
@@ -197,7 +200,7 @@ internal class Plugin2Store(context: Context) {
     }
 
     fun activeTools(): List<Plugin2ToolEntry> =
-        listOperational().filter { p -> p.manifest.runtime?.type == Plugin2RuntimeTypes.QUICKJS }.flatMap { p ->
+        listOperational().filter { p -> p.manifest.runtime?.type in Plugin2RuntimeTypes.ALL }.flatMap { p ->
             p.manifest.contributes.tools.mapNotNull { tool ->
                 runCatching {
                     val schemaText = p.resolveInstallFile(tool.inputSchema).readText(Charsets.UTF_8)
@@ -284,18 +287,24 @@ internal class Plugin2Store(context: Context) {
                     "已检查的插件文件发生变化"
                 }
                 val sourcePath = upstream ?: restoring?.sourcePath ?: archiveSource ?: sourceDir.canonicalPath
+                val trustTier = Plugin2RuntimeFenceEnforcer.enforceTrustTierNonPromotion(prev, sourceKind)
+                val auditReport = Plugin2SecurityAuditor.auditDirectory(candidate, sourceKind, manifest)
+                val auditDigest = sha256(Plugin2SecurityAuditor.toJson(auditReport).toString())
+                val requiresApproval = manifest.requiresApprovalForUiOrPrivileged() || trustTier.isThirdParty
                 val next = Plugin2Record(
                     id = manifest.id, version = manifest.version,
                     enabled = prev?.enabled ?: true,
-                    approved = !manifest.requiresApprovalForUiOrPrivileged() || (
-                        prev?.approved == true && prev.manifest.requiresApprovalForUiOrPrivileged() &&
+                    approved = !requiresApproval || (
+                        prev?.approved == true && (prev.manifest.requiresApprovalForUiOrPrivileged() || prev.trustTier.isThirdParty) &&
                             prev.sourceKind == sourceKind &&
+                            prev.trustTier == trustTier &&
                             (restoring != null || prev.sourcePath == sourcePath ||
                                 (upstream != null && githubProjectLocation(prev.sourcePath) == githubProjectLocation(upstream))) &&
                             prev.manifest.coversApprovalScopeOf(manifest)
                         ),
                     sourceKind = sourceKind, sourcePath = sourcePath, installDir = candidate.path,
                     installedAt = prev?.installedAt ?: now, updatedAt = now, manifest = manifest,
+                    trustTier = trustTier, auditDigest = auditDigest,
                 )
                 if (prev != null && prev.version != manifest.version) saveSnapshotLocked(prev)
                 checkActive()
@@ -304,7 +313,7 @@ internal class Plugin2Store(context: Context) {
                 val newKey = scopedApprovalFile(next)
                 val oldKey = prev?.let(::scopedApprovalFile)
                 val oldLegacyKey = prev?.let { legacyApprovalFile(approvals, it.id, it.installDir) }
-                val created = if (next.approved && manifest.requiresApprovalForUiOrPrivileged()) {
+                val created = if (next.approved && requiresApproval) {
                     createApproval(newKey)
                 } else {
                     Files.deleteIfExists(newKey.toPath())
@@ -408,7 +417,8 @@ internal class Plugin2Store(context: Context) {
             val current = records.firstOrNull { it.id == expected.id } ?: error("插件未安装")
             check(current.installDir == expected.installDir && current.manifest == expected.manifest) { "插件已更新" }
             saveApproval(current, granted)
-            val next = current.copy(approved = granted || !current.manifest.requiresApprovalForUiOrPrivileged())
+            val requiresApproval = current.manifest.requiresApprovalForUiOrPrivileged() || current.trustTier.isThirdParty
+            val next = current.copy(approved = granted || !requiresApproval)
             publishSettingsTakeoverIfLoaded(records.map { if (it.id == next.id) next else it })
             next
         }
@@ -549,7 +559,9 @@ internal class Plugin2Store(context: Context) {
                     .put("installedAt", r.installedAt)
                     .put("updatedAt", r.updatedAt)
                     .put("consecutiveFailures", r.consecutiveFailures)
-                    .put("trippedReason", r.trippedReason ?: ""),
+                    .put("trippedReason", r.trippedReason ?: "")
+                    .put("trustTier", r.trustTier.wireValue)
+                    .put("auditDigest", r.auditDigest),
             )
         }
         val pending = File.createTempFile("registry-", ".new", rootDir)
@@ -668,7 +680,11 @@ internal class Plugin2Store(context: Context) {
             require(manifest.id == obj.getString("id") && manifest.version == obj.getString("version"))
             val kind = obj.optString("sourceKind", "dev")
             val source = obj.optString("sourcePath", installDir)
-            val approved = !manifest.requiresApprovalForUiOrPrivileged() ||
+            val resolvedTier = PluginTrustTier.resolveFromSourceKind(kind)
+            val storedTier = obj.optString("trustTier").takeIf(String::isNotBlank)?.let(PluginTrustTier::fromWireValue)
+            val trustTier = if (storedTier == PluginTrustTier.THIRD_PARTY_IMPORTED) PluginTrustTier.THIRD_PARTY_IMPORTED else resolvedTier
+            val requiresApproval = manifest.requiresApprovalForUiOrPrivileged() || trustTier.isThirdParty
+            val approved = !requiresApproval ||
                 Files.isRegularFile(scopedApprovalFile(approvals, manifest, kind, source, root).toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS) ||
                 Files.isRegularFile(legacyApprovalFile(approvals, manifest.id, installDir, raw).toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
             return Plugin2Record(
@@ -677,17 +693,22 @@ internal class Plugin2Store(context: Context) {
                 installedAt = obj.optLong("installedAt", 0L), updatedAt = obj.optLong("updatedAt", 0L),
                 consecutiveFailures = obj.optInt("consecutiveFailures", 0),
                 trippedReason = obj.optString("trippedReason").takeIf(String::isNotBlank), manifest = manifest,
+                trustTier = trustTier, auditDigest = obj.optString("auditDigest"),
             )
         }
 
         private fun scopedApprovalFile(directory: File, manifest: Plugin2Manifest, kind: String, source: String, root: JSONObject): File {
-            val permissions = manifest.miniApp?.permissions.orEmpty().intersect(MiniAppPermissions.EXPLICIT_CONSENT_REQUIRED)
+            val permissions = manifest.declaredPermissions().toSet().intersect(MiniAppPermissions.EXPLICIT_CONSENT_REQUIRED)
             val scope = JSONObject().put("permissions", JSONArray(permissions.sorted()))
-            for (key in listOf("runtime", "login")) root.opt(key)?.let { scope.put(key, it) }
+            for (key in listOf("runtime", "login", "network", "triggers", "watchers", "requires")) {
+                root.opt(key)?.let { scope.put(key, it) }
+            }
             val contributes = root.getJSONObject("contributes")
             for (key in listOf("tools", "commands", "providers", "hooks", "screens", "uiEntries", "configPage", "styleTokens")) {
                 contributes.opt(key)?.let { scope.put(key, it) }
             }
+            if (!scope.has("triggers")) contributes.opt("triggers")?.let { scope.put("triggers", it) }
+            if (!scope.has("watchers")) contributes.opt("watchers")?.let { scope.put("watchers", it) }
             val origin = if (kind == "github") githubProjectLocation(source) else source
             val identity = JSONArray().put(manifest.id).put(kind).put(origin).put(scope)
             return File(directory, "v2-" + sha256(canonicalJson(identity)))

@@ -271,6 +271,19 @@ class McpOAuthAndroidFlowTest {
         fixture.assertDiscarded(callback, "Bearer replacement", expectedExchanges = 1)
     }
 
+    @Test fun unverifiedOAuthDraftCanBeginWithoutBindingMismatch() = runBlocking {
+        val draft = server.copy(
+            id = "nexo-mcp-notion",
+            url = "https://mcp.notion.com/mcp",
+            enabled = false,
+            authorizationType = io.github.mangi.nexo.data.model.McpAuthorizationType.OAUTH,
+        )
+        val fixture = Fixture(draft)
+        val callback = fixture.begin()
+        assertEquals(McpOAuthAndroidPhase.CONNECTED, fixture.flow.complete(context, callback).phase)
+        assertEquals(1, fixture.commits)
+    }
+
     private inner class Fixture(
         target: McpServerSetting? = null,
         private val storeFor: ((Context) -> McpOAuthPendingStore)? = null,

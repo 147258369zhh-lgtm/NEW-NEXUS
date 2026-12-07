@@ -1,5 +1,6 @@
 package io.github.mangi.nexo.agent.capability
 
+import io.github.mangi.nexo.agent.device.privileged.NexoPrivilegedServerClient
 import io.github.mangi.nexo.agent.tool.AgentToolCapabilities
 import io.github.zhh_lgtm.nexo.application.api.CapabilityAuthorization
 import io.github.zhh_lgtm.nexo.application.api.CapabilityPolicyEngine
@@ -36,20 +37,25 @@ internal object NexoCapabilityPolicyAdapter {
         return CapabilityPolicyEngine.authorize(descriptor, grant, snapshots(capabilities, hostId), now)
     }
 
-    private fun snapshots(capabilities: AgentToolCapabilities, hostId: HostId): List<CapabilitySnapshot> = listOf(
-        snapshot(hostId, "device.root", capabilities.rootAvailable),
-        snapshot(hostId, "device.lsposed", capabilities.lsposedAvailable),
-        snapshot(hostId, "device.accessibility", capabilities.accessibilityAvailable || capabilities.accessibilityRecoveryAvailable),
-        snapshot(hostId, "device.gui_control", capabilities.accessibilityAvailable ||
-            capabilities.accessibilityRecoveryAvailable || capabilities.wirelessAdbAvailable),
-        snapshot(hostId, "device.wireless_adb", capabilities.wirelessAdbAvailable),
-        snapshot(hostId, "device.coloros", capabilities.colorOs),
-        snapshot(hostId, "device.notifications", capabilities.notificationsAllowed),
-        snapshot(hostId, "device.usage", capabilities.usageAllowed),
-        snapshot(hostId, "device.location", capabilities.locationAllowed),
-        snapshot(hostId, "calendar.read", capabilities.calendarReadable),
-        snapshot(hostId, "calendar.write", capabilities.calendarWritable),
-    )
+    private fun snapshots(capabilities: AgentToolCapabilities, hostId: HostId): List<CapabilitySnapshot> {
+        val privilegedFallbackAvailable = capabilities.rootAvailable ||
+            capabilities.wirelessAdbAvailable ||
+            NexoPrivilegedServerClient.default().currentHealth().isAvailableForRpc
+        return listOf(
+            snapshot(hostId, "device.root", capabilities.rootAvailable),
+            snapshot(hostId, "device.lsposed", capabilities.lsposedAvailable),
+            snapshot(hostId, "device.accessibility", capabilities.accessibilityAvailable || capabilities.accessibilityRecoveryAvailable),
+            snapshot(hostId, "device.gui_control", capabilities.accessibilityAvailable ||
+                capabilities.accessibilityRecoveryAvailable || privilegedFallbackAvailable),
+            snapshot(hostId, "device.wireless_adb", capabilities.wirelessAdbAvailable),
+            snapshot(hostId, "device.coloros", capabilities.colorOs),
+            snapshot(hostId, "device.notifications", capabilities.notificationsAllowed),
+            snapshot(hostId, "device.usage", capabilities.usageAllowed),
+            snapshot(hostId, "device.location", capabilities.locationAllowed),
+            snapshot(hostId, "calendar.read", capabilities.calendarReadable),
+            snapshot(hostId, "calendar.write", capabilities.calendarWritable),
+        )
+    }
 
     private fun snapshot(hostId: HostId, name: String, usable: Boolean) = CapabilitySnapshot(
         hostId = hostId,

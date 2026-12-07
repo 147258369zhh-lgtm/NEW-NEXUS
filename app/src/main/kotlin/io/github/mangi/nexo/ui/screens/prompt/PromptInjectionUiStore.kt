@@ -175,6 +175,14 @@ internal class PromptInjectionUiStore(context: Context) {
 
     private fun availableTargets(type: PromptScopeType): List<PromptScopeTargetUi> = when (type) {
         PromptScopeType.GLOBAL -> emptyList()
+        PromptScopeType.PROVIDER -> providers.filter { it.id.isNotBlank() }.map { provider ->
+            PromptScopeTargetUi(
+                target = PromptTarget.provider(provider.id),
+                title = provider.name.ifBlank { provider.id },
+                detail = "${provider.models.size} 个模型 · ${provider.id}",
+                enabled = provider.isEnabled,
+            )
+        }
         PromptScopeType.PROJECT -> projects.map { project ->
             PromptScopeTargetUi(PromptTarget.project(project.id), project.title, project.id)
         }
@@ -239,6 +247,8 @@ internal class PromptInjectionUiStore(context: Context) {
 
     fun targetTitle(target: PromptTarget): String = when (target.type) {
         PromptScopeType.GLOBAL -> ""
+        PromptScopeType.PROVIDER -> providers.firstOrNull { it.id == target.primaryId }
+            ?.name?.takeIf(String::isNotBlank) ?: target.primaryId
         PromptScopeType.PROJECT -> projects.firstOrNull { it.id == target.primaryId }?.title ?: target.primaryId
         PromptScopeType.MODEL -> {
             val provider = providers.firstOrNull { it.id == target.primaryId }
@@ -267,6 +277,7 @@ internal class PromptInjectionUiStore(context: Context) {
 
     fun targetDetail(target: PromptTarget): String = when (target.type) {
         PromptScopeType.CONVERSATION -> if (target == PromptTarget.NEW_CONVERSATION) "创建时继承当前绑定" else target.primaryId
+        PromptScopeType.PROVIDER -> target.primaryId
         PromptScopeType.MODEL -> target.secondaryId
         PromptScopeType.MEETING_PARTICIPANT -> target.secondaryId
         PromptScopeType.CHARACTER, PromptScopeType.AUTOMATION, PromptScopeType.PROJECT -> target.primaryId

@@ -14,6 +14,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -127,8 +128,8 @@ internal fun NexoArtifactBrowser(subjectType: String? = null, subjectId: String?
         error = null
         try { refresh() } finally { busy = false }
     }
-    val pendingApproval by io.github.mangi.nexo.agent.control.NexoAppControlConfirmation.pending.collectAsState()
-    val pendingInputs by io.github.mangi.nexo.agent.runtime.RunUserInput.pending.collectAsState()
+    val pendingApproval by io.github.mangi.nexo.agent.control.NexoAppControlConfirmation.pending.collectAsStateWithLifecycle()
+    val pendingInputs by io.github.mangi.nexo.agent.runtime.RunUserInput.pending.collectAsStateWithLifecycle()
     WindowDialog(show = pendingApproval == null && pendingInputs.isEmpty(), title = title ?: stringResource(R.string.projects_artifacts_title), onDismissRequest = onDismiss) {
         val scheme = MiuixTheme.colorScheme
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

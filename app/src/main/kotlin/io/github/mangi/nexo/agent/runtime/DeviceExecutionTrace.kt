@@ -5,6 +5,7 @@ internal enum class DeviceExecutionChannel(val wireName: String) {
     ROOT("root"),
     WIRELESS_ADB("wireless_adb"),
     VIRTUAL_DISPLAY_RPC("virtual_display_rpc"),
+    PRIVILEGED_SERVER("privileged_server"),
 }
 
 internal enum class DeviceExecutionStage(val wireName: String) {

@@ -10,12 +10,15 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.FormBody
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONObject
 
 internal data class ApiOAuthAuthorizationRequest(
@@ -55,6 +58,7 @@ internal class ApiOAuth2Client(
     baseClient: OkHttpClient = AgentHttpClient.client,
     secretStore: McpSecretStore? = null,
     connectorProvider: ((String) -> ApiConnectorDefinition?)? = null,
+    private val allowPrivateEndpoints: Boolean = false,
 ) : AutoCloseable {
     private val appContext = context.applicationContext
     private val secrets = secretStore ?: McpSecretStore(appContext)
@@ -62,9 +66,11 @@ internal class ApiOAuth2Client(
         ApiConnectorStore(appContext).load().firstOrNull { it.id == connectorId }
     }
     private val resultPreferences = appContext.getSharedPreferences(RESULT_PREFERENCES, Context.MODE_PRIVATE)
-    private val client = baseClient.newBuilder()
-        .followRedirects(false)
-        .followSslRedirects(false)
+    private val client = ApiConnectorSsrfGuard.applyToClient(
+        builder = baseClient.newBuilder(),
+        baseDns = baseClient.dns,
+        allowPrivateEndpoints = allowPrivateEndpoints,
+    )
         .callTimeout(90, TimeUnit.SECONDS)
         .build()
     private val http = CapabilityHttpSession(client)
@@ -85,9 +91,11 @@ internal class ApiOAuth2Client(
             .put("verifier", verifier)
             .put("binding", authorizationBinding(connector))
             .put("createdAt", System.currentTimeMillis())
-        val url = requireNotNull(oauth.authorizationEndpoint.toHttpUrlOrNull()) {
-            "OAuth 授权地址无效"
-        }.newBuilder()
+        val url = ApiConnectorSsrfGuard.validateUrl(
+            raw = oauth.authorizationEndpoint,
+            requireHttps = true,
+            allowPrivateEndpoints = allowPrivateEndpoints,
+        ).newBuilder()
             .addQueryParameter("response_type", "code")
             .addQueryParameter("client_id", oauth.clientId)
             .addQueryParameter("redirect_uri", ApiOAuth2Configuration.REDIRECT_URI)
@@ -132,6 +140,49 @@ internal class ApiOAuth2Client(
     fun accessToken(connector: ApiConnectorDefinition, forceRefresh: Boolean = false): String =
         synchronized(REFRESH_LOCKS.computeIfAbsent(connector.id) { Any() }) { accessTokenLocked(connector, forceRefresh) }
 
+    suspend fun accessTokenSuspend(connector: ApiConnectorDefinition, forceRefresh: Boolean = false): String =
+        REFRESH_MUTEXES.computeIfAbsent(connector.id) { Mutex() }.withLock {
+            require(connector.authType == ApiConnectorAuthType.OAUTH2) { "连接未使用 OAuth" }
+            val oauth = requireNotNull(connector.oauth) { "OAuth 配置缺失" }
+            val (before, bundle) = synchronized(ApiConnectorService.MUTATION_LOCK) {
+                val credential = secrets.bearerToken(apiConnectorSecretKey(connector.id))
+                checkCurrentAuthorization(connector, credential)
+                credential to (readBundle(connector.id)
+                    ?: throw ApiConnectorException("OAUTH_NOT_AUTHORIZED", "该 API 连接尚未完成 OAuth 授权"))
+            }
+            val now = System.currentTimeMillis()
+            val canUseAccess = bundle.accessToken.isNotBlank() &&
+                (bundle.expiresAt == null || bundle.expiresAt > now + EXPIRY_SKEW_MILLIS)
+            if (!forceRefresh && canUseAccess) return@withLock bundle.accessToken
+            val refreshToken = bundle.refreshToken?.takeIf(String::isNotBlank)
+                ?: throw ApiConnectorException("OAUTH_REFRESH_MISSING", "OAuth 授权已过期，请重新授权")
+            if (oauth.usesClientSecret && bundle.clientSecret.isNullOrBlank()) {
+                throw ApiConnectorException("OAUTH_CLIENT_SECRET_MISSING", "OAuth Client Secret 不可用，请重新配置")
+            }
+            val refreshed = try {
+                exchangeTokenSuspend(
+                    oauth = oauth,
+                    fields = linkedMapOf(
+                        "grant_type" to "refresh_token",
+                        "refresh_token" to refreshToken,
+                        "client_id" to oauth.clientId,
+                    ),
+                    clientSecret = bundle.clientSecret,
+                    previousRefreshToken = bundle.refreshToken,
+                )
+            } catch (failure: ApiConnectorException) {
+                if (failure.code == CODE_INVALID_GRANT) {
+                    clearInvalidatedGrant(connector, before, bundle)
+                }
+                throw failure
+            }
+            synchronized(ApiConnectorService.MUTATION_LOCK) {
+                checkCurrentAuthorization(connector, before)
+                writeBundle(connector.id, refreshed.copy(grantRevision = bundle.grantRevision))
+            }
+            refreshed.accessToken
+        }
+
     private fun accessTokenLocked(connector: ApiConnectorDefinition, forceRefresh: Boolean): String {
         require(connector.authType == ApiConnectorAuthType.OAUTH2) { "连接未使用 OAuth" }
         val oauth = requireNotNull(connector.oauth) { "OAuth 配置缺失" }
@@ -150,16 +201,23 @@ internal class ApiOAuth2Client(
         if (oauth.usesClientSecret && bundle.clientSecret.isNullOrBlank()) {
             throw ApiConnectorException("OAUTH_CLIENT_SECRET_MISSING", "OAuth Client Secret 不可用，请重新配置")
         }
-        val refreshed = exchangeToken(
-            oauth = oauth,
-            fields = linkedMapOf(
-                "grant_type" to "refresh_token",
-                "refresh_token" to refreshToken,
-                "client_id" to oauth.clientId,
-            ),
-            clientSecret = bundle.clientSecret,
-            previousRefreshToken = bundle.refreshToken,
-        )
+        val refreshed = try {
+            exchangeToken(
+                oauth = oauth,
+                fields = linkedMapOf(
+                    "grant_type" to "refresh_token",
+                    "refresh_token" to refreshToken,
+                    "client_id" to oauth.clientId,
+                ),
+                clientSecret = bundle.clientSecret,
+                previousRefreshToken = bundle.refreshToken,
+            )
+        } catch (failure: ApiConnectorException) {
+            if (failure.code == CODE_INVALID_GRANT) {
+                clearInvalidatedGrant(connector, before, bundle)
+            }
+            throw failure
+        }
         synchronized(ApiConnectorService.MUTATION_LOCK) {
             checkCurrentAuthorization(connector, before)
             writeBundle(connector.id, refreshed.copy(grantRevision = bundle.grantRevision))
@@ -167,9 +225,34 @@ internal class ApiOAuth2Client(
         return refreshed.accessToken
     }
 
+    private fun clearInvalidatedGrant(
+        connector: ApiConnectorDefinition,
+        expectedBefore: String?,
+        bundle: ApiOAuthTokenBundle,
+    ) = synchronized(ApiConnectorService.MUTATION_LOCK) {
+        if (secrets.bearerToken(apiConnectorSecretKey(connector.id)) != expectedBefore) return@synchronized
+        if (!bundle.clientSecret.isNullOrBlank()) {
+            writeBundle(
+                connector.id,
+                ApiOAuthTokenBundle(
+                    accessToken = "",
+                    refreshToken = null,
+                    expiresAt = null,
+                    scope = null,
+                    clientSecret = bundle.clientSecret,
+                    grantRevision = null,
+                ),
+            )
+        } else {
+            secrets.clear(apiConnectorSecretKey(connector.id))
+        }
+    }
+
     fun completeAuthorization(callback: Uri?): ApiOAuthCallbackResult {
         val result = try {
             completeAuthorizationUnchecked(callback)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (failure: McpCredentialsUnavailable) {
             ApiOAuthCallbackResult.Failure(message = "授权凭据不可用，请重新打开 Nexo 后再试")
         } catch (failure: Throwable) {
@@ -298,66 +381,118 @@ internal class ApiOAuth2Client(
         if (secrets.bearerToken(PENDING_KEY) == expected) secrets.clear(PENDING_KEY)
     }
 
+    private fun buildTokenExchangeRequest(
+        oauth: ApiOAuth2Configuration,
+        fields: Map<String, String>,
+        clientSecret: String?,
+    ): Request {
+        val tokenUrl = ApiConnectorSsrfGuard.validateUrl(
+            raw = oauth.tokenEndpoint,
+            requireHttps = true,
+            allowPrivateEndpoints = allowPrivateEndpoints,
+        )
+        val form = FormBody.Builder().apply {
+            fields.forEach(::add)
+            if (oauth.usesClientSecret && !clientSecret.isNullOrBlank()) add("client_secret", clientSecret)
+        }.build()
+        return Request.Builder()
+            .url(tokenUrl)
+            .header("Accept", "application/json")
+            .header("User-Agent", "Nexo-Capability-Center/1")
+            .post(form)
+            .build()
+    }
+
+    private fun parseTokenExchangeResponse(
+        request: Request,
+        response: Response,
+        clientSecret: String?,
+        previousRefreshToken: String?,
+    ): ApiOAuthTokenBundle {
+        if (response.isRedirect) {
+            ApiConnectorSsrfGuard.validateRedirectTarget(
+                currentUrl = request.url,
+                locationHeader = response.header("Location"),
+                requireHttps = true,
+                allowPrivateEndpoints = allowPrivateEndpoints,
+            )
+            throw ApiConnectorException("OAUTH_REDIRECT", "OAuth 令牌端点返回重定向，已拒绝")
+        }
+        val declared = response.body.contentLength()
+        if (declared > MAX_TOKEN_RESPONSE_BYTES) {
+            throw ApiConnectorException("OAUTH_RESPONSE_TOO_LARGE", "OAuth 令牌响应超过大小限制")
+        }
+        val bytes = response.body.byteStream().use(::readBounded)
+        val body = runCatching { JSONObject(bytes.toString(Charsets.UTF_8)) }.getOrNull()
+        if (!response.isSuccessful || body == null) {
+            val oauthError = body?.optString("error")
+                ?.trim()
+                ?.takeIf { OAUTH_ERROR_CODE.matches(it) }
+            val errorCode = if (oauthError == "invalid_grant") CODE_INVALID_GRANT else "OAUTH_TOKEN_REJECTED"
+            throw ApiConnectorException(
+                errorCode,
+                oauthError?.let(::oauthErrorMessage)
+                    ?: "OAuth 授权服务器拒绝了令牌请求（HTTP ${response.code}）",
+            )
+        }
+        val accessToken = (body.opt("access_token") as? String).orEmpty().trim()
+        if (accessToken.isBlank() || accessToken.length > MAX_ACCESS_TOKEN_LENGTH ||
+            accessToken.any(Char::isISOControl)
+        ) {
+            throw ApiConnectorException("OAUTH_ACCESS_TOKEN_INVALID", "OAuth 令牌响应缺少有效 access_token")
+        }
+        val tokenType = body.optString("token_type", "Bearer").trim()
+        if (!tokenType.equals("Bearer", ignoreCase = true)) {
+            throw ApiConnectorException("OAUTH_TOKEN_TYPE_UNSUPPORTED", "目前只支持 Bearer OAuth 访问令牌")
+        }
+        val refreshToken = (body.opt("refresh_token") as? String).orEmpty().trim()
+            .takeIf(String::isNotBlank)
+            ?: previousRefreshToken?.takeIf(String::isNotBlank)
+        val expiresIn = numericLong(body.opt("expires_in"))
+            ?.takeIf { it in 1..MAX_EXPIRES_IN_SECONDS }
+        return ApiOAuthTokenBundle(
+            accessToken = accessToken,
+            refreshToken = refreshToken?.takeIf { it.length <= MAX_REFRESH_TOKEN_LENGTH },
+            tokenType = "Bearer",
+            expiresAt = expiresIn?.let { System.currentTimeMillis() + it * 1_000L },
+            scope = (body.opt("scope") as? String).orEmpty().trim()
+                .take(MAX_SCOPE_RESPONSE_LENGTH)
+                .takeIf(String::isNotBlank),
+            clientSecret = clientSecret,
+        )
+    }
+
     private fun exchangeToken(
         oauth: ApiOAuth2Configuration,
         fields: Map<String, String>,
         clientSecret: String?,
         previousRefreshToken: String?,
     ): ApiOAuthTokenBundle {
-        val form = FormBody.Builder().apply {
-            fields.forEach(::add)
-            if (oauth.usesClientSecret && !clientSecret.isNullOrBlank()) add("client_secret", clientSecret)
-        }.build()
-        val request = Request.Builder()
-            .url(oauth.tokenEndpoint)
-            .header("Accept", "application/json")
-            .header("User-Agent", "Nexo-Capability-Center/1")
-            .post(form)
-            .build()
-        return http.execute(request) { response ->
-            if (response.isRedirect) {
-                throw ApiConnectorException("OAUTH_REDIRECT", "OAuth 令牌端点返回重定向，已拒绝")
+        val request = buildTokenExchangeRequest(oauth, fields, clientSecret)
+        return try {
+            http.execute(request) { response ->
+                parseTokenExchangeResponse(request, response, clientSecret, previousRefreshToken)
             }
-            val declared = response.body.contentLength()
-            if (declared > MAX_TOKEN_RESPONSE_BYTES) {
-                throw ApiConnectorException("OAUTH_RESPONSE_TOO_LARGE", "OAuth 令牌响应超过大小限制")
+        } catch (ssrf: ApiConnectorSsrfException) {
+            throw ApiConnectorException(ApiConnectorSsrfGuard.CODE_SSRF_BLOCKED, ssrf.message ?: "已阻止访问非公网 OAuth 地址", ssrf)
+        }
+    }
+
+    private suspend fun exchangeTokenSuspend(
+        oauth: ApiOAuth2Configuration,
+        fields: Map<String, String>,
+        clientSecret: String?,
+        previousRefreshToken: String?,
+    ): ApiOAuthTokenBundle {
+        val request = buildTokenExchangeRequest(oauth, fields, clientSecret)
+        return try {
+            http.executeSuspending(request) { response ->
+                parseTokenExchangeResponse(request, response, clientSecret, previousRefreshToken)
             }
-            val bytes = response.body.byteStream().use(::readBounded)
-            val body = runCatching { JSONObject(bytes.toString(Charsets.UTF_8)) }.getOrNull()
-            if (!response.isSuccessful || body == null) {
-                throw ApiConnectorException(
-                    "OAUTH_TOKEN_REJECTED",
-                    body?.optString("error")
-                        ?.takeIf { OAUTH_ERROR_CODE.matches(it) }
-                        ?.let(::oauthErrorMessage)
-                        ?: "OAuth 授权服务器拒绝了令牌请求（HTTP ${response.code}）",
-                )
-            }
-            val accessToken = (body.opt("access_token") as? String).orEmpty().trim()
-            if (accessToken.isBlank() || accessToken.length > MAX_ACCESS_TOKEN_LENGTH ||
-                accessToken.any(Char::isISOControl)
-            ) {
-                throw ApiConnectorException("OAUTH_ACCESS_TOKEN_INVALID", "OAuth 令牌响应缺少有效 access_token")
-            }
-            val tokenType = body.optString("token_type", "Bearer").trim()
-            if (!tokenType.equals("Bearer", ignoreCase = true)) {
-                throw ApiConnectorException("OAUTH_TOKEN_TYPE_UNSUPPORTED", "目前只支持 Bearer OAuth 访问令牌")
-            }
-            val refreshToken = (body.opt("refresh_token") as? String).orEmpty().trim()
-                .takeIf(String::isNotBlank)
-                ?: previousRefreshToken?.takeIf(String::isNotBlank)
-            val expiresIn = numericLong(body.opt("expires_in"))
-                ?.takeIf { it in 1..MAX_EXPIRES_IN_SECONDS }
-            ApiOAuthTokenBundle(
-                accessToken = accessToken,
-                refreshToken = refreshToken?.takeIf { it.length <= MAX_REFRESH_TOKEN_LENGTH },
-                tokenType = "Bearer",
-                expiresAt = expiresIn?.let { System.currentTimeMillis() + it * 1_000L },
-                scope = (body.opt("scope") as? String).orEmpty().trim()
-                    .take(MAX_SCOPE_RESPONSE_LENGTH)
-                    .takeIf(String::isNotBlank),
-                clientSecret = clientSecret,
-            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (ssrf: ApiConnectorSsrfException) {
+            throw ApiConnectorException(ApiConnectorSsrfGuard.CODE_SSRF_BLOCKED, ssrf.message ?: "已阻止访问非公网 OAuth 地址", ssrf)
         }
     }
 
@@ -489,6 +624,7 @@ internal class ApiOAuth2Client(
     }
 
     companion object {
+        internal const val CODE_INVALID_GRANT = "OAUTH_INVALID_GRANT"
         private const val RESULT_PREFERENCES = "nexo_capability_oauth"
         private const val LAST_RESULT_KEY = "lastResult"
         private const val PENDING_KEY = "api_oauth_pending_v1"
@@ -506,6 +642,7 @@ internal class ApiOAuth2Client(
         private val OAUTH_ERROR_CODE = Regex("[a-z0-9_.-]{1,80}")
         private val SECURE_RANDOM = SecureRandom()
         private val REFRESH_LOCKS = java.util.concurrent.ConcurrentHashMap<String, Any>()
+        private val REFRESH_MUTEXES = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
         private val callbackEventsInternal = MutableStateFlow<ApiOAuthCallbackResult?>(null)
         val callbackEvents = callbackEventsInternal.asStateFlow()
     }

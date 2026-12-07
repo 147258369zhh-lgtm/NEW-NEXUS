@@ -2,6 +2,7 @@ package io.github.mangi.nexo.agent.model
 
 import android.app.Service
 import android.content.Intent
+import android.os.Binder
 import android.os.Process
 import android.os.RemoteException
 import android.os.SharedMemory
@@ -14,9 +15,17 @@ import kotlin.math.roundToInt
 
 class GgufHostService : Service() {
     private val sessions = ConcurrentHashMap.newKeySet<Engine>()
+    private fun checkCaller() = check(Binder.getCallingUid() == applicationInfo.uid) { "GGUF_HOST_CALLER_DENIED" }
     private val host = object : IGgufHost.Stub() {
-        override fun pid() = Process.myPid()
-        override fun openSession(): IGgufEngine = Engine().also { sessions.add(it) }
+        override fun pid(): Int {
+            checkCaller()
+            return Process.myPid()
+        }
+
+        override fun openSession(): IGgufEngine {
+            checkCaller()
+            return Engine().also { sessions.add(it) }
+        }
     }
 
     override fun onBind(intent: Intent) = host.asBinder()
@@ -24,7 +33,7 @@ class GgufHostService : Service() {
     override fun onDestroy() {
         val remaining = sessions.toList()
         if (remaining.isNotEmpty()) {
-            Thread({ remaining.forEach { it.cancel(); it.release() } }, "gguf-release").start()
+            Thread({ remaining.forEach { it.cancelInternal(); it.releaseInternal() } }, "gguf-release").start()
         }
         super.onDestroy()
     }
@@ -36,6 +45,7 @@ class GgufHostService : Service() {
 
         @Synchronized
         override fun load(path: String, contextWindow: Int, threads: Int, gpuLayers: Int, events: IGgufEvents): String {
+            checkCaller()
             check(!closed && handle == 0L)
             LlamaNative.unavailableReason?.let { throw IllegalStateException(it) }
             handle = LlamaNative.nativeCreate()
@@ -57,6 +67,7 @@ class GgufHostService : Service() {
 
         @Synchronized
         override fun generate(prompt: SharedMemory, floats: FloatArray, ints: IntArray, events: IGgufEvents): String {
+            checkCaller()
             val (roles, contents) = prompt.use {
                 val mapping = it.mapReadOnly()
                 try { GgufPromptParcel.decode(mapping) } finally { SharedMemory.unmap(mapping) }
@@ -67,12 +78,23 @@ class GgufHostService : Service() {
             }
         }
 
-        // Cancellation must reach JNI even while the generation Binder thread is blocked.
-        override fun cancel() = lifetime.read { if (handle != 0L) LlamaNative.nativeCancel(handle) }
-        @Synchronized override fun clearCancel() { check(handle != 0L); LlamaNative.nativeClearCancel(handle) }
-        @Synchronized override fun reset() { check(handle != 0L); LlamaNative.nativeReset(handle) }
+        // Oneway cancellation reaches JNI without blocking the caller while generation is in flight.
+        override fun cancel() {
+            if (Binder.getCallingUid() != applicationInfo.uid) return
+            cancelInternal()
+        }
+
+        internal fun cancelInternal() = lifetime.read { if (handle != 0L) LlamaNative.nativeCancel(handle) }
+
+        @Synchronized override fun clearCancel() { checkCaller(); check(handle != 0L); LlamaNative.nativeClearCancel(handle) }
+        @Synchronized override fun reset() { checkCaller(); check(handle != 0L); LlamaNative.nativeReset(handle) }
 
         @Synchronized override fun release() {
+            checkCaller()
+            releaseInternal()
+        }
+
+        @Synchronized internal fun releaseInternal() {
             lifetime.write {
                 val current = handle
                 closed = true

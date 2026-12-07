@@ -33,8 +33,8 @@ class WorkflowToolExecutorTest {
             baseUrl = "https://fixture.invalid", apiKey = "fixture", model = "fixture", systemPrompt = "",
         ),
     )
-    private fun invoke(controller: AgentRunController, tool: String, args: JSONObject) =
-        RuntimeInvocationScope.withController(controller) { WorkflowToolExecutor.execute(context, scope, tool, args) }
+    private suspend fun invoke(controller: AgentRunController, tool: String, args: JSONObject) =
+        RuntimeInvocationScope.withControllerSuspend(controller) { WorkflowToolExecutor.execute(context, scope, tool, args) }
     private fun transition(id: String, value: String) = JSONObject().put("action", "transition")
         .put("goal_id", id).put("transition", value).put("confirmed", true).apply {
             if (value == "complete") put("completion", completedNote())
@@ -49,7 +49,7 @@ class WorkflowToolExecutorTest {
         .put("expected_revision", revision).put("steps", JSONArray().put(JSONObject().put("id", "inspect")
             .put("title", title).put("verification", "inspect real result").put("reversible", true)))
 
-    private fun preparedGoal(controller: AgentRunController): String {
+    private suspend fun preparedGoal(controller: AgentRunController): String {
         val goal = invoke(controller, "goal_manage", JSONObject().put("action", "create").put("objective", "PRIVATE_OBJECTIVE"))
         assertTrue(goal.toString(), goal.getBoolean("ok"))
         val id = goal.getJSONObject("goal").getString("goal_id")
@@ -244,7 +244,7 @@ class WorkflowToolExecutorTest {
         }
     }
 
-    @Test fun mutationWithoutARealRunRecorderIsRejectedBeforeWritingAndRevisionScopeIsEnforced() {
+    @Test fun mutationWithoutARealRunRecorderIsRejectedBeforeWritingAndRevisionScopeIsEnforced(): Unit = runBlocking {
         val args = JSONObject().put("action", "append").put("expected_revision", 0).put("content", "fixture")
         assertEquals("RUN_CONTEXT_REQUIRED", WorkflowToolExecutor.execute(context, scope, "notepad_manage", args).getString("code"))
         assertEquals("WORKFLOW_LEDGER_UNAVAILABLE", invoke(AgentRunController(), "notepad_manage", args).getString("code"))
@@ -255,7 +255,7 @@ class WorkflowToolExecutorTest {
         assertThrows(IllegalArgumentException::class.java) { revisions.read(scope, "plan", reference) }
     }
 
-    @Test fun ledgerWriteFailureReportsAppliedMutationAndAbortsFurtherExecution() {
+    @Test fun ledgerWriteFailureReportsAppliedMutationAndAbortsFurtherExecution(): Unit = runBlocking {
         NexoExecutionStore(context).use { store ->
             val controller = AgentRunController(); val recorder = NexoExecutionRecorder(store, request())
             recorder.bindController(controller); recorder.start()
@@ -272,7 +272,7 @@ class WorkflowToolExecutorTest {
         }
     }
 
-    @Test fun failedIntentRecordPreventsTheMutationEntirely() {
+    @Test fun failedIntentRecordPreventsTheMutationEntirely(): Unit = runBlocking {
         NexoExecutionStore(context).use { store ->
             val controller = AgentRunController(); val recorder = NexoExecutionRecorder(store, request())
             recorder.bindController(controller); recorder.start()
@@ -287,7 +287,7 @@ class WorkflowToolExecutorTest {
         }
     }
 
-    @Test fun optimisticConflictSettlesAsFailedWithoutLeavingAnUncertainMutation() {
+    @Test fun optimisticConflictSettlesAsFailedWithoutLeavingAnUncertainMutation(): Unit = runBlocking {
         NexoExecutionStore(context).use { store ->
             val controller = AgentRunController(); val recorder = NexoExecutionRecorder(store, request())
             recorder.bindController(controller); recorder.start()

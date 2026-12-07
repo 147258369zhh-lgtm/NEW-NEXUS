@@ -30,9 +30,18 @@ internal class MiniAppPermissionStore(context: Context) {
     val revisionFlow: StateFlow<Long> = _revision.asStateFlow()
 
     fun isDeclared(record: Plugin2Record, capability: String): Boolean {
+        if (capability == MiniAppPermissions.NETWORK_FETCH && record.manifest.network.allowedDomains.isNotEmpty()) {
+            return true
+        }
+        if (capability in record.manifest.permissions) return true
         val mini = record.manifest.miniApp
         if (mini != null) return capability in mini.permissions
         return capability in MiniAppPermissions.DEFAULT_GRANTED
+    }
+
+    fun isToggleEnabledOrDefault(pluginId: String, capability: String, defaultGranted: Boolean): Boolean {
+        val key = prefKey(pluginId, capability)
+        return if (prefs.contains(key)) prefs.getBoolean(key, false) else defaultGranted
     }
 
     fun isGranted(record: Plugin2Record, capability: String): Boolean {
@@ -88,8 +97,16 @@ internal class MiniAppPermissionStore(context: Context) {
     }
 
     fun listStates(record: Plugin2Record): List<MiniAppPermissionState> {
-        val declaredPerms = record.manifest.miniApp?.permissions
-            ?: listOf(MiniAppPermissions.STORAGE, MiniAppPermissions.FILES_PRIVATE, MiniAppPermissions.NOTIFY)
+        val declaredPerms = buildList {
+            addAll(
+                record.manifest.miniApp?.permissions
+                    ?: listOf(MiniAppPermissions.STORAGE, MiniAppPermissions.FILES_PRIVATE, MiniAppPermissions.NOTIFY),
+            )
+            addAll(record.manifest.permissions)
+            if (record.manifest.network.allowedDomains.isNotEmpty()) {
+                add(MiniAppPermissions.NETWORK_FETCH)
+            }
+        }
         return declaredPerms.distinct().mapNotNull { cap ->
             if (cap !in MiniAppPermissions.ALL) return@mapNotNull null
             MiniAppPermissionState(
@@ -129,10 +146,20 @@ internal class MiniAppPermissionStore(context: Context) {
         MiniAppPermissions.FILES_EXPORT -> "通过系统文件选择器主动导出文档或数据"
         MiniAppPermissions.FILES_IMPORT -> "通过系统文件选择器由用户选取文件导入应用"
         MiniAppPermissions.MODELS_GENERATE -> "请求宿主当前已配置的文本大模型生成分析或内容"
+        MiniAppPermissions.MODELS_EMBED -> "通过宿主向量模型计算文本向量，不暴露密钥"
         MiniAppPermissions.TOOLS_INVOKE -> "调用经过授权的安全扩展工具，不包含系统 Root 或底层控制"
-        MiniAppPermissions.NOTIFY -> "向用户展示应用内操作状态提示"
+        MiniAppPermissions.NOTIFY -> "向用户展示应用内操作状态提示或发送本地通知"
         MiniAppPermissions.MICROPHONE -> "允许插件页面通过 WebView 采集麦克风实时音频输入"
         MiniAppPermissions.CAMERA -> "允许插件页面通过 WebView 使用摄像头图像采集"
+        MiniAppPermissions.NETWORK_FETCH -> "允许插件按声明式域名白名单发起受控网络请求"
+        MiniAppPermissions.WORKSPACE_TOOLS -> "允许插件受控读写共享 /workspace 文件并查询跨运行时对象句柄"
+        MiniAppPermissions.SPEECH_ASR -> "使用宿主语音识别引擎转写沙箱或工作区音频"
+        MiniAppPermissions.SPEECH_TTS -> "使用宿主语音合成引擎将文本生成音频文件"
+        MiniAppPermissions.BUS_CALL -> "按授权与策略引擎规则调用已注册的能力总线工具"
+        MiniAppPermissions.LOCATION -> "允许插件在前台获取当前设备定位坐标（仅限前台使用，不申请后台定位）"
+        MiniAppPermissions.MEDIA_READ -> "允许插件在用户选择或确认后读取图片或最新系统截图"
+        MiniAppPermissions.SCREEN_CAPTURE -> "允许插件在用户确认后截取当前应用或插件窗口画面"
+        MiniAppPermissions.CLIPBOARD -> "允许插件读写系统剪贴板文本（读取后对外发请求触发红线确认）"
         else -> ""
     }
 }

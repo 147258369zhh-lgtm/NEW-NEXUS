@@ -40,4 +40,39 @@ class AgentMetricsProjectionTest {
         assertTrue(projectMetricScreen(ledger, filters.copy(provider = "station-c")).filtered.isEmpty())
         assertTrue(projectMetricScreen(ledger, filters.copy(today = today.plusDays(1))).filtered.isEmpty())
     }
+
+    @Test fun adaptiveYAxisSwitchesToSqrtOnExtremeSpikeAndKeepsLinearOtherwise() {
+        val linear = computeAdaptiveYAxisScale(listOf(4_000L, 8_000L, 12_000L))
+        assertFalse(linear.nonLinearSqrt)
+        assertEquals(12_000L, linear.ceiling)
+        assertEquals(6_000L, linear.midValue)
+        assertEquals(0.5f, linear.fraction(6_000L), 0.01f)
+
+        val spiked = computeAdaptiveYAxisScale(listOf(5_000L, 8_000L, 10_000L, 1_000_000L))
+        assertTrue(spiked.nonLinearSqrt)
+        assertEquals(1_000_000L, spiked.ceiling)
+        assertEquals(250_000L, spiked.midValue)
+        assertEquals(0.5f, spiked.fraction(250_000L), 0.01f)
+        assertTrue(spiked.fraction(10_000L) >= 0.09f)
+    }
+
+    @Test fun compactActiveTimelineTrimsDeadZeroGapsAndPreservesTotalTokenFallback() {
+        val start = java.time.LocalDateTime.of(2026, 12, 7, 9, 0)
+        val buckets = (0 until 16).map { i ->
+            val active = i == 0 || i == 15
+            MetricTimelineBucket(
+                start = start.plusMinutes(i * 30L),
+                endExclusive = start.plusMinutes((i + 1) * 30L),
+                runs = if (active) 1 else 0,
+                input = null,
+                output = null,
+                tokens = if (active) 4_200L else null,
+                incomplete = false,
+            )
+        }
+        assertEquals(4_200L, bucketPlottedTokenTotal(buckets.first()))
+        val compacted = compactActiveTimeline(MetricTimeline("每 30 分钟", buckets))
+        assertTrue(compacted.buckets.size < buckets.size)
+        assertEquals(2, compacted.buckets.count { it.runs > 0 })
+    }
 }

@@ -15,11 +15,6 @@ enum class MemorySemanticStatus(val wire: String) {
     FAILED("failed"),
 }
 
-/**
- * A real text embedding or memory index service may implement this seam.
- * Leave it unbound unless such a service exists; this module never synthesizes
- * vectors or similarity values locally.
- */
 /** Searchable projection; storage entities and indices belong to the host. */
 interface MemoryRetrievalEntry {
     val id: String
@@ -33,6 +28,11 @@ interface MemoryRetrievalEntry {
     val updatedAt: Long
 }
 
+/**
+ * A real text embedding or memory index service may implement this seam.
+ * Leave it unbound unless such a service exists; this module never synthesizes
+ * vectors or similarity values locally.
+ */
 fun interface MemorySemanticScorer<E : MemoryRetrievalEntry> {
     suspend fun scores(query: String, entries: List<E>): Map<String, Double>
 }
@@ -206,16 +206,21 @@ object MemoryHybridRetriever {
             } else {
                 val knownIds = entries.mapTo(hashSetOf()) { it.id }
                 val usable = raw.filterKeys { it in knownIds }
-                if (usable.size != entries.size) {
+                if (usable.isEmpty()) {
                     SemanticScores(
                         MemorySemanticStatus.FAILED,
-                        "语义索引仅返回 ${usable.size}/${entries.size} 条分数，已整体回退",
+                        "语义索引未返回匹配当前候选集的分数，已整体回退",
                         null,
                     )
                 } else {
+                    val reason = if (usable.size == entries.size) {
+                        "语义索引已返回 ${usable.size}/${entries.size} 条分数"
+                    } else {
+                        "语义索引已返回 ${usable.size}/${entries.size} 条分数（未建索引条目按关键词权重评分）"
+                    }
                     SemanticScores(
                         MemorySemanticStatus.AVAILABLE,
-                        "语义索引已返回 ${usable.size}/${entries.size} 条分数",
+                        reason,
                         usable,
                     )
                 }

@@ -1,5 +1,6 @@
 package io.github.mangi.nexo.fork.meeting
 
+import android.app.Application
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
@@ -9,7 +10,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
+@Config(sdk = [33], application = Application::class)
 class MeetingSettingsStoreTest {
     @Test
     fun meetingSettingsClampUnsafeValuesAndExposeRuntimeDefaults() {

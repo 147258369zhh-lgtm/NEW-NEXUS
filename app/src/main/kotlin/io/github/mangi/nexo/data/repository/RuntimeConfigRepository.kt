@@ -7,6 +7,9 @@ import io.github.mangi.nexo.agent.model.ModelCandidateRouteOption
 import io.github.mangi.nexo.agent.model.ModelCandidateRouteRequest
 import io.github.mangi.nexo.agent.model.ModelCandidateSelector
 import io.github.mangi.nexo.agent.model.ModelCandidateSource
+import io.github.mangi.nexo.application.model.BackgroundLightSubtask
+import io.github.mangi.nexo.application.model.ModelRoleRouter
+import io.github.mangi.nexo.application.model.ResolvedModelTarget
 import io.github.mangi.nexo.config.Prefs
 import io.github.mangi.nexo.data.datastore.SettingsDataStore
 import io.github.mangi.nexo.data.model.EntryTextModelRole
@@ -119,6 +122,12 @@ internal object RuntimeConfigRepository {
             org.json.JSONObject().put("enabled", normalized.enabled).put("globalOrder", true).put("candidates", candidates),
             io.github.zhh_lgtm.nexo.application.api.SettingsActorKind.LOCAL_USER,
         )
+        val providers = ProviderRepository.allProviders()
+        val head = normalized.candidates.firstNotNullOfOrNull { binding ->
+            if (!binding.enabled) null else providers.enabledModel(binding.modelId, binding.providerId)
+        }?.let { it.provider.id to it.model.id }
+            ?: normalized.candidates.firstOrNull { it.enabled }?.let { it.providerId to it.modelId }
+        SettingsDataStore.setSelection(head?.first, head?.second)
     }
 
     fun modelRoleSettingsFlow() = SettingsDataStore.modelRoleSettingsFlow()
@@ -162,7 +171,10 @@ internal object RuntimeConfigRepository {
                 .put("appManagerModelId", settings.appManagerModelId ?: org.json.JSONObject.NULL)
                 .put("floatingAssistantProviderId", settings.floatingAssistantProviderId ?: org.json.JSONObject.NULL)
                 .put("floatingAssistantModelId", settings.floatingAssistantModelId ?: org.json.JSONObject.NULL)
-                .put("floatingAssistantEffort", settings.floatingAssistantEffort ?: org.json.JSONObject.NULL),
+                .put("floatingAssistantEffort", settings.floatingAssistantEffort ?: org.json.JSONObject.NULL)
+                .put("visionFallbackProviderId", settings.visionFallbackProviderId ?: org.json.JSONObject.NULL)
+                .put("visionFallbackModelId", settings.visionFallbackModelId ?: org.json.JSONObject.NULL)
+                .put("localVoiceModelId", settings.localVoiceModelId ?: org.json.JSONObject.NULL),
             io.github.zhh_lgtm.nexo.application.api.SettingsActorKind.LOCAL_USER,
         )
     }
@@ -215,13 +227,10 @@ internal object RuntimeConfigRepository {
         scopedBinding: ModelRoleBinding? = null,
     ): AgentModelClient.ModelConfig {
         ProviderRepository.ensureBuiltInsMerged()
-        val providers = ProviderRepository.allProviders().filter(ProviderSetting::hasUsableConnection)
-        val settings = modelRoleSettings()
-        val resolved = when {
-            scopedBinding != null -> providers.enabledModel(scopedBinding.modelId, scopedBinding.providerId)
-            settings.compactionModelId != null -> providers.enabledModel(settings.compactionModelId, settings.compactionProviderId)
-            else -> providers.enabledModel(settings.auxiliaryModelId, settings.auxiliaryProviderId)
-        }
+        val providers = ProviderRepository.allProviders()
+        val resolved = ModelRoleRouter.resolveBackgroundLight(
+            providers, modelRoleSettings(), primary = null, BackgroundLightSubtask.COMPACTION, scopedBinding,
+        )
         return resolved?.let { buildRuntimeConfig(it.provider, it.model) } ?: firstSharedTextConfig(primary, providers)
     }
 
@@ -229,25 +238,14 @@ internal object RuntimeConfigRepository {
         settings: ModelRoleSettings,
         providers: List<ProviderSetting>,
         scopedBinding: ModelRoleBinding? = null,
-    ): ResolvedModelRole? {
-        val normalized = settings.normalized()
-        val selectable = providers.filter(ProviderSetting::hasUsableConnection)
-        scopedBinding?.let { binding ->
-            selectable.enabledModel(binding.modelId, binding.providerId)?.let { selected ->
-                return ResolvedModelRole(selected.provider, selected.model, ModelRoleSource.COMPACTION)
-            }
-        }
-        normalized.compactionModelId?.let { modelId ->
-            selectable.enabledModel(modelId, normalized.compactionProviderId)?.let { selected ->
-                return ResolvedModelRole(selected.provider, selected.model, ModelRoleSource.COMPACTION)
-            }
-        }
-        normalized.auxiliaryModelId?.let { modelId ->
-            selectable.enabledModel(modelId, normalized.auxiliaryProviderId)?.let { selected ->
-                return ResolvedModelRole(selected.provider, selected.model, ModelRoleSource.AUXILIARY)
-            }
-        }
-        return null
+    ): ResolvedModelRole? = ModelRoleRouter.resolveBackgroundLight(
+        providers, settings, primary = null, BackgroundLightSubtask.COMPACTION, scopedBinding,
+    )?.let { resolved ->
+        ResolvedModelRole(
+            resolved.provider,
+            resolved.model,
+            if (resolved.source == "auxiliary") ModelRoleSource.AUXILIARY else ModelRoleSource.COMPACTION,
+        )
     }
 
     /** Resolve a maintenance purpose without changing the active chat model. */
@@ -257,12 +255,7 @@ internal object RuntimeConfigRepository {
     ): AgentModelClient.ModelConfig {
         ProviderRepository.ensureBuiltInsMerged()
         val providers = ProviderRepository.allProviders()
-        return resolveModelRoleRuntimeConfig(
-            purpose = purpose,
-            settings = modelRoleSettings(),
-            providers = providers,
-            primary = firstSharedTextConfig(primary, providers),
-        )
+        return resolveModelRoleRuntimeConfig(purpose, modelRoleSettings(), providers, firstSharedTextConfig(primary, providers))
     }
 
     internal fun resolveModelRoleRuntimeConfig(
@@ -270,56 +263,43 @@ internal object RuntimeConfigRepository {
         settings: ModelRoleSettings,
         providers: List<ProviderSetting>,
         primary: AgentModelClient.ModelConfig,
-    ): AgentModelClient.ModelConfig {
-        val normalized = settings.normalized()
-        val selectable = providers.filter(ProviderSetting::hasUsableConnection)
-        val explicit = when (purpose) {
-            ModelRolePurpose.MEMORY -> normalized.memoryModelId to normalized.memoryProviderId
-            ModelRolePurpose.LEARNING -> normalized.learningModelId to normalized.learningProviderId
-            ModelRolePurpose.TRANSCRIPT -> normalized.transcriptModelId to normalized.transcriptProviderId
-        }
-        explicit.first?.let { modelId ->
-            return selectable.enabledModel(modelId, explicit.second)?.let { buildRuntimeConfig(it.provider, it.model) } ?: primary
-        }
-        normalized.auxiliaryModelId?.let { modelId ->
-            selectable.enabledModel(modelId, normalized.auxiliaryProviderId)?.let {
-                return buildRuntimeConfig(it.provider, it.model)
-            }
-        }
-        return primary
-    }
+    ): AgentModelClient.ModelConfig = ModelRoleRouter.resolveBackgroundLight(
+        providers, settings, primary = null, BackgroundLightSubtask.fromPurpose(purpose),
+    )?.let { buildRuntimeConfig(it.provider, it.model) } ?: primary
 
     private suspend fun firstSharedTextConfig(
         primary: AgentModelClient.ModelConfig,
         providers: List<ProviderSetting>,
-    ): AgentModelClient.ModelConfig {
-        val route = ModelCandidateSelector.selectInOrder(
-            globalOptions(primary, providers, modelCandidateSettings()),
-            ModelCandidateRouteRequest(estimatedInputTokens = 0),
-        )
-        return route.selected?.config ?: primary
-    }
+    ): AgentModelClient.ModelConfig = ModelCandidateSelector.selectInOrder(
+        globalOptions(primary, providers, modelCandidateSettings()),
+        ModelCandidateRouteRequest(estimatedInputTokens = 0),
+    ).selected?.config ?: primary
 
     /** Select a pinned model first, otherwise use the persisted global order. */
     suspend fun routeChatRuntimeConfig(
-        primary: AgentModelClient.ModelConfig,
-        primaryModelId: String,
-        requirements: ModelCandidateRouteRequest,
-        pinned: Boolean = true,
-        contextWindowLimit: Int? = null,
+        primary: AgentModelClient.ModelConfig, primaryModelId: String,
+        requirements: ModelCandidateRouteRequest, pinned: Boolean = true, contextWindowLimit: Int? = null,
     ): ModelCandidateRouteDecision {
         val providers = ProviderRepository.allProviders()
+        val credReady = credentialReadyMap(providers)
         val settings = modelCandidateSettings()
+        val roles = modelRoleSettings().normalized()
         val primaryOption = ModelCandidateRouteOption(
-            providerId = primary.providerId,
-            modelId = primaryModelId.ifBlank { primary.model },
-            config = primary.copy(fromGlobalModelOrder = !pinned),
-            source = ModelCandidateSource.PRIMARY,
-            authorized = true,
+            primary.providerId, primaryModelId.ifBlank { primary.model },
+            primary.copy(fromGlobalModelOrder = !pinned), ModelCandidateSource.PRIMARY, authorized = true,
         )
+        val visionOption = if (requirements.requiredVision && roles.visionFallbackModelId != null) {
+            ModelRoleRouter.findUsableChatModel(providers, roles.visionFallbackModelId, roles.visionFallbackProviderId, credReady)?.let { t ->
+                ModelCandidateRouteOption(t.providerId, t.modelId, routedCandidateConfig(primary, t.provider, t.model), ModelCandidateSource.FALLBACK, true)
+            }
+        } else null
+        val chain = globalOptions(primary, providers, settings, credReady)
         val ordered = buildList {
-            if (pinned || settings.candidates.isEmpty()) add(primaryOption)
-            addAll(globalOptions(primary, providers, settings))
+            if (pinned || chain.isEmpty()) { add(primaryOption); visionOption?.let(::add); addAll(chain) }
+            else {
+                val headIdx = chain.indexOfFirst { it.enabled && it.authorized }.takeIf { it >= 0 } ?: 0
+                addAll(chain.take(headIdx + 1)); visionOption?.let(::add); addAll(chain.drop(headIdx + 1))
+            }
         }.map { option ->
             val config = option.config
             if (config != null && contextWindowLimit != null) option.copy(config = config.copy(
@@ -329,100 +309,80 @@ internal object RuntimeConfigRepository {
         return ModelCandidateSelector.selectInOrder(ordered, requirements)
     }
 
+    private fun credentialReadyMap(providers: List<ProviderSetting>): Map<String, Boolean> = providers.associate { p ->
+        p.id to if (!ProviderAuthModes.isOAuth(p.authMode)) p.hasUsableConnection()
+        else p.isEnabled && runCatching { ProviderCredentialRepository.account(p.id, p.authMode)?.let { !it.needsReauthentication && it.planEnabled } == true }.getOrDefault(false)
+    }
+
     private fun globalOptions(
-        primary: AgentModelClient.ModelConfig,
-        providers: List<ProviderSetting>,
-        settings: ModelCandidateSettings,
+        primary: AgentModelClient.ModelConfig, providers: List<ProviderSetting>,
+        settings: ModelCandidateSettings, credentialReady: Map<String, Boolean> = credentialReadyMap(providers),
     ): List<ModelCandidateRouteOption> = settings.candidates.map { binding ->
         val resolved = providers.enabledModel(binding.modelId, binding.providerId)
+        val authorized = resolved != null && credentialReady[resolved.provider.id] != false
         ModelCandidateRouteOption(
-            providerId = binding.providerId,
-            modelId = binding.modelId,
-            config = resolved?.let { routedCandidateConfig(primary, it.provider, it.model).copy(fromGlobalModelOrder = true) },
-            source = ModelCandidateSource.USER_CANDIDATE,
-            authorized = resolved != null,
-            enabled = binding.enabled,
-            requiredTools = binding.requiredTools,
-            requiredVision = binding.requiredVision,
+            binding.providerId, binding.modelId,
+            resolved?.let { routedCandidateConfig(primary, it.provider, it.model).copy(fromGlobalModelOrder = true) },
+            ModelCandidateSource.USER_CANDIDATE, authorized, binding.enabled,
+            requiredTools = binding.requiredTools, requiredVision = binding.requiredVision,
             minimumContextWindow = binding.minimumContextWindow,
         )
     }
 
     /** Return only later entries for a shared route; an override falls back from the head. */
     suspend fun orderedFallbackConfigs(
-        primary: AgentModelClient.ModelConfig,
-        requirements: ModelCandidateRouteRequest,
+        primary: AgentModelClient.ModelConfig, requirements: ModelCandidateRouteRequest,
     ): List<AgentModelClient.ModelConfig> {
-        val settings = modelCandidateSettings()
         val providers = ProviderRepository.allProviders()
-        val options = globalOptions(primary, providers, settings)
-        fun ModelCandidateRouteOption.matchesPrimary(): Boolean {
-            if (providerId != primary.providerId) return false
-            val model = providers.firstOrNull { it.id == providerId }?.models?.firstOrNull { it.id == modelId }
-            return model?.modelId == primary.model
+        val legacy = SettingsDataStore.settings()
+        val table = ModelRoleRouter.buildRoutingTable(
+            providers = providers, candidateSettings = modelCandidateSettings(), roleSettings = modelRoleSettings(),
+            legacySelectedProviderId = legacy.selectedProviderId, legacySelectedModelId = legacy.selectedModelId,
+            fallbackSettings = SettingsDataStore.modelFallbackSettings(), credentialReady = credentialReadyMap(providers),
+        )
+        val matched = providers.firstOrNull { it.id == primary.providerId }
+        val exclude = matched?.models?.firstOrNull { it.modelId == primary.model }?.let {
+            ResolvedModelTarget(matched, it, source = "primary", fromGlobalOrder = primary.fromGlobalModelOrder)
         }
-        val index = options.indexOfFirst { it.matchesPrimary() }
-        // If the order was edited while a shared run was active, don't guess its position.
-        if (primary.fromGlobalModelOrder && index < 0) return emptyList()
-        val tail = if (primary.fromGlobalModelOrder) options.drop(index + 1) else options
-        return ModelCandidateSelector.eligibleInOrder(tail.filterNot { it.matchesPrimary() }, requirements)
-            .mapNotNull { it.config }
+        return ModelRoleRouter.filterFallbackChain(table, exclude, primary.fromGlobalModelOrder, requirements) { p, m ->
+            routedCandidateConfig(primary, p, m).copy(fromGlobalModelOrder = true)
+        }.map { routedCandidateConfig(primary, it.provider, it.model).copy(fromGlobalModelOrder = true) }
     }
 
     private fun buildCandidateRouteOptions(
-        primary: AgentModelClient.ModelConfig,
-        settings: ModelCandidateSettings,
-        fallback: ModelFallbackSettings,
-        providers: List<ProviderSetting>,
-        purpose: ModelCandidatePurpose,
+        primary: AgentModelClient.ModelConfig, settings: ModelCandidateSettings, fallback: ModelFallbackSettings,
+        providers: List<ProviderSetting>, purpose: ModelCandidatePurpose,
     ): List<ModelCandidateRouteOption> = buildList {
         settings.candidates.filter { it.enabled && it.purpose.matches(purpose) }.forEach { binding ->
             val resolved = providers.enabledModel(binding.modelId, binding.providerId) ?: return@forEach
             add(ModelCandidateRouteOption(
-                providerId = resolved.provider.id,
-                modelId = resolved.model.id,
-                config = routedCandidateConfig(primary, resolved.provider, resolved.model),
-                source = ModelCandidateSource.USER_CANDIDATE,
-                authorized = true,
-                purpose = binding.purpose,
-                requiredTools = binding.requiredTools,
-                requiredVision = binding.requiredVision,
-                minimumContextWindow = binding.minimumContextWindow,
-                priority = binding.priority,
+                resolved.provider.id, resolved.model.id, routedCandidateConfig(primary, resolved.provider, resolved.model),
+                ModelCandidateSource.USER_CANDIDATE, authorized = true, purpose = binding.purpose,
+                requiredTools = binding.requiredTools, requiredVision = binding.requiredVision,
+                minimumContextWindow = binding.minimumContextWindow, priority = binding.priority,
             ))
         }
         if (fallback.enabled && !fallback.modelId.isNullOrBlank()) {
             providers.enabledModel(fallback.modelId, fallback.providerId)?.let { resolved ->
                 add(ModelCandidateRouteOption(
-                    providerId = resolved.provider.id,
-                    modelId = resolved.model.id,
-                    config = routedCandidateConfig(primary, resolved.provider, resolved.model),
-                    source = ModelCandidateSource.FALLBACK,
-                    authorized = true,
+                    resolved.provider.id, resolved.model.id, routedCandidateConfig(primary, resolved.provider, resolved.model),
+                    ModelCandidateSource.FALLBACK, authorized = true,
                 ))
             }
         }
     }
 
     private fun routedCandidateConfig(
-        primary: AgentModelClient.ModelConfig,
-        provider: ProviderSetting,
-        model: Model,
+        primary: AgentModelClient.ModelConfig, provider: ProviderSetting, model: Model,
     ): AgentModelClient.ModelConfig {
         val base = buildRuntimeConfig(provider, model)
-        val effort = base.reasoningCapabilities?.normalize(primary.effectiveReasoningEffort)
-            ?: base.effectiveReasoningEffort
+        val effort = base.reasoningCapabilities?.normalize(primary.effectiveReasoningEffort) ?: base.effectiveReasoningEffort
         return base.copy(
-            terminalTools = primary.terminalTools,
-            browserTools = primary.browserTools,
-            deviceDirectTools = primary.deviceDirectTools,
-            deviceSensitiveReadTools = primary.deviceSensitiveReadTools,
-            deviceSensitiveActionTools = primary.deviceSensitiveActionTools,
-            subagentTools = primary.subagentTools,
-            thinkingEnabled = effort.enablesReasoning,
-            reasoningEffort = effort,
+            terminalTools = primary.terminalTools, browserTools = primary.browserTools,
+            deviceDirectTools = primary.deviceDirectTools, deviceSensitiveReadTools = primary.deviceSensitiveReadTools,
+            deviceSensitiveActionTools = primary.deviceSensitiveActionTools, subagentTools = primary.subagentTools,
+            thinkingEnabled = effort.enablesReasoning, reasoningEffort = effort,
             autoCompactionEnabled = primary.autoCompactionEnabled,
-            supportsSearchSuggestions = primary.supportsSearchSuggestions,
         )
     }
 
@@ -875,11 +835,14 @@ internal object RuntimeConfigRepository {
         val settings = ProviderRepository.repairSelection()
         val providers = ProviderRepository.allProviders()
         migrateModelOrder(providers, settings.selectedProviderId, settings.selectedModelId)
-        return modelCandidateSettings().candidates.firstNotNullOfOrNull { binding ->
-            if (!binding.enabled) null else providers.enabledModel(binding.modelId, binding.providerId)?.let {
-                buildRuntimeConfig(it.provider, it.model).copy(fromGlobalModelOrder = true)
-            }
-        }
+        val table = ModelRoleRouter.buildRoutingTable(
+            providers = providers,
+            candidateSettings = modelCandidateSettings(),
+            legacySelectedProviderId = settings.selectedProviderId,
+            legacySelectedModelId = settings.selectedModelId,
+        )
+        val primary = table.primaryChat ?: return null
+        return buildRuntimeConfig(primary.provider, primary.model).copy(fromGlobalModelOrder = primary.fromGlobalOrder)
     }
 
     private suspend fun migrateModelOrder(providers: List<ProviderSetting>, providerId: String?, modelId: String?) {

@@ -5,7 +5,8 @@ import org.json.JSONObject
 /**
  * Agent 浏览器注入页面的读取与交互脚本。
  *
- * DOM 遍历保留节点、时间、字段和输出上限，避免网页规模导致 Binder 或模型上下文溢出。
+ * DOM 遍历保留节点、时间、字段和输出上限，支持开放 Shadow DOM 穿透、
+ * 同源 iframe 上下文与 Set-of-Marks (`e1..e80`) 数字短索引。
  */
 internal object BrowserDomScripts {
     fun wrap(body: String): String =
@@ -15,6 +16,8 @@ internal object BrowserDomScripts {
           var MAX_URL_CHARS = 320;
           var MAX_DOCUMENT_CHARS = 200000;
           var MAX_SELECTOR_CHARS = 240;
+
+          ${BrowserSomScripts.SOM_PREAMBLE}
 
           function boundedString(value, limit) {
             var max = Math.max(0, Number(limit) || MAX_FIELD_CHARS);
@@ -42,29 +45,31 @@ internal object BrowserDomScripts {
           }
           function visible(element) {
             if (!element || !(element instanceof Element)) return false;
+            if (element.id === '__nexo_som_overlay' || element.getAttribute('data-nexo-overlay') === 'true') return false;
             if (element.tagName && element.tagName.toLowerCase() === 'input' &&
                 String(element.getAttribute('type') || '').toLowerCase() === 'hidden') return false;
+            var ownerWin = (element.ownerDocument && element.ownerDocument.defaultView) || window;
             var ancestor = element;
             var depth = 0;
             while (ancestor && depth < 40) {
               if (ancestor.hidden || ancestor.hasAttribute('inert') ||
                   ancestor.getAttribute('aria-hidden') === 'true') return false;
-              var style = window.getComputedStyle(ancestor);
+              var style = ownerWin.getComputedStyle(ancestor);
               if (style.display === 'none' || style.visibility === 'hidden' ||
                   style.visibility === 'collapse' || style.contentVisibility === 'hidden' ||
                   Number(style.opacity || 1) <= 0) return false;
               if ((style.clip && style.clip !== 'auto') ||
                   (style.clipPath && style.clipPath !== 'none')) return false;
-              ancestor = ancestor.parentElement;
+              ancestor = shadowHostOf(ancestor);
               depth++;
             }
             if (ancestor) return false;
             var rect = element.getBoundingClientRect();
             var tag = String(element.tagName || '').toLowerCase();
-            if (window.getComputedStyle(element).display === 'contents' || tag === 'html' || tag === 'body') {
+            if (ownerWin.getComputedStyle(element).display === 'contents' || tag === 'html' || tag === 'body') {
               return true;
             }
-            if (rect.right + window.scrollX <= 0 || rect.bottom + window.scrollY <= 0) return false;
+            if (rect.right + ownerWin.scrollX <= 0 || rect.bottom + ownerWin.scrollY <= 0) return false;
             return rect.width > 0 && rect.height > 0 && element.getClientRects().length > 0;
           }
           function enabled(element) {
@@ -89,14 +94,17 @@ internal object BrowserDomScripts {
           }
           function selectorFor(element) {
             if (!element || !(element instanceof Element)) return null;
+            var rootNode = element.getRootNode ? element.getRootNode() : document;
+            var queryRoot = (rootNode && rootNode.querySelectorAll) ? rootNode : document;
             if (element.id) {
               var byId = '#' + cssEscape(element.id);
-              try { if (document.querySelectorAll(byId).length === 1) return byId; } catch (_) {}
+              try { if (queryRoot.querySelectorAll(byId).length === 1) return byId; } catch (_) {}
             }
             var parts = [];
             var node = element;
             var depth = 0;
-            while (node && node.nodeType === Node.ELEMENT_NODE && node !== document.body && depth < 20) {
+            var ownerBody = element.ownerDocument ? element.ownerDocument.body : document.body;
+            while (node && node.nodeType === Node.ELEMENT_NODE && node !== ownerBody && depth < 20) {
               var part = String(node.tagName || '').toLowerCase();
               var parent = node.parentElement;
               if (!part) break;
@@ -114,7 +122,7 @@ internal object BrowserDomScripts {
               parts.unshift(part);
               var candidate = parts.join(' > ');
               if (candidate.length > MAX_SELECTOR_CHARS) break;
-              try { if (document.querySelectorAll(candidate).length === 1) return candidate; } catch (_) {}
+              try { if (queryRoot.querySelectorAll(candidate).length === 1) return candidate; } catch (_) {}
               node = parent;
               depth++;
             }
@@ -123,7 +131,8 @@ internal object BrowserDomScripts {
           function absoluteUrl(value) {
             if (!value) return null;
             try {
-              var parsed = new URL(boundedString(value, 2048), document.baseURI);
+              var doc = activeDoc();
+              var parsed = new URL(boundedString(value, 2048), (doc && doc.baseURI) || document.baseURI);
               return boundedString(parsed.href, MAX_URL_CHARS);
             } catch (_) { return null; }
           }
@@ -136,28 +145,38 @@ internal object BrowserDomScripts {
             var truncated = false;
             var deadline = Number(sharedDeadline) || (Date.now() + 500);
             if (!root) return { text: '', truncated: false, nodes: 0 };
-            var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-            var item;
-            while ((item = walker.nextNode())) {
-              nodes++;
-              if (nodes > maxNodes || (nodes % 64 === 0 && Date.now() > deadline)) {
-                truncated = true;
-                break;
+            function walkText(container, depth) {
+              if (!container || truncated || depth > 50) return;
+              var children = container.childNodes || [];
+              for (var i = 0; i < children.length; i++) {
+                nodes++;
+                if (nodes > maxNodes || (nodes % 64 === 0 && Date.now() > deadline)) {
+                  truncated = true;
+                  return;
+                }
+                var child = children[i];
+                if (child.nodeType === Node.TEXT_NODE) {
+                  var parent = shadowHostOf(child);
+                  if (!parent || !visible(parent)) continue;
+                  var ptag = String(parent.tagName || '').toLowerCase();
+                  if (['script','style','noscript','template','svg','canvas','iframe'].includes(ptag)) continue;
+                  var remaining = limit - chars;
+                  if (remaining <= 0) { truncated = true; return; }
+                  var txt = cleanInline(child.nodeValue, Math.min(remaining, 2000));
+                  if (!txt) continue;
+                  parts.push(txt);
+                  chars += txt.length + 1;
+                } else if (child.nodeType === Node.ELEMENT_NODE) {
+                  var ctag = String(child.tagName || '').toLowerCase();
+                  if (['script','style','noscript','template','svg','canvas','iframe'].includes(ctag)) continue;
+                  if (!visible(child)) continue;
+                  if (child.shadowRoot) walkText(child.shadowRoot, depth + 1);
+                  walkText(child, depth + 1);
+                }
               }
-              var parent = item.parentElement;
-              if (!parent || !visible(parent)) continue;
-              var tag = String(parent.tagName || '').toLowerCase();
-              if (['script','style','noscript','template','svg','canvas','iframe'].includes(tag)) continue;
-              var remaining = limit - chars;
-              if (remaining <= 0) {
-                truncated = true;
-                break;
-              }
-              var text = cleanInline(item.nodeValue, Math.min(remaining, 2000));
-              if (!text) continue;
-              parts.push(text);
-              chars += text.length + 1;
             }
+            if (root.shadowRoot) walkText(root.shadowRoot, 0);
+            walkText(root, 0);
             return {
               text: cleanBlock(parts.join('\n'), limit),
               truncated: truncated,
@@ -169,7 +188,9 @@ internal object BrowserDomScripts {
           }
           function describe(element, sharedDeadline) {
             var rect = element.getBoundingClientRect();
+            var ref = getSomRef(element);
             return {
+              ref: ref,
               selector: selectorFor(element),
               tag: boundedString((element.tagName || '').toLowerCase(), 32),
               role: cleanInline(element.getAttribute('role'), 48) || null,
@@ -178,19 +199,28 @@ internal object BrowserDomScripts {
               placeholder: cleanInline(element.getAttribute('placeholder'), 100),
               href: absoluteUrl(element.getAttribute('href')),
               type: cleanInline(element.getAttribute('type'), 32) || null,
+              in_shadow_dom: !!(element.getRootNode && element.getRootNode().host),
               bounds: {
                 x: Math.round(rect.left), y: Math.round(rect.top),
                 width: Math.round(rect.width), height: Math.round(rect.height)
               }
             };
           }
-          function resolveTarget(selector, x, y) {
+          function resolveTarget(ref, selector, x, y) {
+            var doc = activeDoc();
             var target = null;
-            var deadline = Date.now() + 300;
-            if (selector) {
-              target = document.querySelector(selector);
-            } else if (Number.isFinite(x) && Number.isFinite(y)) {
-              target = document.elementFromPoint(x, y);
+            if (ref) {
+              target = lookupSomRef(ref);
+            }
+            if (!target && selector) {
+              if (doc === document) {
+                target = document.querySelector(selector);
+              } else {
+                target = doc.querySelector(selector);
+              }
+              if (!target) target = pierceQuerySelector(doc, selector);
+            } else if (!target && Number.isFinite(x) && Number.isFinite(y)) {
+              target = elementFromPointDeep(doc, x, y);
             }
             if (!target) throw new Error('TARGET_NOT_FOUND');
             return target;
@@ -253,6 +283,12 @@ internal object BrowserDomScripts {
             emit(state, '\n');
           }
           function emitChildren(node, depth, state) {
+            if (node && node.shadowRoot && !state.truncated) {
+              for (var s = 0; s < node.shadowRoot.childNodes.length; s++) {
+                if (state.truncated) break;
+                emitMarkdown(node.shadowRoot.childNodes[s], depth + 1, state);
+              }
+            }
             for (var index = 0; index < node.childNodes.length; index++) {
               if (state.truncated) break;
               emitMarkdown(node.childNodes[index], depth + 1, state);
@@ -325,13 +361,14 @@ internal object BrowserDomScripts {
             if (isBlock) emit(state, '\n\n');
           }
           function readableTarget() {
+            var doc = activeDoc();
             var selectors = ['article','main','[role="main"]','.article','.post','.entry-content','.content'];
             var candidates = [];
             var seen = new Set();
             var deadline = Date.now() + 300;
             for (var selectorIndex = 0; selectorIndex < selectors.length && Date.now() <= deadline; selectorIndex++) {
               var matches;
-              try { matches = document.querySelectorAll(selectors[selectorIndex]); } catch (_) { continue; }
+              try { matches = pierceQuerySelectorAll(doc, selectors[selectorIndex], 40); } catch (_) { continue; }
               for (var index = 0; index < matches.length && index < 40 && candidates.length < 80; index++) {
                 var item = matches[index];
                 if (visible(item) && !seen.has(item)) {
@@ -349,7 +386,7 @@ internal object BrowserDomScripts {
                 bestScore = score;
               }
             }
-            return best || document.body || document.documentElement;
+            return best || doc.body || doc.documentElement;
           }
           try {
             var value = (function() {
@@ -367,6 +404,7 @@ internal object BrowserDomScripts {
 
     fun readable(offset: Int, maxChars: Int): String =
         """
+        var doc = activeDoc();
         var target = readableTarget();
         if (!target || !visible(target)) throw new Error('TARGET_NOT_VISIBLE');
         var state = markdownState();
@@ -385,26 +423,31 @@ internal object BrowserDomScripts {
           source_truncated: state.truncated,
           visited_nodes: state.visited,
           selector_used: selectorFor(target),
-          language: cleanInline(document.documentElement.lang, 32) || null,
+          language: cleanInline(doc.documentElement ? doc.documentElement.lang : '', 32) || null,
           canonical_url: (function() {
-            var item = document.querySelector('link[rel="canonical"]');
+            var item = doc.querySelector('link[rel="canonical"]');
             return item ? absoluteUrl(item.getAttribute('href')) : null;
           })()
         };
         """.trimIndent()
 
-    fun text(selector: String?, offset: Int, maxChars: Int): String {
+    fun text(selector: String?, offset: Int, maxChars: Int, ref: String? = null): String {
         val selectorLiteral = selector?.let(JSONObject::quote) ?: "null"
+        val refLiteral = ref?.let(JSONObject::quote) ?: "null"
         return """
+        var doc = activeDoc();
         var selector = $selectorLiteral;
+        var ref = $refLiteral;
         var target = null;
-        if (selector) {
-          var matches = document.querySelectorAll(selector);
+        if (ref) {
+          target = lookupSomRef(ref);
+        } else if (selector) {
+          var matches = pierceQuerySelectorAll(doc, selector, 2000);
           for (var index = 0; index < matches.length && index < 2000; index++) {
             if (visible(matches[index])) { target = matches[index]; break; }
           }
         } else {
-          target = document.body || document.documentElement;
+          target = doc.body || doc.documentElement;
         }
         if (!target || !visible(target)) throw new Error('TARGET_NOT_VISIBLE');
         var collected = collectVisibleText(target, MAX_DOCUMENT_CHARS, 12000);
@@ -426,116 +469,198 @@ internal object BrowserDomScripts {
         """.trimIndent()
     }
 
-    fun findElements(selector: String?): String {
+    fun findElements(selector: String?, offset: Int = 0, maxItems: Int = 25): String {
+        val clampedOffset = offset.coerceAtLeast(0)
+        val clampedMax = maxItems.coerceIn(1, BrowserSomScripts.MAX_SOM_REFS)
         val selectorLiteral = JSONObject.quote(
             selector ?: "a,button,input,textarea,select,[role=\"button\"],[role=\"link\"],[contenteditable=\"true\"],[tabindex]"
         )
         return """
+        var doc = activeDoc();
         var selector = $selectorLiteral;
-        var matches = document.querySelectorAll(selector);
+        var matches = pierceQuerySelectorAll(doc, selector, 3000);
         var elements = [];
         var scanned = 0;
+        var visibleTotal = 0;
         var deadline = Date.now() + 500;
-        for (var index = 0; index < matches.length && index < 3000 && elements.length < 16 && Date.now() <= deadline; index++) {
+        for (var index = 0; index < matches.length && index < 3000 && Date.now() <= deadline; index++) {
           scanned++;
-          elements.push(describe(matches[index], deadline));
+          var el = matches[index];
+          if (!visible(el)) continue;
+          if (isInteractiveEl(el)) assignSomRef(el);
+          if (visibleTotal >= $clampedOffset && elements.length < $clampedMax) {
+            elements.push(describe(el, deadline));
+          }
+          visibleTotal++;
         }
+        var nextOff = ($clampedOffset + elements.length) < visibleTotal ? ($clampedOffset + elements.length) : null;
         return {
           selector_used: selector,
           element_count: elements.length,
+          total_matched: visibleTotal,
+          offset: $clampedOffset,
+          next_offset: nextOff,
+          has_more: nextOff !== null,
           scanned_elements: scanned,
-          truncated: scanned < matches.length,
+          truncated: scanned < matches.length || nextOff !== null,
           elements: elements
         };
         """.trimIndent()
     }
 
-    fun click(selector: String?, x: Int?, y: Int?): String =
-        targeted(selector, x, y) +
+    fun click(selector: String?, x: Int?, y: Int?, ref: String? = null, prepareOnly: Boolean = false): String =
+        targeted(ref, selector, x, y) +
             """
             target.scrollIntoView({ block: 'center', inline: 'center' });
             var rect = target.getBoundingClientRect();
             var cx = rect.left + rect.width / 2;
             var cy = rect.top + rect.height / 2;
-            ['mousemove','mouseover','mousedown','mouseup'].forEach(function(kind) {
-              target.dispatchEvent(new MouseEvent(kind, { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
-            });
-            target.click();
-            return { matched_element: describe(target) };
+            if (!$prepareOnly) {
+              ['mousemove','mouseover','mousedown','mouseup'].forEach(function(kind) {
+                target.dispatchEvent(new MouseEvent(kind, { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
+              });
+              target.click();
+            }
+            return { matched_element: describe(target), click_x: Math.round(cx), click_y: Math.round(cy) };
             """.trimIndent()
 
-    fun type(selector: String?, x: Int?, y: Int?, text: String, submit: Boolean): String =
-        targeted(selector, x, y) +
+    fun type(
+        selector: String?,
+        x: Int?,
+        y: Int?,
+        text: String,
+        submit: Boolean,
+        ref: String? = null,
+        clear: Boolean = true,
+    ): String =
+        targeted(ref, selector, x, y) +
             """
             if (!editable(target)) throw new Error('TARGET_NOT_EDITABLE');
             target.scrollIntoView({ block: 'center', inline: 'center' });
             target.focus();
             var value = ${JSONObject.quote(text)};
+            var shouldClear = $clear;
             if (target.isContentEditable) {
-              target.textContent = value;
+              var doc = target.ownerDocument || document;
+              var win = doc.defaultView || window;
+              var sel = win.getSelection && win.getSelection();
+              var range = doc.createRange();
+              range.selectNodeContents(target);
+              if (!shouldClear) range.collapse(false);
+              if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+              var beforeText = String(target.textContent || '');
+              var inserted = false;
+              try {
+                if (typeof doc.execCommand === 'function') {
+                  if (shouldClear) doc.execCommand('delete', false, null);
+                  inserted = !!doc.execCommand('insertText', false, value);
+                }
+              } catch (_) { inserted = false; }
+              var afterExec = String(target.textContent || '');
+              if (!inserted || (value.length > 0 && afterExec === beforeText && !(shouldClear && beforeText === value))) {
+                target.textContent = shouldClear ? value : (beforeText + value);
+                target.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: value }));
+                target.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
+              }
             } else {
+              var nextVal = shouldClear ? value : (String(target.value || '') + value);
               var prototype = target.tagName.toLowerCase() === 'textarea' ?
                 window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
               var setter = Object.getOwnPropertyDescriptor(prototype, 'value');
-              if (setter && setter.set) setter.set.call(target, value); else target.value = value;
+              if (setter && setter.set) setter.set.call(target, nextVal); else target.value = nextVal;
+              target.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
             }
-            target.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: null }));
             target.dispatchEvent(new Event('change', { bubbles: true }));
             if ($submit) {
               var form = target.form || target.closest('form');
               if (form && form.requestSubmit) form.requestSubmit();
               else target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
             }
-            return { matched_element: describe(target), typed_chars: value.length, submitted: $submit };
+            return { matched_element: describe(target), typed_chars: value.length, cleared: shouldClear, submitted: $submit };
             """.trimIndent()
 
-    fun scroll(selector: String?, direction: String, amount: Int): String {
+    fun scroll(selector: String?, direction: String, amount: Int, ref: String? = null): String {
         val selectorLiteral = selector?.let(JSONObject::quote) ?: "null"
+        val refLiteral = ref?.let(JSONObject::quote) ?: "null"
+        val horizontal = direction == "left" || direction == "right"
+        val signedDelta = if (direction == "up" || direction == "left") -amount else amount
         return """
+        var doc = activeDoc();
+        var win = activeWin();
         var selector = $selectorLiteral;
-        var target = selector ? document.querySelector(selector) : (document.scrollingElement || document.documentElement);
-        if (!target || (selector && !visible(target))) throw new Error('TARGET_NOT_VISIBLE');
-        var delta = ${if (direction == "up") -amount else amount};
-        var documentTarget = target === document.scrollingElement || target === document.documentElement || target === document.body;
-        var before = documentTarget ? window.scrollY : target.scrollTop;
-        if (documentTarget) window.scrollBy(0, delta); else target.scrollBy(0, delta);
-        var after = documentTarget ? window.scrollY : target.scrollTop;
+        var ref = $refLiteral;
+        var target = null;
+        if (ref) {
+          target = lookupSomRef(ref);
+        } else if (selector) {
+          target = pierceQuerySelector(doc, selector);
+        } else {
+          target = doc.scrollingElement || doc.documentElement;
+        }
+        if (!target || ((selector || ref) && !visible(target))) throw new Error('TARGET_NOT_VISIBLE');
+        var horizontal = $horizontal;
+        var delta = $signedDelta;
+        var documentTarget = target === doc.scrollingElement || target === doc.documentElement || target === doc.body;
+        var before = horizontal
+          ? (documentTarget ? (win.scrollX || 0) : target.scrollLeft)
+          : (documentTarget ? (win.scrollY || 0) : target.scrollTop);
+        var dx = horizontal ? delta : 0;
+        var dy = horizontal ? 0 : delta;
+        if (documentTarget) win.scrollBy(dx, dy); else target.scrollBy(dx, dy);
+        var after = horizontal
+          ? (documentTarget ? (win.scrollX || 0) : target.scrollLeft)
+          : (documentTarget ? (win.scrollY || 0) : target.scrollTop);
         return {
           selector_used: selector || selectorFor(target),
-          direction: ${JSONObject.quote(direction)}, amount: $amount, before: before, after: after
+          direction: ${JSONObject.quote(direction)}, amount: $amount, axis: horizontal ? 'x' : 'y', before: before, after: after
         };
         """.trimIndent()
     }
 
     fun pageInfo(): String =
         """
-        var canonical = document.querySelector('link[rel="canonical"]');
+        var doc = activeDoc();
+        var win = activeWin();
+        var canonical = doc.querySelector('link[rel="canonical"]');
         return {
-          viewport_width: window.innerWidth,
-          viewport_height: window.innerHeight,
-          content_width: Math.min(200000, Math.max(document.body ? document.body.scrollWidth : 0, document.documentElement.scrollWidth)),
-          content_height: Math.min(200000, Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement.scrollHeight)),
-          scroll_x: window.scrollX || 0,
-          scroll_y: window.scrollY || 0,
-          language: cleanInline(document.documentElement.lang, 32) || null,
+          viewport_width: win.innerWidth,
+          viewport_height: win.innerHeight,
+          content_width: Math.min(200000, Math.max(doc.body ? doc.body.scrollWidth : 0, doc.documentElement ? doc.documentElement.scrollWidth : 0)),
+          content_height: Math.min(200000, Math.max(doc.body ? doc.body.scrollHeight : 0, doc.documentElement ? doc.documentElement.scrollHeight : 0)),
+          scroll_x: win.scrollX || 0,
+          scroll_y: win.scrollY || 0,
+          active_frame: window.__nexoActiveFrame ? window.__nexoActiveFrame.label : 'top',
+          language: cleanInline(doc.documentElement ? doc.documentElement.lang : '', 32) || null,
           canonical_url: canonical ? absoluteUrl(canonical.getAttribute('href')) : null
         };
         """.trimIndent()
 
-    fun selectorState(selector: String): String =
+    fun selectorState(selector: String, state: String = "visible"): String =
         """
-        var matches = document.querySelectorAll(${JSONObject.quote(selector)});
-        var target = null;
+        var doc = activeDoc();
+        var matches = pierceQuerySelectorAll(doc, ${JSONObject.quote(selector)}, 2000);
+        var attached = matches.length > 0;
+        var visibleTarget = null;
         for (var index = 0; index < matches.length && index < 2000; index++) {
-          if (visible(matches[index])) { target = matches[index]; break; }
+          if (visible(matches[index])) { visibleTarget = matches[index]; break; }
         }
-        return { found: !!target, visible: !!target, enabled: target ? enabled(target) : false };
+        var wantState = ${JSONObject.quote(state)};
+        var matched = wantState === 'attached' ? attached : (wantState === 'hidden' ? !visibleTarget : !!visibleTarget);
+        return {
+          found: matched,
+          attached: attached,
+          visible: !!visibleTarget,
+          hidden: !visibleTarget,
+          state: wantState,
+          enabled: visibleTarget ? enabled(visibleTarget) : false
+        };
         """.trimIndent()
 
-    private fun targeted(selector: String?, x: Int?, y: Int?): String {
+    private fun targeted(ref: String?, selector: String?, x: Int?, y: Int?): String {
+        val refLiteral = ref?.let(JSONObject::quote) ?: "null"
         val selectorLiteral = selector?.let(JSONObject::quote) ?: "null"
         val xLiteral = x?.toString() ?: "null"
         val yLiteral = y?.toString() ?: "null"
-        return "var target = resolveTarget($selectorLiteral, $xLiteral, $yLiteral);\n"
+        return "var target = resolveTarget($refLiteral, $selectorLiteral, $xLiteral, $yLiteral);\n"
     }
 }

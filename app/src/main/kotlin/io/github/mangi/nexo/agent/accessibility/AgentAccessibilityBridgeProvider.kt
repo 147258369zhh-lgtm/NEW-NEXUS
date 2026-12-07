@@ -67,9 +67,9 @@ open class AgentAccessibilityBridgeProvider : ContentProvider() {
         }
         if (op == "health_history") {
             val ctx = context?.applicationContext
-            val snap = if (ctx != null) AgentAccessibilityHealth.snapshot(ctx) else null
+            val local = if (ctx != null) AgentAccessibilityHealth.localHistory(ctx) else null
             return JSONObject().put("ok", true).apply {
-                if (snap != null) put("history", AgentAccessibilityBridgeCodec.encodeHistory(snap.history))
+                if (local != null) put("history", AgentAccessibilityBridgeCodec.encodeHistory(local))
             }
         }
         if (service == null) {

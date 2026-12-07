@@ -23,7 +23,7 @@ internal class AgentContextSummarizer(
         return minOf(budget.summaryInputTokens, budget.usableInputTokens - overhead - 64).coerceAtLeast(1)
     }
 
-    fun summarize(history: List<AgentModelClient.ConversationMessage>): String {
+    suspend fun summarize(history: List<AgentModelClient.ConversationMessage>): String {
         controller.throwIfCancelled()
         val maxSummaryChars = minOf(summaryCharLimit(summaryTargetContextWindow), summaryCharLimit(config.knownContextWindow))
         val messages = summaryMessages(history, maxSummaryChars)
@@ -34,7 +34,7 @@ internal class AgentContextSummarizer(
         metric?.accept(AgentEvent.RoundStarted(1, 1))
         metric?.accept(AgentEvent.ProviderRequestStarted(1))
         return try {
-            val response = BudgetedAgentProvider.wrap(provider).complete(
+            val response = BudgetedAgentProvider.wrap(provider).completeSuspend(
                 ProviderRequest(config, messages, JSONArray(), purpose = ProviderRequestPurpose.COMPACTION,
                     contextOutputTokenCeiling = budget.outputReserveTokens),
                 controller,

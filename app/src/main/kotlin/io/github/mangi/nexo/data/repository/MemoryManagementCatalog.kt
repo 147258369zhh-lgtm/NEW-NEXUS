@@ -5,6 +5,7 @@ import android.content.Context
 import io.github.mangi.nexo.data.db.NexoDatabase
 import io.github.mangi.nexo.fork.learning.LearningDatabase
 import io.github.mangi.nexo.fork.meeting.MeetingDatabase
+import io.github.mangi.nexo.fork.projects.ProjectRepository
 import io.github.mangi.nexo.fork.tasks.AgentTaskDatabase
 import kotlinx.coroutines.flow.first
 
@@ -37,6 +38,18 @@ internal object MemoryManagementCatalog {
             names[scope.key] = name
         }
         source("会话", emptyList()) { NexoDatabase.get(context).conversationDao().conversationIdentities() }.forEach { add("conversation", it.id, it.title) }
+        source("项目", emptyList()) { ProjectRepository.projects(context).first() }
+            .filter { it.archivedAt == null }
+            .forEach { add("project", it.id, it.name) }
+        source("记忆项目", emptyMap()) {
+            context.applicationContext.getSharedPreferences("nexo_memory_projects", Context.MODE_PRIVATE).all
+                .mapNotNull { (key, name) ->
+                    if (!key.startsWith("name:") || name !is String) return@mapNotNull null
+                    AgentMemoryScope.fromPath("project", key.removePrefix("name:"))?.let { it.key to name }
+                }.toMap()
+        }.forEach { (key, name) ->
+            if (key !in names) add("project", key.removePrefix("project:"), name)
+        }
         source("任务", emptyList()) { AgentTaskDatabase.get(context).agentTaskDao().definitionsNow() }.forEach { add("task", it.id, it.title) }
         source("会议", emptyList()) { MeetingDatabase.get(context).meetingDao().roomsFlow().first() }.forEach { add("meeting", it.id, it.title) }
         source("已保存记忆", emptyList()) { AgentMemoryRepository.listScopes() }.forEach { scopes[it.key] = it }

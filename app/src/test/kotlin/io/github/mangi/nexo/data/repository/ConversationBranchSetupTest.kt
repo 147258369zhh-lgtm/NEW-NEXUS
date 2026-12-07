@@ -5,6 +5,7 @@ import androidx.room.withTransaction
 import io.github.mangi.nexo.data.db.*
 import io.github.mangi.nexo.fork.conversations.*
 import io.github.mangi.nexo.fork.projects.*
+import io.github.mangi.nexo.storage.DatabaseRegistry
 import kotlinx.coroutines.*
 import org.junit.After
 import org.junit.Assert.*
@@ -26,15 +27,12 @@ class ConversationBranchSetupTest {
     private val projects get() = ProjectDatabase.get(context).projectDao()
 
     private fun close() {
-        NexoDatabase.closeForTests()
-        ConversationExtensionDatabase.closeForTests()
-        ProjectDatabase.closeForTests()
+        DatabaseRegistry.closeAllForTests(context)
     }
     @Before fun reset() {
-        close()
-        listOf("nexo.db", "nexo_fork.db", "nexo_projects.db").forEach(context::deleteDatabase)
+        DatabaseRegistry.deleteAllForTests(context)
     }
-    @After fun tearDown() { close() }
+    @After fun tearDown() { DatabaseRegistry.deleteAllForTests(context) }
 
     private suspend fun source(): Pair<String, String> {
         core.insertConversations(listOf(ConversationEntity("root", "Root", false, isPinned = true, createdAt = 10, updatedAt = 10)))
@@ -183,38 +181,16 @@ class ConversationBranchSetupTest {
         assertNull(binding("old"))
     }
 
-    @Test(timeout = 30_000) fun threePreviousSchemasUpgradeWithoutChangingExistingSettings() = runBlocking(Dispatchers.IO) {
+    @Test(timeout = 30_000) fun consolidatedCoreSchemaPersistsScopedBranchReceiptsAndReopensCleanly() = runBlocking(Dispatchers.IO) {
         val (folder, project) = source()
-        val db = NexoDatabase.get(context).openHelper.writableDatabase
-        db.execSQL("DROP TABLE conversation_branch_setups")
-        // Reconstruct schema 25, removing columns the intervening migrations will add.
-        db.execSQL("ALTER TABLE conversation_messages DROP COLUMN content_parts_json")
-        db.execSQL("ALTER TABLE conversation_messages DROP COLUMN prompt_optimized_content")
-        db.execSQL("ALTER TABLE conversation_messages DROP COLUMN prompt_optimization_attempted")
-        db.execSQL("ALTER TABLE conversation_messages DROP COLUMN prompt_optimization_pending_run_id")
-        db.execSQL("ALTER TABLE runtime_results DROP COLUMN pause_json")
-        db.execSQL("ALTER TABLE mcp_servers DROP COLUMN execution_target")
-        db.execSQL("ALTER TABLE mcp_servers DROP COLUMN linux_backend")
-        db.execSQL("ALTER TABLE provider_models DROP COLUMN try_unknown_capabilities")
-        db.version = 25
-        val ext = ConversationExtensionDatabase.get(context).openHelper.writableDatabase
-        ext.execSQL("DROP TABLE branch_setup_receipts")
-        ext.execSQL("ALTER TABLE conversation_extensions DROP COLUMN compaction_model_id")
-        ext.execSQL("ALTER TABLE conversation_extensions DROP COLUMN compaction_provider_id")
-        ext.execSQL("ALTER TABLE conversation_extensions DROP COLUMN last_message_at")
-        ext.version = 4
-        val proj = ProjectDatabase.get(context).openHelper.writableDatabase
-        proj.execSQL("DROP TABLE branch_setup_receipts"); proj.version = 1
+        val setup = child()
+        assertTrue(ConversationBranchSetupCoordinator.ensure(context, "child"))
         close()
         assertEquals(NEXO_DATABASE_VERSION, NexoDatabase.get(context).openHelper.writableDatabase.version)
-        assertEquals(7, ConversationExtensionDatabase.get(context).openHelper.writableDatabase.version)
-        assertEquals(2, ProjectDatabase.get(context).openHelper.writableDatabase.version)
-        assertTrue(core.branchSetupsPage(8, 0).isEmpty())
         assertEquals(folder, extensions.extension("root")!!.folderId)
         assertEquals(8192, extensions.extension("root")!!.contextWindowOverride)
         assertEquals(project, binding("root"))
-        val setup = child()
-        assertTrue(ConversationBranchSetupCoordinator.ensure(context, "child"))
+        assertTrue(extensions.hasBranchSetupReceipt(setup.setupId))
         assertTrue(projects.hasBranchSetupReceipt(setup.setupId))
     }
 }

@@ -23,7 +23,6 @@ class LocalRuntimeOperationsTest {
         override fun name(record: Route) = record.name
         override fun route(record: Route) = record
         override fun canRegister(record: Route) = record == Route.TEXT
-        override fun selectSpeechRecognitionModel(record: Route, keyword: Boolean) { events += "select-wake:$keyword" }
         override suspend fun startText(record: Route, automatic: Boolean) { events += "start:$automatic"; gate.await() }
         override suspend fun startSpeech(record: Route): String { events += "speech"; return "CPU" }
         override suspend fun startVector(record: Route) { events += "vector"; gate.await() }
@@ -41,7 +40,7 @@ class LocalRuntimeOperationsTest {
         val report: (Notice) -> String = { notices += it; host.events += "report"; "notice" }
         val select: (String) -> Unit = { host.events += "select:$it" }
         fun start(route: Route) = operations.start(route, true, select, report,
-            openSpeechRecognition = { host.events += "recognition" }, openBinding = { host.events += "bind:$it" })
+            openBinding = { host.events += "bind:$it" })
     }
 
     @Test fun busyLaunchCannotBeStoppedOrReplacedFromPageAndCancelIsSilent() {
@@ -84,9 +83,7 @@ class LocalRuntimeOperationsTest {
         p.operations.register(Route.SPEECH, p.select, p.report)
         p.operations.register(Route.TEXT, p.select, p.report)
         p.start(Route.VECTOR)
-        p.start(Route.SPEAKER)
-        assertEquals(listOf("select:TEXT", "register", "report", "refresh", "select:VECTOR", "vector", "probe", "report",
-            "select-wake:false", "recognition"), p.host.events)
+        assertEquals(listOf("select:TEXT", "register", "report", "refresh", "select:VECTOR", "vector", "probe", "report"), p.host.events)
         assertEquals(listOf(Notice.Registered("TEXT"), Notice.VectorReady(32, 2, "CPU")), p.notices)
         p.scope.cancel()
     }

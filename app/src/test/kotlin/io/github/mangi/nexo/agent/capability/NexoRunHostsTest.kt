@@ -53,7 +53,7 @@ class NexoRunHostsTest {
             ApiConnectorStore(context).upsert(connector)
             val name = ApiConnectorSnapshot.modelToolName(connector.id, action.name)
             val snapshot = ApiConnectorSnapshot(listOf(ApiConnectorRunTool(name, connector, action)))
-            NexoRunHosts(native(), snapshot.bindings(context)).use { hosts ->
+            NexoRunHosts(native(), snapshot.bindings(context, allowPrivateEndpoints = true)).use { hosts ->
                 val descriptor = hosts.describe(name)!!
                 assertEquals(EffectClass.READ, descriptor.effectClass)
                 assertEquals(HostKind.CONNECTOR, descriptor.hostKind)
@@ -142,8 +142,8 @@ class NexoRunHostsTest {
             session = RunApprovalSession(context, scopeId, "fixture"),
         )
         try {
-            NexoRunHosts(native(), ApiConnectorSnapshot(listOf(ApiConnectorRunTool(name, connector, action))).bindings(context)).use { hosts ->
-                fun execute(id: String, arguments: String = body) = RuntimeInvocationScope.withController(controller) {
+            NexoRunHosts(native(), ApiConnectorSnapshot(listOf(ApiConnectorRunTool(name, connector, action))).bindings(context, allowPrivateEndpoints = true)).use { hosts ->
+                suspend fun execute(id: String, arguments: String = body) = RuntimeInvocationScope.withControllerSuspend(controller) {
                     JSONObject(hosts.execute(AgentModelClient.ToolCall(id, name, arguments)).content)
                 }
                 suspend fun approve(id: String, whilePending: () -> Unit = {}): CapabilityAuthorization = coroutineScope {
@@ -197,7 +197,7 @@ class NexoRunHostsTest {
         }
     }
 
-    @Test fun localFullAccessSkipsHostEgressApprovalGateAfterSensitiveData() = runBlocking {
+    @Test fun localFullAccessStillEnforcesOptionBRl4HostEgressApprovalAfterSensitiveData() = runBlocking {
         io.github.mangi.nexo.data.datastore.SettingsDataStore.init(context)
         val requests = AtomicInteger()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
@@ -217,18 +217,54 @@ class NexoRunHostsTest {
             actions = listOf(action))
         ApiConnectorStore(context).upsert(connector)
         val name = ApiConnectorSnapshot.modelToolName(connector.id, action.name)
+        val request = wire()
+        val body = """{"text":"fixture"}"""
+        val args = JSONObject(body)
         val controller = AgentRunController().apply {
             dataBoundary.recordResult("get_clipboard", "fixture clipboard", sensitive = true)
             bindApprovalPolicy(
                 RunPolicySnapshot("full-access-run", System.currentTimeMillis(), 0,
-                    AgentPermissionMode.FULL_ACCESS, wire().toolPolicy),
+                    AgentPermissionMode.FULL_ACCESS, request.toolPolicy),
                 session = RunApprovalSession(context, "full-access-run", "fixture"),
             )
         }
         try {
-            NexoRunHosts(native(), ApiConnectorSnapshot(listOf(ApiConnectorRunTool(name, connector, action))).bindings(context)).use { hosts ->
-                val result = RuntimeInvocationScope.withController(controller) {
-                    JSONObject(hosts.execute(AgentModelClient.ToolCall("call-1", name, """{"text":"fixture"}""")).content)
+            NexoRunHosts(native(), ApiConnectorSnapshot(listOf(ApiConnectorRunTool(name, connector, action))).bindings(context, allowPrivateEndpoints = true)).use { hosts ->
+                // Option B RL4: even in FULL_ACCESS, unapproved external egress after PRIVATE_READ_ONLY is blocked.
+                val unapproved = RuntimeInvocationScope.withControllerSuspend(controller) {
+                    JSONObject(hosts.execute(AgentModelClient.ToolCall("call-unapproved", name, body)).content)
+                }
+                assertFalse(unapproved.getBoolean("ok"))
+                assertEquals("SENSITIVE_DATA_EGRESS_REQUIRES_APPROVAL", unapproved.getString("code"))
+                assertEquals(0, requests.get())
+
+                // Once the local user explicitly confirms the RL4 prompt, egress succeeds cleanly.
+                val decision = async(Dispatchers.IO) {
+                    NexoExecutionGate.authorize(
+                        context, request, name, args, controller,
+                        System.currentTimeMillis() + 60_000,
+                        inputSchema = hosts.schema(name),
+                        toolDescriptor = hosts.descriptor(name),
+                        toolHostId = hosts.hostId(name),
+                        toolCallId = "call-1",
+                        resolveRecipient = { hosts.recipientDigest(name) },
+                        onSensitiveEgressApproved = { hosts.approveSensitiveEgress(controller, "call-1", it) },
+                    )
+                }
+                try {
+                    val pending = withTimeout(5_000) { NexoAppControlConfirmation.pending.filterNotNull().first() }
+                    assertEquals(HardRedLine.SENSITIVE_DATA_EXTERNAL_EGRESS, pending.redLine)
+                    assertFalse(pending.allowForThisRunOption)
+                    assertFalse(pending.learnable)
+                    assertTrue(NexoAppControlConfirmation.approve(pending.id))
+                    assertEquals(CapabilityAuthorization.Allowed, withTimeout(5_000) { decision.await() })
+                } finally {
+                    decision.cancelAndJoin()
+                    NexoAppControlConfirmation.pending.value?.let { NexoAppControlConfirmation.cancel(it.id) }
+                }
+
+                val result = RuntimeInvocationScope.withControllerSuspend(controller) {
+                    JSONObject(hosts.execute(AgentModelClient.ToolCall("call-1", name, body)).content)
                 }
                 assertTrue(result.getBoolean("ok"))
                 assertEquals(1, requests.get())
@@ -261,12 +297,12 @@ class NexoRunHostsTest {
             val connector = ApiConnectorDefinition("shared-host", "Shared host", baseUrl = "http://127.0.0.1:${server.address.port}", actions = listOf(action))
             ApiConnectorStore(context).upsert(connector)
             val name = ApiConnectorSnapshot.modelToolName(connector.id, action.name)
-            NexoRunHosts(native(), ApiConnectorSnapshot(listOf(ApiConnectorRunTool(name, connector, action))).bindings(context)).use { hosts ->
-                val task = async(Dispatchers.IO) { RuntimeInvocationScope.withController(controller) { hosts.execute(AgentModelClient.ToolCall("first", name, "{}")) } }
+            NexoRunHosts(native(), ApiConnectorSnapshot(listOf(ApiConnectorRunTool(name, connector, action))).bindings(context, allowPrivateEndpoints = true)).use { hosts ->
+                val task = async(Dispatchers.IO) { RuntimeInvocationScope.withControllerSuspend(controller) { hosts.execute(AgentModelClient.ToolCall("first", name, "{}")) } }
                 try {
                     assertTrue(entered.await(3000, TimeUnit.MILLISECONDS)); controller.cancel()
                     assertFalse(JSONObject(withTimeout(3000) { task.await() }.content).getBoolean("ok"))
-                    val second = RuntimeInvocationScope.withController(AgentRunController()) { hosts.execute(AgentModelClient.ToolCall("second", name, "{}")) }
+                    val second = RuntimeInvocationScope.withControllerSuspend(AgentRunController()) { hosts.execute(AgentModelClient.ToolCall("second", name, "{}")) }
                     assertTrue(JSONObject(second.content).getBoolean("ok"))
                     assertEquals(2, requests.get())
                 } finally { controller.cancel(); task.cancelAndJoin() }
@@ -287,7 +323,7 @@ class NexoRunHostsTest {
         val provider = object : CapabilityToolProvider {
             override fun contains(toolName: String) = toolName == tool
             override fun close() { release.countDown() }
-            override fun execute(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
+            override suspend fun execute(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
                 calls.incrementAndGet()
                 if (toolCall.id == "first") { entered.countDown(); release.await(3, TimeUnit.SECONDS) }
                 if (toolCall.id == "fail") throw IllegalStateException("private failure detail")
@@ -334,7 +370,7 @@ class NexoRunHostsTest {
             .put("name", descriptor.id).put("parameters", JSONObject().put("type", "object"))))
         val provider = object : CapabilityToolProvider {
             override fun contains(toolName: String) = toolName == descriptor.id
-            override fun execute(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
+            override suspend fun execute(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
                 calls.incrementAndGet()
                 if (toolCall.id == "first") { entered.countDown(); release.await(5, TimeUnit.SECONDS) }
                 return AgentModelClient.ToolResult("""{"ok":true}""")
@@ -350,7 +386,7 @@ class NexoRunHostsTest {
             try {
                 assertTrue(entered.await(2000, TimeUnit.MILLISECONDS))
                 val cancelledTask = async(Dispatchers.IO) {
-                    runCatching { RuntimeInvocationScope.withController(controller) {
+                    runCatching { RuntimeInvocationScope.withControllerSuspend(controller) {
                         hosts.execute(AgentModelClient.ToolCall("cancel", descriptor.id, "{}"))
                     } }.exceptionOrNull()
                 }
@@ -386,7 +422,7 @@ class NexoRunHostsTest {
             .put("name", descriptor.id).put("parameters", JSONObject().put("type", "object"))))
         val provider = object : CapabilityToolProvider {
             override fun contains(toolName: String) = toolName == descriptor.id
-            override fun execute(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
+            override suspend fun execute(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
                 calls.incrementAndGet(); entered.countDown(); release.await(5, TimeUnit.SECONDS)
                 return AgentModelClient.ToolResult("""{"ok":true}""")
             }

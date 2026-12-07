@@ -11,6 +11,7 @@ import io.github.mangi.nexo.agent.runtime.AgentUiHandoffPayload
 import io.github.mangi.nexo.agent.runtime.GuiControlCoordinator
 import io.github.mangi.nexo.data.datastore.SettingsDataStore
 import io.github.mangi.nexo.data.repository.AgentMemoryRepository
+import io.github.mangi.nexo.data.repository.McpServerRepository
 import io.github.mangi.nexo.data.repository.ProviderRepository
 import io.github.mangi.nexo.data.repository.testProviderApiKeyCipher
 import io.github.mangi.nexo.fork.learning.LearningDatabase
@@ -34,6 +35,7 @@ class RuntimeLayeredMemoryProviderTest {
     @Test(timeout = 35_000) fun ordinaryRuntimeWritesAndRecallsPersonalMemoryWithoutScopeLeaks() {
         val context = RuntimeEnvironment.getApplication()
         SettingsDataStore.init(context)
+        McpServerRepository.init(context)
         ProviderRepository.init(context, testProviderApiKeyCipher())
         AgentMemoryRepository.resetForTests(context)
         val chatId = "fixture-persona-chat"
@@ -101,7 +103,7 @@ class RuntimeLayeredMemoryProviderTest {
                     handoff = AgentRuntimeWire.EntryHandoff(runId, AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE,
                         AgentUiHandoffPayload(chatId).toJson()),
                 )
-                val outcome = runtime.execute(AgentRuntimeSession(runId), request)
+                val outcome = runBlocking(Dispatchers.IO) { runtime.execute(AgentRuntimeSession(runId), request) }
                 assertTrue("$runId: ${outcome.result.error}", outcome.result.ok)
             }
 
@@ -144,7 +146,10 @@ class RuntimeLayeredMemoryProviderTest {
                 assertFalse("Foreign chat memory leaked into request $index", messages.contains(foreignFact))
             }
             runBlocking(Dispatchers.IO) {
-                assertEquals(listOf(saved), repository.active(listOf(global)))
+                val activeGlobal = repository.active(listOf(global))
+                assertEquals(1, activeGlobal.size)
+                assertTrue("Recall must increment accessCount", activeGlobal.single().accessCount >= 1)
+                assertEquals(saved, activeGlobal.single().copy(accessCount = saved.accessCount, lastAccessedAt = saved.lastAccessedAt))
                 assertTrue("Personal write must not create a conversation-scoped fact", repository.active(listOf(current)).isEmpty())
                 assertEquals(listOf(foreignEntry), repository.active(listOf(foreign)))
                 legacySnapshots.forEach { (scope, before) ->

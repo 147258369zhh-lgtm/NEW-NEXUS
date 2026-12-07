@@ -1,5 +1,6 @@
 package io.github.mangi.nexo.agent.plugin2
 
+import io.github.zhh_lgtm.nexo.kernel.api.PluginSecurityAuditReport
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -15,7 +16,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
-internal data class NexusAppInspectReport(
+internal data class NexoAppInspectReport(
     val ok: Boolean,
     val pluginId: String,
     val name: String,
@@ -27,6 +28,8 @@ internal data class NexusAppInspectReport(
     val hasDataExport: Boolean,
     val warnings: List<String>,
     val errors: List<String>,
+    val allowedDomains: List<String> = emptyList(),
+    val auditReport: PluginSecurityAuditReport? = null,
 )
 
 /**
@@ -118,7 +121,7 @@ internal object NexusAppPackager {
         return archiveBytes
     }
 
-    fun inspectZip(input: InputStream, tempParent: File): NexusAppInspectReport {
+    fun inspectZip(input: InputStream, tempParent: File): NexoAppInspectReport {
         tempParent.mkdirs()
         val tmpDir = Files.createTempDirectory(tempParent.toPath(), "nexusapp_inspect_").toFile()
         return try {
@@ -153,7 +156,7 @@ internal object NexusAppPackager {
                 }
             }
             val root = locatePackageRoot(tmpDir)
-                ?: return NexusAppInspectReport(
+                ?: return NexoAppInspectReport(
                     ok = false,
                     pluginId = "",
                     name = "",
@@ -169,7 +172,8 @@ internal object NexusAppPackager {
             normalizeManifestRoot(root)
             val report = Plugin2Validator.validateDirectory(root)
             val m = report.manifest
-            NexusAppInspectReport(
+            val audit = Plugin2SecurityAuditor.auditDirectory(root, sourceKind = "nexusapp", manifestOverride = m)
+            NexoAppInspectReport(
                 ok = report.ok && m != null,
                 pluginId = m?.id.orEmpty(),
                 name = m?.name?.resolve().orEmpty(),
@@ -181,9 +185,11 @@ internal object NexusAppPackager {
                 hasDataExport = File(root, "data_export.json").isFile,
                 warnings = report.warnings,
                 errors = report.errors,
+                allowedDomains = m?.network?.allowedDomains.orEmpty(),
+                auditReport = audit,
             )
         } catch (t: Throwable) {
-            NexusAppInspectReport(
+            NexoAppInspectReport(
                 ok = false,
                 pluginId = "",
                 name = "",

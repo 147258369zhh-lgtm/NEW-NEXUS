@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="proactive_section_title">主动建议与简报</string>
+    <string name="proactive_settings_toggle">设置</string>
+    <string name="proactive_settings_collapse">收起</string>
+    <string name="proactive_empty_hint">暂无待处理建议</string>
+    <string name="proactive_action_scan">立即汇总</string>
+    <string name="proactive_action_execute">执行</string>
+    <string name="proactive_action_snooze">稍后</string>
+    <string name="proactive_action_dismiss">忽略</string>
+    <string name="proactive_toggle_enabled">主动建议</string>
+    <string name="proactive_toggle_morning_digest">早报简报</string>
+    <string name="proactive_toggle_evening_digest">晚报简报</string>
+    <string name="proactive_toggle_quiet_hours">免打扰时段</string>
+    <string name="proactive_toggle_screenshot">截屏感知</string>
+    <string name="proactive_toggle_screenshot_summary">仅本地识别</string>
+    <string name="proactive_reset_demotions">恢复静默分类</string>
+    <string name="proactive_permission_images_denied">需授予照片读取权限</string>
+    <string name="proactive_scan_triggered">正在更新简报</string>
+    <string name="proactive_snoozed_toast">已延后 1 小时</string>
+    <string name="proactive_dismissed_toast">已忽略</string>
+    <string name="proactive_demotions_reset_toast">已恢复分类提醒</string>
+</resources>

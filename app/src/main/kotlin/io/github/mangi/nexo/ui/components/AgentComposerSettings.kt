@@ -300,7 +300,7 @@ private val AgentPermissionMode.title: String
 
 private val AgentPermissionMode.summary: String
     get() = when (this) {
-        AgentPermissionMode.FULL_ACCESS -> "已授权任务内自动执行，不弹应用审批确认"
-        AgentPermissionMode.SMART_APPROVAL -> "独立审查必要动作，结合你的批准偏好判断"
-        AgentPermissionMode.MANUAL_APPROVAL -> "已允许范围内直接执行，额外授权由你确认"
+        AgentPermissionMode.FULL_ACCESS -> "本地已授权任务自动执行；四条安全红线（支付转账、批量不可逆删除、未授权对外发信发帖、私密数据外发）始终当面确认"
+        AgentPermissionMode.SMART_APPROVAL -> "本地确定性规则结合真实点击偏好自动放行常规操作；高风险与四条安全红线需当面确认"
+        AgentPermissionMode.MANUAL_APPROVAL -> "写入、高风险、外部交互及四条安全红线均需由你确认（支持仅本次或本次任务允许）"
     }

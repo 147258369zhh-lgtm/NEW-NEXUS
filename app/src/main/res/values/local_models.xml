@@ -97,7 +97,7 @@
     <string name="local_models_runtime_stop">Stop</string>
     <string name="local_models_runtime_starting">Starting…</string>
     <string name="local_models_runtime_stopping">Stopping…</string>
-    <string name="local_models_runtime_started">Started %1$s · new chats, meeting rooms and sub-agents now use it</string>
+    <string name="local_models_runtime_started">Started %1$s · now available in the model picker without replacing your primary model</string>
     <string name="local_models_runtime_stopped">Local runtime stopped · it reloads when the next chat needs it</string>
     <string name="local_models_runtime_start_failed">Could not start %1$s: %2$s. It stays installed and the previous model is still selected. Switch to CPU in Runtime settings, free memory, verify the file, then start it again.</string>
     <string name="local_models_runtime_registered_only">Added %1$s to the model picker · start it when you want on-device chat</string>

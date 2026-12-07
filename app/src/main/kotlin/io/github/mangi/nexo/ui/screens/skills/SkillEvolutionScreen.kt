@@ -5,10 +5,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.agent.skill.*
+import io.github.zhh_lgtm.nexo.kernel.api.SkillEvolutionDiffDraft
+import io.github.zhh_lgtm.nexo.kernel.api.SkillImmutableVersion
 import io.github.mangi.nexo.fork.learning.LearningDatabase
 import io.github.mangi.nexo.ui.components.*
 import kotlinx.coroutines.Dispatchers
@@ -16,7 +19,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.*
 import io.github.mangi.nexo.ui.components.NexoSettingsSmallTitle as SmallTitle
-import io.github.mangi.nexo.ui.components.NexoTextButton as TextButton
 import io.github.mangi.nexo.ui.components.NexoIconButton as IconButton
 import io.github.mangi.nexo.ui.components.NexoTextField as TextField
 import io.github.mangi.nexo.ui.components.NexoSettingsSwitchPreference as SwitchPreference
@@ -47,13 +49,34 @@ private fun LegacySkillEvolutionScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val dao = remember { LearningDatabase.get(context).skillEvolutionDao() }
-    val recipes by dao.observe().collectAsState(emptyList())
+    val recipes by dao.observe().collectAsStateWithLifecycle(initialValue = emptyList())
     var enabled by remember { mutableStateOf(SkillEvolution.enabled(context)) }
     var autoPublish by remember { mutableStateOf(SkillEvolution.autoPublish(context)) }
     var notice by remember { mutableStateOf(SkillEvolution.notice(context)) }
     var selected by remember { mutableStateOf<SkillRecipe?>(null) }
     var message by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
+    var diffRefresh by remember { mutableIntStateOf(0) }
+    var activeDraft by remember { mutableStateOf<SkillEvolutionDiffDraft?>(null) }
+    var activeHistoryTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var activeDraftVersions by remember { mutableStateOf<List<SkillImmutableVersion>>(emptyList()) }
+    var diffBusy by remember { mutableStateOf(false) }
+    val pendingDrafts by produceState<List<SkillEvolutionDiffDraft>>(emptyList(), recipes, diffRefresh) {
+        value = withContext(Dispatchers.IO) { SkillEvolution.pendingDiffDrafts(context) }
+    }
+    val trackedSkills by produceState<List<SkillEvolutionOverviewItem>>(emptyList(), recipes, diffRefresh) {
+        value = SkillEvolutionEngine.listTrackedSkills(context)
+    }
+    val evolvedInstalled = remember(trackedSkills, recipes) {
+        filterEvolvedInstalledSkills(trackedSkills, recipes.mapTo(mutableSetOf()) { it.id })
+    }
+    val sheetSkillId = activeDraft?.skillId ?: activeHistoryTarget?.first
+    val sheetSkillTitle = activeDraft?.title ?: activeHistoryTarget?.second.orEmpty()
+    LaunchedEffect(sheetSkillId, diffRefresh) {
+        activeDraftVersions = if (sheetSkillId == null) emptyList() else withContext(Dispatchers.IO) {
+            SkillEvolution.immutableVersions(context, sheetSkillId)
+        }
+    }
     fun changeSettings(nextEnabled: Boolean = enabled, nextAutoPublish: Boolean = autoPublish) {
         if (saving) return
         saving = true
@@ -81,6 +104,49 @@ private fun LegacySkillEvolutionScreen(onBack: () -> Unit) {
     LaunchedEffect(recipes) { notice = SkillEvolution.notice(context) }
     MiuixScaffoldPage("Skill 进化", onBack, actions = {
         IconButton(onClick = { SkillEvolution.enqueue(context, immediate = true); message = "已加入整理队列" }) { Icon(Icons.Rounded.Refresh, "整理 Skill 证据") }
+    }, overlay = {
+        if (sheetSkillId != null) {
+            SkillEvolutionDiffSheet(
+                show = true,
+                skillTitle = sheetSkillTitle,
+                draft = activeDraft,
+                versions = activeDraftVersions,
+                busy = diffBusy,
+                onAdoptDraft = { targetDraft ->
+                    if (diffBusy) return@SkillEvolutionDiffSheet
+                    diffBusy = true
+                    scope.launch {
+                        val res = SkillEvolution.adoptDiffDraft(context, targetDraft.draftId)
+                        message = res.message
+                        if (res.ok) {
+                            activeHistoryTarget = targetDraft.skillId to targetDraft.title
+                            activeDraft = null
+                        }
+                        diffRefresh++
+                        diffBusy = false
+                    }
+                },
+                onDismissDraft = { targetDraft ->
+                    if (diffBusy) return@SkillEvolutionDiffSheet
+                    message = SkillEvolution.dismissDiffDraft(context, targetDraft.draftId).message
+                    activeDraft = null
+                    diffRefresh++
+                },
+                onRollbackVersion = { ver ->
+                    if (diffBusy) return@SkillEvolutionDiffSheet
+                    diffBusy = true
+                    scope.launch {
+                        message = SkillEvolution.rollbackImmutableVersion(context, sheetSkillId, ver.version).message
+                        diffRefresh++
+                        diffBusy = false
+                    }
+                },
+                onDismissRequest = {
+                    activeDraft = null
+                    activeHistoryTarget = null
+                },
+            )
+        }
     }) {
         item {
             SwitchPreference(title = "从任务结果学习", checked = enabled, enabled = !saving,
@@ -99,8 +165,23 @@ private fun LegacySkillEvolutionScreen(onBack: () -> Unit) {
                 notice = null
             }) { Icon(Icons.Rounded.Close, "关闭通知") } },
         ) } }
+        if (pendingDrafts.isNotEmpty()) {
+            item { SmallTitle("待采纳 Diff 提案 · ${pendingDrafts.size}") }
+            pendingDrafts.forEach { draft ->
+                item(key = "diff:${draft.draftId}") {
+                    SkillEvolutionPendingDraftRow(draft = draft, onClick = {
+                        activeHistoryTarget = draft.skillId to draft.title
+                        activeDraft = draft
+                    })
+                }
+            }
+        }
+        skillEvolvedInstalledSection(evolvedInstalled) { item ->
+            activeDraft = pendingDrafts.firstOrNull { it.skillId == item.skillId }
+            activeHistoryTarget = item.skillId to item.title.ifBlank { item.skillId }
+        }
         item { SmallTitle("能力候选 · ${recipes.size}") }
-        if (recipes.isEmpty()) item { ListEmptyState(title = "暂无能力候选", summary = "从任务结果提炼，或在会话输入「生成 Skill：用途和做法」", icon = Icons.Rounded.AutoAwesome) }
+        if (recipes.isEmpty() && evolvedInstalled.isEmpty()) item { ListEmptyState(title = "暂无能力候选", summary = "从任务结果提炼，或在会话输入「生成 Skill：用途和做法」", icon = Icons.Rounded.AutoAwesome) }
         recipes.forEach { recipe -> item(key = recipe.id) {
             var evidence by remember(recipe.updatedAt) { mutableIntStateOf(0) }
             LaunchedEffect(recipe.updatedAt) { evidence = withContext(Dispatchers.IO) { SkillEvolution.evidenceForDraft(context, recipe).size } }
@@ -151,9 +232,15 @@ internal fun SkillRecipeDetail(initial: SkillRecipe, onBack: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var restoreTarget by remember { mutableStateOf<SkillRecipeVersion?>(null) }
     var mergeTargets by remember { mutableStateOf(emptyList<SkillRecipe>()) }
-    LaunchedEffect(recipe.updatedAt) {
+    var showDiffSheet by remember { mutableStateOf(false) }
+    var detailDiffRefresh by remember { mutableIntStateOf(0) }
+    var detailDrafts by remember { mutableStateOf(emptyList<SkillEvolutionDiffDraft>()) }
+    var immutableVersions by remember { mutableStateOf(emptyList<SkillImmutableVersion>()) }
+    LaunchedEffect(recipe.updatedAt, detailDiffRefresh) {
         val loaded = withContext(Dispatchers.IO) { Triple(dao.evidence(recipe.id), dao.versions(recipe.id), dao.recipes()) }
         eligibleEvidence = withContext(Dispatchers.IO) { SkillEvolution.evidenceForDraft(context, recipe).size }
+        detailDrafts = withContext(Dispatchers.IO) { SkillEvolution.pendingDiffDrafts(context, recipe.id) }
+        immutableVersions = withContext(Dispatchers.IO) { SkillEvolution.immutableVersions(context, recipe.id) }
         evidence = loaded.first; versions = loaded.second
         mergeTargets = loaded.third.filter { it.id != recipe.id && it.scope == recipe.scope && it.tools.lines().toSet() == recipe.tools.lines().toSet() && it.state !in setOf("rejected", "merged", "conflict", "locked", "user_draft") }
     }
@@ -176,6 +263,41 @@ internal fun SkillRecipeDetail(initial: SkillRecipe, onBack: () -> Unit) {
                 eligibleEvidence >= SkillEvolution.evidenceRequired(recipe),
             onClick = { action { SkillEvolution.publish(context, recipe.id, recipe.updatedAt, body) } },
         ) { Icon(Icons.Rounded.Check, if (recipe.version > 0) "确认更新" else "确认启用") }
+    }, overlay = {
+        if (showDiffSheet) {
+            SkillEvolutionDiffSheet(
+                show = true,
+                skillTitle = recipe.title,
+                draft = detailDrafts.firstOrNull(),
+                versions = immutableVersions,
+                busy = busy,
+                onAdoptDraft = { draft ->
+                    action {
+                        val res = SkillEvolution.adoptDiffDraft(context, draft.draftId)
+                        if (!res.ok) error(res.message)
+                        res.message
+                    }
+                    showDiffSheet = false
+                    detailDiffRefresh++
+                },
+                onDismissDraft = { draft ->
+                    if (busy) return@SkillEvolutionDiffSheet
+                    message = SkillEvolution.dismissDiffDraft(context, draft.draftId).message
+                    detailDiffRefresh++
+                    if (detailDrafts.size <= 1) showDiffSheet = false
+                },
+                onRollbackVersion = { ver ->
+                    action {
+                        val res = SkillEvolution.rollbackImmutableVersion(context, recipe.id, ver.version)
+                        if (!res.ok) error(res.message)
+                        res.message
+                    }
+                    showDiffSheet = false
+                    detailDiffRefresh++
+                },
+                onDismissRequest = { showDiffSheet = false },
+            )
+        }
     }) {
         item { SmallTitle("${skillRecipeState(recipe.state)} · ${skillScopeLabel(recipe.scope)} · $eligibleEvidence / ${SkillEvolution.evidenceRequired(recipe)}") }
         if (message.isNotBlank()) item { Text(message, modifier = Modifier.padding(20.dp), style = MiuixTheme.textStyles.body2) }
@@ -202,6 +324,13 @@ internal fun SkillRecipeDetail(initial: SkillRecipe, onBack: () -> Unit) {
             }
         } }
         item { SmallTitle("版本记录") }
+        item {
+            SkillImmutableHistoryEntryRow(
+                pendingDraftCount = detailDrafts.size,
+                versionCount = immutableVersions.size,
+                onClick = { showDiffSheet = true },
+            )
+        }
         versions.forEach { version -> item(key = "version:${version.version}") {
             val canRestore = version.version < recipe.version && recipe.state !in setOf("conflict", "paused", "merged", "rejected")
             DetailListRow("v${version.version}", if (canRestore) "恢复为新版本" else "已发布记录", Icons.Rounded.History,
@@ -209,13 +338,16 @@ internal fun SkillRecipeDetail(initial: SkillRecipe, onBack: () -> Unit) {
         } }
         restoreTarget?.let { version -> item {
             BasicComponent(title = "恢复 v${version.version}？", summary = "恢复当时的正文和工具范围，另存为新版本，不删除历史。")
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                TextButton("取消", modifier = Modifier.weight(1f), onClick = { restoreTarget = null })
-                TextButton("确认恢复", enabled = !busy, modifier = Modifier.weight(1f), onClick = {
-                    restoreTarget = null
-                    action { SkillEvolution.restoreVersion(context, recipe.id, recipe.updatedAt, version.version) }
-                })
-            }
+            NexoEqualButtonRow(
+                actions = listOf(
+                    NexoDialogActionSpec("取消", onClick = { restoreTarget = null }),
+                    NexoDialogActionSpec("确认恢复", enabled = !busy, primary = true, onClick = {
+                        restoreTarget = null
+                        action { SkillEvolution.restoreVersion(context, recipe.id, recipe.updatedAt, version.version) }
+                    }),
+                ),
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
         } }
         if (recipe.version > 0 && recipe.state in setOf("active", "locked")) item {
             val locked = recipe.state == "locked"
@@ -228,14 +360,17 @@ internal fun SkillRecipeDetail(initial: SkillRecipe, onBack: () -> Unit) {
                 onSelectedIndexChange = { index -> mergeTargets.getOrNull(index - 1)?.let { target -> action { SkillEvolution.merge(context, recipe.id, target.id, recipe.updatedAt); "来源证据已合并到 ${target.title}" } } })
         }
         item {
-            Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                TextButton("暂停", enabled = !busy, modifier = Modifier.weight(1f), onClick = { action {
-                    SkillEvolution.pause(context, recipe.id, recipe.updatedAt); "已暂停"
-                } })
-                TextButton("拒绝候选", enabled = !busy && recipe.version == 0, modifier = Modifier.weight(1f), onClick = { action {
-                    SkillEvolution.reject(context, recipe.id, recipe.updatedAt); "已拒绝，后续同类经验不再自动提炼"
-                } })
-            }
+            NexoEqualButtonRow(
+                actions = listOf(
+                    NexoDialogActionSpec("暂停", enabled = !busy, onClick = { action {
+                        SkillEvolution.pause(context, recipe.id, recipe.updatedAt); "已暂停"
+                    } }),
+                    NexoDialogActionSpec("拒绝候选", enabled = !busy && recipe.version == 0, destructive = true, onClick = { action {
+                        SkillEvolution.reject(context, recipe.id, recipe.updatedAt); "已拒绝，后续同类经验不再自动提炼"
+                    } }),
+                ),
+                modifier = Modifier.padding(16.dp),
+            )
         }
     }
 }

@@ -1,7 +1,7 @@
 package io.github.mangi.nexo.data.repository
 
+import android.app.Application
 import android.content.Context
-import io.github.mangi.nexo.NexoApp
 import io.github.mangi.nexo.agent.terminal.LinuxDistribution
 import io.github.mangi.nexo.agent.terminal.LinuxEnvironmentPaths
 import io.github.mangi.nexo.agent.terminal.LinuxExecutionBackend
@@ -11,6 +11,7 @@ import io.github.mangi.nexo.data.datastore.SettingsDataStore
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -18,27 +19,31 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(application = NexoApp::class, sdk = [36])
+@Config(application = Application::class, sdk = [36])
 class LinuxEnvironmentSettingsRepositoryTest {
+    @Before
+    fun setUp() {
+        SettingsDataStore.init(RuntimeEnvironment.getApplication())
+    }
     @Test
     fun firstExecutionReadsPersistedSelectionEvenWhenStartupCacheIsStale() = runBlocking {
         val context = RuntimeEnvironment.getApplication().applicationContext as Context
         val beforeDistribution = SettingsDataStore.linuxDistributionFlow().first()
-        val beforeBackend = SettingsDataStore.linuxBackendFlow(LinuxDistribution.ALPINE.wireName).first()
+        val beforeBackend = SettingsDataStore.linuxBackendFlow(LinuxDistribution.UBUNTU.wireName).first()
         try {
-            LinuxEnvironmentSettingsRepository.select(LinuxDistribution.DEBIAN)
-            LinuxEnvironmentSettingsRepository.selectBackend(LinuxDistribution.ALPINE, LinuxExecutionBackend.CHROOT)
+            LinuxEnvironmentSettingsRepository.select(LinuxDistribution.UBUNTU)
+            LinuxEnvironmentSettingsRepository.selectBackend(LinuxDistribution.UBUNTU, LinuxExecutionBackend.CHROOT)
             // Persisted settings exist before asynchronous application warm-up has refreshed caches.
-            SettingsDataStore.setLinuxDistribution(LinuxDistribution.ALPINE.wireName)
-            SettingsDataStore.setLinuxBackend(LinuxDistribution.ALPINE.wireName, LinuxExecutionBackend.PROOT.wireName)
+            SettingsDataStore.setLinuxDistribution(LinuxDistribution.UBUNTU.wireName)
+            SettingsDataStore.setLinuxBackend(LinuxDistribution.UBUNTU.wireName, LinuxExecutionBackend.PROOT.wireName)
             val selected = LinuxEnvironmentSettingsRepository.executionSelection(context)
-            assertEquals(LinuxDistribution.ALPINE, selected.distribution)
+            assertEquals(LinuxDistribution.UBUNTU, selected.distribution)
             assertEquals(LinuxExecutionBackend.PROOT, selected.backend)
-            assertEquals(LinuxDistribution.ALPINE, LinuxEnvironmentSettingsRepository.current(context))
-            assertEquals(LinuxExecutionBackend.PROOT, LinuxEnvironmentSettingsRepository.backend(context, LinuxDistribution.ALPINE))
+            assertEquals(LinuxDistribution.UBUNTU, LinuxEnvironmentSettingsRepository.current(context))
+            assertEquals(LinuxExecutionBackend.PROOT, LinuxEnvironmentSettingsRepository.backend(context, LinuxDistribution.UBUNTU))
         } finally {
             SettingsDataStore.setLinuxDistribution(beforeDistribution)
-            SettingsDataStore.setLinuxBackend(LinuxDistribution.ALPINE.wireName, beforeBackend)
+            SettingsDataStore.setLinuxBackend(LinuxDistribution.UBUNTU.wireName, beforeBackend)
             LinuxEnvironmentSettingsRepository.initialize(context)
         }
     }
@@ -74,16 +79,22 @@ class LinuxEnvironmentSettingsRepositoryTest {
     }
 
     @Test
-    fun selectionRoundTripsThroughDataStore() = runBlocking {
+    fun selectionRoundTripsThroughDataStoreAndLegacyAlpineAndDebianFallBackToUbuntu() = runBlocking {
         val context = RuntimeEnvironment.getApplication().applicationContext as Context
         val before = SettingsDataStore.linuxDistributionFlow().first()
         try {
-            LinuxEnvironmentSettingsRepository.select(LinuxDistribution.ALPINE)
-            assertEquals(LinuxDistribution.ALPINE, LinuxEnvironmentSettingsRepository.selectedFlow(context).first())
+            SettingsDataStore.setLinuxDistribution("alpine")
+            assertEquals(LinuxDistribution.UBUNTU, LinuxEnvironmentSettingsRepository.selectedFlow(context).first())
+            assertEquals(LinuxDistribution.UBUNTU, LinuxEnvironmentSettingsRepository.executionSelection(context).distribution)
+            assertEquals(LinuxDistribution.UBUNTU, LinuxEnvironmentSettingsRepository.current(context))
 
-            LinuxEnvironmentSettingsRepository.select(LinuxDistribution.DEBIAN)
-            assertEquals(LinuxDistribution.DEBIAN, LinuxEnvironmentSettingsRepository.selectedFlow(context).first())
-            assertEquals(LinuxDistribution.DEBIAN, LinuxEnvironmentSettingsRepository.current(context))
+            SettingsDataStore.setLinuxDistribution("debian")
+            assertEquals(LinuxDistribution.UBUNTU, LinuxEnvironmentSettingsRepository.selectedFlow(context).first())
+            assertEquals(LinuxDistribution.UBUNTU, LinuxEnvironmentSettingsRepository.executionSelection(context).distribution)
+
+            LinuxEnvironmentSettingsRepository.select(LinuxDistribution.UBUNTU)
+            assertEquals(LinuxDistribution.UBUNTU, LinuxEnvironmentSettingsRepository.selectedFlow(context).first())
+            assertEquals(LinuxDistribution.UBUNTU, LinuxEnvironmentSettingsRepository.current(context))
         } finally {
             SettingsDataStore.setLinuxDistribution(before)
             LinuxEnvironmentSettingsRepository.initialize(context)

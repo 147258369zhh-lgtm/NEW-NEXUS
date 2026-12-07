@@ -29,8 +29,6 @@ internal object SpeechModelPackage {
         "vits" to listOf("model", "tokens", "lexicon"),
         "kokoro" to listOf("model", "voices", "tokens", "lexicon"),
         "matcha" to listOf("model", "vocoder", "tokens", "lexicon"),
-        "keyword-spotter" to listOf("encoder", "decoder", "joiner", "tokens"),
-        "speaker-embedding" to listOf("model"),
     )
     private val synthesis = setOf("vits", "kokoro", "matcha")
     fun isArchive(name: String): Boolean = listOf(".zip", ".tar.bz2", ".tar.gz", ".tar.xz", ".tgz").any { name.lowercase().endsWith(it) }
@@ -79,7 +77,6 @@ internal object SpeechModelPackage {
         val model = pick { it.endsWith(".onnx") && !it.contains("vocoder") && !it.startsWith("encoder") && !it.startsWith("decoder") && !it.startsWith("joiner") }
         val lexicons = files.filter { it.name.startsWith("lexicon") && it.extension == "txt" }.sortedBy { it.name }
         val architecture = when {
-            encoder != null && decoder != null && joiner != null && "kws" in name -> "keyword-spotter"
             encoder != null && decoder != null && joiner != null -> "zipformer-streaming".takeIf { "streaming" in name }
             encoder != null && decoder != null && "whisper" in name -> "whisper"
             encoder != null && decoder != null && "paraformer" in name && "streaming" in name -> "paraformer-streaming"

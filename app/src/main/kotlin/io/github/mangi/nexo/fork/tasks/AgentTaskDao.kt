@@ -69,6 +69,9 @@ internal interface AgentTaskDao {
     @Query("SELECT COUNT(*) FROM agent_task_runs WHERE definition_id = :id AND state IN ('QUEUED','LEASED','RUNNING','WAITING_INPUT','WAITING_AUTH','WAITING_REMOTE','A2A_REVIEW')")
     suspend fun activeCount(id: String): Int
 
+    @Query("SELECT COUNT(*) FROM agent_task_runs WHERE definition_id = :id AND state IN ('QUEUED','LEASED','RUNNING','WAITING_REMOTE')")
+    suspend fun runningOrQueuedCount(id: String): Int
+
     @Query("""
         SELECT COUNT(*) FROM agent_task_runs AS run WHERE run.state IN ('LEASED','RUNNING')
         AND NOT EXISTS (SELECT 1 FROM agent_task_leases AS lease
@@ -159,7 +162,7 @@ internal interface AgentTaskDao {
 
     @Transaction
     suspend fun enqueueManual(run: AgentTaskRunEntity): Boolean {
-        if (definition(run.definitionId)?.enabled != true || activeCount(run.definitionId) > 0) return false
+        if (definition(run.definitionId) == null || runningOrQueuedCount(run.definitionId) > 0) return false
         return insertRunIfAbsent(run) >= 0
     }
 
@@ -182,7 +185,9 @@ internal interface AgentTaskDao {
         """
         SELECT run.id FROM agent_task_runs AS run
         INNER JOIN agent_task_definitions AS definition ON definition.id = run.definition_id
-        WHERE run.state IN ('QUEUED','WAITING_REMOTE') AND definition.enabled = 1 AND run.scheduled_for <= :now
+        WHERE run.state IN ('QUEUED','WAITING_REMOTE')
+          AND (definition.enabled = 1 OR run.idempotency_key LIKE 'manual:%')
+          AND run.scheduled_for <= :now
           AND NOT EXISTS (
               SELECT 1 FROM agent_task_runs AS active
               WHERE active.definition_id = run.definition_id AND active.state IN ('LEASED','RUNNING')
@@ -192,7 +197,7 @@ internal interface AgentTaskDao {
     )
     suspend fun nextClaimableRunId(now: Long): String?
 
-    @Query("SELECT MIN(run.scheduled_for) FROM agent_task_runs AS run INNER JOIN agent_task_definitions AS definition ON definition.id = run.definition_id WHERE run.state IN ('QUEUED','WAITING_REMOTE') AND definition.enabled = 1 AND NOT EXISTS (SELECT 1 FROM agent_task_runs AS active WHERE active.definition_id = run.definition_id AND active.state IN ('LEASED','RUNNING'))")
+    @Query("SELECT MIN(run.scheduled_for) FROM agent_task_runs AS run INNER JOIN agent_task_definitions AS definition ON definition.id = run.definition_id WHERE run.state IN ('QUEUED','WAITING_REMOTE') AND (definition.enabled = 1 OR run.idempotency_key LIKE 'manual:%') AND NOT EXISTS (SELECT 1 FROM agent_task_runs AS active WHERE active.definition_id = run.definition_id AND active.state IN ('LEASED','RUNNING'))")
     suspend fun earliestQueuedAt(): Long?
 
     @Query("SELECT MIN(expires_at) FROM agent_task_leases")
@@ -473,7 +478,7 @@ internal interface AgentTaskDao {
         owner: String,
         now: Long,
         leaseExpiresAt: Long,
-        maxConcurrentRuns: Int = 1,
+        maxConcurrentRuns: Int = AgentTaskSchedulerSettings.DEFAULT_MAX_CONCURRENT_RUNS,
     ): AgentTaskClaim? {
         require(maxConcurrentRuns > 0)
         val runId = nextClaimableRunId(now) ?: return null
@@ -553,84 +558,67 @@ internal interface AgentTaskDao {
         return fail(runId, owner, code, message, now)
     }
 
-    /** Queues one bounded retry only while the owning schedule is still active. */
+    /** Queues one bounded retry while the owning schedule or event-triggered definition is still active. */
     @Transaction
-    suspend fun queueRetryIfScheduleActive(
-        retry: AgentTaskRunEntity,
-        now: Long,
-    ): Boolean {
-        val scheduleId = retry.scheduleId ?: return false
-        val owningSchedule = schedule(scheduleId) ?: return false
-        if (owningSchedule.paused) return false
+    suspend fun queueRetryIfScheduleActive(retry: AgentTaskRunEntity, now: Long): Boolean {
+        val definition = definition(retry.definitionId) ?: return false
+        if (!definition.enabled) return false
+        retry.scheduleId?.let { id -> if (schedule(id)?.paused != false) return false }
         if (insertRunIfAbsent(retry) < 0) return false
-        appendEvent(
-            runId = retry.id,
-            type = "RETRY_QUEUED",
-            payloadJson = "{\"attempt\":${retry.attempt}}",
-            now = now,
-        )
+        appendEvent(retry.id, "RETRY_QUEUED", "{\"attempt\":${retry.attempt}}", now)
         return true
     }
 
+    /** Records an attention item on retry exhaustion and advances recurring schedules instead of pausing them. */
     @Transaction
     suspend fun pauseSchedulesAfterRetryExhaustion(
-        definitionId: String,
-        runId: String,
-        maxAttempts: Int,
-        now: Long,
+        definitionId: String, runId: String, maxAttempts: Int, now: Long,
+        attentionId: String = java.util.UUID.randomUUID().toString(),
     ): Boolean {
-        if (pauseSchedulesForDefinitionRow(definitionId, now) == 0) return false
-        appendEvent(
-            runId = runId,
-            type = "SCHEDULE_PAUSED_AFTER_RETRIES",
-            payloadJson = "{\"maxAttempts\":$maxAttempts}",
-            now = now,
+        val definition = definition(definitionId) ?: return false
+        schedulesNow().filter { it.definitionId == definitionId && !it.paused }.forEach { schedule ->
+            if (schedule.kind != AgentScheduleKind.ONCE && (schedule.nextRunAt == null || schedule.nextRunAt <= now)) {
+                val nextAt = TaskScheduleCalculator.nextOccurrence(schedule.toRule(), now)
+                advanceScheduleRow(schedule.id, schedule.revision, schedule.lastScheduledFor ?: now, nextAt, now)
+            }
+        }
+        insertAttention(
+            AgentTaskAttentionEntity(
+                id = attentionId, runId = runId, kind = AgentTaskAttentionKind.RETRY_REQUIRED,
+                status = AgentTaskAttentionStatus.OPEN, title = "任务连续重试失败",
+                body = "「${definition.title}」本次执行已连续重试 $maxAttempts 次仍未成功，后续计划将继续按时运行。",
+                createdAt = now,
+            ),
         )
+        appendEvent(runId, "RETRY_EXHAUSTED_ATTENTION", "{\"maxAttempts\":$maxAttempts}", now)
         return true
     }
 
     @Transaction
     suspend fun waitForAttention(
-        runId: String,
-        owner: String,
-        state: AgentTaskState,
-        attentionKind: AgentTaskAttentionKind,
-        attentionId: String,
-        title: String,
-        body: String,
-        now: Long,
+        runId: String, owner: String, state: AgentTaskState, attentionKind: AgentTaskAttentionKind,
+        attentionId: String, title: String, body: String, now: Long,
     ): Boolean {
         require(state == AgentTaskState.WAITING_INPUT || state == AgentTaskState.WAITING_AUTH)
         if (lease(runId)?.let { it.owner == owner && it.expiresAt > now } != true) return false
         if (markWaitingRow(runId, state, now) == 0) return false
         deleteLease(runId)
-        insertAttention(
-            AgentTaskAttentionEntity(
-                id = attentionId,
-                runId = runId,
-                kind = attentionKind,
-                status = AgentTaskAttentionStatus.OPEN,
-                title = title,
-                body = body,
-                createdAt = now,
-            ),
-        )
+        insertAttention(AgentTaskAttentionEntity(attentionId, runId, attentionKind, AgentTaskAttentionStatus.OPEN, title, body, now))
         appendEvent(runId, "WAITING", "{\"kind\":\"${attentionKind.name}\"}", now)
         return true
     }
 
     @Transaction
-    suspend fun resumeWaiting(
-        runId: String,
-        owner: String,
-        localRunId: String,
-        now: Long,
-        leaseExpiresAt: Long,
-    ): Boolean {
+    suspend fun resumeWaiting(runId: String, owner: String, localRunId: String, now: Long, leaseExpiresAt: Long): Boolean {
+        val wasAuth = run(runId)?.state == AgentTaskState.WAITING_AUTH
         if (resumeWaitingRow(runId, localRunId, now) == 0) return false
         insertLease(AgentTaskLeaseEntity(runId = runId, owner = owner, expiresAt = leaseExpiresAt, heartbeatAt = now))
-        resolveRunAttentionRows(runId, now)
-        appendEvent(runId, "RESUMED", "{}", now)
+        if (wasAuth) run(runId)?.workflowCheckpointJson?.let { raw ->
+            runCatching { WorkflowCheckpoint.parse(raw) }.getOrNull()?.takeIf { it.stepStarted }?.let { cp ->
+                updateWorkflowCheckpointRow(runId, owner, cp.copy(stepStarted = false).json(), now)
+            }
+        }
+        resolveRunAttentionRows(runId, now); appendEvent(runId, "RESUMED", "{}", now)
         return true
     }
 
@@ -827,7 +815,7 @@ internal interface AgentTaskDao {
                                 kind = AgentTaskAttentionKind.MISSED_RUN_DECISION,
                                 status = AgentTaskAttentionStatus.OPEN,
                                 title = "需要决定是否补跑任务",
-                                body = "计划时间 ${decision.scheduledFor} 的任务已错过。",
+                                body = "计划时间 ${formatScheduledTime(decision.scheduledFor, schedule.timeZoneId)} 的任务已错过。",
                                 createdAt = now,
                             ),
                         )
@@ -1059,58 +1047,23 @@ internal interface AgentTaskDao {
         return true
     }
 
-    @Query(
-        """
-        UPDATE agent_task_runs
-        SET a2a_agent_id = :agentId, a2a_task_id = :remoteTaskId,
-            a2a_context_id = COALESCE(:contextId, a2a_context_id), updated_at = :now
-        WHERE id = :runId AND (a2a_task_id IS NULL OR a2a_task_id = :remoteTaskId)
-        """,
-    )
-    suspend fun bindA2ARemoteTaskRow(
-        runId: String,
-        agentId: String,
-        remoteTaskId: String,
-        contextId: String?,
-        now: Long,
-    ): Int
+    @Query("UPDATE agent_task_runs SET a2a_agent_id = :agentId, a2a_task_id = :remoteTaskId, a2a_context_id = COALESCE(:contextId, a2a_context_id), updated_at = :now WHERE id = :runId AND (a2a_task_id IS NULL OR a2a_task_id = :remoteTaskId)")
+    suspend fun bindA2ARemoteTaskRow(runId: String, agentId: String, remoteTaskId: String, contextId: String?, now: Long): Int
 
     @Transaction
-    suspend fun bindA2ARemoteTask(
-        runId: String,
-        agentId: String,
-        remoteTaskId: String,
-        contextId: String?,
-        now: Long,
-    ): Boolean {
+    suspend fun bindA2ARemoteTask(runId: String, agentId: String, remoteTaskId: String, contextId: String?, now: Long): Boolean {
         if (bindA2ARemoteTaskRow(runId, agentId, remoteTaskId, contextId, now) == 0) return false
-        appendEvent(
-            runId,
-            "A2A_REMOTE_BOUND",
-            "{\"agentId\":${agentId.jsonString()},\"remoteTaskId\":${remoteTaskId.jsonString()}}",
-            now,
-        )
+        appendEvent(runId, "A2A_REMOTE_BOUND", "{\"agentId\":${agentId.jsonString()},\"remoteTaskId\":${remoteTaskId.jsonString()}}", now)
         return true
     }
 
-    @Query(
-        """
-        UPDATE agent_task_runs
-        SET state = 'WAITING_REMOTE', scheduled_for = :nextPollAt, updated_at = :now
-        WHERE id = :runId AND state = 'RUNNING'
-        """,
-    )
+    @Query("UPDATE agent_task_runs SET state = 'WAITING_REMOTE', scheduled_for = :nextPollAt, updated_at = :now WHERE id = :runId AND state = 'RUNNING'")
     suspend fun markRemoteWaitingRow(runId: String, nextPollAt: Long, now: Long): Int
 
     /** Parks the current attempt for another status check, or closes an overdue wait for review. */
     @Transaction
     suspend fun waitForRemote(
-        runId: String,
-        owner: String,
-        runtimeRunId: String,
-        nextPollAt: Long,
-        status: String,
-        now: Long,
+        runId: String, owner: String, runtimeRunId: String, nextPollAt: Long, status: String, now: Long,
     ): Boolean {
         val currentLease = lease(runId) ?: return false
         if (currentLease.owner != owner) return false
@@ -1119,33 +1072,21 @@ internal interface AgentTaskDao {
         if (current.a2aDeadlineAt != null && current.a2aDeadlineAt <= now &&
             (!current.a2aMessageId.isNullOrBlank() || !current.a2aTaskId.isNullOrBlank())
         ) {
-            // An elapsed lease may close this unchanged attempt for review, never schedule another poll.
             return commitA2AReview(runId, "A2A_WAIT_EXPIRED", "等待 A2A 结果已超时，请核对远端任务", now)
         }
-        if (currentLease.expiresAt <= now) return false
-        if (markRemoteWaitingRow(runId, nextPollAt, now) == 0) return false
+        if (currentLease.expiresAt <= now || markRemoteWaitingRow(runId, nextPollAt, now) == 0) return false
         setA2ADeadline(runId, saturatingAdd(now, A2A_REVIEW_TIMEOUT_MILLIS), now)
         deleteLease(runId)
         appendEvent(runId, "A2A_WAITING_REMOTE", "{\"status\":${status.jsonString()}}", now)
         return true
     }
 
-    private fun queuedRunFor(
-        schedule: AgentTaskScheduleEntity,
-        scheduledFor: Long,
-        runId: String,
-        now: Long,
-    ): AgentTaskRunEntity = AgentTaskRunEntity(
-        id = runId,
-        definitionId = schedule.definitionId,
-        scheduleId = schedule.id,
-        scheduledFor = scheduledFor,
-        attempt = 1,
-        idempotencyKey = "schedule:${schedule.id}:$scheduledFor",
-        state = AgentTaskState.QUEUED,
-        createdAt = now,
-        updatedAt = now,
-    )
+    private fun queuedRunFor(schedule: AgentTaskScheduleEntity, scheduledFor: Long, runId: String, now: Long): AgentTaskRunEntity =
+        AgentTaskRunEntity(
+            id = runId, definitionId = schedule.definitionId, scheduleId = schedule.id, scheduledFor = scheduledFor,
+            attempt = 1, idempotencyKey = "schedule:${schedule.id}:$scheduledFor", state = AgentTaskState.QUEUED,
+            createdAt = now, updatedAt = now,
+        )
 
     private fun saturatingAdd(left: Long, right: Long): Long =
         if (right > 0 && left > Long.MAX_VALUE - right) Long.MAX_VALUE else left + right

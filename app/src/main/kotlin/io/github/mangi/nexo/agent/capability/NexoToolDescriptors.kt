@@ -64,7 +64,7 @@ internal object NexoToolDescriptors {
             "get_device_environment")
         group("filesystem", "read_file", "file_sha256", "list_directory", "stat_file", "glob_files", "grep_files",
             "read_image", "project_workspace_status")
-        group("memory", "memory_get", "memory_search", "character_memory_get", "learning_history")
+        group("memory", "memory_get", "memory_search", "character_memory_get", "learning_history", "knowledge_search", "knowledge_read_section", "knowledge_table_query")
         group("skills", "skills_list", "skills_read", "skills_read_resource", "skills_list_curated")
         group("schedule", "schedule_list")
         group("network", "web_search", "fetch_url")

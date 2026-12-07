@@ -45,12 +45,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.pluralStringResource
@@ -406,21 +408,31 @@ internal fun ShimmerText(
             ),
             label = "work_shimmer_progress",
         )
-        Modifier
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                val band = maxOf(size.width * 0.35f, 72.dp.toPx())
-                val center = -band + (size.width + band * 2f) * progress.value
-                drawRect(
-                    brush = Brush.horizontalGradient(
+        remember(highlight, progress) {
+            Modifier
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithCache {
+                    val band = maxOf(size.width * 0.35f, 72.dp.toPx())
+                    val bandWidth = band * 2f
+                    val brush = Brush.horizontalGradient(
                         colors = listOf(Color.Transparent, highlight, Color.Transparent),
-                        startX = center - band,
-                        endX = center + band,
-                    ),
-                    blendMode = BlendMode.SrcAtop,
-                )
-            }
+                        startX = 0f,
+                        endX = bandWidth,
+                    )
+                    val bandSize = Size(bandWidth, size.height)
+                    onDrawWithContent {
+                        drawContent()
+                        val left = -bandWidth + (size.width + bandWidth) * progress.value
+                        withTransform({ translate(left = left, top = 0f) }) {
+                            drawRect(
+                                brush = brush,
+                                size = bandSize,
+                                blendMode = BlendMode.SrcAtop,
+                            )
+                        }
+                    }
+                }
+        }
     } else {
         Modifier
     }

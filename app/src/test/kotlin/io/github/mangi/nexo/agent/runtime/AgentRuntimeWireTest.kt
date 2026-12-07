@@ -1112,4 +1112,189 @@ class AgentRuntimeWireTest {
 
         assertEquals(false, handoff.dismissEntrySurfaceOnForegroundOperation)
     }
+
+    @Test
+    fun largeAgentEventsOffloadViaFdToStayBelowBinderLimit() {
+        val cacheDir = RuntimeEnvironment.getApplication().cacheDir
+        val hugeDelta = "X".repeat(200_000)
+        val hugeSummary = "S".repeat(120_000)
+        val deltaEvent = AgentEvent.AssistantBlockDelta(1, AgentEvent.AssistantBlockKind.TEXT, 0, hugeDelta.length, hugeDelta)
+        val toolEvent = AgentEvent.ToolFinished(
+            round = 1,
+            toolCallId = "call-big",
+            name = "terminal",
+            resultSummary = hugeSummary,
+            imageCount = 0,
+            imageBytes = 0,
+            success = true,
+        )
+
+        for (event in listOf(deltaEvent, toolEvent)) {
+            val bundle = AgentRuntimeWire.eventToBundle(event, payloadDirectory = cacheDir)
+            val parcel = Parcel.obtain()
+            val parcelBytes = try {
+                bundle.writeToParcel(parcel, 0)
+                parcel.dataSize()
+            } finally {
+                parcel.recycle()
+            }
+            assertTrue("Event bundle parcel must stay compact (< 64 KB), actual=$parcelBytes", parcelBytes < 64 * 1024)
+            assertEquals(event, AgentRuntimeWire.eventFromBundle(bundle))
+        }
+    }
+
+    @Test
+    fun startRequestDoesNotDuplicateLargeHistoryInlineAndCapsBelowOnewayLimit() {
+        val cacheDir = RuntimeEnvironment.getApplication().cacheDir
+        val largeHistory = (1..25).map { idx ->
+            AgentModelClient.ConversationMessage("user", "turn-$idx-" + "H".repeat(2_000))
+        }
+        val request = AgentRuntimeWire.RunRequest(
+            runId = "run-big-history",
+            prompt = "继续",
+            config = AgentModelClient.ModelConfig(
+                baseUrl = "https://example.invalid/v1",
+                apiKey = "test-key",
+                model = "test-model",
+                systemPrompt = "",
+                reasoningEffort = ReasoningEffort.OFF,
+            ),
+            images = emptyList(),
+            history = largeHistory,
+            resumeFromApproval = true,
+            resumedFromRunId = "run-origin-1",
+        )
+        val bundle = AgentRuntimeWire.toBundle(request, emptyList(), payloadDirectory = cacheDir)
+        assertFalse("Must not duplicate KEY_HISTORY when history_json FD is attached", bundle.containsKey("history"))
+        val parcel = Parcel.obtain()
+        val parcelBytes = try {
+            bundle.writeToParcel(parcel, 0)
+            parcel.dataSize()
+        } finally {
+            parcel.recycle()
+        }
+        assertTrue("Start request parcel must stay well below 384 KB, actual=$parcelBytes", parcelBytes < 384 * 1024)
+        val decoded = AgentRuntimeWire.runRequestFromBundle(bundle)
+        assertEquals(largeHistory, decoded.history)
+        assertTrue(decoded.resumeFromApproval)
+        assertEquals("run-origin-1", decoded.resumedFromRunId)
+    }
+
+    @Test
+    fun largeRunResultOffloadsWithoutDuplicatingInlineContentAndBatchBundlesStayBelow256Kb() {
+        val cacheDir = RuntimeEnvironment.getApplication().cacheDir
+        val hugeContent = "R".repeat(220_000)
+        val hugeReasoning = "T".repeat(120_000)
+        val result = AgentRuntimeWire.RunResult(
+            runId = "run-big-result",
+            ok = true,
+            content = hugeContent,
+            reasoningContent = hugeReasoning,
+            transcript = listOf(AgentModelClient.ConversationMessage("assistant", hugeContent)),
+        )
+        val resultBundle = AgentRuntimeWire.toBundle(result, payloadDirectory = cacheDir)
+        assertTrue("Inline content must not duplicate FD payload", resultBundle.getString("content").orEmpty().isEmpty())
+        assertTrue("Inline reasoning must not duplicate FD payload", resultBundle.getString("reasoning_content").orEmpty().isEmpty())
+        assertTrue("Inline transcript must not duplicate FD payload", resultBundle.getString("transcript_json").orEmpty().isEmpty())
+        val parcel = Parcel.obtain()
+        val resultParcelBytes = try {
+            resultBundle.writeToParcel(parcel, 0)
+            parcel.dataSize()
+        } finally {
+            parcel.recycle()
+        }
+        assertTrue("Result bundle parcel must stay compact (< 64 KB), actual=$resultParcelBytes", resultParcelBytes < 64 * 1024)
+        assertEquals(result, AgentRuntimeWire.runResultFromBundle(resultBundle))
+
+        val manyCompleted = (1..200).map { i ->
+            AgentRuntimeWire.CompletedRun(
+                AgentRuntimeWire.EntryHandoff("h-$i", AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE, "p".repeat(3_000)),
+                AgentRuntimeWire.RunResult("r-$i", true, "c".repeat(3_000)),
+                i.toLong(),
+            )
+        }
+        val completedBundle = AgentRuntimeWire.completedRunsToBundle(manyCompleted)
+        val p2 = Parcel.obtain()
+        val completedBytes = try {
+            completedBundle.writeToParcel(p2, 0)
+            p2.dataSize()
+        } finally {
+            p2.recycle()
+        }
+        assertTrue("completedRunsToBundle must stay < 256 KB, actual=$completedBytes", completedBytes < 256 * 1024)
+        assertTrue(AgentRuntimeWire.completedRunsFromBundle(completedBundle).isNotEmpty())
+
+        val manyActive = (1..200).map { i ->
+            AgentRuntimeWire.ActiveRunSnapshot(
+                runId = "active-$i",
+                conversationId = "conv-$i",
+                phase = AgentRuntimeWire.RunPhase.Running,
+                handoffSource = AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE,
+                hostStatesJson = """[{"s":"${"a".repeat(3_000)}"}]""",
+            )
+        }
+        val activeBundle = AgentRuntimeWire.activeRunsToBundle(manyActive)
+        val p3 = Parcel.obtain()
+        val activeBytes = try {
+            activeBundle.writeToParcel(p3, 0)
+            p3.dataSize()
+        } finally {
+            p3.recycle()
+        }
+        assertTrue("activeRunsToBundle must stay < 256 KB, actual=$activeBytes", activeBytes < 256 * 1024)
+        assertTrue(AgentRuntimeWire.activeRunsFromBundle(activeBundle).isNotEmpty())
+    }
+
+    @Test
+    fun agentEventJsonCodecPreservesDoubleTpsAndRuntimeRunDaoChunksLargeInFlightEvent() = kotlinx.coroutines.runBlocking {
+        val metricsEvent = AgentEvent.UsageReceived(
+            round = 1,
+            usage = AgentTokenUsage(
+                localRuntime = LocalRuntimeMetrics(
+                    backend = LocalRuntimeBackend.CPU,
+                    modelFormat = "gguf",
+                    modelId = "qwen3-local",
+                    firstTokenMs = 420L,
+                    tokensPerSecond = 24.75,
+                ),
+            ),
+        )
+        val decodedEvent = AgentEventJsonCodec.decode(AgentEventJsonCodec.encode(metricsEvent)) as AgentEvent.UsageReceived
+        assertEquals(24.75, decodedEvent.usage.localRuntime?.tokensPerSecond ?: 0.0, 0.0001)
+
+        val ctx = RuntimeEnvironment.getApplication()
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(ctx)
+        try {
+            val dao = io.github.mangi.nexo.storage.NexoRunDatabase.get(ctx).runtimeRunDao()
+            val runId = "inflight-chunk-test"
+            val now = System.currentTimeMillis()
+            dao.upsertInFlightRun(
+                io.github.mangi.nexo.data.db.RuntimeInFlightRunEntity(
+                    runId = runId,
+                    ownerInstanceId = "owner-test",
+                    handoffId = "h-chunk",
+                    handoffSource = AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE,
+                    handoffPayload = "{}",
+                    dismissEntrySurface = false,
+                    createdAt = now,
+                    updatedAt = now,
+                ),
+            )
+            val hugeEventJson = """{"type":"assistant_delta","delta":"${"Z".repeat(300_000)}"}"""
+            dao.insertInFlightEvent(
+                io.github.mangi.nexo.data.db.RuntimeInFlightEventEntity(
+                    runId = runId,
+                    sortIndex = 0,
+                    eventJson = hugeEventJson,
+                ),
+            )
+            val rawRow = dao.inFlightRunRows().single { it.run.runId == runId }.events.single()
+            assertTrue("Large eventJson should be stored as a chunk ref", rawRow.eventJson.length < 256)
+            val restored = dao.inFlightRuns().single { it.run.runId == runId }.events.single()
+            assertEquals(hugeEventJson, restored.eventJson)
+            dao.deleteInFlightRun(runId)
+        } finally {
+            io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(ctx)
+        }
+    }
 }

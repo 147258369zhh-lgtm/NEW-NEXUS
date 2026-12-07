@@ -46,16 +46,17 @@ import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.data.model.AppearancePerformanceMode
 import io.github.mangi.nexo.ui.app.LocalAppearanceSettings
 import io.github.mangi.nexo.ui.app.LocalNexoDesignTokens
+import io.github.mangi.nexo.ui.app.LocalNexoThemeTokens
 import io.github.mangi.nexo.ui.screens.plugin2.LocalPlugin2UiStyle
 import io.github.mangi.nexo.ui.screens.plugin2.parsePlugin2Color
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal val ComposerActionButtonSize = 36.dp
-internal val ComposerActionGlyphSize = 20.dp
-internal val ComposerContextRingSize = 24.dp
-internal val ComposerContextRingStroke = 2.5.dp
-internal val ComposerSendButtonSize = 40.dp
+internal val ComposerActionGlyphSize = 19.dp
+internal val ComposerContextRingSize = 22.dp
+internal val ComposerContextRingStroke = 2.4.dp
+internal val ComposerSendButtonSize = 38.dp
 internal val ComposerSendIconSize = 18.dp
 internal val ComposerStopSquareSize = 11.dp
 internal val ComposerActionGap = 4.dp
@@ -71,13 +72,14 @@ internal fun ConversationComposerSurface(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val tokens = LocalNexoDesignTokens.current
+    val themeTokens = LocalNexoThemeTokens.current
     val p2Style = LocalPlugin2UiStyle.current
     val appearance = LocalAppearanceSettings.current.normalized()
     val glass = tokens.skin.isGlass
     val dark = MiuixTheme.colorScheme.surface.luminance() < 0.42f
-    val baseRadius = p2Style?.chatInputRadius?.dp ?: 26.dp
-    val scaledRadius = baseRadius.scaledNexoCorner(tokens.cornerRadiusScale)
-    val containerShape = remember(scaledRadius) { smoothShape(scaledRadius) }
+    // 聊天与会议室底部主输入框圆角固定保持精致比例，不随全局/输入框圆角 DIY 滑块变形。
+    val fixedRadius = p2Style?.chatInputRadius?.dp ?: themeTokens.radius.composer
+    val containerShape = remember(fixedRadius) { smoothShape(fixedRadius) }
     val showShadow = (p2Style?.chatInputShadow != null) ||
         (tokens.surfaceShadowEnabled && appearance.performanceMode != AppearancePerformanceMode.ULTRA_SMOOTH)
     val customSurfaceBg = parsePlugin2Color(
@@ -94,11 +96,11 @@ internal fun ConversationComposerSurface(
             .then(
                 if (showShadow) {
                     Modifier.shadow(
-                        elevation = p2Style?.chatInputShadow?.dp ?: if (glass) 3.5.dp else 2.5.dp,
+                        elevation = p2Style?.chatInputShadow?.dp ?: if (glass) 3.dp else 2.dp,
                         shape = containerShape,
                         clip = false,
-                        ambientColor = Color.Black.copy(alpha = if (dark) 0.24f else 0.036f),
-                        spotColor = Color.Black.copy(alpha = if (dark) 0.30f else 0.050f),
+                        ambientColor = Color.Black.copy(alpha = themeTokens.elevation.ambientAlpha),
+                        spotColor = Color.Black.copy(alpha = themeTokens.elevation.spotAlpha),
                     )
                 } else {
                     Modifier
@@ -111,17 +113,19 @@ internal fun ConversationComposerSurface(
         } else if (glass) {
             NexoGlassBackdrop(
                 modifier = Modifier.matchParentSize(),
-                cornerRadius = baseRadius,
+                cornerRadius = fixedRadius,
                 refract = true,
+                scaleCorner = false,
             )
         } else {
             Box(
                 modifier = Modifier
                     .matchParentSize()
                     .nexoGlassSurface(
-                        cornerRadius = baseRadius,
+                        cornerRadius = fixedRadius,
                         elevated = true,
                         shadowElevation = 0.dp,
+                        scaleCorner = false,
                     ),
             )
         }
@@ -129,7 +133,7 @@ internal fun ConversationComposerSurface(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(containerShape)
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 7.dp),
             content = content,
         )
     }
@@ -150,7 +154,7 @@ internal fun ComposerStopButton(
         NexoSculptedIcon(
             icon = Icons.Rounded.Stop,
             contentDescription = contentDescription,
-            size = 16.dp,
+            size = 18.dp,
             tint = MiuixTheme.colorScheme.onSurface,
         )
     }
@@ -185,9 +189,10 @@ internal fun ComposerSendButton(
         dark -> Color(0xFF282B34)
         else -> Color(0xFFECEFF4)
     }
+    val themeTokens = LocalNexoThemeTokens.current
     val borderColor = when {
         showPrimaryStop || canSend -> Color.Transparent
-        else -> colors.outline.copy(alpha = if (dark) 0.22f else 0.14f)
+        else -> themeTokens.border.hairlineColor
     }
     val interaction = remember { MutableInteractionSource() }
     Box(
@@ -220,7 +225,7 @@ internal fun ComposerSendButton(
             .background(fillColor)
             .then(
                 if (borderColor != Color.Transparent) {
-                    Modifier.border(0.6.dp, borderColor, CircleShape)
+                    Modifier.border(themeTokens.border.hairlineWidth, borderColor, CircleShape)
                 } else Modifier,
             )
             .semantics { role = Role.Button }

@@ -8,7 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.lifecycleScope
@@ -22,9 +22,7 @@ import io.github.mangi.nexo.data.repository.AppearanceSettingsRepository
 import io.github.mangi.nexo.ui.app.AgentAppTheme
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /** WebView 保持在固定窗口内，进出动画由系统合成窗口，避免整页绘制裁剪介入网页渲染。 */
@@ -44,12 +42,24 @@ open class AgentBrowserActivity : ComponentActivity() {
         enableEdgeToEdge()
         val session = appBrowserSessions.get(sessionKey)
         browserSession = session
+        session.ensureDefaultDownloadDir(applicationContext)
+        session.setUserDownloadListener { record ->
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val text = if (record.status.equals("completed", ignoreCase = true)) {
+                    "已下载：${record.fileName}"
+                } else {
+                    "下载失败：${record.fileName}"
+                }
+                Toast.makeText(this@AgentBrowserActivity, text, Toast.LENGTH_SHORT).show()
+            }
+        }
         interactionController = BrowserInteractionController(this, session).also(session::bindInteractionHost)
         if (savedInstanceState == null) enqueueInitialNavigation(intent)
         lifecycleScope.launch {
             val initialAppearance = AppearanceSettingsRepository.settings()
             setContent {
-                val appearance by AppearanceSettingsRepository.settingsFlow().collectAsState(initialAppearance)
+                val appearance by AppearanceSettingsRepository.settingsFlow().collectAsStateWithLifecycle(initialValue = initialAppearance)
                 AgentAppTheme(
                     appearance = appearance,
                     applyInterfaceScale = true,
@@ -67,15 +77,15 @@ open class AgentBrowserActivity : ComponentActivity() {
                         onBack = ::finish,
                         onScanQr = { interactionController?.showQrOptions() },
                     )
-                    val requestedNavigation by initialNavigation.collectAsState()
+                    val requestedNavigation by initialNavigation.collectAsStateWithLifecycle()
                     LaunchedEffect(requestedNavigation) {
                         requestedNavigation?.let { request ->
                             val (_, url) = request
                             // Consume the launch payload before navigating, so recreation cannot replay it over a form.
                             intent.removeExtra(EXTRA_INITIAL_URL)
                             try {
-                                // AndroidView has attached the existing page before this effect runs.
-                                val result = withContext(Dispatchers.IO) { session.navigateFromUser(applicationContext, url) }
+                                // AndroidView has attached the existing page synchronously before this effect runs.
+                                val result = session.loadUrlFromUser(applicationContext, url)
                                 if (!JSONObject(result.content).optBoolean("ok", false)) {
                                     Toast.makeText(this@AgentBrowserActivity, R.string.browser_user_action_failed, Toast.LENGTH_SHORT).show()
                                 }
@@ -123,6 +133,7 @@ open class AgentBrowserActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        browserSession?.setUserDownloadListener(null)
         interactionController?.let { controller ->
             controller.cancelPageRequests()
             browserSession?.unbindInteractionHost(controller)

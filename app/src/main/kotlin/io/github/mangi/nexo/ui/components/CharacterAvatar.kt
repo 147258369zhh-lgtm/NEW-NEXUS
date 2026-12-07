@@ -44,17 +44,31 @@ internal val LocalRoleplayChat = staticCompositionLocalOf<RoleplayChatUi?> { nul
  * 角色图片解码缓存。角色卡原图常为 1024px 以上的 PNG，按显示尺寸降采样后缓存，
  * 列表滚动与消息重组都只命中内存；键包含目标尺寸，避免小头像复用大图浪费内存。
  */
+private data class CachedCharacterImage(
+    val bitmap: ImageBitmap,
+    val lastModified: Long,
+)
+
 private object CharacterImageCache {
-    private val cache = object : LruCache<String, ImageBitmap>(48 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: ImageBitmap): Int = value.width * value.height * 4
+    private val cache = object : LruCache<String, CachedCharacterImage>(48 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: CachedCharacterImage): Int =
+            value.bitmap.width * value.bitmap.height * 4
     }
 
-    fun peek(path: String, maxPx: Int): ImageBitmap? = cache.get(key(path, maxPx))
+    // 纯内存 O(1) 命中，严禁在主线程组合阶段触发 File.lastModified() 磁盘 stat()。
+    fun peek(path: String, maxPx: Int): ImageBitmap? = cache.get(memoryKey(path, maxPx))?.bitmap
 
     suspend fun load(path: String, maxPx: Int): ImageBitmap? = withContext(Dispatchers.IO) {
-        cache.get(key(path, maxPx))?.let { return@withContext it }
+        val key = memoryKey(path, maxPx)
         val file = File(path)
-        if (!file.isFile) return@withContext null
+        if (!file.isFile) {
+            cache.remove(key)
+            return@withContext null
+        }
+        val modified = file.lastModified()
+        cache.get(key)?.let { cached ->
+            if (cached.lastModified == modified) return@withContext cached.bitmap
+        }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(path, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
@@ -62,11 +76,10 @@ private object CharacterImageCache {
         while (minOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxPx) sample *= 2
         val bitmap = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
             ?: return@withContext null
-        bitmap.asImageBitmap().also { cache.put(key(path, maxPx), it) }
+        bitmap.asImageBitmap().also { cache.put(key, CachedCharacterImage(it, modified)) }
     }
 
-    // 编辑头像会生成新文件名，同一路径内容不变，文件修改时间纳入键只为防御外部覆盖。
-    private fun key(path: String, maxPx: Int) = "$path#${File(path).lastModified()}#$maxPx"
+    private fun memoryKey(path: String, maxPx: Int) = "$path#$maxPx"
 }
 
 /** 按显示尺寸异步解码角色图片；缓存命中时首帧即有图，不闪字标占位。 */

@@ -23,7 +23,11 @@ internal data class MainActivityLaunchRequests(
     val terminal: Boolean = false,
     val notebook: Boolean = false,
 ) {
-    fun accept(intent: Intent?): MainActivityLaunchRequests = when (intent?.action) {
+    fun accept(intent: Intent?): MainActivityLaunchRequests {
+        if (intent == null) return this
+        // Never replay stale share/view intents when relaunched from Recents history.
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return this
+        return when (intent.action) {
         io.github.mangi.nexo.core.NexoUiContract.ACTION_OPEN_NOTEBOOK -> copy(notebook = true)
         MainActivity.ACTION_OPEN_TERMINAL -> copy(terminal = true)
         ACTION_SPEECH_SETTINGS -> copy(speechSettings = true)
@@ -44,10 +48,12 @@ internal data class MainActivityLaunchRequests(
         )
         Intent.ACTION_SEND,
         Intent.ACTION_SEND_MULTIPLE,
+        Intent.ACTION_VIEW,
         -> intent.toIncomingShareRequest()?.let { request ->
             copy(sharedContent = request)
         } ?: this
         else -> this
+        }
     }
 
     fun saveTo(outState: Bundle) {
@@ -105,6 +111,9 @@ internal data class MainActivityLaunchRequests(
 
 private fun Intent.toIncomingShareRequest(): IncomingShareRequest? {
     val streamUris = when (action) {
+        Intent.ACTION_VIEW -> listOfNotNull(
+            data?.takeIf { it.scheme == "content" || it.scheme == "file" },
+        )
         Intent.ACTION_SEND -> listOfNotNull(
             IntentCompat.getParcelableExtra(this, Intent.EXTRA_STREAM, Uri::class.java),
         )
@@ -124,21 +133,25 @@ private fun Intent.toIncomingShareRequest(): IncomingShareRequest? {
     val uris = (streamUris + clipUris)
         .mapNotNull { uri -> uri.toString().takeIf(String::isNotBlank) }
         .distinct()
-    val rawText = getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim()
-        ?.takeIf(String::isNotBlank)
-        ?: if (uris.isEmpty()) {
-            clipData?.let { data ->
-                buildList {
-                    for (index in 0 until data.itemCount) {
-                        data.getItemAt(index)?.text?.toString()?.trim()
-                            ?.takeIf(String::isNotBlank)
-                            ?.let(::add)
-                    }
-                }.joinToString("\n").takeIf(String::isNotBlank)
+    val extraText = getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim()?.takeIf(String::isNotBlank)
+    val extraTitle = (getCharSequenceExtra(Intent.EXTRA_SUBJECT) ?: getCharSequenceExtra(Intent.EXTRA_TITLE))
+        ?.toString()?.trim()?.takeIf(String::isNotBlank)
+    val clipText = clipData?.let { data ->
+        buildList {
+            for (index in 0 until data.itemCount) {
+                data.getItemAt(index)?.text?.toString()?.trim()
+                    ?.takeIf(String::isNotBlank)
+                    ?.let(::add)
             }
-        } else {
-            null
-        }
+        }.joinToString("\n").takeIf(String::isNotBlank)
+    }
+    val combinedBody = extraText ?: clipText
+    val rawText = when {
+        extraTitle != null && combinedBody != null && !combinedBody.contains(extraTitle) -> "$extraTitle\n$combinedBody"
+        combinedBody != null -> combinedBody
+        uris.isEmpty() -> extraTitle
+        else -> null
+    }
     val text = rawText?.takeUnless { it in uris }
     if (uris.isEmpty() && text == null) return null
     return IncomingShareRequest(

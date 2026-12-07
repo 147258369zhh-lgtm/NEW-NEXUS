@@ -28,8 +28,8 @@ import org.robolectric.annotation.Config
 class MemoryBackupTest {
     private val context = RuntimeEnvironment.getApplication()
     @Before fun reset() {
-        NexoDatabase.closeForTests(); context.deleteDatabase("nexo.db")
-        LearningDatabase.closeForTests(); context.deleteDatabase("nexo_learning.db")
+        NexoDatabase.closeForTests(); io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
+        LearningDatabase.closeForTests(); io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         SettingsDataStore.init(context); ProviderRepository.init(context, testProviderApiKeyCipher()); AgentMemoryRepository.init(context)
         runBlocking { SettingsDataStore.setSelection(null, null); SettingsDataStore.setOfficialModelCatalogRevision(0) }
     }

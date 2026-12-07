@@ -1,10 +1,10 @@
 <resources>
-    <string name="provider_magpie_mode">Embedded Magpie · Chat API</string>
-    <string name="provider_magpie_summary">Nexo runs the Magpie core on this device and sends requests to the selected provider. Requires an authorized API key; this is not a subscription sign-in.</string>
+    <string name="provider_magpie_mode">Embedded Gateway · Chat API</string>
+    <string name="provider_magpie_summary">Nexo runs the gateway core on this device and sends requests to the selected provider. Requires an authorized API key; this is not a subscription sign-in.</string>
     <string name="provider_magpie_https_required">Enter a public HTTPS API base URL without credentials or a query string.</string>
     <string name="provider_magpie_key_required">Enter an API key authorized by this provider.</string>
-    <string name="provider_magpie_no_custom_fields">Embedded Magpie does not use custom request headers or body fields. Remove them or choose the standard Chat API.</string>
-    <string name="magpie_accounts_title">Magpie</string>
+    <string name="provider_magpie_no_custom_fields">Embedded Gateway does not use custom request headers or body fields. Remove them or choose the standard Chat API.</string>
+    <string name="magpie_accounts_title">Gateway</string>
     <string name="magpie_accounts_entry_summary">Connect and manage software accounts separately from API keys</string>
     <string name="magpie_account_add_heading">Connect a software account</string>
     <string name="magpie_account_intro">An account appears in Providers only after authorization, catalog sync and a confirmed model trial.</string>
@@ -20,7 +20,7 @@
     <string name="magpie_account_reauthorize">Open to check or renew authorization</string>
     <string name="magpie_account_model_count">%1$d enabled models</string>
     <string name="magpie_account_named_model_count">%1$s · %2$d enabled models</string>
-    <string name="magpie_legacy_accounts">Existing Magpie API relays</string>
+    <string name="magpie_legacy_accounts">Existing Gateway API relays</string>
     <string name="magpie_legacy_account_summary">Uses an API key. This is not a subscription sign-in.</string>
     <string name="magpie_trial_title">Verify a model</string>
     <string name="magpie_trial_summary">Choose one model to send a short text-only test to the provider. The request may use your quota. Only this model will be enabled initially.</string>

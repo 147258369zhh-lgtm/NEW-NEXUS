@@ -31,11 +31,17 @@ internal object AgentModelFallbackPolicy {
 
     fun canTryNextOrderedModel(cause: Throwable?): Boolean = OrderedModelFallback.canTryNext(cause)
 
-    fun allowsAutomaticAlternate(boundary: RunDataBoundary, history: List<AgentModelClient.ConversationMessage>): Boolean {
-        if (boundary.containsSensitiveData()) return false
-        val savedOrigins = RunDataBoundary()
-        savedOrigins.recordTranscript(history)
-        return !savedOrigins.containsSensitiveData()
+    /**
+     * Under §1.4, PRIVATE_READ_ONLY tool results are allowed to continue on the user's configured
+     * cloud models (including ordered alternate cloud models) unless explicit on-device-only mode is set.
+     */
+    fun allowsAutomaticAlternate(
+        boundary: RunDataBoundary,
+        history: List<AgentModelClient.ConversationMessage>,
+        onDeviceOnly: Boolean = false,
+    ): Boolean {
+        if (onDeviceOnly) return false
+        return true
     }
 
     fun classify(cause: Throwable?): ModelFailureKind = OrderedModelFallback.classify(cause)

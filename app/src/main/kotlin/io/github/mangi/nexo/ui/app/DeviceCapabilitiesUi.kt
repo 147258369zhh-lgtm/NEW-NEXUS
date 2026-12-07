@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -15,6 +14,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.libxposed.service.XposedService
 import io.github.mangi.nexo.NexoApp
 import io.github.mangi.nexo.R
@@ -43,11 +43,11 @@ internal data class DeviceCapabilitiesUi(
 internal fun rememberDeviceCapabilities(): DeviceCapabilitiesUi {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
-    val root by RootAccess.state.collectAsState()
-    val recovery by RootAccessibilityRecovery.state.collectAsState()
+    val root by RootAccess.state.collectAsStateWithLifecycle()
+    val recovery by RootAccessibilityRecovery.state.collectAsStateWithLifecycle()
     var xposedConnected by remember { mutableStateOf(NexoApp.serviceInstance != null) }
     val tools by remember { SettingsRuntimeSnapshotStore.state.map { it.capabilities }.distinctUntilChanged() }
-        .collectAsState(SettingsRuntimeSnapshotStore.state.value.capabilities)
+        .collectAsStateWithLifecycle(initialValue = SettingsRuntimeSnapshotStore.state.value.capabilities)
     val owner = LocalLifecycleOwner.current
     LaunchedEffect(root, xposedConnected, recovery) {
         SettingsRuntimeSnapshotStore.refresh(context, maxAgeMillis = 2_000L)

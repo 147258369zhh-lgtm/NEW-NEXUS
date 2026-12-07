@@ -54,12 +54,12 @@ class TerminalPrivateStorageTest {
     fun newDirectoryRemainsSelectedWhenBothLayoutsExist() {
         val files = temporary.newFolder("both")
         val workspace = TerminalPrivateStorage.workspace(files).apply { mkdirs() }
-        val environment = TerminalPrivateStorage.prootEnvironment(files, LinuxDistribution.ALPINE).apply { mkdirs() }
+        val environment = TerminalPrivateStorage.prootEnvironment(files, LinuxDistribution.DEBIAN).apply { mkdirs() }
         File(files, "terminal/workspace").mkdirs()
-        File(files, "terminal/proot/alpine").mkdirs()
+        File(files, "terminal/proot/debian").mkdirs()
 
         assertEquals(workspace, TerminalPrivateStorage.workspace(files))
-        assertEquals(environment, TerminalPrivateStorage.prootEnvironment(files, LinuxDistribution.ALPINE))
+        assertEquals(environment, TerminalPrivateStorage.prootEnvironment(files, LinuxDistribution.DEBIAN))
     }
 
     @Test
@@ -69,5 +69,19 @@ class TerminalPrivateStorageTest {
         }
         assertEquals(LinuxExecutionBackend.CHROOT, LinuxEnvironmentPaths.backendOf("/data/user/0/app/files/terminal/debian/rootfs"))
         assertEquals(LinuxExecutionBackend.CHROOT, LinuxEnvironmentPaths.backendOf(null))
+    }
+
+    @Test
+    fun sharedUbuntuLayoutIsRecognizedAndDispatchesExplicitBackend() {
+        val files = temporary.newFolder("ubuntu-shared")
+        val ubuntuEnv = TerminalPrivateStorage.sharedUbuntuEnvironment(files)
+        assertEquals(File(files, "terminal-user/ubuntu"), ubuntuEnv)
+        assertEquals(ubuntuEnv, TerminalPrivateStorage.prootEnvironment(files, LinuxDistribution.UBUNTU))
+        val rootfs = File(ubuntuEnv, "rootfs").absolutePath
+        assertTrue(TerminalPrivateStorage.isSharedUbuntuPath(rootfs))
+        assertEquals(LinuxExecutionBackend.PROOT, LinuxEnvironmentPaths.resolveBackend(rootfs, LinuxExecutionBackend.PROOT))
+        assertEquals(LinuxExecutionBackend.CHROOT, LinuxEnvironmentPaths.resolveBackend(rootfs, LinuxExecutionBackend.CHROOT))
+        assertEquals(LinuxExecutionBackend.PROOT, LinuxEnvironmentPaths.resolveBackend(rootfs, explicitBackend = null, identity = "user"))
+        assertEquals(LinuxExecutionBackend.CHROOT, LinuxEnvironmentPaths.resolveBackend(rootfs, explicitBackend = null, identity = "root"))
     }
 }

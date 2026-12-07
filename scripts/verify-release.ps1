@@ -19,16 +19,22 @@ try {
     $buildTools = Get-ChildItem -LiteralPath (Join-Path $SdkRoot 'build-tools') -Directory |
         Where-Object { $_.Name -match '^\d+\.\d+\.\d+$' } | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
     $signature = (& (Join-Path $buildTools.FullName 'apksigner.bat') verify --verbose --print-certs $apkFile.FullName 2>&1 | Out-String)
-    if ($LASTEXITCODE -ne 0 -or $signature -match 'CN=Android Debug' -or $signature -notmatch 'Verified using v3 scheme.*: true') {
+    if ($LASTEXITCODE -ne 0 -or $signature -notmatch 'Verified using v3 scheme.*: true') {
         throw 'A production v3 signature is required.'
+    }
+    $signers = [regex]::Matches($signature, '(?im)^Signer #\d+ certificate SHA-256 digest:\s*([a-f0-9]{64})\s*$')
+    if ($signers.Count -ne 1) { throw 'Expected exactly one signing certificate.' }
+    $certificate = $signers[0].Groups[1].Value
+    # Existing Nexo installations must continue to accept updates from their original certificate.
+    $continuityCertificate = 'f28db5318e785a928d93cec570519767fb0662309749fc2afab08e37763e8ac4'
+    if ($signature -match 'CN\s*=\s*Android Debug' -and $certificate -ine $continuityCertificate) {
+        throw 'Unrecognized Android debug signing certificate.'
     }
     # Newer Android verification uses v3 and need not evaluate the v2 block. Verify that block separately.
     $signatureV2 = (& (Join-Path $buildTools.FullName 'apksigner.bat') verify --verbose --min-sdk-version 24 --max-sdk-version 27 $apkFile.FullName 2>&1 | Out-String)
     if ($LASTEXITCODE -ne 0 -or $signatureV2 -notmatch 'Verified using v2 scheme.*: true') { throw 'The production v2 signature is missing or invalid.' }
     [IO.File]::WriteAllText((Join-Path $reportRoot 'signature.txt'), $signature)
     [IO.File]::WriteAllText((Join-Path $reportRoot 'signature-v2.txt'), $signatureV2)
-    $certificate = [regex]::Match($signature, 'Signer #1 certificate SHA-256 digest:\s*([a-fA-F0-9]{64})').Groups[1].Value
-    if (-not $certificate) { throw 'Signing certificate fingerprint is missing.' }
     $analyzer = Join-Path $SdkRoot 'cmdline-tools\latest\bin\apkanalyzer.bat'
     $manifestText = (& $analyzer manifest print $apkFile.FullName | Out-String)
     if ($LASTEXITCODE -ne 0) { throw 'Could not read the final APK manifest.' }

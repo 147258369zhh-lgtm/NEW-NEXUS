@@ -33,6 +33,29 @@ internal enum class ConnectorAuth(val label: String) {
     CUSTOM("手动添加"),
 }
 
+internal enum class ConnectorReadinessTier(val priority: Int, val badge: String) {
+    REMOTE_PUBLIC(0, "开箱可用"),
+    REMOTE_OAUTH(1, "OAuth"),
+    REMOTE_KEY(2, "需填 Key"),
+    NATIVE_CONNECTOR(3, "连接中心"),
+    LOCAL_LINUX(4, "需 Linux 运行"),
+    CUSTOM(5, "手动配置"),
+}
+
+internal enum class ConnectorReadinessFilter(val label: String) {
+    ALL("全部"),
+    REMOTE_DIRECT("远程直连"),
+    NEEDS_KEY("需填 Key"),
+    NEEDS_LINUX("需 Linux 运行");
+
+    fun matches(tier: ConnectorReadinessTier): Boolean = when (this) {
+        ALL -> true
+        REMOTE_DIRECT -> tier == ConnectorReadinessTier.REMOTE_PUBLIC || tier == ConnectorReadinessTier.REMOTE_OAUTH
+        NEEDS_KEY -> tier == ConnectorReadinessTier.REMOTE_KEY
+        NEEDS_LINUX -> tier == ConnectorReadinessTier.LOCAL_LINUX
+    }
+}
+
 @Serializable
 internal data class ConnectorCatalogEntry(
     val id: String,
@@ -46,6 +69,15 @@ internal data class ConnectorCatalogEntry(
     val domestic: Boolean = false,
 ) {
     val isNonMcp: Boolean get() = auth == ConnectorAuth.EMAIL || auth == ConnectorAuth.CLOUD_DRIVE
+
+    fun readinessTier(preset: McpWorkshopPreset? = toRemotePreset()): ConnectorReadinessTier = when {
+        isNonMcp -> ConnectorReadinessTier.NATIVE_CONNECTOR
+        auth == ConnectorAuth.COMMAND -> ConnectorReadinessTier.LOCAL_LINUX
+        auth == ConnectorAuth.CUSTOM -> ConnectorReadinessTier.CUSTOM
+        preset?.auth == McpPresetAuth.PUBLIC -> ConnectorReadinessTier.REMOTE_PUBLIC
+        preset?.auth == McpPresetAuth.BROWSER_OAUTH -> ConnectorReadinessTier.REMOTE_OAUTH
+        else -> ConnectorReadinessTier.REMOTE_KEY
+    }
 
     fun toRemotePreset(): McpWorkshopPreset? {
         if (isNonMcp || auth == ConnectorAuth.COMMAND || auth == ConnectorAuth.CUSTOM) return null
@@ -110,18 +142,24 @@ internal object ConnectorCatalog {
         query: String,
         category: ConnectorCategory?,
         remoteDrafts: Map<String, McpWorkshopPreset>,
-        remoteOnly: Boolean,
+        remoteOnly: Boolean = false,
         domesticOnly: Boolean = false,
+        readiness: ConnectorReadinessFilter = ConnectorReadinessFilter.ALL,
     ): List<ConnectorCatalogEntry> {
         val terms = query.trim().split(querySeparator).filter(String::isNotEmpty)
         return entries.filter { row ->
             val preset = remoteDrafts[row.id]
-            if ((category != null && row.category != category) || (remoteOnly && preset == null) || (domesticOnly && !row.domestic)) return@filter false
+            val tier = row.readinessTier(preset)
+            if ((category != null && row.category != category) ||
+                (remoteOnly && preset == null) ||
+                (domesticOnly && !row.domestic) ||
+                !readiness.matches(tier)
+            ) return@filter false
             if (terms.isEmpty()) return@filter true
             val fields = listOfNotNull(row.id, row.name, row.summary, row.category.label, row.auth.label,
-                preset?.auth?.label, preset?.group?.label, row.endpoint, preset?.endpoint)
+                tier.badge, preset?.auth?.label, preset?.group?.label, row.endpoint, preset?.endpoint)
             terms.all { term -> fields.any { it.contains(term, ignoreCase = true) } }
-        }
+        }.sortedBy { row -> row.readinessTier(remoteDrafts[row.id]).priority }
     }
 
     fun fallback(): List<ConnectorCatalogEntry> = McpWorkshopPresets.all.map { preset ->

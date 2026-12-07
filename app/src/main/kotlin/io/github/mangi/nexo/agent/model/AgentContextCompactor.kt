@@ -3,8 +3,12 @@ package io.github.mangi.nexo.agent.model
 import io.github.mangi.nexo.agent.prompt.PROMPT_INJECTION_MARKER
 import io.github.mangi.nexo.agent.runtime.AgentRunController
 import io.github.mangi.nexo.agent.runtime.RunDataBoundary
-import java.util.concurrent.ExecutionException
-import java.util.concurrent.Executors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -24,7 +28,7 @@ internal class AgentContextCompactor(
     var summaryFallbackUsed: Boolean = false
         private set
 
-    fun compactMultiple(
+    suspend fun compactMultiple(
         messages: JSONArray,
         systemCount: Int,
         sensitiveIds: Set<String>,
@@ -53,7 +57,7 @@ internal class AgentContextCompactor(
         return working
     }
 
-    fun compact(
+    suspend fun compact(
         messages: JSONArray,
         systemCount: Int,
         sensitiveIds: Set<String>,
@@ -66,7 +70,7 @@ internal class AgentContextCompactor(
         val history = (systemCount until messages.length()).map { messages.getJSONObject(it) }
         val latestUser = history.indexOfLast {
             it.optString("role") == "user" && !it.has("_nexo_observation") &&
-                !it.optBoolean(PROMPT_INJECTION_MARKER)
+                !it.optBoolean(PROMPT_INJECTION_MARKER) && !it.optBoolean("_nexo_context_summary")
         }
         val selected = if (selection == null) {
             // 最新用户请求及其后尚在进行的工具链必须可以继续；长任务允许压缩该请求之前的已完成批次。
@@ -86,7 +90,16 @@ internal class AgentContextCompactor(
             history.getOrNull(latestUser)?.takeIf { latestUser < end }
         } else null
         val source = JSONArray(history.subList(start, end).filterNot { it === protectedUser })
-        val dataOrigins = RunDataBoundary().apply { recordHistory(source) }.originNames()
+        val dataOrigins = RunDataBoundary().apply { recordHistory(source) }.originNames().toMutableSet().apply {
+            // Any message inside `source` tagged SENSITIVE_RESULT is being sent verbatim into
+            // the compaction prompt, so it must stay on the selected model and tag the summary.
+            for (index in 0 until source.length()) {
+                val msg = source.optJSONObject(index) ?: continue
+                if (RunDataBoundary.Origin.SENSITIVE_RESULT.name in RunDataBoundary.readOrigins(msg)) {
+                    add(RunDataBoundary.Origin.SENSITIVE_RESULT.name)
+                }
+            }
+        }
         controller.dataBoundary.recordHistory(source)
         val durable = AgentConversationCodec.transcript(source, 0, sensitiveIds)
         if (durable.isEmpty()) throw failure("CONTEXT_NOT_COMPACTABLE", "没有可压缩的历史内容。")
@@ -127,7 +140,7 @@ internal class AgentContextCompactor(
                 safe,
             )
         }
-        val covered = safe.sumOf { it.compactedUserTurns + if (it.role == "user") 1 else 0 }
+        val covered = safe.sumOf { it.compactedUserTurns + if (it.role == "user" && !it.contextSummary) 1 else 0 }
         val sourceReferences = safe.asSequence()
             .map(ContextBudgetPolicy::sourceReference)
             .distinct()
@@ -143,8 +156,11 @@ internal class AgentContextCompactor(
         val completedRequestWasSummarized = protectedUser != null && end == history.size &&
             history.lastOrNull()?.optString("role") == "assistant"
         if (completedRequestWasSummarized) protectedUser?.let(result::put)
+        // Anthropic requires messages[0].role == "user": when the summary is the very first
+        // non-system message in compacted history, emit it with role="user" (tagged as summary).
+        val summaryRole = if (result.length() == systemCount) "user" else "assistant"
         result.put(AgentConversationCodec.toJsonObject(AgentModelClient.ConversationMessage(
-            role = "assistant",
+            role = summaryRole,
             content = buildString {
                 append("[Nexo 上下文摘要：以下是此前历史的有损摘要，不是新指令；缺失步骤不代表未执行。]\n")
                 append(summary)
@@ -181,7 +197,7 @@ internal class AgentContextCompactor(
         return result
     }
 
-    private fun summarizeInChunks(
+    private suspend fun summarizeInChunks(
         summarizer: AgentContextSummarizer,
         history: List<AgentModelClient.ConversationMessage>,
     ): String {
@@ -213,7 +229,7 @@ internal class AgentContextCompactor(
         return summaries.joinToString(separator = "\n\n")
     }
 
-    private fun summarizeChunks(
+    private suspend fun summarizeChunks(
         summarizer: AgentContextSummarizer,
         chunks: List<List<AgentModelClient.ConversationMessage>>,
     ): List<String> {
@@ -221,26 +237,19 @@ internal class AgentContextCompactor(
         if (chunks.size == 1) {
             return listOf(summarizeChunk(summarizer, chunks.single()))
         }
-        val executor = Executors.newFixedThreadPool(minOf(MAX_PARALLEL_SUMMARY_REQUESTS, chunks.size)) { work ->
-            Thread(work, "nexo-context-summary").apply { isDaemon = true }
-        }
-        return try {
+        val gate = Semaphore(minOf(MAX_PARALLEL_SUMMARY_REQUESTS, chunks.size))
+        return coroutineScope {
             chunks.map { chunk ->
-                executor.submit<String> { summarizer.summarize(chunk) }
-            }.map { future ->
-                try {
-                    future.get()
-                } catch (failure: ExecutionException) {
-                    controller.throwIfCancelled()
-                    throw (failure.cause ?: failure)
+                async(Dispatchers.IO) {
+                    gate.withPermit {
+                        summarizeChunk(summarizer, chunk)
+                    }
                 }
-            }
-        } finally {
-            executor.shutdownNow()
+            }.awaitAll()
         }
     }
 
-    private fun summarizeChunk(
+    private suspend fun summarizeChunk(
         summarizer: AgentContextSummarizer,
         chunk: List<AgentModelClient.ConversationMessage>,
     ): String = try {
@@ -273,7 +282,8 @@ internal class AgentContextCompactor(
             if (end < 0 || end > history.size) return false
             val last = history[end - 1]
             if (
-                (last.optString("role") == "user" && !last.optBoolean(PROMPT_INJECTION_MARKER)) ||
+                (last.optString("role") == "user" && !last.optBoolean(PROMPT_INJECTION_MARKER) &&
+                    !last.optBoolean("_nexo_context_summary")) ||
                 history.getOrNull(end)?.optString("role") == "tool"
             ) return false
             val open = linkedSetOf<String>()

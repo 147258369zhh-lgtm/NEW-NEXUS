@@ -12,6 +12,7 @@ import androidx.room.PrimaryKey
         Index(value = ["scope", "content_hash"], unique = true),
         Index("status"),
         Index("updated_at"),
+        Index(value = ["scope", "status", "updated_at"]),
     ],
 )
 internal data class LearningCandidateEntity(
@@ -53,7 +54,11 @@ internal data class LearningEvidenceEntity(
 
 @Entity(
     tableName = "learning_rules",
-    indices = [Index(value = ["scope", "kind", "title"], unique = true), Index("status")],
+    indices = [
+        Index(value = ["scope", "kind", "title"], unique = true),
+        Index("status"),
+        Index(value = ["scope", "status", "updated_at"]),
+    ],
 )
 internal data class LearningRuleEntity(
     @PrimaryKey val id: String,

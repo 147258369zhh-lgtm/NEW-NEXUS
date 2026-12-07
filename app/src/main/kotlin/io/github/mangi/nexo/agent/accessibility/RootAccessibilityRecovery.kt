@@ -1,16 +1,21 @@
 package io.github.mangi.nexo.agent.accessibility
 
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import io.github.mangi.nexo.NexoApp
 import io.github.mangi.nexo.agent.device.BoundedRootCommandExecutor
 import io.github.mangi.nexo.agent.device.DeviceToolContract
 import io.github.mangi.nexo.agent.device.RootAccess
 import io.github.mangi.nexo.core.AndroidAgentLogger
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantLock
@@ -44,6 +49,8 @@ internal object RootAccessibilityRecovery {
     private const val PREFS = "nexo_root_accessibility_recovery"
     private const val ENABLED = "enabled"
     private const val PENDING = "pending_rebind"
+    internal const val USER_AUTHORIZED = "user_authorized_accessibility"
+    private const val USER_AUTHORIZED_FILE = "nexo_accessibility_user_authorized.flag"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutableState = MutableStateFlow(RootAccessibilityRecoveryState())
     val state = mutableState.asStateFlow()
@@ -52,6 +59,7 @@ internal object RootAccessibilityRecovery {
     private val executionLock = ReentrantLock()
     @Volatile private var appContext: Context? = null
     @Volatile private var lease: AccessibilityRecoveryLease? = null
+    @Volatile private var screenReceiverRegistered: Boolean = false
 
     @Synchronized
     fun initialize(context: Context) {
@@ -59,15 +67,87 @@ internal object RootAccessibilityRecovery {
         val app = context.applicationContext
         appContext = app
         budget(app)
-        mutableState.value = RootAccessibilityRecoveryState(preferences(app).getBoolean(ENABLED, false))
-        scope.launch { RootAccess.state.collect { schedule(app) } }
-        scope.launch { AgentAccessibilityHealth.observeChanges(app).collect { schedule(app) } }
+        mutableState.value = RootAccessibilityRecoveryState(isEnabled(app))
+        registerScreenReceiver(app)
+        AccessibilityWatchdogScheduler.ensureScheduled(app)
+        scope.launch {
+            RootAccess.state.collect {
+                maybeAutoEnable(app)
+                schedule(app)
+            }
+        }
+        scope.launch {
+            AgentAccessibilityHealth.observeChanges(app).collect {
+                if (AgentAccessibilityBridge.isAvailable(app)) markUserAuthorized(app)
+                maybeAutoEnable(app)
+                schedule(app)
+            }
+        }
     }
 
-    fun isEnabled(context: Context) = preferences(context).getBoolean(ENABLED, false)
+    private fun registerScreenReceiver(app: Context) {
+        if (screenReceiverRegistered) return
+        screenReceiverRegistered = true
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_USER_PRESENT)
+                addAction(Intent.ACTION_SCREEN_ON)
+            }
+            ContextCompat.registerReceiver(
+                app,
+                object : BroadcastReceiver() {
+                    override fun onReceive(receiverContext: Context, intent: Intent?) {
+                        onScreenUnlock(app)
+                    }
+                },
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }
+    }
+
+    /** 记录用户至少成功连接过一次无障碍服务（同时落盘跨进程标记文件与 Prefs）。 */
+    fun markUserAuthorized(context: Context) {
+        val app = context.applicationContext
+        runCatching { preferences(app).edit { putBoolean(USER_AUTHORIZED, true) } }
+        runCatching {
+            val marker = userAuthorizedMarkerFile(app)
+            if (!marker.exists()) marker.writeText("1")
+        }
+        maybeAutoEnable(app)
+    }
+
+    fun isUserAuthorized(context: Context): Boolean {
+        val app = context.applicationContext
+        if (preferences(app).getBoolean(USER_AUTHORIZED, false)) return true
+        return runCatching { userAuthorizedMarkerFile(app).exists() }.getOrDefault(false)
+    }
+
+    internal fun clearUserAuthorizedForTesting(context: Context) {
+        val app = context.applicationContext
+        preferences(app).edit().remove(USER_AUTHORIZED).commit()
+        runCatching { userAuthorizedMarkerFile(app).delete() }
+    }
+
+    private fun maybeAutoEnable(context: Context): Boolean {
+        val prefs = preferences(context)
+        if (prefs.contains(ENABLED)) return prefs.getBoolean(ENABLED, false)
+        if (RootAccess.isGranted && (isUserAuthorized(context) || AgentAccessibilityHealth.configured(context) == true)) {
+            prefs.edit().putBoolean(ENABLED, true).commit()
+            mutableState.value = mutableState.value.copy(enabled = true)
+            return true
+        }
+        return false
+    }
+
+    fun isEnabled(context: Context): Boolean {
+        val prefs = preferences(context)
+        if (prefs.contains(ENABLED)) return prefs.getBoolean(ENABLED, false)
+        return maybeAutoEnable(context)
+    }
 
     fun canRecover(context: Context): Boolean = RootAccess.isGranted && isEnabled(context) &&
-        AgentAccessibilityHealth.configured(context) == true && !pending(context)
+        (AgentAccessibilityHealth.configured(context) == true || isUserAuthorized(context)) && !pending(context)
 
     /** 保留开关允许 Root 丢失时关闭；开启不会触发 Root 弹窗或擅自开启系统服务。 */
     fun setEnabled(context: Context, enabled: Boolean) {
@@ -99,7 +179,31 @@ internal object RootAccessibilityRecovery {
         return true
     }
 
-    /** Explicit user retry is the only path that opens a new recovery budget. */
+    /** 亮屏/解锁或回到前台时若无障碍已断开，重置冷却退避并立即触发恢复。 */
+    fun onScreenUnlock(context: Context) {
+        val app = context.applicationContext
+        if (!isEnabled(app) || !RootAccess.isGranted) return
+        scope.launch {
+            if (!AgentAccessibilityBridge.isAvailable(app) && canRecover(app)) {
+                budget(app).reset()
+                schedule(app)
+            }
+        }
+    }
+
+    fun onUserForeground(context: Context) {
+        onScreenUnlock(context)
+    }
+
+    /** GUI 工具调用前自动重置冷却退避，避免后台退避阻塞前台用户任务。 */
+    fun onPreGuiRecovery(context: Context) {
+        val app = context.applicationContext
+        if (isEnabled(app) && RootAccess.isGranted) {
+            budget(app).reset()
+        }
+    }
+
+    /** Resets the bounded recovery cooldown backoff. */
     internal fun resetRecoveryBudget(context: Context): Boolean = budget(context).reset()
 
     private fun schedule(context: Context) {
@@ -107,18 +211,23 @@ internal object RootAccessibilityRecovery {
         scope.launch {
             try {
                 delay(1_500L) // 给系统正常绑定留出时间，合并同批设置/生命周期事件。
+                var consecutiveWaits = 0
                 while (true) {
                     // ColorOS 的解锁后风控会先于 Android 无障碍绑定执行；在每个恢复周期先做
-                    // 包级、可逆、幂等豁免，仍然只修改厂商已有的 skip_package 列表。
+                    // 包级、可逆、幂等豁免。
                     val exemption = runInterruptible { ensureRiskCloseExemptionBlocking(context) }
                     val result = runInterruptible { recoverBlocking(context) }
                     if (exemption == VendorRiskCloseExemptionOutcome.FAILED && result.available) {
                         update(context, RootAccessibilityRecoveryStatus.MANUAL_REQUIRED)
                         break
                     }
-                    if (result.available || state.value.status !in setOf(
+                    val currentStatus = state.value.status
+                    if (result.available || currentStatus !in setOf(
                             RootAccessibilityRecoveryStatus.FAILED, RootAccessibilityRecoveryStatus.WAITING,
                         )) break
+                    consecutiveWaits++
+                    // 较长冷却交给 WorkManager 看门狗、亮屏解锁、前台或 GUI 入口唤醒，不长期空转协程。
+                    if (consecutiveWaits >= 5) break
                     delay(5_000L)
                 }
             } finally {
@@ -144,14 +253,18 @@ internal object RootAccessibilityRecovery {
                 bootCount,
             )
             if (connected) {
+                markUserAuthorized(context)
+                clearPendingAfterUserConnection(context)
                 update(context, if (isEnabled(context)) RootAccessibilityRecoveryStatus.READY else RootAccessibilityRecoveryStatus.OFF)
                 return AccessibilityEnableResult.available(false)
             }
             if (!isEnabled(context)) { update(context, RootAccessibilityRecoveryStatus.OFF); return failure("ACCESSIBILITY_UNAVAILABLE") }
             if (!RootAccess.isGranted) { update(context, RootAccessibilityRecoveryStatus.ROOT_REQUIRED); return failure("ROOT_REQUIRED") }
-            // 设置被关闭或上次中断留下不确定状态时不自动重新启用，交给系统设置恢复。
+            // 上次中断留下不确定状态时不自动重放，交给系统设置恢复。
             if (pending(context)) { update(context, RootAccessibilityRecoveryStatus.UNCONFIRMED); return failure("ACCESSIBILITY_REPAIR_UNCONFIRMED") }
-            if (AgentAccessibilityHealth.configured(context) != true) {
+            val configured = AgentAccessibilityHealth.configured(context) == true
+            val authorized = isUserAuthorized(context)
+            if (!configured && !authorized) {
                 update(context, RootAccessibilityRecoveryStatus.NOT_CONFIGURED)
                 return failure("ACCESSIBILITY_UNAVAILABLE")
             }
@@ -160,7 +273,7 @@ internal object RootAccessibilityRecovery {
                 return failure("ACCESSIBILITY_PROTECTION_ACTIVE") // 两种恢复后端不同时写入。
             }
             val wait = budget(context).acquire(System.currentTimeMillis(), bootCount)
-            if (wait == null) { update(context, RootAccessibilityRecoveryStatus.EXHAUSTED); return failure("ACCESSIBILITY_RECOVERY_EXHAUSTED") }
+            if (wait == null) { update(context, RootAccessibilityRecoveryStatus.SAVE_FAILED); return failure("ACCESSIBILITY_RECOVERY_SAVE_FAILED") }
             if (wait > 0L) { update(context, RootAccessibilityRecoveryStatus.WAITING); return failure("ACCESSIBILITY_RECOVERY_COOLDOWN") }
             update(context, RootAccessibilityRecoveryStatus.RECOVERING)
             val activeLease = AccessibilityRecoveryLease(UUID.randomUUID().toString(), SystemClock.elapsedRealtime())
@@ -188,7 +301,8 @@ internal object RootAccessibilityRecovery {
                     pending(context) -> RootAccessibilityRecoveryStatus.UNCONFIRMED
                     !RootAccess.isGranted -> RootAccessibilityRecoveryStatus.ROOT_REQUIRED
                     !isEnabled(context) -> RootAccessibilityRecoveryStatus.OFF
-                    AgentAccessibilityHealth.configured(context) != true -> RootAccessibilityRecoveryStatus.NOT_CONFIGURED
+                    AgentAccessibilityHealth.configured(context) != true && !isUserAuthorized(context) ->
+                        RootAccessibilityRecoveryStatus.NOT_CONFIGURED
                     outcome == AccessibilityRebindOutcome.MANUAL_REQUIRED -> RootAccessibilityRecoveryStatus.MANUAL_REQUIRED
                     else -> RootAccessibilityRecoveryStatus.FAILED
                 }
@@ -201,6 +315,7 @@ internal object RootAccessibilityRecovery {
             }
             repeat(60) {
                 if (AgentAccessibilityBridge.isAvailable(context)) {
+                    markUserAuthorized(context)
                     update(context, if (isEnabled(context)) RootAccessibilityRecoveryStatus.READY else RootAccessibilityRecoveryStatus.OFF)
                     return AccessibilityEnableResult.available(true)
                 }
@@ -253,11 +368,9 @@ internal object RootAccessibilityRecovery {
                 VendorRiskCloseExemptionOutcome.APPLIED,
                 VendorRiskCloseExemptionOutcome.ALREADY_EXEMPT,
                 VendorRiskCloseExemptionOutcome.UNSUPPORTED,
-                null -> update(
-                    context,
-                    if (AgentAccessibilityBridge.isAvailable(context)) RootAccessibilityRecoveryStatus.READY
-                    else RootAccessibilityRecoveryStatus.MANUAL_REQUIRED,
-                )
+                null -> if (AgentAccessibilityBridge.isAvailable(context)) {
+                    update(context, RootAccessibilityRecoveryStatus.READY)
+                }
                 VendorRiskCloseExemptionOutcome.FAILED -> update(context, RootAccessibilityRecoveryStatus.MANUAL_REQUIRED)
             }
             return outcome ?: VendorRiskCloseExemptionOutcome.FAILED
@@ -280,6 +393,7 @@ internal object RootAccessibilityRecovery {
         return android.os.Bundle().apply {
             putBoolean("allowed", allowed)
             putBoolean("completed", phase == "complete")
+            putBoolean("user_authorized", isUserAuthorized(context))
             putInt("user_id", DeviceToolContract.appUserId(context))
             putString("component", ComponentName(context, io.github.mangi.nexo.agent.accessibility.AgentAccessibilityService::class.java).flattenToString())
         }
@@ -310,6 +424,7 @@ internal object RootAccessibilityRecovery {
         Settings.Global.getInt(context.contentResolver, "boot_count").takeIf { it >= 0 }
     }.getOrNull()
 
+    private fun userAuthorizedMarkerFile(context: Context): File = File(context.applicationContext.filesDir, USER_AUTHORIZED_FILE)
     private fun pending(context: Context) = preferences(context).getBoolean(PENDING, false)
     private fun preferences(context: Context) = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private fun update(context: Context, status: RootAccessibilityRecoveryStatus) {
@@ -353,15 +468,16 @@ internal class PrefsAccessibilityRecoveryBudgetStore(
         val attemptsValue = values[MapAccessibilityRecoveryBudgetStore.KEY_ATTEMPTS]
         val timestampValue = values[MapAccessibilityRecoveryBudgetStore.KEY_ATTEMPT_AT_EPOCH_MS]
         val bootValue = values[MapAccessibilityRecoveryBudgetStore.KEY_ATTEMPT_BOOT_COUNT]
-        // A malformed record must never reopen an automatic Root recovery budget.
+        val maxTier = AccessibilityRecoveryBudget.MAX_ATTEMPT_TIER
+        // A malformed record must never reopen an automatic Root recovery budget immediately.
         val attempts = (attemptsValue as? Number)?.toLong()?.let { stored ->
-            if (stored !in 0L..3L) 3 else stored.toInt()
-        } ?: if (attemptsValue == null && timestampValue == null && bootValue == null) 0 else 3
+            if (stored !in 0L..maxTier.toLong()) maxTier else stored.toInt()
+        } ?: if (attemptsValue == null && timestampValue == null && bootValue == null) 0 else maxTier
         val timestamp = (timestampValue as? Number)?.toLong()
         val boot = (bootValue as? Number)?.toInt()?.takeIf { it >= 0 }
         val malformedAttempt = attempts > 0 && (timestamp == null || timestamp <= 0L || boot == null)
         return AccessibilityRecoveryBudgetRecord(
-            attempts = if (malformedAttempt) 3 else attempts,
+            attempts = if (malformedAttempt) maxTier else attempts,
             lastAttemptAtEpochMs = timestamp,
             lastAttemptBootCount = boot,
         )

@@ -6,13 +6,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -40,6 +39,8 @@ import io.github.mangi.nexo.data.model.AppearanceSkin
 import io.github.mangi.nexo.ui.app.LocalAppearanceSettings
 import io.github.mangi.nexo.ui.app.LocalBlurEnabled
 import io.github.mangi.nexo.ui.app.LocalNexoDesignTokens
+import io.github.mangi.nexo.ui.app.LocalNexoThemeTokens
+import io.github.zhh_lgtm.nexo.ui.foundation.resolveNexoFieldCornerRadius
 import top.yukonga.miuix.kmp.blur.BlendColorEntry
 import top.yukonga.miuix.kmp.blur.BlurBlendMode
 import top.yukonga.miuix.kmp.blur.BlurColors
@@ -60,6 +61,7 @@ import androidx.compose.ui.unit.dp
 /** The scrolling body is captured once; cards never capture their own descendants. */
 internal val LocalNexoBackdrop = staticCompositionLocalOf<LayerBackdrop?> { null }
 
+@Immutable
 internal data class GlassRenderPolicy(val sampleBackdrop: Boolean, val refract: Boolean)
 
 internal fun glassRenderPolicy(
@@ -82,26 +84,35 @@ internal fun glassRenderPolicy(
 internal fun rememberGlassRenderPolicy(): GlassRenderPolicy {
     val context = LocalContext.current
     val appearance = LocalAppearanceSettings.current
+    val skin = LocalNexoDesignTokens.current.skin
+    val blurEnabled = LocalBlurEnabled.current
+    val hardwareAccelerated = LocalView.current.isHardwareAccelerated
     val lowRam = remember(context.applicationContext) {
         context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true
     }
-    return glassRenderPolicy(
-        skin = LocalNexoDesignTokens.current.skin,
-        blurEnabled = LocalBlurEnabled.current,
-        shaderSupported = isRuntimeShaderSupported(),
-        hardwareAccelerated = LocalView.current.isHardwareAccelerated,
-        lowRamDevice = lowRam,
-        refractionEnabled = appearance.glassRefractionEnabled,
-        performanceMode = appearance.performanceMode,
-    )
+    val shaderSupported = remember { isRuntimeShaderSupported() }
+    return remember(
+        skin,
+        blurEnabled,
+        shaderSupported,
+        hardwareAccelerated,
+        lowRam,
+        appearance.glassRefractionEnabled,
+        appearance.performanceMode,
+    ) {
+        glassRenderPolicy(
+            skin = skin,
+            blurEnabled = blurEnabled,
+            shaderSupported = shaderSupported,
+            hardwareAccelerated = hardwareAccelerated,
+            lowRamDevice = lowRam,
+            refractionEnabled = appearance.glassRefractionEnabled,
+            performanceMode = appearance.performanceMode,
+        )
+    }
 }
 
-/**
- * 旗舰级光学实时采样玻璃背景层（单遍矢量双峰微切边，彻底移除高开销 BloomStroke 模糊描边）：
- * - CLEAR（全透晶玻）：高透清亮中心、饱和度提纯、0.65dp 对角双峰锋利水晶唇线与边缘透镜折射；
- * - FROSTED（柔雾毛玻璃）：细腻丝绒乳雾漫反射、温润左上内高光与低对比收边；
- * - 完整响应用户的透度倍率、模糊倍率、高光切边锐度、圆角缩放与性能档位。
- */
+/** 光学实时采样玻璃背景层（CLEAR 全透晶玻 / FROSTED 柔雾毛玻璃）。 */
 @Composable
 internal fun NexoGlassBackdrop(
     modifier: Modifier = Modifier,
@@ -111,6 +122,7 @@ internal fun NexoGlassBackdrop(
     refract: Boolean = true,
     progressive: Boolean = false,
     intensity: Float = 1f,
+    scaleCorner: Boolean = true,
 ) {
     val tokens = LocalNexoDesignTokens.current
     val appearance = LocalAppearanceSettings.current
@@ -118,7 +130,11 @@ internal fun NexoGlassBackdrop(
     val colors = MiuixTheme.colorScheme
     val dark = colors.surface.luminance() < 0.42f
     val clear = tokens.glassStyle == AppearanceGlassStyle.CLEAR
-    val scaledCorner = if (cornerRadius > 0.dp) (cornerRadius.value * tokens.cornerRadiusScale).dp else 0.dp
+    val scaledCorner = if (cornerRadius > 0.dp) {
+        if (scaleCorner) (cornerRadius.value * tokens.cornerRadiusScale).dp else cornerRadius
+    } else {
+        0.dp
+    }
     val borderScale = tokens.borderIntensity
     val maxBlurCap = if (appearance.performanceMode == AppearancePerformanceMode.MAX_FIDELITY) 32f else 20f
     val effectiveAlpha = when {
@@ -197,35 +213,18 @@ internal fun NexoGlassBackdrop(
         colors.primary, blurColors, progressive, refract,
     ) {
         val rimLightTop = Color.White.copy(
-            alpha = (when {
-                clear && !dark -> 0.82f
-                clear && dark -> 0.36f
-                !dark -> 0.68f
-                else -> 0.22f
-            } * borderScale).coerceIn(0f, 1f),
+            alpha = (when { clear && !dark -> 0.82f; clear && dark -> 0.36f; !dark -> 0.68f; else -> 0.22f } * borderScale).coerceIn(0f, 1f),
         )
-        val rimLightMid = Color.White.copy(
-            alpha = ((if (dark) 0.03f else 0.10f) * borderScale).coerceIn(0f, 0.45f),
-        )
+        val rimLightMid = Color.White.copy(alpha = ((if (dark) 0.03f else 0.10f) * borderScale).coerceIn(0f, 0.45f))
         val rimLightBottom = Color.White.copy(
-            alpha = (when {
-                clear && !dark -> 0.36f
-                clear && dark -> 0.14f
-                !dark -> 0.20f
-                else -> 0.07f
-            } * borderScale).coerceIn(0f, 0.85f),
+            alpha = (when { clear && !dark -> 0.36f; clear && dark -> 0.14f; !dark -> 0.20f; else -> 0.07f } * borderScale).coerceIn(0f, 0.85f),
         )
         val outerHairline = when {
             selected -> colors.primary.copy(alpha = ((if (dark) 0.42f else 0.28f) * borderScale.coerceAtLeast(0.35f)).coerceIn(0f, 0.85f))
             dark -> Color.White.copy(alpha = ((if (clear) 0.11f else 0.08f) * borderScale).coerceIn(0f, 0.40f))
             else -> Color(0xFF0F172A).copy(alpha = ((if (clear) 0.08f else 0.065f) * borderScale).coerceIn(0f, 0.30f))
         }
-        val topSheenAlpha = when {
-            dark && clear -> 0.065f
-            dark -> 0.038f
-            clear -> 0.14f
-            else -> 0.11f
-        }
+        val topSheenAlpha = when { dark && clear -> 0.065f; dark -> 0.038f; clear -> 0.14f; else -> 0.11f }
 
         if (policy.sampleBackdrop && backdrop != null && tokens.blurRadius > 0.5.dp) {
             Modifier.drawWithContent {
@@ -281,53 +280,60 @@ internal fun NexoGlassBackdrop(
                     }
                 },
                 highlight = null,
-                onDrawSurface = {
-                    val sheenEnd = (size.height * 0.38f).coerceAtLeast(1f)
-                    drawRect(
-                        Brush.verticalGradient(
-                            listOf(Color.White.copy(alpha = topSheenAlpha), Color.Transparent),
-                            startY = 0f,
-                            endY = sheenEnd,
-                        ),
+            ).drawWithCache {
+                val safeW = size.width.coerceAtLeast(1f)
+                val safeH = size.height.coerceAtLeast(1f)
+                val radiusPx = scaledCorner.toPx().coerceAtMost(size.minDimension * 0.5f)
+                val cr = CornerRadius(radiusPx)
+                val sheenBrush = Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = topSheenAlpha), Color.Transparent),
+                    startY = 0f,
+                    endY = (safeH * 0.38f).coerceAtLeast(1f),
+                )
+                val outerW = 0.5.dp.toPx()
+                val innerW = (if (clear) 0.68.dp else 0.62.dp).toPx()
+                val inset = outerW + innerW * 0.5f
+                val innerCr = CornerRadius((radiusPx - inset).coerceAtLeast(0f))
+                val rimBrush = if (scaledCorner > 0.dp && borderScale > 0.02f) {
+                    Brush.linearGradient(
+                        listOf(rimLightTop, rimLightMid, rimLightBottom),
+                        start = Offset.Zero,
+                        end = Offset(safeW, safeH),
                     )
-                    if (scaledCorner > 0.dp && borderScale > 0.02f) {
-                        val radiusPx = scaledCorner.toPx().coerceAtMost(size.minDimension * 0.5f)
-                        val outerW = 0.5.dp.toPx()
-                        val innerW = (if (clear) 0.68.dp else 0.62.dp).toPx()
-                        val inset = outerW + innerW * 0.5f
+                } else {
+                    null
+                }
+                val outerTopLeft = Offset(outerW * 0.5f, outerW * 0.5f)
+                val outerSize = Size((size.width - outerW).coerceAtLeast(0f), (size.height - outerW).coerceAtLeast(0f))
+                val outerStroke = Stroke(width = outerW)
+                val innerTopLeft = Offset(inset, inset)
+                val innerSize = Size((size.width - inset * 2f).coerceAtLeast(0f), (size.height - inset * 2f).coerceAtLeast(0f))
+                val innerStroke = Stroke(width = innerW)
+                onDrawWithContent {
+                    drawContent()
+                    drawRoundRect(sheenBrush, cornerRadius = cr)
+                    if (rimBrush != null) {
                         drawRoundRect(
                             color = outerHairline,
-                            topLeft = Offset(outerW * 0.5f, outerW * 0.5f),
-                            size = Size((size.width - outerW).coerceAtLeast(0f), (size.height - outerW).coerceAtLeast(0f)),
-                            cornerRadius = CornerRadius(radiusPx),
-                            style = Stroke(width = outerW),
+                            topLeft = outerTopLeft,
+                            size = outerSize,
+                            cornerRadius = cr,
+                            style = outerStroke,
                         )
                         drawRoundRect(
-                            brush = Brush.linearGradient(
-                                listOf(rimLightTop, rimLightMid, rimLightBottom),
-                                start = Offset.Zero,
-                                end = Offset(size.width.coerceAtLeast(1f), size.height.coerceAtLeast(1f)),
-                            ),
-                            topLeft = Offset(inset, inset),
-                            size = Size((size.width - inset * 2f).coerceAtLeast(0f), (size.height - inset * 2f).coerceAtLeast(0f)),
-                            cornerRadius = CornerRadius((radiusPx - inset).coerceAtLeast(0f)),
-                            style = Stroke(width = innerW),
+                            brush = rimBrush,
+                            topLeft = innerTopLeft,
+                            size = innerSize,
+                            cornerRadius = innerCr,
+                            style = innerStroke,
                         )
                     }
-                },
-            )
+                }
+            }
         } else {
             val fallbackBase = (effectiveAlpha + if (clear) 0.36f else 0.24f).coerceIn(0.16f, 0.95f)
-            val staticTop = if (dark) {
-                Color(0xFF1D2028).copy(alpha = (fallbackBase + 0.06f).coerceAtMost(0.96f))
-            } else {
-                Color.White.copy(alpha = (fallbackBase + 0.08f).coerceAtMost(0.97f))
-            }
-            val staticBot = if (dark) {
-                Color(0xFF12141B).copy(alpha = fallbackBase)
-            } else {
-                Color(0xFFF4F5F8).copy(alpha = fallbackBase)
-            }
+            val staticTop = (if (dark) Color(0xFF1D2028) else Color.White).copy(alpha = (fallbackBase + if (dark) 0.06f else 0.08f).coerceAtMost(0.97f))
+            val staticBot = (if (dark) Color(0xFF12141B) else Color(0xFFF4F5F8)).copy(alpha = fallbackBase)
             Modifier
                 .clip(shape)
                 .drawWithCache {
@@ -340,26 +346,34 @@ internal fun NexoGlassBackdrop(
                         end = Offset(safeW, safeH),
                     )
                     val radiusPx = scaledCorner.toPx().coerceAtMost(size.minDimension * 0.5f)
+                    val cr = CornerRadius(radiusPx)
                     val outerW = 0.5.dp.toPx()
                     val innerW = 0.65.dp.toPx()
                     val inset = outerW + innerW * 0.5f
+                    val innerCr = CornerRadius((radiusPx - inset).coerceAtLeast(0f))
+                    val outerTopLeft = Offset(outerW * 0.5f, outerW * 0.5f)
+                    val outerSize = Size((size.width - outerW).coerceAtLeast(0f), (size.height - outerW).coerceAtLeast(0f))
+                    val outerStroke = Stroke(width = outerW)
+                    val innerTopLeft = Offset(inset, inset)
+                    val innerSize = Size((size.width - inset * 2f).coerceAtLeast(0f), (size.height - inset * 2f).coerceAtLeast(0f))
+                    val innerStroke = Stroke(width = innerW)
                     onDrawWithContent {
-                        drawRoundRect(fillBrush, cornerRadius = CornerRadius(radiusPx))
+                        drawRoundRect(fillBrush, cornerRadius = cr)
                         drawContent()
                         if (scaledCorner > 0.dp && borderScale > 0.02f) {
                             drawRoundRect(
                                 color = outerHairline,
-                                topLeft = Offset(outerW * 0.5f, outerW * 0.5f),
-                                size = Size((size.width - outerW).coerceAtLeast(0f), (size.height - outerW).coerceAtLeast(0f)),
-                                cornerRadius = CornerRadius(radiusPx),
-                                style = Stroke(width = outerW),
+                                topLeft = outerTopLeft,
+                                size = outerSize,
+                                cornerRadius = cr,
+                                style = outerStroke,
                             )
                             drawRoundRect(
                                 brush = rimBrush,
-                                topLeft = Offset(inset, inset),
-                                size = Size((size.width - inset * 2f).coerceAtLeast(0f), (size.height - inset * 2f).coerceAtLeast(0f)),
-                                cornerRadius = CornerRadius((radiusPx - inset).coerceAtLeast(0f)),
-                                style = Stroke(width = innerW),
+                                topLeft = innerTopLeft,
+                                size = innerSize,
+                                cornerRadius = innerCr,
+                                style = innerStroke,
                             )
                         }
                     }
@@ -369,10 +383,7 @@ internal fun NexoGlassBackdrop(
     Box(modifier.then(material))
 }
 
-/**
- * 在独立系统 Dialog 窗口上启用 Android 12+/13+ 原生高斯窗口后景模糊（`FLAG_BLUR_BEHIND`），
- * 为无法采样同窗口 Compose LayerBackdrop 的二级/三级孤立系统弹窗补齐真实后景毛玻璃虚化。
- */
+/** 独立 Dialog 窗口原生高斯后景模糊（FLAG_BLUR_BEHIND）。 */
 @Composable
 internal fun ApplyDialogWindowGlassBlur(blurRadius: Dp = LocalNexoDesignTokens.current.blurRadius) {
     val glass = LocalNexoDesignTokens.current.skin.isGlass
@@ -385,21 +396,15 @@ internal fun ApplyDialogWindowGlassBlur(blurRadius: Dp = LocalNexoDesignTokens.c
         val applied = if (window != null && glass && policy.sampleBackdrop) {
             runCatching {
                 window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                window.attributes = window.attributes.apply {
-                    blurBehindRadius = blurPx
-                }
+                window.attributes = window.attributes.apply { blurBehindRadius = blurPx }
                 true
             }.getOrDefault(false)
-        } else {
-            false
-        }
+        } else false
         onDispose {
             if (applied && window != null) {
                 runCatching {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                    window.attributes = window.attributes.apply {
-                        blurBehindRadius = 0
-                    }
+                    window.attributes = window.attributes.apply { blurBehindRadius = 0 }
                 }
             }
         }
@@ -408,12 +413,7 @@ internal fun ApplyDialogWindowGlassBlur(blurRadius: Dp = LocalNexoDesignTokens.c
 
 internal fun Dp.scaledNexoCorner(scale: Float): Dp = (this * scale).coerceAtLeast(4.dp)
 
-/**
- * 全软件统一的光学表面修饰器：自动区分「经典微雕」与「清透液晶（全透晶玻 / 柔雾毛玻璃）」。
- * 1. 支持 20%~180% 宽幅表面遮罩透度、0%~160% 边缘高光锐度、70%~135% 全局圆角曲率与立体投影开关；
- * 2. 经典皮肤采用温润白瓷 / 曜石石墨微斜切顶光，支持半透明自定义；
- * 3. 玻璃皮肤移除过厚的粉笔感白框与遮罩下限钳位，改为 0.62dp 钻石级微斜切双峰边缘。
- */
+/** 统一光学表面修饰器：玻璃模式启用实时采样模糊，经典模式为纯实色瓷感表面。 */
 @Composable
 internal fun Modifier.nexoGlassSurface(
     cornerRadius: Dp = 18.dp,
@@ -421,16 +421,20 @@ internal fun Modifier.nexoGlassSurface(
     elevated: Boolean = false,
     selected: Boolean = false,
     shadowElevation: Dp = 3.dp,
+    scaleCorner: Boolean = true,
+    backdrop: LayerBackdrop? = LocalNexoBackdrop.current,
+    refract: Boolean = false,
+    canvasUnderlay: Color = Color.Transparent,
 ): Modifier {
     val colors = MiuixTheme.colorScheme
     val tokens = LocalNexoDesignTokens.current
-    val appearance = LocalAppearanceSettings.current.normalized()
+    val themeTokens = LocalNexoThemeTokens.current
+    val appearance = LocalAppearanceSettings.current
     val glass = tokens.skin.isGlass
     val clear = glass && tokens.glassStyle == AppearanceGlassStyle.CLEAR
     val dark = colors.surface.luminance() < 0.42f
-    val opacityMul = appearance.glassOpacityMultiplier
     val borderMul = tokens.borderIntensity
-    val scaledRadius = cornerRadius.scaledNexoCorner(tokens.cornerRadiusScale)
+    val scaledRadius = if (scaleCorner) cornerRadius.scaledNexoCorner(tokens.cornerRadiusScale) else cornerRadius.coerceAtLeast(4.dp)
     val shape = remember(scaledRadius) { smoothShape(scaledRadius) }
     val shadowMul = appearance.shadowIntensity.coerceIn(0f, 1.8f)
     val allowShadow = tokens.surfaceShadowEnabled &&
@@ -439,227 +443,197 @@ internal fun Modifier.nexoGlassSurface(
         shadowElevation > 0.dp
 
     if (!glass) {
-        val classicAlpha = if (opacityMul >= 0.99f) 1f else opacityMul.coerceIn(0.20f, 1f)
         val topFill = when {
-            selected -> accent.copy(alpha = if (dark) 0.16f else 0.10f)
-            dark && appearance.pureBlackEnabled -> if (elevated) Color(0xFF14161D).copy(alpha = classicAlpha) else Color(0xFF0E1016).copy(alpha = classicAlpha)
-            dark -> if (elevated) Color(0xFF20232D).copy(alpha = classicAlpha) else Color(0xFF1A1D26).copy(alpha = classicAlpha)
-            else -> Color.White.copy(alpha = classicAlpha)
+            selected -> accent.copy(alpha = if (dark) 0.16f else 0.09f)
+            dark && appearance.pureBlackEnabled -> if (elevated) Color(0xFF14161D) else Color(0xFF0E1016)
+            dark -> if (elevated) themeTokens.surface.cardElevated else themeTokens.surface.card
+            else -> themeTokens.surface.card
         }
         val botFill = when {
-            selected -> accent.copy(alpha = if (dark) 0.10f else 0.06f)
-            dark && appearance.pureBlackEnabled -> if (elevated) Color(0xFF101218).copy(alpha = classicAlpha) else Color(0xFF0A0C11).copy(alpha = classicAlpha)
-            dark -> if (elevated) Color(0xFF1A1D26).copy(alpha = classicAlpha) else Color(0xFF151820).copy(alpha = classicAlpha)
-            elevated -> Color(0xFFFCFDFF).copy(alpha = classicAlpha)
-            else -> Color(0xFFF9FAFC).copy(alpha = classicAlpha)
+            selected -> accent.copy(alpha = if (dark) 0.10f else 0.055f)
+            dark && appearance.pureBlackEnabled -> if (elevated) Color(0xFF101218) else Color(0xFF0A0C11)
+            dark -> if (elevated) Color(0xFF1A1D26) else Color(0xFF14171F)
+            elevated -> themeTokens.surface.cardElevated
+            else -> Color(0xFFFBFCFE)
         }
         val outerColor = if (selected) {
-            accent.copy(alpha = (if (dark) 0.45f else 0.34f) * borderMul.coerceAtLeast(0.35f))
+            accent.copy(alpha = ((if (dark) 0.44f else 0.32f) * borderMul.coerceAtLeast(0.35f)).coerceIn(0f, 0.85f))
         } else {
-            colors.outline.copy(alpha = ((if (dark) 0.34f else 0.52f) * borderMul).coerceIn(0f, 0.95f))
+            themeTokens.border.hairlineColor
         }
-        val innerLipTop = Color.White.copy(
-            alpha = ((if (dark) 0.08f else 0.86f) * borderMul).coerceIn(0f, 1f),
+        val topBevel = themeTokens.border.specularTop.copy(
+            alpha = (themeTokens.border.specularTop.alpha * (if (dark) 0.85f else 0.45f)).coerceIn(0f, 0.50f),
         )
-        return this
+        val classicMod = remember(
+            allowShadow, shadowElevation, shadowMul, shape, themeTokens,
+            topFill, botFill, scaledRadius, borderMul, outerColor, topBevel, selected,
+        ) {
+            Modifier
+                .then(
+                    if (allowShadow) {
+                        Modifier.shadow(
+                            elevation = (shadowElevation.value * shadowMul).dp.coerceAtMost(5.dp),
+                            shape = shape,
+                            clip = false,
+                            ambientColor = Color.Black.copy(alpha = (themeTokens.elevation.ambientAlpha * shadowMul).coerceAtMost(0.32f)),
+                            spotColor = Color.Black.copy(alpha = (themeTokens.elevation.spotAlpha * shadowMul).coerceAtMost(0.40f)),
+                        )
+                    } else Modifier,
+                )
+                .clip(shape)
+                .drawWithCache {
+                    val safeH = size.height.coerceAtLeast(1f)
+                    val faceBrush = Brush.verticalGradient(listOf(topFill, botFill))
+                    val radiusPx = scaledRadius.toPx().coerceAtMost(size.minDimension * 0.5f)
+                    val cr = CornerRadius(radiusPx)
+                    val outerPx = (themeTokens.border.hairlineWidth.value * borderMul.coerceIn(0.6f, 1.35f)).dp.toPx()
+                    val bevelInsetPx = outerPx + 0.35.dp.toPx()
+                    val innerCr = CornerRadius((radiusPx - bevelInsetPx).coerceAtLeast(0f))
+                    val topBevelBrush = Brush.verticalGradient(
+                        listOf(topBevel, Color.Transparent),
+                        startY = 0f,
+                        endY = (safeH * 0.28f).coerceAtLeast(1f),
+                    )
+                    val outerTopLeft = Offset(outerPx * 0.5f, outerPx * 0.5f)
+                    val outerSize = Size((size.width - outerPx).coerceAtLeast(0f), (size.height - outerPx).coerceAtLeast(0f))
+                    val outerStroke = Stroke(width = outerPx)
+                    val bevelTopLeft = Offset(bevelInsetPx, bevelInsetPx)
+                    val bevelSize = Size((size.width - bevelInsetPx * 2f).coerceAtLeast(0f), (size.height - bevelInsetPx * 2f).coerceAtLeast(0f))
+                    val bevelStroke = Stroke(width = 0.45.dp.toPx())
+                    onDrawWithContent {
+                        drawRoundRect(faceBrush, cornerRadius = cr)
+                        drawContent()
+                        if (outerColor.alpha > 0.005f) {
+                            drawRoundRect(
+                                color = outerColor,
+                                topLeft = outerTopLeft,
+                                size = outerSize,
+                                cornerRadius = cr,
+                                style = outerStroke,
+                            )
+                        }
+                        if (topBevel.alpha > 0.01f && !selected) {
+                            drawRoundRect(
+                                brush = topBevelBrush,
+                                topLeft = bevelTopLeft,
+                                size = bevelSize,
+                                cornerRadius = innerCr,
+                                style = bevelStroke,
+                            )
+                        }
+                    }
+                }
+        }
+        return this.then(classicMod)
+    }
+
+    val policy = rememberGlassRenderPolicy()
+    val hasLiveBackdrop = policy.sampleBackdrop && backdrop != null && tokens.blurRadius > 0.5.dp
+    val baseFillAlpha = themeTokens.glass.fillAlpha
+    val effectiveAlpha = when {
+        hasLiveBackdrop -> (baseFillAlpha * if (clear) 0.18f else 0.24f).coerceIn(0.02f, 0.28f)
+        selected -> (baseFillAlpha + if (clear) 0.08f else 0.06f).coerceIn(0.12f, 0.94f)
+        elevated -> (baseFillAlpha + if (clear) 0.06f else 0.05f).coerceIn(0.10f, 0.94f)
+        else -> baseFillAlpha.coerceIn(0.08f, 0.94f)
+    }
+    val topAlpha = (effectiveAlpha + if (hasLiveBackdrop) 0.04f else if (clear) 0.05f else 0.07f).coerceIn(0.04f, 0.96f)
+    val botAlpha = (effectiveAlpha * 0.85f).coerceIn(0.02f, 0.92f)
+    val baseFill = if (selected) accent.copy(alpha = if (dark) 0.20f else 0.10f) else Color.Transparent
+    val topFill = (if (dark) (if (clear) Color(0xFF1D2230) else Color(0xFF212635)) else Color.White).copy(alpha = topAlpha)
+    val botFill = (if (dark) (if (clear) Color(0xFF131722) else Color(0xFF161A26)) else (if (clear) Color(0xFFF9FAFD) else Color(0xFFF5F7FB))).copy(alpha = botAlpha)
+
+    val outerHairline = if (selected) {
+        accent.copy(alpha = ((if (dark) 0.54f else 0.40f) * borderMul.coerceAtLeast(0.4f)).coerceIn(0f, 0.92f))
+    } else {
+        themeTokens.border.hairlineColor
+    }
+    val rimTop = if (selected) {
+        accent.copy(alpha = ((if (dark) 0.62f else 0.48f) * borderMul.coerceAtLeast(0.4f)).coerceIn(0f, 0.92f))
+    } else {
+        themeTokens.border.specularTop
+    }
+    val rimMid = themeTokens.border.specularMid
+    val rimBot = themeTokens.border.specularBottom
+    val liveBlurMod = if (hasLiveBackdrop) {
+        Modifier.nexoLiveGlassBackdrop(backdrop, shape, scaledRadius, dark, selected, elevated, refract)
+    } else Modifier
+
+    val glassMod = remember(
+        allowShadow, shadowElevation, shadowMul, shape, selected, accent, themeTokens,
+        topFill, botFill, baseFill, canvasUnderlay, borderMul, rimTop, rimMid, rimBot, outerHairline, scaledRadius, liveBlurMod,
+    ) {
+        Modifier
             .then(
                 if (allowShadow) {
                     Modifier.shadow(
-                        elevation = (shadowElevation.value * shadowMul).dp.coerceAtMost(8.dp),
+                        elevation = (shadowElevation.value * shadowMul).dp.coerceAtMost(7.dp),
                         shape = shape,
                         clip = false,
-                        ambientColor = Color.Black.copy(alpha = (if (dark) 0.22f else 0.036f) * shadowMul.coerceAtMost(1.4f)),
-                        spotColor = Color.Black.copy(alpha = (if (dark) 0.28f else 0.052f) * shadowMul.coerceAtMost(1.4f)),
+                        ambientColor = if (selected) accent.copy(alpha = 0.10f) else Color.Black.copy(alpha = (themeTokens.elevation.ambientAlpha * shadowMul).coerceAtMost(0.32f)),
+                        spotColor = if (selected) accent.copy(alpha = 0.16f) else Color.Black.copy(alpha = (themeTokens.elevation.spotAlpha * shadowMul).coerceAtMost(0.42f)),
                     )
-                } else {
-                    Modifier
-                },
+                } else Modifier,
             )
+            .then(liveBlurMod)
             .clip(shape)
             .drawWithCache {
+                val safeW = size.width.coerceAtLeast(1f)
                 val safeH = size.height.coerceAtLeast(1f)
-                val faceBrush = Brush.verticalGradient(listOf(topFill, botFill))
+                val diagonalGlass = Brush.linearGradient(
+                    listOf(topFill, botFill),
+                    start = Offset.Zero,
+                    end = Offset(safeW * 0.85f, safeH),
+                )
+                val sheenAlpha = (themeTokens.border.topSheenAlpha * borderMul.coerceIn(0.35f, 1.35f)).coerceIn(0f, 0.28f)
+                val topSheen = Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = sheenAlpha), Color.Transparent),
+                    startY = 0f,
+                    endY = (safeH * 0.36f).coerceAtLeast(1f),
+                )
+                val specularStroke = Brush.linearGradient(
+                    listOf(rimTop, rimMid, rimBot),
+                    start = Offset.Zero,
+                    end = Offset(safeW, safeH),
+                )
                 val radiusPx = scaledRadius.toPx().coerceAtMost(size.minDimension * 0.5f)
                 val cr = CornerRadius(radiusPx)
-                val strokeScale = borderMul.coerceIn(0.35f, 1.85f)
-                val outerPx = (0.5f * strokeScale).dp.toPx()
-                val innerPx = (0.55f * strokeScale).dp.toPx()
+                val strokeScale = borderMul.coerceIn(0.55f, 1.35f)
+                val outerPx = (themeTokens.border.hairlineWidth.value * strokeScale).dp.toPx()
+                val innerPx = (themeTokens.glass.specularWidth.value * strokeScale).dp.toPx().coerceAtMost(0.85.dp.toPx())
                 val insetPx = outerPx + innerPx * 0.5f
                 val innerCr = CornerRadius((radiusPx - insetPx).coerceAtLeast(0f))
-                val topBevelBrush = Brush.verticalGradient(
-                    listOf(innerLipTop, Color.Transparent),
-                    startY = 0f,
-                    endY = (safeH * 0.52f).coerceAtLeast(1f),
-                )
+                val outerTopLeft = Offset(outerPx * 0.5f, outerPx * 0.5f)
+                val outerSize = Size((size.width - outerPx).coerceAtLeast(0f), (size.height - outerPx).coerceAtLeast(0f))
+                val outerStroke = Stroke(width = outerPx)
+                val innerTopLeft = Offset(insetPx, insetPx)
+                val innerSize = Size((size.width - insetPx * 2f).coerceAtLeast(0f), (size.height - insetPx * 2f).coerceAtLeast(0f))
+                val innerStroke = Stroke(width = innerPx)
                 onDrawWithContent {
-                    drawRoundRect(faceBrush, cornerRadius = cr)
+                    if (canvasUnderlay.alpha > 0f) drawRoundRect(canvasUnderlay, cornerRadius = cr)
+                    drawRoundRect(diagonalGlass, cornerRadius = cr)
+                    drawRoundRect(topSheen, cornerRadius = cr)
+                    if (selected) drawRoundRect(baseFill, cornerRadius = cr)
                     drawContent()
-                    if (outerColor.alpha > 0.005f) {
+                    if (borderMul > 0.02f) {
                         drawRoundRect(
-                            color = outerColor,
-                            topLeft = Offset(outerPx * 0.5f, outerPx * 0.5f),
-                            size = Size(
-                                (size.width - outerPx).coerceAtLeast(0f),
-                                (size.height - outerPx).coerceAtLeast(0f),
-                            ),
+                            color = outerHairline,
+                            topLeft = outerTopLeft,
+                            size = outerSize,
                             cornerRadius = cr,
-                            style = Stroke(width = outerPx),
+                            style = outerStroke,
                         )
-                    }
-                    if (innerLipTop.alpha > 0.01f) {
                         drawRoundRect(
-                            brush = topBevelBrush,
-                            topLeft = Offset(insetPx, insetPx),
-                            size = Size(
-                                (size.width - insetPx * 2f).coerceAtLeast(0f),
-                                (size.height - insetPx * 2f).coerceAtLeast(0f),
-                            ),
+                            brush = specularStroke,
+                            topLeft = innerTopLeft,
+                            size = innerSize,
                             cornerRadius = innerCr,
-                            style = Stroke(width = innerPx),
+                            style = innerStroke,
                         )
                     }
                 }
             }
     }
-
-    val baseAlpha = when {
-        selected && clear -> if (dark) 0.28f else 0.38f
-        selected -> if (dark) 0.52f else 0.66f
-        clear && elevated -> if (dark) 0.32f else 0.44f
-        clear -> if (dark) 0.22f else 0.32f
-        elevated -> if (dark) 0.62f else 0.72f
-        else -> if (dark) 0.52f else 0.62f
-    } * opacityMul
-
-    val clampedAlpha = baseAlpha.coerceIn(0.04f, 0.95f)
-    val topAlpha = (clampedAlpha + (if (clear) 0.06f else 0.09f) * opacityMul.coerceAtMost(1.2f)).coerceIn(0.06f, 0.96f)
-    val botAlpha = (clampedAlpha * 0.90f).coerceIn(0.03f, 0.93f)
-    val baseFill = if (selected) {
-        accent.copy(alpha = if (dark) 0.22f else 0.11f)
-    } else {
-        Color.Transparent
-    }
-    val topFill = when {
-        dark && clear -> Color(0xFF1D202A).copy(alpha = topAlpha)
-        dark -> Color(0xFF21242E).copy(alpha = topAlpha)
-        clear -> Color.White.copy(alpha = topAlpha)
-        else -> Color.White.copy(alpha = topAlpha)
-    }
-    val botFill = when {
-        dark && clear -> Color(0xFF12141C).copy(alpha = botAlpha)
-        dark -> Color(0xFF15171F).copy(alpha = botAlpha)
-        clear -> Color(0xFFF9FAFC).copy(alpha = botAlpha)
-        else -> Color(0xFFF5F6F9).copy(alpha = botAlpha)
-    }
-
-    val outerHairline = if (selected) {
-        accent.copy(alpha = ((if (dark) 0.56f else 0.42f) * borderMul.coerceAtLeast(0.4f)).coerceIn(0f, 1f))
-    } else if (dark) {
-        Color.White.copy(alpha = ((if (clear) 0.13f else 0.10f) * borderMul).coerceIn(0f, 0.65f))
-    } else {
-        Color(0xFF475569).copy(alpha = ((if (clear) 0.12f else 0.09f) * borderMul).coerceIn(0f, 0.55f))
-    }
-
-    val rimTop = if (selected) {
-        accent.copy(alpha = ((if (dark) 0.68f else 0.52f) * borderMul.coerceAtLeast(0.4f)).coerceIn(0f, 1f))
-    } else {
-        Color.White.copy(
-            alpha = ((if (dark) (if (clear) 0.30f else 0.22f) else (if (clear) 0.78f else 0.68f)) * borderMul).coerceIn(0f, 1f),
-        )
-    }
-    val rimMid = Color.White.copy(
-        alpha = ((if (dark) 0.04f else (if (clear) 0.10f else 0.14f)) * borderMul).coerceIn(0f, 0.75f),
-    )
-    val rimBot = Color.White.copy(
-        alpha = ((if (dark) (if (clear) 0.12f else 0.06f) else (if (clear) 0.32f else 0.20f)) * borderMul).coerceIn(0f, 0.85f),
-    )
-
-    return this
-        .then(
-            if (allowShadow) {
-                Modifier.shadow(
-                    elevation = (shadowElevation.value * shadowMul).dp.coerceAtMost(10.dp),
-                    shape = shape,
-                    clip = false,
-                    ambientColor = if (selected) accent.copy(alpha = 0.12f) else Color.Black.copy(alpha = (if (dark) 0.24f else if (clear) 0.036f else 0.048f) * shadowMul.coerceAtMost(1.4f)),
-                    spotColor = if (selected) accent.copy(alpha = 0.18f) else Color.Black.copy(alpha = (if (dark) 0.30f else if (clear) 0.048f else 0.064f) * shadowMul.coerceAtMost(1.4f)),
-                )
-            } else {
-                Modifier
-            },
-        )
-        .clip(shape)
-        .drawWithCache {
-            val safeW = size.width.coerceAtLeast(1f)
-            val safeH = size.height.coerceAtLeast(1f)
-            val diagonalGlass = Brush.linearGradient(
-                listOf(topFill, botFill),
-                start = Offset.Zero,
-                end = Offset(safeW * 0.85f, safeH),
-            )
-            val sheenAlphaScale = (opacityMul.coerceIn(0.35f, 1.35f) * borderMul.coerceIn(0.3f, 1.5f))
-            val cornerBloom = if (clear) {
-                Brush.verticalGradient(
-                    listOf(
-                        Color.White.copy(alpha = ((if (dark) 0.07f else 0.18f) * sheenAlphaScale).coerceIn(0f, 0.42f)),
-                        Color.Transparent,
-                    ),
-                    startY = 0f,
-                    endY = (safeH * 0.42f).coerceAtLeast(1f),
-                )
-            } else {
-                Brush.linearGradient(
-                    listOf(
-                        Color.White.copy(alpha = ((if (dark) 0.05f else 0.20f) * sheenAlphaScale).coerceIn(0f, 0.42f)),
-                        Color.Transparent,
-                    ),
-                    start = Offset.Zero,
-                    end = Offset(safeW * 0.58f, safeH * 0.58f),
-                )
-            }
-            val specularStroke = Brush.linearGradient(
-                listOf(rimTop, rimMid, rimBot),
-                start = Offset.Zero,
-                end = Offset(safeW, safeH),
-            )
-            val radiusPx = scaledRadius.toPx().coerceAtMost(size.minDimension * 0.5f)
-            val cr = CornerRadius(radiusPx)
-            val strokeScale = borderMul.coerceIn(0.35f, 1.90f)
-            val outerPx = (0.48f * strokeScale).dp.toPx()
-            val innerPx = (0.68f * strokeScale).dp.toPx()
-            val insetPx = outerPx + innerPx * 0.5f
-            val innerCr = CornerRadius((radiusPx - insetPx).coerceAtLeast(0f))
-            onDrawWithContent {
-                drawRoundRect(diagonalGlass, cornerRadius = cr)
-                drawRoundRect(cornerBloom, cornerRadius = cr)
-                if (selected) {
-                    drawRoundRect(baseFill, cornerRadius = cr)
-                }
-                drawContent()
-                if (borderMul > 0.02f) {
-                    drawRoundRect(
-                        color = outerHairline,
-                        topLeft = Offset(outerPx * 0.5f, outerPx * 0.5f),
-                        size = Size(
-                            (size.width - outerPx).coerceAtLeast(0f),
-                            (size.height - outerPx).coerceAtLeast(0f),
-                        ),
-                        cornerRadius = cr,
-                        style = Stroke(width = outerPx),
-                    )
-                    drawRoundRect(
-                        brush = specularStroke,
-                        topLeft = Offset(insetPx, insetPx),
-                        size = Size(
-                            (size.width - insetPx * 2f).coerceAtLeast(0f),
-                            (size.height - insetPx * 2f).coerceAtLeast(0f),
-                        ),
-                        cornerRadius = innerCr,
-                        style = Stroke(width = innerPx),
-                    )
-                }
-            }
-        }
+    return this.then(glassMod)
 }
 
 /**
@@ -674,18 +648,19 @@ internal fun Modifier.nexoControlSurface(
     selected: Boolean = false,
     pressed: Boolean = false,
     shadowElevation: Dp = if (elevated) 1.5.dp else 0.dp,
+    scaleCorner: Boolean = true,
 ): Modifier {
     val colors = MiuixTheme.colorScheme
     val tokens = LocalNexoDesignTokens.current
-    val appearance = LocalAppearanceSettings.current.normalized()
+    val appearance = LocalAppearanceSettings.current
     val glass = tokens.skin.isGlass
     val clear = glass && tokens.glassStyle == AppearanceGlassStyle.CLEAR
     val dark = colors.surface.luminance() < 0.42f
     val opacityMul = appearance.glassOpacityMultiplier
     val borderMul = tokens.borderIntensity
-    val scaledRadius = cornerRadius.scaledNexoCorner(tokens.cornerRadiusScale)
+    val scaledRadius = if (scaleCorner) cornerRadius.scaledNexoCorner(tokens.cornerRadiusScale) else cornerRadius.coerceAtLeast(4.dp)
     val shape = remember(scaledRadius) { smoothShape(scaledRadius) }
-    val classicAlpha = if (opacityMul >= 0.99f) 1f else opacityMul.coerceIn(0.28f, 1f)
+    val classicAlpha = 1f
 
     val topFill = when {
         selected && glass -> if (dark) accent.copy(alpha = 0.28f) else accent.copy(alpha = 0.15f)
@@ -763,70 +738,78 @@ internal fun Modifier.nexoControlSurface(
         else -> shadowElevation.coerceAtMost(2.5.dp)
     }
 
-    return this
-        .then(
-            if (effectiveElevation > 0.dp) {
-                Modifier.shadow(
-                    elevation = effectiveElevation,
-                    shape = shape,
-                    clip = false,
-                    ambientColor = if (selected) accent.copy(alpha = 0.10f) else Color.Black.copy(alpha = if (dark) 0.20f else 0.032f),
-                    spotColor = if (selected) accent.copy(alpha = 0.14f) else Color.Black.copy(alpha = if (dark) 0.24f else 0.046f),
+    val controlMod = remember(
+        effectiveElevation, shape, selected, accent, dark, topFill, midFill, botFill,
+        innerRimTop, innerRimMid, innerRimBot, scaledRadius, glass, elevated, pressWash, borderMul, outerHairline,
+    ) {
+        Modifier
+            .then(
+                if (effectiveElevation > 0.dp) {
+                    Modifier.shadow(
+                        elevation = effectiveElevation,
+                        shape = shape,
+                        clip = false,
+                        ambientColor = if (selected) accent.copy(alpha = 0.10f) else Color.Black.copy(alpha = if (dark) 0.20f else 0.032f),
+                        spotColor = if (selected) accent.copy(alpha = 0.14f) else Color.Black.copy(alpha = if (dark) 0.24f else 0.046f),
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .clip(shape)
+            .drawWithCache {
+                val safeW = size.width.coerceAtLeast(1f)
+                val safeH = size.height.coerceAtLeast(1f)
+                val face = Brush.linearGradient(
+                    listOf(topFill, midFill, botFill),
+                    start = Offset.Zero,
+                    end = Offset(safeW * 0.85f, safeH),
                 )
-            } else {
-                Modifier
-            },
-        )
-        .clip(shape)
-        .drawWithCache {
-            val safeW = size.width.coerceAtLeast(1f)
-            val safeH = size.height.coerceAtLeast(1f)
-            val face = Brush.linearGradient(
-                listOf(topFill, midFill, botFill),
-                start = Offset.Zero,
-                end = Offset(safeW * 0.85f, safeH),
-            )
-            val rim = Brush.linearGradient(
-                listOf(innerRimTop, innerRimMid, innerRimBot),
-                start = Offset.Zero,
-                end = Offset(safeW, safeH),
-            )
-            val radiusPx = scaledRadius.toPx().coerceAtMost(size.minDimension * 0.5f)
-            val cr = CornerRadius(radiusPx)
-            val outerPx = 0.45.dp.toPx()
-            val innerPx = (if (elevated) 0.62.dp else 0.50.dp).toPx()
-            val insetPx = outerPx + innerPx * 0.5f
-            val innerCr = CornerRadius((radiusPx - insetPx).coerceAtLeast(0f))
-            onDrawWithContent {
-                drawRoundRect(face, cornerRadius = cr)
-                if (pressWash != Color.Transparent) {
-                    drawRoundRect(pressWash, cornerRadius = cr)
-                }
-                drawContent()
-                if (borderMul > 0.02f || selected) {
-                    drawRoundRect(
-                        color = outerHairline,
-                        topLeft = Offset(outerPx * 0.5f, outerPx * 0.5f),
-                        size = Size(
-                            (size.width - outerPx).coerceAtLeast(0f),
-                            (size.height - outerPx).coerceAtLeast(0f),
-                        ),
-                        cornerRadius = cr,
-                        style = Stroke(width = outerPx),
-                    )
-                    drawRoundRect(
-                        brush = rim,
-                        topLeft = Offset(insetPx, insetPx),
-                        size = Size(
-                            (size.width - insetPx * 2f).coerceAtLeast(0f),
-                            (size.height - insetPx * 2f).coerceAtLeast(0f),
-                        ),
-                        cornerRadius = innerCr,
-                        style = Stroke(width = innerPx),
-                    )
+                val rim = Brush.linearGradient(
+                    listOf(innerRimTop, innerRimMid, innerRimBot),
+                    start = Offset.Zero,
+                    end = Offset(safeW, safeH),
+                )
+                val radiusPx = scaledRadius.toPx().coerceAtMost(size.minDimension * 0.5f)
+                val cr = CornerRadius(radiusPx)
+                val outerPx = 0.5.dp.toPx()
+                val innerPx = (if (glass && elevated) 0.55.dp else 0.45.dp).toPx()
+                val insetPx = outerPx + innerPx * 0.5f
+                val innerCr = CornerRadius((radiusPx - insetPx).coerceAtLeast(0f))
+                val outerTopLeft = Offset(outerPx * 0.5f, outerPx * 0.5f)
+                val outerSize = Size((size.width - outerPx).coerceAtLeast(0f), (size.height - outerPx).coerceAtLeast(0f))
+                val outerStroke = Stroke(width = outerPx)
+                val innerTopLeft = Offset(insetPx, insetPx)
+                val innerSize = Size((size.width - insetPx * 2f).coerceAtLeast(0f), (size.height - insetPx * 2f).coerceAtLeast(0f))
+                val innerStroke = Stroke(width = innerPx)
+                onDrawWithContent {
+                    drawRoundRect(face, cornerRadius = cr)
+                    if (pressWash != Color.Transparent) {
+                        drawRoundRect(pressWash, cornerRadius = cr)
+                    }
+                    drawContent()
+                    if (borderMul > 0.02f || selected) {
+                        drawRoundRect(
+                            color = outerHairline,
+                            topLeft = outerTopLeft,
+                            size = outerSize,
+                            cornerRadius = cr,
+                            style = outerStroke,
+                        )
+                        if (glass || dark) {
+                            drawRoundRect(
+                                brush = rim,
+                                topLeft = innerTopLeft,
+                                size = innerSize,
+                                cornerRadius = innerCr,
+                                style = innerStroke,
+                            )
+                        }
+                    }
                 }
             }
-        }
+    }
+    return this.then(controlMod)
 }
 
 /**
@@ -882,47 +865,30 @@ internal fun NexoGlassIconButton(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     // 顶栏/底栏本身已通过实时采样或大气渲染提供透底，小圆形图标按钮直接采用光学透镜表层即可，
     // 既能避免在 38dp 小尺寸下触发多重 GPU 模糊 FBO 与降采样错位，又与记事本按钮视觉完全一致。
     val surfaceMod = if (elevated) {
         Modifier.nexoControlSurface(
-            cornerRadius = cornerRadius,
-            accent = accent,
-            elevated = true,
-            selected = selected,
-            pressed = pressed && enabled,
+            cornerRadius = cornerRadius, accent = accent, elevated = true,
+            selected = selected, pressed = false,
             shadowElevation = if (enabled) shadowElevation else 0.dp,
         )
     } else {
         Modifier.nexoEmbeddedIconSurface(
-            cornerRadius = cornerRadius,
-            accent = accent,
-            selected = selected,
-            pressed = pressed && enabled,
+            cornerRadius = cornerRadius, accent = accent, selected = selected, pressed = false,
         )
     }
     Box(
         modifier = modifier
             .size(size)
-            .nexoPressScale(
-                interactionSource = interaction,
-                enabled = enabled,
-                pressedScale = 0.90f,
-                label = "glass-icon-btn",
-            )
-            .then(surfaceMod)
+            .nexoPressScale(interactionSource = interaction, enabled = enabled, pressedScale = 0.90f, label = "glass-icon-btn")
+            .then(surfaceMod).clip(remember(cornerRadius) { smoothShape(cornerRadius) })
             .clickable(
-                interactionSource = interaction,
-                indication = null,
-                enabled = enabled,
-                role = androidx.compose.ui.semantics.Role.Button,
-                onClick = onClick,
+                interactionSource = interaction, indication = nexoRippleIndication(), enabled = enabled,
+                role = androidx.compose.ui.semantics.Role.Button, onClick = onClick,
             ),
         contentAlignment = Alignment.Center,
-    ) {
-        content()
-    }
+    ) { content() }
 }
 
 /**
@@ -934,19 +900,26 @@ internal fun Modifier.nexoFieldSurface(
     cornerRadius: Dp = 14.dp,
     focused: Boolean = false,
     accent: Color = MiuixTheme.colorScheme.primary,
+    scaleCorner: Boolean = true,
+    fillColorOverride: Color = Color.Unspecified,
 ): Modifier {
     val colors = MiuixTheme.colorScheme
     val tokens = LocalNexoDesignTokens.current
-    val appearance = LocalAppearanceSettings.current.normalized()
+    val appearance = LocalAppearanceSettings.current
     val glass = tokens.skin.isGlass
     val clear = glass && tokens.glassStyle == AppearanceGlassStyle.CLEAR
     val dark = colors.surface.luminance() < 0.42f
     val opacityMul = appearance.glassOpacityMultiplier
     val borderMul = tokens.borderIntensity
-    val scaledRadius = cornerRadius.scaledNexoCorner(tokens.cornerRadiusScale)
+    val scaledRadius = if (scaleCorner) {
+        resolveNexoFieldCornerRadius(cornerRadius, tokens.cornerRadiusScale, appearance.inputCornerScale)
+    } else {
+        cornerRadius.coerceAtLeast(4.dp)
+    }
     val shape = remember(scaledRadius) { smoothShape(scaledRadius) }
-    val classicAlpha = if (opacityMul >= 0.99f) 1f else opacityMul.coerceIn(0.28f, 1f)
+    val classicAlpha = 1f
     val fill = when {
+        !glass && fillColorOverride != Color.Unspecified -> fillColorOverride.copy(alpha = classicAlpha)
         !glass -> (if (dark) Color(0xFF12141B) else Color(0xFFF6F7FA)).copy(alpha = classicAlpha)
         clear -> if (dark) {
             Color(0xFF0E1016).copy(alpha = (0.38f * opacityMul).coerceIn(0.10f, 0.84f))
@@ -972,77 +945,38 @@ internal fun Modifier.nexoFieldSurface(
         else -> if (dark) Color.White.copy(alpha = (0.13f * borderMul).coerceIn(0f, 0.5f)) else Color.White.copy(alpha = (0.68f * borderMul).coerceIn(0f, 1f))
     }
     val strokeW = ((if (focused) 1.35f else 0.75f) * appearance.inputBorderScale.coerceIn(0.45f, 1.75f)).dp
-    return this
-        .clip(shape)
-        .drawWithCache {
-            val radiusPx = scaledRadius.toPx().coerceAtMost(size.minDimension * 0.5f)
-            val cr = CornerRadius(radiusPx)
-            val sw = strokeW.toPx()
-            val inset = sw * 0.5f
-            val innerCr = CornerRadius((radiusPx - inset).coerceAtLeast(0f))
-            val rimBrush = Brush.verticalGradient(listOf(topBorder, botBorder))
-            onDrawWithContent {
-                drawRoundRect(fill, cornerRadius = cr)
-                drawContent()
-                if (focused || borderMul > 0.02f) {
-                    drawRoundRect(
-                        brush = rimBrush,
-                        topLeft = Offset(inset, inset),
-                        size = Size(
-                            (size.width - sw).coerceAtLeast(0f),
-                            (size.height - sw).coerceAtLeast(0f),
-                        ),
-                        cornerRadius = innerCr,
-                        style = Stroke(width = sw),
-                    )
+    val fieldMod = remember(shape, scaledRadius, strokeW, topBorder, botBorder, fill, focused, borderMul) {
+        Modifier
+            .clip(shape)
+            .drawWithCache {
+                val radiusPx = scaledRadius.toPx().coerceAtMost(size.minDimension * 0.5f)
+                val cr = CornerRadius(radiusPx)
+                val sw = strokeW.toPx()
+                val inset = sw * 0.5f
+                val innerCr = CornerRadius((radiusPx - inset).coerceAtLeast(0f))
+                val rimBrush = Brush.verticalGradient(listOf(topBorder, botBorder))
+                val rimTopLeft = Offset(inset, inset)
+                val rimSize = Size(
+                    (size.width - sw).coerceAtLeast(0f),
+                    (size.height - sw).coerceAtLeast(0f),
+                )
+                val rimStroke = Stroke(width = sw)
+                onDrawWithContent {
+                    drawRoundRect(fill, cornerRadius = cr)
+                    drawContent()
+                    if (focused || borderMul > 0.02f) {
+                        drawRoundRect(
+                            brush = rimBrush,
+                            topLeft = rimTopLeft,
+                            size = rimSize,
+                            cornerRadius = innerCr,
+                            style = rimStroke,
+                        )
+                    }
                 }
             }
-        }
-}
-
-/**
- * 缩放后传递至 AGSL Shader 的透镜几何参数。
- */
-internal data class ScaledLensUniforms(
-    val extentWidth: Float,
-    val extentHeight: Float,
-    val inset: Float,
-    val radius: Float,
-    val rim: Float,
-    val bend: Float,
-)
-
-/**
- * 将未缩放组件尺寸与 Miuix `BackdropEffectScope.downscaleFactor` 同步换算为纹理空间坐标，
- * 避免真机开启高半径高斯模糊降采样后 Shader 越界采样产生黑块与白角。
- */
-internal fun computeScaledLensUniforms(
-    widthPx: Float,
-    heightPx: Float,
-    paddingPx: Float,
-    radiusPx: Float,
-    rimPx: Float,
-    bendPx: Float,
-    downscaleFactor: Int,
-): ScaledLensUniforms? {
-    val scale = downscaleFactor.coerceAtLeast(1).toFloat()
-    val w = widthPx / scale
-    val h = heightPx / scale
-    if (w <= 2f || h <= 2f) return null
-    val inset = if (scale > 1f) (paddingPx / scale).toInt().toFloat().coerceAtLeast(0f) else paddingPx.coerceAtLeast(0f)
-    val minHalf = minOf(w, h) * 0.5f
-    val safeRadius = (radiusPx / scale).coerceIn(0.5f, minHalf)
-    val safeRim = (rimPx / scale).coerceIn(0.8f, minHalf)
-    val maxBendFromInset = if (inset >= 1f) inset * 0.85f else minHalf * 0.24f
-    val safeBend = (bendPx / scale).coerceIn(0f, minOf(maxBendFromInset, minHalf * 0.45f))
-    return ScaledLensUniforms(
-        extentWidth = w,
-        extentHeight = h,
-        inset = inset,
-        radius = safeRadius,
-        rim = safeRim,
-        bend = safeBend,
-    )
+    }
+    return this.then(fieldMod)
 }
 
 /**
@@ -1061,14 +995,7 @@ internal fun nexoGlassSwitchColors(
         uncheckedThumbColor = Color.White.copy(alpha = if (dark) 0.90f else 0.98f),
         disabledCheckedThumbColor = Color.White.copy(alpha = 0.65f),
         disabledUncheckedThumbColor = Color.White.copy(alpha = 0.45f),
-        checkedTrackColor = accent.copy(
-            alpha = when {
-                clear && dark -> 0.68f
-                clear -> 0.72f
-                dark -> 0.76f
-                else -> 0.80f
-            },
-        ),
+        checkedTrackColor = accent.copy(alpha = when { clear && dark -> 0.68f; clear -> 0.72f; dark -> 0.76f; else -> 0.80f }),
         uncheckedTrackColor = when {
             clear && dark -> Color.White.copy(alpha = 0.16f)
             clear -> Color(0xFF64748B).copy(alpha = 0.22f)
@@ -1103,52 +1030,3 @@ internal fun nexoGlassSliderColors(
         disabledThumbColor = Color.White.copy(alpha = 0.56f),
     )
 }
-
-/**
- * 物理光学曲面透镜 Shader（iOS 26 边缘液态折射 + 色散 + 对角双峰高光）：
- * 1. 中心平直区（`sd < -rim`）走 1-tap 极速直采通路，保证大面积容器高帧率与文字清晰；
- * 2. 所有采样点严格钳位到 `[texMin, texMax]` 并输出合法预乘透明通道，彻底根除越界黑块；
- * 3. 保持 `(extent, inset, radius, rim, bend)` 契约不变以兼容既有单测。
- */
-internal const val NexoLensShader = """
-uniform shader source;
-uniform float2 extent;
-uniform float inset;
-uniform float radius;
-uniform float rim;
-uniform float bend;
-half4 main(float2 p) {
-    float2 uv = p - float2(inset);
-    float2 texMin = float2(inset) + float2(0.5);
-    float2 texMax = max(float2(inset) + extent - float2(0.5), texMin);
-    float2 halfSize = extent * 0.5;
-    float2 centered = uv - halfSize;
-    float2 q = abs(centered) - (halfSize - float2(radius));
-    float2 outside = max(q, float2(0.0));
-    float sd = length(outside) + min(max(q.x, q.y), 0.0) - radius;
-    if (sd < -rim) {
-        return source.eval(clamp(p, texMin, texMax));
-    }
-    float2 axis = q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0);
-    float2 normal = length(outside) > 0.001 ? normalize(outside) : axis;
-    normal *= sign(centered);
-    float dist = clamp(abs(sd) / max(rim, 0.001), 0.0, 1.0);
-    float curve = 1.0 - dist;
-    float lens = curve * curve * (3.0 - 2.0 * curve);
-    float2 baseSample = uv - normal * lens * bend;
-    float2 chroma = normal * (lens * bend * 0.14);
-    float2 sampleR = clamp(baseSample + float2(inset) + chroma, texMin, texMax);
-    float2 sampleG = clamp(baseSample + float2(inset), texMin, texMax);
-    float2 sampleB = clamp(baseSample + float2(inset) - chroma, texMin, texMax);
-    half r = source.eval(sampleR).r;
-    half4 g4 = source.eval(sampleG);
-    half b = source.eval(sampleB).b;
-    half4 color = half4(r, g4.g, b, g4.a);
-    float2 lightVec = normalize(float2(-0.55, -0.83));
-    float lightDir = dot(normal, lightVec);
-    float primarySpec = pow(max(lightDir, 0.0), 1.8) * lens * 0.145;
-    float secondarySpec = pow(max(-lightDir, 0.0), 2.4) * lens * 0.065;
-    color.rgb = clamp(color.rgb + half3(primarySpec + secondarySpec) * g4.a, half3(0.0), half3(g4.a));
-    return color;
-}
-"""

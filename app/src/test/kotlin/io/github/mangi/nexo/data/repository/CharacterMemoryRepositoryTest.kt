@@ -5,6 +5,7 @@ import android.content.ContextWrapper
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.agent.roleplay.CharacterMemoryTools
 import java.io.File
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
@@ -73,7 +74,7 @@ class CharacterMemoryRepositoryTest {
     }
 
     @Test
-    fun disabledMemoryRejectsCharacterWritesBeforeOpeningTheStore() {
+    fun disabledMemoryRejectsCharacterWritesBeforeOpeningTheStore(): Unit = runBlocking {
         val context = context()
         var enabled = true
         val tools = CharacterMemoryTools(context, "character-a") { enabled }
@@ -85,7 +86,7 @@ class CharacterMemoryRepositoryTest {
     }
 
     @Test
-    fun layeredAppendWritesTheRequestedStoryLayer() {
+    fun layeredAppendWritesTheRequestedStoryLayer(): Unit = runBlocking {
         val context = context()
         CharacterMemoryRepository.replaceAll(context, "character-a", "剧情资料说明\n\n# 核心记忆\n主角住在城里")
         val revision = CharacterMemoryRepository.snapshot(context, "character-a").revision

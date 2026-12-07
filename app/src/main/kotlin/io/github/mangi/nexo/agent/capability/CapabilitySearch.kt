@@ -65,10 +65,7 @@ internal object CapabilitySearch {
             exactRows.forEach { scores.putIfAbsent(it, 0.0) }
             return scores.keys.sortedWith(compareByDescending<Int> { rows[it].available }
                 .thenByDescending { it in exactRows }
-                .thenByDescending {
-                    val raw = scores.getValue(it)
-                    if (rows[it].id.startsWith("pkg_")) raw * 0.85 else raw
-                }
+                .thenByDescending { scores.getValue(it) }
                 .thenBy { rows[it].id }).map(rows::get)
         }
     }

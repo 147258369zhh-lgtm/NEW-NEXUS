@@ -2,7 +2,7 @@ package io.github.mangi.nexo.ui.voice
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import io.github.mangi.nexo.data.repository.ProviderRepository
@@ -26,11 +26,11 @@ internal data class SpeechReadiness(val ready: Boolean, val label: String)
 internal fun rememberSpeechReadiness(settings: SpeechSettings?, synthesis: Boolean = false): State<SpeechReadiness> {
     val context = LocalContext.current.applicationContext
     val pending = SpeechReadiness(false, "正在检查配置")
-    val revision by ServiceConnectionsRepository.changes.collectAsState()
+    val revision by ServiceConnectionsRepository.changes.collectAsStateWithLifecycle()
     val accountEligible = settings?.let { SpeechCredentialPolicy.supportsProviderAccount(it, synthesis) } == true
     val providers = if (accountEligible) {
         val flow = remember { ProviderRepository.providersFlow() }
-        flow.collectAsState(initial = emptyList()).value
+        flow.collectAsStateWithLifecycle(initialValue = emptyList()).value
     } else emptyList()
     return produceState(pending, context, settings, synthesis, revision, providers) {
         value = pending

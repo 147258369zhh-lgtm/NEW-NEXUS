@@ -16,8 +16,8 @@ internal data class MemoryAutomationSettings(
     val unmeteredOnly: Boolean = false,
     val intervalMinutes: Int = 60,
     val quietMinutes: Int = 1,
-    val dailyLimit: Int = 6,
-    val batchSize: Int = 2,
+    val dailyLimit: Int = 24,
+    val batchSize: Int = 4,
     val retentionDays: Int = 30,
     val capturePreferences: Boolean = true,
     val captureDecisions: Boolean = true,
@@ -50,12 +50,12 @@ internal object MemoryAutomationSettingsStore {
         MemoryAutomationSettings(p.getBoolean("extract", true), p.getBoolean("idle", true),
             p.getBoolean("charging", false), p.getBoolean("screen_off", false), p.getBoolean("wifi", false),
             p.getInt("interval", 60).coerceIn(15, 1440), p.getInt("quiet", 1).coerceIn(1, 120),
-            p.getInt("daily", 6).coerceIn(1, 50), p.getInt("batch", 2).coerceIn(1, 10),
+            p.getInt("daily", 24).coerceIn(1, 100), p.getInt("batch", 4).coerceIn(1, 10),
             p.getInt("retention", 30).coerceIn(1, 365), p.getBoolean("preferences", true),
             p.getBoolean("decisions", true), p.getBoolean("procedures", true))
     }
     fun save(context: Context, s: MemoryAutomationSettings) {
-        require(s.intervalMinutes in 15..1440 && s.quietMinutes in 1..120 && s.dailyLimit in 1..50 &&
+        require(s.intervalMinutes in 15..1440 && s.quietMinutes in 1..120 && s.dailyLimit in 1..100 &&
             s.batchSize in 1..10 && s.retentionDays in 1..365) { "MEMORY_POLICY_RANGE_INVALID" }
         check(prefs(context).edit().putBoolean("extract", s.extractMemory).putBoolean("idle", s.idleEnabled)
             .putBoolean("charging", s.chargingOnly).putBoolean("screen_off", s.screenOffOnly)

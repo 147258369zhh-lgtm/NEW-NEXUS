@@ -34,7 +34,7 @@ internal data class SensitiveEgressApproval(
 /** Uses existing executors, while one registered owner supplies discovery, execution and close. */
 internal class NexoRunHosts(private val native: CapabilityDirectory, bindings: List<RunHostBinding>, private val localHosts: List<RunLocalHostBinding> = emptyList(),
     private val captureResult: (AgentModelClient.ToolCall, AgentModelClient.ToolResult) -> AgentModelClient.ToolResult = { _, result -> result },
-    private val beforeDispatch: (AgentModelClient.ToolCall) -> AgentModelClient.ToolResult? = { null }) :
+    private val beforeDispatch: suspend (AgentModelClient.ToolCall) -> AgentModelClient.ToolResult? = { null }) :
     CapabilityDirectory, CapabilityToolProvider {
     private data class Entry(val binding: RunHostBinding, val descriptor: ToolDescriptor, val modelSchema: JSONObject) {
         val schema: JSONObject = modelSchema.getJSONObject("function").getJSONObject("parameters")
@@ -153,7 +153,7 @@ internal class NexoRunHosts(private val native: CapabilityDirectory, bindings: L
         return CapabilityActivation(toolId, entry.descriptor.inputSchemaRef, expiresAt)
     }
 
-    override fun execute(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
+    override suspend fun execute(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
         val entry = entries[toolCall.name] ?: return failure("HOST_TOOL_UNKNOWN")
         val controller = RuntimeInvocationScope.controller
         val approval = controller?.let { egressApprovals.remove(it to toolCall.id) }
@@ -169,7 +169,7 @@ internal class NexoRunHosts(private val native: CapabilityDirectory, bindings: L
             controller?.throwIfCancelled()
             beforeDispatch(toolCall)?.let { return it }
             val boundary = controller?.dataBoundary
-            val needsEgressApproval = controller?.isLocalFullAccess != true && boundary?.requiredAuthorization(toolCall.name, arguments,
+            val needsEgressApproval = boundary?.requiredAuthorization(toolCall.name, arguments,
                 entry.descriptor.effectClass, entry.descriptor.hostKind, rootExecution = false) == RunDataBoundary.Reason.SENSITIVE_EGRESS
             val verifyRecipient: (() -> Boolean)? = approval?.let { reviewed ->
                 {
@@ -184,8 +184,9 @@ internal class NexoRunHosts(private val native: CapabilityDirectory, bindings: L
                 return failure("SENSITIVE_DATA_EGRESS_REQUIRES_APPROVAL")
             }
             val result = try {
-                RuntimeInvocationScope.withEgressRecipientCheck(verifyRecipient) { entry.binding.executor.execute(toolCall) }
+                RuntimeInvocationScope.withEgressRecipientCheckSuspend(verifyRecipient) { entry.binding.executor.execute(toolCall) }
             }
+            catch (suspended: RunSuspendedForApprovalException) { throw suspended }
             catch (cancelled: io.github.mangi.nexo.agent.runtime.AgentRunCancelledException) { throw cancelled }
             catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (pause: io.github.mangi.nexo.agent.runtime.AgentRunPauseException) { throw pause }

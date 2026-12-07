@@ -13,10 +13,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.agent.prompt.PromptAssemblyAuditStore
+import io.github.mangi.nexo.agent.prompt.PromptBlock
+import io.github.mangi.nexo.agent.prompt.PromptBlockPosition
 import io.github.mangi.nexo.agent.prompt.PromptInheritance
 import io.github.mangi.nexo.agent.prompt.PromptTemplate
 import io.github.mangi.nexo.ui.components.MiuixScaffoldPage
 import io.github.mangi.nexo.ui.components.NexoSettingsCard as Card
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalNexoThemeTokens
+import io.github.zhh_lgtm.nexo.ui.foundation.NexoHairlineDivider
 import top.yukonga.miuix.kmp.basic.Text
 import io.github.mangi.nexo.ui.components.NexoTextButton as TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -26,6 +30,7 @@ import org.json.JSONObject
 @Composable
 internal fun PromptAssemblyAuditScreen(store: PromptInjectionUiStore, onEdit: (PromptTemplate) -> Unit, onBack: () -> Unit) {
     var rows by remember { mutableStateOf(PromptAssemblyAuditStore.recent()) }
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
     EntryBackHandler { onBack() }
     MiuixScaffoldPage(title = "本轮生效记录", onBack = onBack, actions = {
         TextButton(text = "刷新", onClick = { rows = PromptAssemblyAuditStore.recent() })
@@ -34,14 +39,14 @@ internal fun PromptAssemblyAuditScreen(store: PromptInjectionUiStore, onEdit: (P
             PromptSectionNote("记录来自提供商转换前的实际请求入口，已经过本轮角色投影和上下文处理；各提供商仍会转换消息，本地模型还会压缩工具协议。这里不代表服务端最终接收内容或执行成功。只保留最近 8 个运行的元数据，不保存输入、密钥或提示词正文。")
         }
         item(key = "phase_boundary") {
-            PromptSectionNote("本次行为模板覆盖普通对话、会议规划/工作/协调/汇总/访谈、子 Agent 和自动任务。记忆提取、Skill 专用模型任务、对话修整和上下文压缩继续使用各自专用指令，不受普通行为模板控制；它们不在此列表中。")
+            PromptSectionNote("本次指令注入覆盖普通对话、会议规划/工作/协调/汇总/访谈、子 Agent 和自动任务。记忆提取、Skill 专用模型任务、对话修整和上下文压缩继续使用各自专用指令，不受普通指令模板控制；它们不在此列表中。")
         }
         if (rows.isEmpty()) item(key = "audit_empty") {
             PromptSectionNote("还没有请求记录。开始一次普通对话、会议、子 Agent 或自动任务后可在这里查看其实际作用范围、阶段和预算省略。")
         }
         rows.forEachIndexed { index, row ->
             item(key = "audit_$index") {
-                Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                Card(Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 6.dp)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                         Text(row.optString("stage") + " · " + row.optString("model"), style = MiuixTheme.textStyles.body1)
                         Text("运行：" + row.optString("operation_id") + "\n" +
@@ -58,9 +63,15 @@ internal fun PromptAssemblyAuditScreen(store: PromptInjectionUiStore, onEdit: (P
                                 style = MiuixTheme.textStyles.footnote1)
                         }
                         val fragments = jsonRows(row.optJSONArray("fragments"))
-                        if (fragments.isEmpty()) Text("本轮没有适用的行为方案指令块。", style = MiuixTheme.textStyles.footnote1)
-                        fragments.forEach { fragment ->
-                            val position = if (fragment.optString("position") == "post_history") "当前输入之后的临时用户提示" else "系统前置"
+                        if (fragments.isEmpty()) Text("本轮没有适用的指令模板块。", style = MiuixTheme.textStyles.footnote1)
+                        fragments.forEachIndexed { fragIndex, fragment ->
+                            if (fragIndex > 0) NexoHairlineDivider()
+                            val parsedPosition = PromptBlockPosition.fromWire(fragment.optString("position"))
+                            val position = if (parsedPosition == PromptBlockPosition.HISTORY_DEPTH) {
+                                "${parsedPosition.label} (@${fragment.optInt("depth", PromptBlock.DEFAULT_DEPTH)})"
+                            } else {
+                                parsedPosition.label
+                            }
                             Text(fragment.optString("template") + " / " + fragment.optString("title").ifBlank { "未命名块" },
                                 style = MiuixTheme.textStyles.body2)
                             Text("来源：" + fragment.optString("source") + " · " + fragment.optString("scope") + "\n" +
@@ -69,7 +80,7 @@ internal fun PromptAssemblyAuditScreen(store: PromptInjectionUiStore, onEdit: (P
                                 if (!fragment.isNull("message_index")) " · 请求消息 #" + (fragment.optInt("message_index") + 1) else "",
                                 style = MiuixTheme.textStyles.footnote1)
                             store.template(fragment.optString("template_id"))?.let { template ->
-                                TextButton(text = "查看当前方案正文（可能已修改）", onClick = { onEdit(template) })
+                                TextButton(text = "查看当前指令模板（可能已修改）", onClick = { onEdit(template) })
                             }
                         }
                         val tools = row.optJSONArray("tools") ?: JSONArray()

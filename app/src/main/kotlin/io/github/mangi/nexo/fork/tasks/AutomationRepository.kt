@@ -5,7 +5,10 @@ import org.json.JSONObject
 import java.util.UUID
 
 internal class AutomationRepository(private val db: AgentTaskDatabase) {
-    suspend fun delete(definitionId: String) = db.agentTaskDao().deleteDefinitionIfIdle(definitionId)
+    suspend fun delete(definitionId: String) {
+        db.agentTaskDao().deleteDefinitionIfIdle(definitionId)
+        AutomationEventIngress.syncActiveTriggerHints(db.triggerDao().all())
+    }
     suspend fun savedOutput(context: android.content.Context, taskRunId: String): String? {
         val run = db.agentTaskDao().run(taskRunId) ?: return null
         if (run.state != AgentTaskState.SUCCEEDED) return null
@@ -79,6 +82,7 @@ internal class AutomationRepository(private val db: AgentTaskDatabase) {
             db.triggerDao().save(if (previous != null) value.copy(cursor = previous.cursor, lastFiredAt = previous.lastFiredAt, detail = previous.detail)
                 else value.copy(cursor = baseline))
         }
+        AutomationEventIngress.syncActiveTriggerHints(db.triggerDao().all())
         id
     }
 
@@ -105,5 +109,6 @@ internal class AutomationRepository(private val db: AgentTaskDatabase) {
         dao.schedulesNow().filter { it.definitionId == id }.forEach { schedule ->
             AgentTaskRepository(dao).setPaused(schedule.id, !enabled)
         }
+        AutomationEventIngress.syncActiveTriggerHints(db.triggerDao().all())
     }
 }

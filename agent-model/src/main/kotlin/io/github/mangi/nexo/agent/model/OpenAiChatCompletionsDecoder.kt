@@ -395,6 +395,12 @@ internal object OpenAiChatCompletionsDecoder {
 
     private fun parseUsage(chunk: JSONObject): AgentTokenUsage? {
         val usage = chunk.optJSONObject("usage") ?: return null
+        val upstreamCost = usage.firstDouble("cost", "total_cost", "response_cost")
+            ?: chunk.firstDouble("cost", "response_cost")
+        val upstreamCurrency = if (upstreamCost != null) {
+            usage.optString("cost_currency").ifBlank { chunk.optString("cost_currency") }
+                .trim().uppercase().takeIf { it.matches(Regex("[A-Z]{3}")) } ?: "USD"
+        } else null
         return AgentTokenUsage(
             contextTokens = usage.firstInt("total_tokens"),
             inputTokens = usage.firstInt("prompt_tokens", "input_tokens"),
@@ -411,7 +417,22 @@ internal object OpenAiChatCompletionsDecoder {
                 childKey = "cached_tokens"
             ) ?: usage.firstInt("cache_read_input_tokens", "prompt_cache_hit_tokens", "cached_tokens"),
             billingBasis = AgentBillingTokens.OPENAI,
+            upstreamCost = upstreamCost,
+            upstreamCurrency = upstreamCurrency,
         ).takeUnless { it.isEmpty }
+    }
+
+    private fun JSONObject.firstDouble(vararg keys: String): Double? {
+        for (key in keys) {
+            if (!has(key) || isNull(key)) continue
+            val value = when (val raw = opt(key)) {
+                is Number -> raw.toDouble()
+                is String -> raw.trim().toDoubleOrNull()
+                else -> null
+            }
+            if (value != null && value.isFinite() && value >= 0.0) return value
+        }
+        return null
     }
 
     private fun JSONObject.firstInt(vararg keys: String): Int? {

@@ -5,11 +5,21 @@ import android.content.Context
 import android.net.Uri
 import com.sun.net.httpserver.HttpServer
 import io.github.mangi.nexo.data.repository.McpSecretStore
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.URLDecoder
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.runBlocking
+import okhttp3.Dns
+import okhttp3.OkHttpClient
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -85,6 +95,7 @@ class ApiOAuth2ClientTest {
             context = context,
             secretStore = secrets,
             connectorProvider = { if (it == connector.id) connector else null },
+            allowPrivateEndpoints = true,
         )
         val authorization = client.beginAuthorization(connector.id)
         val authorizationUri = Uri.parse(authorization.authorizationUrl)
@@ -134,6 +145,7 @@ class ApiOAuth2ClientTest {
             context = context,
             secretStore = secrets,
             connectorProvider = { connector },
+            allowPrivateEndpoints = true,
         )
         val failure = assertThrows(ApiConnectorException::class.java) {
             client.accessToken(connector)
@@ -149,6 +161,7 @@ class ApiOAuth2ClientTest {
             context = context,
             secretStore = secrets,
             connectorProvider = { connector },
+            allowPrivateEndpoints = true,
         )
         val state = requireNotNull(
             Uri.parse(client.beginAuthorization(connector.id).authorizationUrl)
@@ -167,7 +180,7 @@ class ApiOAuth2ClientTest {
         val connector = connector()
         secrets.setBearerToken(apiConnectorSecretKey(connector.id), JSONObject()
             .put("accessToken", "expired").put("expiresAt", 1L).put("refreshToken", "refresh").toString())
-        ApiOAuth2Client(context, secretStore = secrets, connectorProvider = { connector }).use { client ->
+        ApiOAuth2Client(context, secretStore = secrets, connectorProvider = { connector }, allowPrivateEndpoints = true).use { client ->
             beforeReply = { client.clear(connector.id) }
             val failure = assertThrows(ApiConnectorException::class.java) { client.accessToken(connector) }
             assertEquals("OAUTH_AUTHORIZATION_CHANGED", failure.code)
@@ -179,7 +192,7 @@ class ApiOAuth2ClientTest {
 
     @Test fun olderCallbackCannotOverwriteOrClearNewAuthorization() {
         val connector = connector()
-        ApiOAuth2Client(context, secretStore = secrets, connectorProvider = { connector }).use { client ->
+        ApiOAuth2Client(context, secretStore = secrets, connectorProvider = { connector }, allowPrivateEndpoints = true).use { client ->
             val oldState = Uri.parse(client.beginAuthorization(connector.id).authorizationUrl).getQueryParameter("state")
             var newState: String? = null
             beforeReply = { newState = Uri.parse(client.beginAuthorization(connector.id).authorizationUrl).getQueryParameter("state") }
@@ -196,8 +209,8 @@ class ApiOAuth2ClientTest {
         secrets.setBearerToken(apiConnectorSecretKey(connector.id), JSONObject()
             .put("accessToken", "expired").put("expiresAt", 1L).put("refreshToken", "refresh").toString())
         val pool = java.util.concurrent.Executors.newFixedThreadPool(2)
-        val first = ApiOAuth2Client(context, secretStore = secrets, connectorProvider = { connector })
-        val second = ApiOAuth2Client(context, secretStore = secrets, connectorProvider = { connector })
+        val first = ApiOAuth2Client(context, secretStore = secrets, connectorProvider = { connector }, allowPrivateEndpoints = true)
+        val second = ApiOAuth2Client(context, secretStore = secrets, connectorProvider = { connector }, allowPrivateEndpoints = true)
         try {
             val start = java.util.concurrent.CountDownLatch(1)
             val futures = listOf(first, second).map { client -> pool.submit<String> { start.await(); client.accessToken(connector) } }
@@ -209,6 +222,167 @@ class ApiOAuth2ClientTest {
             assertEquals("OAUTH_REFRESH_MISSING", assertThrows(ApiConnectorException::class.java) { first.accessToken(connector) }.code)
             assertEquals(1, tokenRequests.size)
         } finally { first.close(); second.close(); pool.shutdownNow() }
+    }
+
+    @Test
+    fun invalidGrantDuringRefreshClearsInvalidatedCredentialsAndStopsRetrying() {
+        val publicConnector = connector()
+        secrets.setBearerToken(
+            apiConnectorSecretKey(publicConnector.id),
+            JSONObject()
+                .put("accessToken", "expired-access")
+                .put("expiresAt", 1L)
+                .put("refreshToken", "dead-refresh")
+                .put("grantRevision", "grant-1")
+                .toString(),
+        )
+        server.createContext("/invalid-grant") { exchange ->
+            exchange.requestBody.use { it.readBytes() }
+            val body = """{"error":"invalid_grant","error_description":"revoked"}""".toByteArray()
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(400, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        val failingPublic = publicConnector.copy(
+            oauth = publicConnector.oauth!!.copy(tokenEndpoint = "http://127.0.0.1:${server.address.port}/invalid-grant"),
+        )
+        ApiOAuth2Client(context, secretStore = secrets, connectorProvider = { failingPublic }, allowPrivateEndpoints = true).use { client ->
+            val failure = assertThrows(ApiConnectorException::class.java) { client.accessToken(failingPublic) }
+            assertEquals(ApiOAuth2Client.CODE_INVALID_GRANT, failure.code)
+            assertFalse(client.credentialAvailable(failingPublic.id))
+            assertEquals(null, client.grantRevision(failingPublic.id))
+            assertEquals(null, secrets.bearerToken(apiConnectorSecretKey(failingPublic.id)))
+            val retryFailure = assertThrows(ApiConnectorException::class.java) { client.accessToken(failingPublic) }
+            assertEquals("OAUTH_NOT_AUTHORIZED", retryFailure.code)
+        }
+
+        // Confidential client preserves clientSecret while clearing dead access/refresh tokens.
+        val confidential = failingPublic.copy(
+            id = "api-oauth-confidential",
+            oauth = failingPublic.oauth!!.copy(usesClientSecret = true),
+        )
+        secrets.setBearerToken(
+            apiConnectorSecretKey(confidential.id),
+            JSONObject()
+                .put("accessToken", "expired-access")
+                .put("expiresAt", 1L)
+                .put("refreshToken", "dead-refresh")
+                .put("clientSecret", "kept-secret")
+                .put("grantRevision", "grant-2")
+                .toString(),
+        )
+        ApiOAuth2Client(context, secretStore = secrets, connectorProvider = { confidential }, allowPrivateEndpoints = true).use { client ->
+            val failure = assertThrows(ApiConnectorException::class.java) { client.accessToken(confidential) }
+            assertEquals(ApiOAuth2Client.CODE_INVALID_GRANT, failure.code)
+            assertFalse(client.credentialAvailable(confidential.id))
+            assertEquals(null, client.grantRevision(confidential.id))
+            val stored = JSONObject(requireNotNull(secrets.bearerToken(apiConnectorSecretKey(confidential.id))))
+            assertEquals("kept-secret", stored.getString("clientSecret"))
+            assertTrue(stored.isNull("refreshToken"))
+            assertEquals("", stored.getString("accessToken"))
+        }
+    }
+
+    @Test
+    fun ssrfGuardBlocksPrivateLoopbackMetadataDnsAndRedirectOAuthEndpointsByDefault() {
+        val blockedUrls = listOf(
+            "http://127.0.0.1:${server.address.port}/token",
+            "https://localhost/token",
+            "https://127.0.0.1/token",
+            "https://[::1]/token",
+            "https://10.0.0.5/token",
+            "https://172.16.0.9/token",
+            "https://192.168.1.10/token",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://[fe80::1]/token",
+            "https://0.0.0.0/token",
+            "https://100.64.0.1/token",
+            "https://[fc00::1]/token",
+            "file:///etc/passwd",
+        )
+        for (badUrl in blockedUrls) {
+            val badConnector = connector().copy(
+                oauth = connector().oauth!!.copy(tokenEndpoint = badUrl),
+            )
+            secrets.setBearerToken(
+                apiConnectorSecretKey(badConnector.id),
+                JSONObject().put("accessToken", "expired").put("expiresAt", 1L).put("refreshToken", "r1").toString(),
+            )
+            ApiOAuth2Client(context, secretStore = secrets, connectorProvider = { badConnector }).use { client ->
+                val error = assertThrows(ApiConnectorException::class.java) { client.accessToken(badConnector) }
+                assertEquals("Expected SSRF block for $badUrl", ApiConnectorSsrfGuard.CODE_SSRF_BLOCKED, error.code)
+            }
+        }
+        // DNS resolving to cloud metadata IP is blocked fail-closed.
+        val dnsClient = OkHttpClient.Builder()
+            .dns(Dns { listOf(InetAddress.getByName("169.254.169.254")) })
+            .build()
+        val dnsConnector = connector().copy(
+            oauth = connector().oauth!!.copy(tokenEndpoint = "https://oauth.public.example/token"),
+        )
+        secrets.setBearerToken(
+            apiConnectorSecretKey(dnsConnector.id),
+            JSONObject().put("accessToken", "expired").put("expiresAt", 1L).put("refreshToken", "r1").toString(),
+        )
+        ApiOAuth2Client(context, baseClient = dnsClient, secretStore = secrets, connectorProvider = { dnsConnector }).use { client ->
+            val error = assertThrows(ApiConnectorException::class.java) { client.accessToken(dnsConnector) }
+            assertEquals(ApiConnectorSsrfGuard.CODE_SSRF_BLOCKED, error.code)
+        }
+        // Redirect to cloud metadata is rejected and never followed.
+        server.createContext("/redirect-metadata") { exchange ->
+            exchange.requestBody.use { it.readBytes() }
+            exchange.responseHeaders.add("Location", "http://169.254.169.254/latest/meta-data/")
+            exchange.sendResponseHeaders(302, -1)
+            exchange.close()
+        }
+        val redirectConnector = connector().copy(
+            oauth = connector().oauth!!.copy(tokenEndpoint = "http://127.0.0.1:${server.address.port}/redirect-metadata"),
+        )
+        secrets.setBearerToken(
+            apiConnectorSecretKey(redirectConnector.id),
+            JSONObject().put("accessToken", "expired").put("expiresAt", 1L).put("refreshToken", "r1").toString(),
+        )
+        ApiOAuth2Client(context, secretStore = secrets, connectorProvider = { redirectConnector }, allowPrivateEndpoints = true).use { client ->
+            val error = assertThrows(ApiConnectorException::class.java) { client.accessToken(redirectConnector) }
+            assertEquals("OAUTH_REDIRECT", error.code)
+        }
+    }
+
+    @Test
+    fun cancellingSuspendRefreshAbortsInFlightOkHttpCallAndRethrowsCancellation() = runBlocking {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        server.createContext("/slow-token") { exchange ->
+            exchange.requestBody.use { it.readBytes() }
+            started.countDown()
+            release.await(5, TimeUnit.SECONDS)
+            runCatching { exchange.close() }
+        }
+        val slowConnector = connector().copy(
+            oauth = connector().oauth!!.copy(tokenEndpoint = "http://127.0.0.1:${server.address.port}/slow-token"),
+        )
+        secrets.setBearerToken(
+            apiConnectorSecretKey(slowConnector.id),
+            JSONObject().put("accessToken", "expired").put("expiresAt", 1L).put("refreshToken", "r1").toString(),
+        )
+        ApiOAuth2Client(context, secretStore = secrets, connectorProvider = { slowConnector }, allowPrivateEndpoints = true).use { client ->
+            var caught: Throwable? = null
+            val job = async(Dispatchers.IO) {
+                try {
+                    client.accessTokenSuspend(slowConnector)
+                } catch (e: Throwable) {
+                    caught = e
+                    throw e
+                }
+            }
+            try {
+                assertTrue(started.await(3, TimeUnit.SECONDS))
+                job.cancelAndJoin()
+                assertTrue("Expected CancellationException, got $caught", caught is CancellationException)
+            } finally {
+                release.countDown()
+            }
+        }
     }
 
     private fun connector() = ApiConnectorDefinition(

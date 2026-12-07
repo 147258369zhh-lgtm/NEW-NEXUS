@@ -25,17 +25,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalAppearanceSettings
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalNexoThemeTokens
+import io.github.zhh_lgtm.nexo.ui.foundation.NexoHairlineDivider
+import io.github.zhh_lgtm.nexo.ui.foundation.NexoTokenSwitch
+import io.github.zhh_lgtm.nexo.ui.foundation.nexoTokenCardSurface
+import io.github.zhh_lgtm.nexo.ui.foundation.resolveNexoButtonCornerRadius
+import io.github.zhh_lgtm.nexo.ui.foundation.resolveNexoButtonMinHeight
+import io.github.zhh_lgtm.nexo.ui.foundation.resolveNexoCornerRadius
+import io.github.zhh_lgtm.nexo.ui.foundation.resolveNexoFieldCornerRadius
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.HorizontalDivider
+import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
-import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
@@ -117,17 +128,21 @@ fun Plugin2DslPage(
         }
     }
 
+    val themeTokens = LocalNexoThemeTokens.current
+    val appearance = LocalAppearanceSettings.current
+    val barButtonRadius = resolveNexoButtonCornerRadius(12.dp, appearance.cornerRadiusScale, appearance.buttonCornerScale)
+    val barButtonHeight = resolveNexoButtonMinHeight(36.dp, appearance.buttonHeightScale)
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(MiuixTheme.colorScheme.background),
+            .background(themeTokens.surface.canvas),
     ) {
         // Persistent escape hatch bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(MiuixTheme.colorScheme.surfaceContainerHigh)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .background(themeTokens.surface.cardElevated)
+                .padding(horizontal = themeTokens.spacing.pageHorizontal, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -136,20 +151,27 @@ fun Plugin2DslPage(
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 color = MiuixTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             TextButton(
                 text = "刷新",
+                cornerRadius = barButtonRadius,
+                minHeight = barButtonHeight,
                 onClick = { refreshKey++ },
             )
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(6.dp))
             TextButton(
                 text = "恢复默认",
+                cornerRadius = barButtonRadius,
+                minHeight = barButtonHeight,
                 onClick = {
                     scope.launch { host.restoreDefault() }
                 },
             )
         }
+        NexoHairlineDivider()
 
         if (loading) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -159,7 +181,13 @@ fun Plugin2DslPage(
         }
 
         errorText?.let { err ->
-            Card(Modifier.padding(16.dp)) {
+            Card(
+                modifier = Modifier
+                    .padding(themeTokens.spacing.pageHorizontal)
+                    .nexoTokenCardSurface(cornerRadius = themeTokens.radius.card),
+                cornerRadius = themeTokens.radius.card,
+                colors = CardDefaults.defaultColors(Color.Transparent, MiuixTheme.colorScheme.onSurface),
+            ) {
                 Text(err, color = MiuixTheme.colorScheme.error, modifier = Modifier.padding(14.dp))
             }
         }
@@ -188,11 +216,14 @@ private fun RenderDslNode(
     stateMap: MutableMap<String, Any?>,
     onAction: (JSONObject) -> Unit,
 ) {
+    val themeTokens = LocalNexoThemeTokens.current
+    val appearance = LocalAppearanceSettings.current
     val type = node.optString("type").trim()
     val style = node.optJSONObject("style")
     val pad = style?.optDouble("padding", 0.0)?.toFloat()?.takeIf { !it.isNaN() && it > 0f }?.dp ?: 0.dp
     val gap = style?.optDouble("gap", 8.0)?.toFloat()?.takeIf { !it.isNaN() }?.dp ?: 8.dp
-    val radius = style?.optDouble("radius", 16.0)?.toFloat()?.takeIf { !it.isNaN() }?.dp ?: 16.dp
+    val explicitRadius = style?.takeIf { it.has("radius") }?.optDouble("radius", Double.NaN)?.toFloat()?.takeIf { !it.isNaN() && it >= 0f }?.dp
+    val cardRadius = explicitRadius?.let { resolveNexoCornerRadius(it, appearance.cornerRadiusScale) } ?: themeTokens.radius.card
 
     when (type) {
         "column" -> {
@@ -225,8 +256,11 @@ private fun RenderDslNode(
         }
         "card" -> {
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = radius,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .nexoTokenCardSurface(cornerRadius = cardRadius),
+                cornerRadius = cardRadius,
+                colors = CardDefaults.defaultColors(Color.Transparent, MiuixTheme.colorScheme.onSurface),
             ) {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(if (pad > 0.dp) pad else 14.dp),
@@ -269,19 +303,25 @@ private fun RenderDslNode(
         "button" -> {
             val label = resolvePlugin2DslText(node.optString("text", "确定"), stateMap)
             val onClick = node.optJSONObject("onClick")
+            val btnRadius = resolveNexoButtonCornerRadius(16.dp, appearance.cornerRadiusScale, appearance.buttonCornerScale)
+            val btnMinHeight = resolveNexoButtonMinHeight(ButtonDefaults.MinHeight, appearance.buttonHeightScale)
             Button(
                 onClick = { onClick?.let(onAction) },
+                cornerRadius = btnRadius,
+                minHeight = btnMinHeight,
             ) {
-                Text(label)
+                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         "textField" -> {
             val stateKey = node.optString("bindState").ifBlank { "input" }
             val currentVal = stateMap[stateKey]?.toString().orEmpty()
+            val fieldRadius = resolveNexoFieldCornerRadius(14.dp, appearance.cornerRadiusScale, appearance.inputCornerScale)
             TextField(
                 value = currentVal,
                 onValueChange = { stateMap[stateKey] = it },
                 label = node.optString("placeholder"),
+                cornerRadius = fieldRadius,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -293,11 +333,17 @@ private fun RenderDslNode(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(resolvePlugin2DslText(node.optString("text"), stateMap), fontSize = 14.sp)
-                Switch(checked = checked, onCheckedChange = { stateMap[stateKey] = it })
+                Text(
+                    resolvePlugin2DslText(node.optString("text"), stateMap),
+                    fontSize = 14.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                )
+                NexoTokenSwitch(checked = checked, onCheckedChange = { stateMap[stateKey] = it })
             }
         }
-        "divider" -> HorizontalDivider()
+        "divider" -> NexoHairlineDivider()
         "spacer" -> Spacer(Modifier.height(style?.optDouble("height", 8.0)?.toFloat()?.dp ?: 8.dp))
     }
 }

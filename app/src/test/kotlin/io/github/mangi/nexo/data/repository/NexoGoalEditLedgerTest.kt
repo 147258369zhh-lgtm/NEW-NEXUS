@@ -1,7 +1,8 @@
 package io.github.mangi.nexo.data.repository
 
 import android.app.Application
-import android.database.sqlite.SQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
+import io.github.mangi.nexo.storage.DatabaseRegistry
 import io.github.zhh_lgtm.nexo.application.api.ExecutionFact
 import io.github.zhh_lgtm.nexo.application.api.ModelBudgetRequest
 import io.github.zhh_lgtm.nexo.application.api.ModelBudgetSettlement
@@ -10,6 +11,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -20,8 +22,13 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36], application = Application::class)
 class NexoGoalEditLedgerTest {
     private val context get() = RuntimeEnvironment.getApplication()
-    private var store = NexoExecutionStore(context)
+    private lateinit var store: NexoExecutionStore
     private val session = SessionId("owner-session")
+
+    @Before fun reset() {
+        DatabaseRegistry.deleteAllForTests(context)
+        store = NexoExecutionStore(context)
+    }
 
     @Test fun restartClosesOnlyTheMatchingSettledWorkflowCheckpoint() {
         fun admitted(id: String, target: SessionId = session) = RunId(id).also { run ->
@@ -43,14 +50,14 @@ class NexoGoalEditLedgerTest {
         assertEquals(RunState.RUNNING, store.find(active)?.state)
     }
 
-    @After fun close() { store.close() }
+    @After fun close() { DatabaseRegistry.deleteAllForTests(context) }
 
     @Test fun cancelledRootWithUnknownEffectBlocksAfterReopenUntilReviewed() {
         val root = start("root")
         val tool = startTool(root)
         finishTool(root, tool, success = null)
         cancel(root)
-        store.close()
+        NexoExecutionStore.closeForTests()
         store = NexoExecutionStore(context)
 
         val before = store.timeline(root)
@@ -176,59 +183,6 @@ class NexoGoalEditLedgerTest {
         store.requireGoalEditSettled(session, listOf(root))
     }
 
-    @Test fun versionFiveBackfillUsesAdmittedLinksAndRetainsOldGrandchildEvidence() {
-        val root = start("historic-root")
-        val child = start("historic-child", SessionId("child-session"), root)
-        val grandchild = start("historic-grandchild", SessionId("grandchild-session"), child)
-        val tool = startTool(grandchild)
-        finishTool(grandchild, tool, success = null)
-        cancel(grandchild)
-        cancel(child)
-        cancel(root)
-        val later = start("later-root", now = 1_000)
-        cancel(later, now = 1_003)
-        val before = store.timeline(grandchild)
-        val unrelated = start("other-root", SessionId("other-session"))
-        startTool(unrelated)
-        cancel(unrelated)
-
-        val db = store.writableDatabase
-        // v5 keeps admitted and effective requests separately. Only the admitted request owns the links.
-        db.execSQL("UPDATE execution_runs SET request_json=REPLACE(request_json,?,?) WHERE run_id=?",
-            arrayOf(session.value, "not-the-admitted-session", root.value))
-        db.execSQL("UPDATE execution_runs SET request_json=REPLACE(request_json,?,?) WHERE run_id=?",
-            arrayOf(child.value, unrelated.value, grandchild.value))
-        reopenFromV5(db)
-
-        assertEquals(NexoExecutionStore.VERSION, store.readableDatabase.version)
-        assertEquals(before, store.timeline(grandchild))
-        assertReviewRequired(later)
-        store.resolveEffectReview(tool.itemId!!, EffectReviewDecision.ACKNOWLEDGED, 1_004)
-        store.requireGoalEditSettled(session, listOf(root, child, grandchild, later))
-        assertReviewRequired(later, unrelated)
-    }
-
-    @Test fun invalidV5AdmissionRollsBackMigrationInsteadOfDroppingHistory() {
-        val root = start("historic-root")
-        cancel(root)
-        val db = store.writableDatabase
-        db.execSQL("UPDATE execution_runs SET admitted_request_json='broken' WHERE run_id=?", arrayOf(root.value))
-        reopenFromV5(db)
-
-        assertThrows(org.json.JSONException::class.java) { store.writableDatabase }
-        val path = context.getDatabasePath(NexoExecutionStore.DATABASE_NAME).path
-        SQLiteDatabase.openDatabase(path, null, SQLiteDatabase.OPEN_READONLY).use { original ->
-            assertEquals(5, original.version)
-            original.rawQuery("SELECT admitted_request_json FROM execution_runs WHERE run_id=?", arrayOf(root.value)).use {
-                assertTrue(it.moveToFirst())
-                assertEquals("broken", it.getString(0))
-            }
-            original.rawQuery("SELECT name FROM sqlite_master WHERE name='execution_run_links'", null).use {
-                assertEquals(0, it.count)
-            }
-        }
-    }
-
     @Test fun childAdmittedBeforeItsParentIsDiscoveredOnceTheParentExists() {
         val rootId = RunId("late-parent")
         val child = start("early-child", SessionId("child-session"), rootId)
@@ -284,16 +238,8 @@ class NexoGoalEditLedgerTest {
         }
     }
 
-    private fun reopenFromV5(db: SQLiteDatabase) {
-        db.execSQL("DROP TABLE execution_run_links")
-        db.execSQL("DROP INDEX execution_events_successful_tool_receipt")
-        db.version = 5
-        store.close()
-        store = NexoExecutionStore(context)
-    }
-
-    private fun explain(db: SQLiteDatabase, sql: String, arg: String): List<String> =
-        db.rawQuery("EXPLAIN QUERY PLAN $sql", arrayOf(arg)).use { rows ->
+    private fun explain(db: SupportSQLiteDatabase, sql: String, arg: String): List<String> =
+        db.query("EXPLAIN QUERY PLAN $sql", arrayOf(arg)).use { rows ->
             buildList { while (rows.moveToNext()) add(rows.getString(3)) }
         }
 

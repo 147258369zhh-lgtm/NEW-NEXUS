@@ -29,13 +29,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -62,28 +61,33 @@ internal fun StructuredUserInputCard(
     onSubmit: (String) -> Unit,
     enabled: Boolean = true,
     onLater: (() -> Unit)? = null,
+    onCancel: (() -> Unit)? = null,
 ) {
-    var selected by rememberSaveable(part.requestId) { mutableStateOf<Map<String, Set<String>>>(emptyMap()) }
-    var texts by rememberSaveable(part.requestId) { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var others by rememberSaveable(part.requestId) { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var custom by rememberSaveable(part.requestId) { mutableStateOf<Set<String>>(emptySet()) }
+    var selected by remember(part.requestId) { mutableStateOf<Map<String, Set<String>>>(emptyMap()) }
+    var texts by remember(part.requestId) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var others by remember(part.requestId) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var custom by remember(part.requestId) { mutableStateOf<Set<String>>(emptySet()) }
     var error by remember(part.requestId) { mutableStateOf<String?>(null) }
     val colors = MiuixTheme.colorScheme
+    val dark = colors.surface.luminance() < 0.42f
     val accent = colors.primary
+    val blockShape = remember { smoothShape(16.dp) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         part.questions.forEachIndexed { index, question ->
             val kindLabel = when (question.kind) {
                 "multiple" -> if (question.maxSelections in 2..10) "可多选（最多 ${question.maxSelections} 项）" else "可多选"
                 "text" -> "自由回答"
                 else -> "单选"
             }
+            // Clean borderless tonal question section inside the sheet (no double/triple nested glass borders)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .nexoGlassSurface(cornerRadius = 20.dp, elevated = false, shadowElevation = 1.dp)
+                    .clip(blockShape)
+                    .background(colors.onSurface.copy(alpha = if (dark) 0.055f else 0.036f), blockShape)
                     .padding(horizontal = 14.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(11.dp),
             ) {
                 // 问题编号胶囊 + 题型标签
                 Row(
@@ -97,8 +101,8 @@ internal fun StructuredUserInputCard(
                     ) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(accent.copy(alpha = 0.16f))
+                                .clip(smoothShape(8.dp))
+                                .background(accent.copy(alpha = if (dark) 0.20f else 0.13f))
                                 .padding(horizontal = 8.dp, vertical = 2.5.dp),
                         ) {
                             Text(
@@ -116,18 +120,19 @@ internal fun StructuredUserInputCard(
                             color = colors.onSurfaceVariantSummary,
                         )
                     }
+                    val forceCustomInput = question.kind != "text" && question.allowOther && question.options.isEmpty()
                     val answeredCount = selected[question.id].orEmpty().size +
-                        (if (question.id in custom && others[question.id]?.isNotBlank() == true) 1 else 0) +
+                        (if ((forceCustomInput || question.id in custom) && others[question.id]?.isNotBlank() == true) 1 else 0) +
                         (if (question.kind == "text" && texts[question.id]?.isNotBlank() == true) 1 else 0)
                     if (answeredCount > 0) {
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(accent.copy(alpha = 0.12f))
+                                .background(accent.copy(alpha = if (dark) 0.20f else 0.13f))
                                 .padding(horizontal = 8.dp, vertical = 2.dp),
                         ) {
                             Text(
-                                text = "已选",
+                                text = if (question.kind == "multiple") "已选 $answeredCount 项" else "已选",
                                 style = MiuixTheme.textStyles.footnote2.copy(
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -143,7 +148,7 @@ internal fun StructuredUserInputCard(
                     text = question.title,
                     style = MiuixTheme.textStyles.body1.copy(
                         fontSize = 15.5.sp,
-                        lineHeight = 22.sp,
+                        lineHeight = 22.5.sp,
                         fontWeight = FontWeight.SemiBold,
                     ),
                     color = colors.onSurface,
@@ -151,7 +156,7 @@ internal fun StructuredUserInputCard(
 
                 // 选项列表
                 if (question.options.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                         question.options.forEachIndexed { optIdx, option ->
                             val checked = option.id in selected[question.id].orEmpty()
                             DecisionOption(
@@ -209,7 +214,7 @@ internal fun StructuredUserInputCard(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 } else if (question.allowOther) {
-                    val expanded = question.id in custom
+                    val expanded = question.options.isEmpty() || question.id in custom
                     AnimatedVisibility(
                         visible = expanded,
                         enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
@@ -222,7 +227,8 @@ internal fun StructuredUserInputCard(
                                 error = null
                             },
                             enabled = enabled,
-                            label = "填写你的具体决定或补充说明…",
+                            label = "补充说明",
+                            supportingText = "填写你的具体决定或补充说明",
                             maxLines = 4,
                             modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                         )
@@ -251,6 +257,7 @@ internal fun StructuredUserInputCard(
             onLater = onLater,
             enableSubmit = enabled,
             enabled = enabled,
+            onCancel = onCancel,
             onSubmit = {
                 val answers = JSONArray()
                 part.questions.forEach { question ->
@@ -268,7 +275,9 @@ internal fun StructuredUserInputCard(
                             .put("text", texts[question.id].orEmpty())
                             .put(
                                 "other_text",
-                                others[question.id].orEmpty().takeIf { question.id in custom }.orEmpty(),
+                                others[question.id].orEmpty()
+                                    .takeIf { question.allowOther && (question.options.isEmpty() || question.id in custom) }
+                                    .orEmpty(),
                             ),
                     )
                 }
@@ -295,19 +304,45 @@ internal fun DecisionOption(
     onSelect: () -> Unit,
 ) {
     val scheme = MiuixTheme.colorScheme
+    val dark = scheme.surface.luminance() < 0.42f
     val accent = scheme.primary
     val appearance = LocalAppearanceSettings.current
     val cornerScale = appearance.buttonCornerScale.coerceIn(0.4f, 1.6f)
+    val cardRadius = (14f * cornerScale).coerceIn(8f, 22f).dp
+    val cardShape = remember(cardRadius) { smoothShape(cardRadius) }
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val badgeShape = if (multiple) RoundedCornerShape(8.dp) else CircleShape
-    val badgeBg by animateColorAsState(
-        targetValue = if (selected) accent else scheme.onSurface.copy(alpha = 0.08f),
-        animationSpec = tween(160),
-        label = "decision-badge-bg",
-    )
-    val letter = if (badgeIndex in 0..25) ('A' + badgeIndex).toString() else "•"
 
+    val cardFill by animateColorAsState(
+        targetValue = when {
+            selected -> accent.copy(alpha = if (dark) 0.17f else 0.10f)
+            pressed && enabled -> scheme.onSurface.copy(alpha = if (dark) 0.10f else 0.06f)
+            else -> scheme.surface.copy(alpha = if (dark) 0.56f else 0.86f)
+        },
+        animationSpec = tween(150),
+        label = "decision-card-fill",
+    )
+    val cardBorder by animateColorAsState(
+        targetValue = when {
+            selected -> accent.copy(alpha = if (dark) 0.72f else 0.58f)
+            else -> scheme.onSurface.copy(alpha = if (dark) 0.12f else 0.09f)
+        },
+        animationSpec = tween(150),
+        label = "decision-card-border",
+    )
+    val indicatorShape = if (multiple) smoothShape(6.dp) else CircleShape
+    val indicatorFill by animateColorAsState(
+        targetValue = if (selected) accent else Color.Transparent,
+        animationSpec = tween(150),
+        label = "decision-ind-fill",
+    )
+    val indicatorBorder by animateColorAsState(
+        targetValue = if (selected) accent else scheme.onSurfaceVariantSummary.copy(alpha = 0.48f),
+        animationSpec = tween(150),
+        label = "decision-ind-border",
+    )
+
+    // Clean single-layer option card with crisp radio/checkbox indicator (no nested glass borders)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -316,88 +351,95 @@ internal fun DecisionOption(
                 this.selected = selected
                 role = if (multiple) Role.Checkbox else Role.RadioButton
             }
-            .nexoPressScale(interaction, enabled = enabled, pressedScale = 0.965f, label = "decision-opt-$label")
-            .nexoControlSurface(
-                cornerRadius = (15f * cornerScale).coerceIn(8f, 24f).dp,
-                accent = accent,
-                elevated = selected,
-                selected = selected,
-                pressed = pressed && enabled,
-                shadowElevation = if (selected) 1.5.dp else 0.dp,
+            .nexoPressScale(interaction, enabled = enabled, pressedScale = 0.975f, label = "decision-opt-$label")
+            .clip(cardShape)
+            .background(cardFill, cardShape)
+            .border(
+                width = if (selected) 1.dp else 0.6.dp,
+                color = cardBorder,
+                shape = cardShape,
             )
             .clickable(
                 interactionSource = interaction,
-                indication = null,
+                indication = nexoRippleIndication(),
                 enabled = enabled,
                 onClick = onSelect,
             )
-            .padding(horizontal = 13.dp, vertical = 11.dp),
+            .padding(horizontal = 13.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // 左侧灵动序号/勾选徽章
+        // Clear Radio / Checkbox state control
         Box(
             modifier = Modifier
-                .size(26.dp)
-                .clip(badgeShape)
-                .background(
-                    if (selected) {
-                        Brush.verticalGradient(listOf(accent.copy(alpha = 0.92f), accent))
-                    } else {
-                        Brush.verticalGradient(listOf(badgeBg, badgeBg))
-                    },
-                )
+                .size(22.dp)
+                .clip(indicatorShape)
+                .background(indicatorFill, indicatorShape)
                 .border(
-                    width = if (selected) 0.8.dp else 0.6.dp,
-                    color = if (selected) Color.White.copy(alpha = 0.45f) else scheme.onSurface.copy(alpha = 0.14f),
-                    shape = badgeShape,
+                    width = if (selected) 0.dp else 1.5.dp,
+                    color = indicatorBorder,
+                    shape = indicatorShape,
                 ),
             contentAlignment = Alignment.Center,
         ) {
             if (selected) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = null,
-                    modifier = Modifier.size(15.dp),
-                    tint = Color.White,
-                )
+                if (multiple) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = Color.White,
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(Color.White),
+                    )
+                }
             } else if (isCustomOption) {
                 Icon(
                     imageVector = Icons.Rounded.EditNote,
                     contentDescription = null,
-                    modifier = Modifier.size(15.dp),
+                    modifier = Modifier.size(13.dp),
                     tint = scheme.onSurfaceVariantSummary,
-                )
-            } else {
-                Text(
-                    text = letter,
-                    style = MiuixTheme.textStyles.footnote2.copy(
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    color = scheme.onSurfaceVariantSummary,
                 )
             }
         }
 
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            Text(
-                text = label,
-                style = MiuixTheme.textStyles.body2.copy(
-                    fontSize = 14.5.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                ),
-                color = if (selected) accent else scheme.onSurface,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (!isCustomOption && badgeIndex in 0..25) {
+                    Text(
+                        text = "${'A' + badgeIndex}.",
+                        style = MiuixTheme.textStyles.footnote1.copy(
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = if (selected) accent else scheme.onSurfaceVariantSummary,
+                    )
+                }
+                Text(
+                    text = label,
+                    style = MiuixTheme.textStyles.body2.copy(
+                        fontSize = 14.5.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    color = if (selected) accent else scheme.onSurface,
+                )
+            }
             if (description.isNotBlank()) {
                 Text(
                     text = description,
                     style = MiuixTheme.textStyles.footnote2.copy(
                         fontSize = 12.sp,
-                        lineHeight = 16.5.sp,
+                        lineHeight = 17.sp,
                     ),
                     color = scheme.onSurfaceVariantSummary,
                 )
@@ -412,22 +454,33 @@ internal fun DecisionFooter(
     enableSubmit: Boolean,
     enabled: Boolean,
     onSubmit: () -> Unit,
+    onCancel: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 6.dp, bottom = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        onLater?.let {
+        onCancel?.let {
             TextButton(
-                text = "稍后决定",
+                text = "取消",
                 onClick = it,
                 enabled = enabled,
                 minHeight = 46.dp,
                 cornerRadius = 15.dp,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(0.78f),
+            )
+        }
+        onLater?.let {
+            TextButton(
+                text = "稍后",
+                onClick = it,
+                enabled = enabled,
+                minHeight = 46.dp,
+                cornerRadius = 15.dp,
+                modifier = Modifier.weight(0.86f),
             )
         }
         TextButton(
@@ -437,7 +490,7 @@ internal fun DecisionFooter(
             minHeight = 46.dp,
             cornerRadius = 15.dp,
             colors = ButtonDefaults.textButtonColorsPrimary(),
-            modifier = Modifier.weight(if (onLater != null) 1.38f else 1f),
+            modifier = Modifier.weight(if (onLater != null || onCancel != null) 1.38f else 1f),
         )
     }
 }

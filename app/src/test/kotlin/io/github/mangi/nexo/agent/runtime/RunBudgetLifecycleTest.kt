@@ -190,7 +190,7 @@ class RunBudgetLifecycleTest {
                 subagentTools = false, autoCompactionEnabled = false)
             val failure = assertThrows(AgentModelExecutionException::class.java) {
                 AgentModelClient.complete(config, "fixture", AgentModelClient.ToolExecutor { call ->
-                    RuntimeInvocationScope.withController(controller) {
+                    RuntimeInvocationScope.withControllerSuspend(controller) {
                         AgentModelClient.ToolResult(WorkflowToolExecutor.execute(context, "budget-session", call.name,
                             JSONObject(call.argumentsJson)).toString())
                     }
@@ -219,7 +219,7 @@ class RunBudgetLifecycleTest {
             val guard = AgentRunBudgetGuard(RunBudget(hardToolCalls = 8),
                 approveHardLimit = { RunBudgetConfirmation.await(controller, it) })
             guard.watch(controller).use {
-                val created = RuntimeInvocationScope.withController(controller) {
+                val created = RuntimeInvocationScope.withControllerSuspend(controller) {
                     WorkflowToolExecutor.execute(context, "budget-session", "goal_manage", JSONObject().put("action", "create")
                         .put("objective", "保留同一目标").put("hard_tool_calls", 2))
                 }.getJSONObject("goal")
@@ -230,7 +230,7 @@ class RunBudgetLifecycleTest {
                     NexoAppControlConfirmation.approve(pending.id)
                     withTimeout(3_000) { execution.await() }
                     val extended = guard.effectiveBudget()
-                    val revised = RuntimeInvocationScope.withController(controller) {
+                    val revised = RuntimeInvocationScope.withControllerSuspend(controller) {
                         WorkflowToolExecutor.execute(context, "budget-session", "goal_manage", JSONObject().put("action", "revise")
                             .put("goal_id", created.getString("goal_id")).put("expected_revision", created.getLong("revision")))
                     }
@@ -294,7 +294,7 @@ class RunBudgetLifecycleTest {
         }
     }
 
-    @Test fun goalCreatedInsideTheActualToolCallImmediatelyRestrictsItsActiveGuardAndPersists() {
+    @Test fun goalCreatedInsideTheActualToolCallImmediatelyRestrictsItsActiveGuardAndPersists() = runBlocking {
         val budget = RunBudget(hardRounds = 8, hardToolCalls = 8, hardDurationMs = 60_000)
         NexoExecutionStore(context).use { store ->
             val recorder = NexoExecutionRecorder(store, request(budget)); val controller = AgentRunController()
@@ -302,7 +302,7 @@ class RunBudgetLifecycleTest {
             val guard = AgentRunBudgetGuard(budget)
             guard.watch(controller).use {
                 guard.checkRound(1); guard.reserveToolCalls(2)
-                val result = RuntimeInvocationScope.withController(controller) {
+                val result = RuntimeInvocationScope.withControllerSuspend(controller) {
                     WorkflowToolExecutor.execute(context, "budget-session", "goal_manage", JSONObject().put("action", "create")
                         .put("objective", "fixture goal").put("hard_rounds", 2).put("hard_tool_calls", 2))
                 }

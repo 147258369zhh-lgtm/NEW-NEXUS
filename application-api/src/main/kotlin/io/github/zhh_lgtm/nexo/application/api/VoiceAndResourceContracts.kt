@@ -1,5 +1,11 @@
 package io.github.zhh_lgtm.nexo.application.api
 
+import io.github.zhh_lgtm.nexo.kernel.api.VoiceAudioOwner
+import io.github.zhh_lgtm.nexo.kernel.api.VoiceSessionSnapshot as KernelVoiceSessionSnapshot
+import io.github.zhh_lgtm.nexo.kernel.api.VoiceSessionState as KernelVoiceSessionState
+import io.github.zhh_lgtm.nexo.kernel.api.VoiceSessionSurface
+import io.github.zhh_lgtm.nexo.kernel.api.VoiceTransportMode
+
 enum class VoiceState {
     IDLE,
     LISTENING,
@@ -10,11 +16,45 @@ enum class VoiceState {
     FAILED,
 }
 
+fun VoiceState.toKernelSessionState(): KernelVoiceSessionState = when (this) {
+    VoiceState.IDLE -> KernelVoiceSessionState.IDLE
+    VoiceState.LISTENING -> KernelVoiceSessionState.LISTENING
+    VoiceState.TRANSCRIBING -> KernelVoiceSessionState.TRANSCRIBING
+    VoiceState.THINKING -> KernelVoiceSessionState.THINKING
+    VoiceState.SPEAKING -> KernelVoiceSessionState.SPEAKING
+    VoiceState.INTERRUPTED -> KernelVoiceSessionState.INTERRUPTED
+    VoiceState.FAILED -> KernelVoiceSessionState.FAILED
+}
+
+fun KernelVoiceSessionState.toApplicationVoiceState(): VoiceState = when (this) {
+    KernelVoiceSessionState.IDLE -> VoiceState.IDLE
+    KernelVoiceSessionState.STARTING, KernelVoiceSessionState.LISTENING -> VoiceState.LISTENING
+    KernelVoiceSessionState.TRANSCRIBING -> VoiceState.TRANSCRIBING
+    KernelVoiceSessionState.THINKING -> VoiceState.THINKING
+    KernelVoiceSessionState.SPEAKING -> VoiceState.SPEAKING
+    KernelVoiceSessionState.INTERRUPTED, KernelVoiceSessionState.STOPPING -> VoiceState.INTERRUPTED
+    KernelVoiceSessionState.FAILED -> VoiceState.FAILED
+}
+
 enum class AudioOwner {
     NONE,
     USER,
     ASSISTANT_CAPTURE,
     ASSISTANT_PLAYBACK,
+}
+
+fun AudioOwner.toKernelAudioOwner(): VoiceAudioOwner = when (this) {
+    AudioOwner.NONE -> VoiceAudioOwner.NONE
+    AudioOwner.USER -> VoiceAudioOwner.USER
+    AudioOwner.ASSISTANT_CAPTURE -> VoiceAudioOwner.ASSISTANT_CAPTURE
+    AudioOwner.ASSISTANT_PLAYBACK -> VoiceAudioOwner.ASSISTANT_PLAYBACK
+}
+
+fun VoiceAudioOwner.toApplicationAudioOwner(): AudioOwner = when (this) {
+    VoiceAudioOwner.NONE -> AudioOwner.NONE
+    VoiceAudioOwner.USER -> AudioOwner.USER
+    VoiceAudioOwner.ASSISTANT_CAPTURE, VoiceAudioOwner.DUPLEX -> AudioOwner.ASSISTANT_CAPTURE
+    VoiceAudioOwner.ASSISTANT_PLAYBACK -> AudioOwner.ASSISTANT_PLAYBACK
 }
 
 sealed interface VoiceTransition {
@@ -33,6 +73,25 @@ data class VoiceSessionSnapshot(
     val audioOwner: AudioOwner = AudioOwner.NONE,
     val turnId: String? = null,
     val errorCode: String? = null,
+) {
+    fun toKernelSnapshot(
+        surface: VoiceSessionSurface? = null,
+        transportMode: VoiceTransportMode = VoiceTransportMode.ONLINE,
+    ): KernelVoiceSessionSnapshot = KernelVoiceSessionSnapshot(
+        state = state.toKernelSessionState(),
+        surface = surface,
+        audioOwner = audioOwner.toKernelAudioOwner(),
+        transportMode = transportMode,
+        turnId = turnId,
+        errorCode = errorCode,
+    )
+}
+
+fun KernelVoiceSessionSnapshot.toApplicationSnapshot(): VoiceSessionSnapshot = VoiceSessionSnapshot(
+    state = state.toApplicationVoiceState(),
+    audioOwner = audioOwner.toApplicationAudioOwner(),
+    turnId = turnId,
+    errorCode = errorCode,
 )
 
 object VoiceStateMachine {

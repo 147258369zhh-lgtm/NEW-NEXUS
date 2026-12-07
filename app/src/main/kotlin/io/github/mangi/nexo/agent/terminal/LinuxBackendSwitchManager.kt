@@ -3,7 +3,6 @@ package io.github.mangi.nexo.agent.terminal
 import android.content.Context
 import android.os.Build
 import io.github.mangi.nexo.core.AndroidAgentLogger
-import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -22,8 +21,10 @@ internal sealed interface LinuxBackendSwitchResult {
 
 /**
  * 在 PRoot（普通模式）与 Root chroot（Root 模式）间切换并自动准备目标运行时：
- * - 优先零删除保护两边已有工具、配置与用户文件；
- * - 首次切换目标未就绪时，严格从本地已校验包仓（rootfs tarball / .deb 仓 / SDK 归档 / 已密封快照）离线物化，无需重新联网。
+ * - Ubuntu 24.04 LTS 共享单一物理 rootfs 与 `/workspace`；
+ * - CHROOT -> PROOT 切换时将共享 rootfs 与工作区中 root 属主文件无损归还给 App UID，
+ *   实现零拷贝瞬切，无需重新解压；
+ * - 首次切换若底座未就绪，严格从本地校验包仓离线物化。
  */
 internal object LinuxBackendSwitchManager {
     suspend fun switchAndPrepare(
@@ -40,46 +41,46 @@ internal object LinuxBackendSwitchManager {
             )
         }
 
+        val effectiveDist = LinuxDistribution.UBUNTU
         val sourceBackend = if (targetBackend == LinuxExecutionBackend.CHROOT) {
             LinuxExecutionBackend.PROOT
         } else {
             LinuxExecutionBackend.CHROOT
         }
-        val sourceRootfs = LinuxEnvironmentPaths.rootfsDir(appContext, distribution, sourceBackend)
-        val targetRootfs = LinuxEnvironmentPaths.rootfsDir(appContext, distribution, targetBackend)
+        val sourceRootfs = LinuxEnvironmentPaths.rootfsDir(appContext, effectiveDist, sourceBackend)
+        val targetRootfs = LinuxEnvironmentPaths.rootfsDir(appContext, effectiveDist, targetBackend)
 
-        // 先从另一端已安装环境无损采集状态清单与既有 .deb 缓存。
         if (LinuxEnvironmentPaths.rootfsReady(sourceRootfs.absolutePath)) {
-            onProgress("正在同步本地包索引与工作区权限…")
-            LinuxOfflinePackageStore.harvestFromRootfs(appContext, distribution, sourceRootfs)
+            onProgress("正在同步共享 Ubuntu 底座与工作区权限…")
+            LinuxOfflinePackageStore.harvestFromRootfs(appContext, effectiveDist, sourceRootfs)
         }
         if (targetBackend == LinuxExecutionBackend.PROOT) {
+            // CHROOT -> PROOT：归还共享 rootfs 与工作区的 App UID 属主，保障瞬切零拷贝可用。
+            if (targetRootfs.isDirectory) {
+                UbuntuEnvironmentInstaller.normalizeSharedRootfsOwnership(appContext, targetRootfs)
+            }
             LinuxOfflinePackageStore.restoreWorkspaceOwnership(appContext)
         }
 
-        LinuxEnvironmentSettingsRepository.selectBackend(distribution, targetBackend)
+        LinuxEnvironmentSettingsRepository.selectBackend(effectiveDist, targetBackend)
 
-        if (distribution != LinuxDistribution.DEBIAN) {
-            return@withContext LinuxBackendSwitchResult.Switched(
-                backend = targetBackend,
-                preparedOffline = false,
-                summary = "已切换到 ${targetBackend.wireName}",
-            )
-        }
-
-        val targetInstaller = DebianEnvironmentInstaller(appContext, backend = targetBackend)
+        val targetInstaller = UbuntuEnvironmentInstaller(appContext, backend = targetBackend)
         val targetStatus = targetInstaller.status()
         if (targetStatus.state == DebianEnvironmentState.READY) {
-            // 已有安装：保留已有系统、工具和用户配置，不覆盖现有目录。
-            LinuxOfflinePackageStore.harvestFromRootfs(appContext, distribution, targetRootfs)
+            LinuxOfflinePackageStore.harvestFromRootfs(appContext, effectiveDist, targetRootfs)
+            val sharedHint = if (sourceRootfs.canonicalPath == targetRootfs.canonicalPath) {
+                "已瞬切至 ${targetBackend.wireName}，继续共享同一 Ubuntu 24.04 系统与所有已装工具"
+            } else {
+                "已切换到 ${targetBackend.wireName}，并保留原有系统配置与已安装工具"
+            }
             return@withContext LinuxBackendSwitchResult.Switched(
                 backend = targetBackend,
                 preparedOffline = false,
-                summary = "已切换到 ${targetBackend.wireName}，并保留原有系统配置与已安装工具",
+                summary = sharedHint,
             )
         }
 
-        val rootfsArtifact = DebianEnvironmentInstaller.artifactForAbis(Build.SUPPORTED_ABIS.toList())
+        val rootfsArtifact = UbuntuEnvironmentInstaller.artifactForAbis(Build.SUPPORTED_ABIS.toList())
         val archiveReady = rootfsArtifact != null &&
             VerifiedArtifactDownloader().verify(rootfsArtifact, LinuxOfflinePackageStore.rootfsFile(appContext, rootfsArtifact))
 
@@ -87,15 +88,15 @@ internal object LinuxBackendSwitchManager {
             return@withContext LinuxBackendSwitchResult.Switched(
                 backend = targetBackend,
                 preparedOffline = false,
-                summary = "已切换到 ${targetBackend.wireName}；本地尚未缓存 ${rootfsArtifact?.fileName ?: "Debian 13"} 校验包，请点击安装一次后即可离线切换",
+                summary = "已切换到 ${targetBackend.wireName}；本地尚未缓存 ${rootfsArtifact?.fileName ?: "Ubuntu 24.04"} 校验包，请点击安装一次后即可离线切换",
             )
         }
 
-        onProgress("正在从本地校验包离线准备 Debian 13 (${targetBackend.wireName})…")
+        onProgress("正在从本地校验包离线准备 Ubuntu 24.04 (${targetBackend.wireName})…")
         val baseResult = targetInstaller.materializeOffline { progress ->
             val hint = when (progress.stage) {
                 DebianInstallStage.CHECKING -> "校验本地安装包完整性…"
-                DebianInstallStage.EXTRACTING -> "离线解压 Debian 13 系统底座…"
+                DebianInstallStage.EXTRACTING -> "离线解压 Ubuntu 24.04 系统底座…"
                 DebianInstallStage.INSTALLING_TOOLS -> "离线安装基础 CLI 工具链…"
                 else -> "准备中…"
             }
@@ -105,7 +106,7 @@ internal object LinuxBackendSwitchManager {
             is DebianInstallResult.Failed -> {
                 return@withContext LinuxBackendSwitchResult.Failed(
                     targetBackend,
-                    baseResult.message ?: "离线准备 Debian 13 失败",
+                    baseResult.message ?: "离线准备 Ubuntu 24.04 失败",
                 )
             }
             DebianInstallResult.RootUnavailable,
@@ -123,20 +124,20 @@ internal object LinuxBackendSwitchManager {
             DebianInstallResult.AlreadyReady -> Unit
         }
 
-        val manifest = LinuxOfflinePackageStore.readManifest(appContext, distribution)
+        val manifest = LinuxOfflinePackageStore.readManifest(appContext, effectiveDist)
         val replayed = mutableListOf<String>()
         val skipped = mutableListOf<String>()
         val profileLookup = (LinuxPackageProfiles.ALL +
             listOfNotNull(
-                LinuxPlaywrightProfile.profile.takeIf { it.specs.containsKey(distribution) },
-                LinuxFridaClientProbe.profile(targetBackend).takeIf { LinuxFridaClientProbe.supports(distribution) },
+                LinuxPlaywrightProfile.profile.takeIf { it.specs.containsKey(effectiveDist) },
+                LinuxFridaClientProbe.profile(targetBackend).takeIf { LinuxFridaClientProbe.supports(effectiveDist) },
             )).associateBy { it.id }
 
         val orderedIds = resolveProfileOrder(manifest.installedProfiles, profileLookup)
         for (profileId in orderedIds) {
             val profile = profileLookup[profileId] ?: continue
             onProgress("正在离线部署 ${profile.displayName}…")
-            val res = LinuxPackageProfileInstaller(appContext, distribution, profile, targetBackend)
+            val res = LinuxPackageProfileInstaller(appContext, effectiveDist, profile, targetBackend)
                 .install(force = false, repair = false, offlineOnly = true) { }
             when (res) {
                 PackageProfileInstallResult.Installed,
@@ -150,7 +151,7 @@ internal object LinuxBackendSwitchManager {
 
         if (manifest.apkAnalysisInstalled) {
             onProgress("正在离线部署 APK 分析与回编译工具链…")
-            val apkRes = LinuxApkAnalysisInstaller(appContext, distribution, backend = targetBackend)
+            val apkRes = LinuxApkAnalysisInstaller(appContext, effectiveDist, backend = targetBackend)
                 .install(force = false, offlineOnly = true)
             if (apkRes == ApkAnalysisInstallResult.Installed || apkRes == ApkAnalysisInstallResult.AlreadyReady) {
                 replayed += "apk_analysis"

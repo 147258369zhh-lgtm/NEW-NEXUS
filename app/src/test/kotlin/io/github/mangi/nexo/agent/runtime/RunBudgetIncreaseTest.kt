@@ -22,10 +22,10 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36], application = Application::class)
 class RunBudgetIncreaseTest {
     private val context get() = RuntimeEnvironment.getApplication()
-    private fun invoke(controller: AgentRunController, args: JSONObject) = RuntimeInvocationScope.withController(controller) {
+    private suspend fun invoke(controller: AgentRunController, args: JSONObject) = RuntimeInvocationScope.withControllerSuspend(controller) {
         WorkflowToolExecutor.execute(context, "increase-session", "goal_manage", args)
     }
-    private fun create(controller: AgentRunController) = invoke(controller, JSONObject().put("action", "create")
+    private suspend fun create(controller: AgentRunController) = invoke(controller, JSONObject().put("action", "create")
         .put("objective", "fixture objective").put("soft_rounds", 2).put("hard_rounds", 2)
         .put("soft_tool_calls", 6).put("hard_tool_calls", 6).put("cost_limit_micros", 100))
         .getJSONObject("goal").getString("goal_id")

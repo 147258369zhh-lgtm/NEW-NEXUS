@@ -1,11 +1,15 @@
 package io.github.mangi.nexo.ui.components
 
 import android.app.Application
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.mangi.nexo.agent.workflow.*
 import io.github.mangi.nexo.ui.screens.memory.MemoryLearningPresentationTest.Panel
@@ -28,6 +32,32 @@ import org.robolectric.annotation.SQLiteMode
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class NotebookPresentationTest {
     @After fun closeDatabase() = NotebookDatabase.closeForTests()
+
+    @Test fun doubleColumnCardsKeepEqualBoundsAndVoicePlaybackWithDifferentPreviews() {
+        val repository = NotebookRepository(RuntimeEnvironment.getApplication())
+        val short = NotebookSummary("a", "短记", "", 1234, null, false, null, 1, 0, null)
+        val voice = short.copy(id = "b", title = "长标题".repeat(12), preview = "正文".repeat(72),
+            pinned = true, attachmentCount = 2, recording = "sample.wav")
+        val sizes = mutableMapOf<String, IntSize>()
+        var played: String? = null
+        Panel(fontScale = 1.15f) {
+            Row {
+                for (note in listOf(short, voice)) {
+                    Box(Modifier.weight(1f).onSizeChanged { sizes[note.id] = it }) {
+                        NotebookCard(note, uniformHeight = true, selected = false, repository = repository,
+                            onClick = {}, onLongClick = {}, allowPlayback = true, playing = null, onPlay = { played = it })
+                    }
+                }
+            }
+        }.use { panel ->
+            panel.await { sizes.size == 2 && "播放语音笔记" in panel.descriptions() }
+            assertTrue(sizes.getValue(short.id).height > 0)
+            assertEquals(sizes.getValue(short.id).height, sizes.getValue(voice.id).height)
+            assertTrue(kotlin.math.abs(sizes.getValue(short.id).width - sizes.getValue(voice.id).width) <= 1)
+            panel.clickDescription("播放语音笔记")
+            assertEquals(voice.recording, played)
+        }
+    }
 
     @Test fun manualSaveReturnsToHomeAndTheNoteReopensAtLargeFont() {
         Panel(dark = true, fontScale = 1.4f) {

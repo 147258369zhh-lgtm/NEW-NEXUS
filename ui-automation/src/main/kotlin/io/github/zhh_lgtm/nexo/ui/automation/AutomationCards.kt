@@ -32,10 +32,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import top.yukonga.miuix.kmp.basic.HorizontalDivider
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalNexoThemeTokens
+import io.github.zhh_lgtm.nexo.ui.foundation.NexoHairlineDivider
+import io.github.zhh_lgtm.nexo.ui.foundation.nexoTokenWellSurface
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Immutable
@@ -81,8 +82,9 @@ fun AutomationOverviewCard(
     onMaxConcurrentRunsChange: (Int) -> Unit,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
+    val themeTokens = LocalNexoThemeTokens.current
     chrome.Card(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = themeTokens.spacing.pageHorizontal, vertical = 6.dp),
         insideMargin = PaddingValues(0.dp),
     ) {
         Column(Modifier.fillMaxWidth()) {
@@ -115,17 +117,16 @@ fun AutomationOverviewCard(
                 )
             }
             if (expanded) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(start = 64.dp, end = 16.dp),
-                    thickness = 0.5.dp,
-                    color = MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.55f),
+                NexoHairlineDivider(
+                    startInset = 64.dp,
+                    endInset = themeTokens.spacing.rowHorizontal,
                 )
                 Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    modifier = Modifier.padding(horizontal = themeTokens.spacing.rowHorizontal, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().squircleSurface(MiuixTheme.colorScheme.surfaceContainerHigh, 12.dp),
+                        modifier = Modifier.fillMaxWidth().nexoTokenWellSurface(cornerRadius = themeTokens.radius.sm),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f).padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -135,6 +136,7 @@ fun AutomationOverviewCard(
                                 style = MiuixTheme.textStyles.footnote1,
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         chrome.MonitorSwitch(
@@ -172,8 +174,9 @@ fun AutomationTaskCard(
     onRun: () -> Unit,
     onDuplicate: () -> Unit,
 ) {
+    val themeTokens = LocalNexoThemeTokens.current
     chrome.Card(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = themeTokens.spacing.pageHorizontal, vertical = 5.dp),
         insideMargin = PaddingValues(0.dp),
     ) {
         Column(Modifier.fillMaxWidth()) {
@@ -211,13 +214,13 @@ fun AutomationTaskCard(
                             state.prompt,
                             style = MiuixTheme.textStyles.body2,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            maxLines = 2,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                     val metaSummary = buildList {
                         add(state.triggerLabel)
-                        add("${state.stepCount} 步")
+                        if (state.stepCount > 0) add("${state.stepCount} 步")
                         state.detail?.takeIf(String::isNotBlank)?.let(::add)
                         state.nextRunTime?.let { add("下次 $it") }
                     }.joinToString(" · ")
@@ -237,56 +240,64 @@ fun AutomationTaskCard(
                     }
                 }
             }
-            HorizontalDivider(
-                modifier = Modifier.padding(start = 62.dp, end = 16.dp),
-                thickness = 0.5.dp,
-                color = MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.55f),
+            NexoHairlineDivider(
+                startInset = 62.dp,
+                endInset = themeTokens.spacing.rowHorizontal,
             )
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 12.dp, top = 7.dp, bottom = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(modifier = Modifier.weight(1f)) {
-                    if (state.latestRunSummary != null) {
-                        Text(
-                            text = "最近运行 · ${state.latestRunSummary}",
-                            modifier = Modifier.clickable(onClick = onOpenRun),
-                            style = MiuixTheme.textStyles.footnote1.copy(fontWeight = FontWeight.Medium),
-                            color = MiuixTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    } else {
-                        Text(
-                            text = "尚未产生运行记录",
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                            maxLines = 1,
-                        )
-                    }
+                if (state.latestRunSummary != null) {
+                    Text(
+                        text = "最近运行 · ${state.latestRunSummary}",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenRun)
+                            .padding(horizontal = 2.dp),
+                        style = MiuixTheme.textStyles.footnote1.copy(fontWeight = FontWeight.Medium),
+                        color = MiuixTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    Text(
+                        text = "尚未产生运行记录",
+                        modifier = Modifier.padding(horizontal = 2.dp),
+                        style = MiuixTheme.textStyles.footnote1,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    chrome.Action(
-                        text = if (state.enabled) "暂停" else "恢复",
-                        icon = if (state.enabled) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        onClick = onToggle,
-                    )
-                    chrome.Action(
-                        text = "立即运行",
-                        icon = Icons.Rounded.PlayCircle,
-                        onClick = onRun,
-                    )
-                    chrome.Action(
-                        text = "复制",
-                        icon = Icons.Rounded.ContentCopy,
-                        onClick = onDuplicate,
-                    )
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        chrome.Action(
+                            text = if (state.enabled) "暂停" else "恢复",
+                            icon = if (state.enabled) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            onClick = onToggle,
+                        )
+                    }
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        chrome.Action(
+                            text = "立即运行",
+                            icon = Icons.Rounded.PlayCircle,
+                            onClick = onRun,
+                        )
+                    }
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        chrome.Action(
+                            text = "复制",
+                            icon = Icons.Rounded.ContentCopy,
+                            onClick = onDuplicate,
+                        )
+                    }
                 }
             }
         }

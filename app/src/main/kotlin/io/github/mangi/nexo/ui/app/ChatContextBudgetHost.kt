@@ -13,7 +13,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.mangi.nexo.data.model.ModelRoleBinding
-import io.github.mangi.nexo.data.model.hasUsableConnection
 import io.github.mangi.nexo.data.repository.ProviderRepository
 import io.github.mangi.nexo.fork.conversations.ConversationExtensionRepository
 import io.github.mangi.nexo.ui.components.LocalNexoInDialogWindow
@@ -21,6 +20,7 @@ import io.github.mangi.nexo.ui.components.NexoGlassPopupSurface
 import io.github.mangi.nexo.ui.components.NexoTextButton
 import io.github.mangi.nexo.ui.components.NexoTextField
 import io.github.mangi.nexo.ui.components.TrackNexoActiveOverlay
+import io.github.mangi.nexo.ui.components.UnifiedModelPickerCatalog
 import io.github.mangi.nexo.ui.components.nexoControlSurface
 import io.github.mangi.nexo.ui.navigation.EntryBackHandler
 import io.github.zhh_lgtm.nexo.ui.chat.ChatCompactionBinding
@@ -42,10 +42,12 @@ internal fun ConversationContextBudgetDialog(
     val context = LocalContext.current
     val providers by ProviderRepository.providersFlow().collectAsStateWithLifecycle(initialValue = emptyList())
     val choices = remember(providers) {
-        providers.mapNotNull { provider ->
-            if (!provider.isEnabled || !provider.hasUsableConnection()) return@mapNotNull null
-            val models = provider.models.filter { it.isEnabled }.map { ChatCompactionModel(it.id, it.displayName) }
-            if (models.isEmpty()) null else ChatCompactionProvider(provider.id, provider.name, models)
+        UnifiedModelPickerCatalog.filterUsableGroups(providers).map { group ->
+            ChatCompactionProvider(
+                id = group.providerId,
+                name = group.providerName,
+                models = group.models.map { ChatCompactionModel(it.id, it.displayName) },
+            )
         }
     }
     ChatContextBudgetDialog(

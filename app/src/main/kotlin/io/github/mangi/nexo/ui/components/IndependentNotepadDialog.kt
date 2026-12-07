@@ -46,7 +46,6 @@ import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
@@ -76,7 +75,7 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -156,7 +155,7 @@ internal fun IndependentNotepadDialog(
     var audioBusy by remember { mutableStateOf(false) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
     var playing by remember { mutableStateOf<String?>(null) }
-    val recording by NotebookRecording.state.collectAsState()
+    val recording by NotebookRecording.state.collectAsStateWithLifecycle()
     var recordingPage by rememberSaveable { mutableStateOf(recording.active) }
     LaunchedEffect(showRecording) {
         if (showRecording) {
@@ -186,13 +185,13 @@ internal fun IndependentNotepadDialog(
     var aiLimit by remember { mutableIntStateOf(60) }
     val folders by remember(model.ready) {
         if (model.ready) model.repository.folders() else flowOf(emptyList())
-    }.collectAsState(initial = emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val notes by remember(model.ready, folder, searchQuery, limit) {
         if (model.ready) model.repository.summaries(folder, searchQuery, limit) else flowOf(emptyList())
-    }.collectAsState(initial = emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val aiNotes by remember(model.ready, aiPage, aiChoosing, aiLimit) {
         if (model.ready && aiPage && aiChoosing) model.repository.summaries("all", "", aiLimit) else flowOf(emptyList())
-    }.collectAsState(initial = emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val camera = remember(context.applicationContext) { NotebookCameraCapture(context) }
     var cameraName by rememberSaveable { mutableStateOf<String?>(null) }
     var cameraOwner by rememberSaveable { mutableStateOf<String?>(null) }
@@ -718,6 +717,7 @@ internal fun IndependentNotepadDialog(
                                             items(notes, key = { it.id }) { note ->
                                                 NotebookCard(
                                                     note = note,
+                                                    uniformHeight = columns == 2,
                                                     selected = note.id in selection,
                                                     repository = model.repository,
                                                     onClick = {
@@ -1040,23 +1040,6 @@ internal fun IndependentNotepadDialog(
                     })
                 }
             }
-        }
-    }
-}
-
-@Composable
-internal fun NotebookSheet(title: String, onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    NexoWindowDialog(show = true, title = title, onDismissRequest = onClose) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(max = 540.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            content()
-            Spacer(Modifier.height(2.dp))
-            NotebookPill("关闭", Icons.Rounded.Close, onClose, modifier = Modifier.fillMaxWidth(), height = NotebookPrimaryButtonHeight)
         }
     }
 }

@@ -84,8 +84,18 @@ internal object SharedFolderMounts {
         sourcePath: String,
         existing: List<SharedFolderMount>,
         extraForbiddenRoots: List<String> = emptyList(),
+        workspacePath: String? = TerminalRuntime.userWorkspacePath,
     ): SourceError? {
         val normalized = normalizeSourcePath(sourcePath) ?: return SourceError.INVALID_PATH
+        val normalizedWorkspace = workspacePath?.let(::normalizeSourcePath)
+        if (normalizedWorkspace != null && (
+                normalized == normalizedWorkspace ||
+                    normalized.startsWith("$normalizedWorkspace/") ||
+                    normalizedWorkspace.startsWith("$normalized/")
+                )
+        ) {
+            return SourceError.FORBIDDEN_ROOT
+        }
         val forbidden = FORBIDDEN_ROOTS + extraForbiddenRoots.mapNotNull(::normalizeSourcePath)
         if (forbidden.any { normalized == it || normalized.startsWith("$it/") }) {
             return SourceError.FORBIDDEN_ROOT

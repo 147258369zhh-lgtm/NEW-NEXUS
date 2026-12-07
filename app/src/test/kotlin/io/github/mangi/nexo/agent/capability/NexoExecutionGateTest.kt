@@ -67,48 +67,55 @@ class NexoExecutionGateTest {
         assertEquals(CapabilityAuthorization.Allowed, result)
     }
 
-    @Test fun pluginDraftDoesNotTurnIntoAUserGrantAtTheToolGate() = runBlocking {
-        val controller = AgentRunController().apply { recordSourcePlugins(setOf("fixture.plugin")) }
-        val expiry = System.currentTimeMillis() + 60_000
-        val denied = NexoExecutionGate.authorize(context, request(), "write_file",
-            JSONObject().put("path", "fixture.txt").put("content", "fixture"),
-            controller, expiry) as CapabilityAuthorization.Denied
-        assertEquals("PLUGIN_ORIGIN_TOOL_NOT_GRANTED", denied.code)
-        assertNull(NexoAppControlConfirmation.pending.value)
-        val entry = io.github.mangi.nexo.agent.approval.ApprovalAuditJournal.get(context).records().last()
-        assertEquals("fixture.plugin", entry.getJSONArray("source_plugin_ids").getString(0))
-        assertEquals("PLUGIN_ORIGIN_TOOL_NOT_GRANTED", entry.getString("reason"))
-        assertFalse(entry.has("parameters"))
-    }
+    @Test fun pluginDraftConfirmedFollowsActiveModeAndOptionBRedLinesWithoutDeadEndDenial() = runBlocking {
+        SettingsDataStore.init(context)
+        val originalMode = AgentPermissionPolicy.mode()
+        try {
+            AgentPermissionPolicy.setMode(AgentPermissionMode.SMART_APPROVAL)
+            val controller = AgentRunController().apply { recordSourcePlugins(setOf("fixture.plugin")) }
+            val expiry = System.currentTimeMillis() + 60_000
+            // §1.5: user-sent plugin drafts are PLUGIN_DRAFT_CONFIRMED — governed by active mode, NOT hard-denied.
+            assertEquals(
+                CapabilityAuthorization.Allowed,
+                NexoExecutionGate.authorize(
+                    context, request(), "write_file",
+                    JSONObject().put("path", "fixture.txt").put("content", "fixture"),
+                    controller, expiry,
+                ),
+            )
+            assertEquals(
+                CapabilityAuthorization.Allowed,
+                NexoExecutionGate.authorize(
+                    context, request(), "read_file",
+                    JSONObject().put("path", "/workspace/notes.txt"),
+                    controller, expiry,
+                ),
+            )
+            assertNull(NexoAppControlConfirmation.pending.value)
 
-    @Test fun pluginDraftCannotInducePrivateFileReadsAndEachDenialIsAudited() = runBlocking {
-        val calls = listOf(
-            "read_file" to JSONObject().put("path", "/private/secret.txt"),
-            "read_document" to JSONObject().put("path", "/private/secret.docx"),
-            "grep_files" to JSONObject().put("path", "/private"),
-            "search_files" to JSONObject().put("query", "payroll"),
-            "read_image" to JSONObject().put("path", "/private/screenshot.png"),
-        )
-        for ((name, args) in calls) {
-            val controller = AgentRunController().apply { recordSourcePlugins(setOf("fixture.agent-chat")) }
-            val callId = "plugin-chat-$name"
-            val result = NexoExecutionGate.authorize(context, request(), name, args, controller,
-                System.currentTimeMillis() + 60_000, toolCallId = callId) as CapabilityAuthorization.Denied
-            assertEquals(name, "PLUGIN_ORIGIN_TOOL_NOT_GRANTED", result.code)
-            assertNull(name, NexoAppControlConfirmation.pending.value)
-            val expectedCallRef = io.github.mangi.nexo.agent.control.SettingsControlSnapshots
-                .hash(JSONObject().put("call_id", callId))
-            val entry = io.github.mangi.nexo.agent.approval.ApprovalAuditJournal.get(context).records()
-                .single { it.optString("call_ref") == expectedCallRef }
-            assertEquals(name, "fixture.agent-chat", entry.getJSONArray("source_plugin_ids").getString(0))
-            assertEquals(name, "PLUGIN_ORIGIN_TOOL_NOT_GRANTED", entry.getString("reason"))
-            assertFalse(name, entry.has("parameters"))
-            assertFalse(name, entry.toString().contains("secret"))
-            assertFalse(name, entry.toString().contains("payroll"))
+            // High-risk terminal call prompts local confirmation instead of dead-ending.
+            val execution = async(Dispatchers.Default) {
+                NexoExecutionGate.authorize(
+                    context, request(), "terminal",
+                    JSONObject().put("command", "echo plugin-draft"),
+                    controller, expiry,
+                )
+            }
+            try {
+                val approval = withTimeout(5_000) { NexoAppControlConfirmation.pending.filterNotNull().first() }
+                assertEquals("runtime_tool:terminal", approval.capabilityId)
+                assertTrue(NexoAppControlConfirmation.approve(approval.id))
+                assertEquals(CapabilityAuthorization.Allowed, withTimeout(5_000) { execution.await() })
+            } finally {
+                execution.cancel()
+                NexoAppControlConfirmation.pending.value?.let { NexoAppControlConfirmation.cancel(it.id) }
+            }
+        } finally {
+            AgentPermissionPolicy.setMode(originalMode)
         }
     }
 
-    @Test fun observedDataDoesNotBorrowFullAccessToRunPrivilegedActionsOrSendData() = runBlocking {
+    @Test fun observedDataEnforcesOptionBRl4InEveryModeIncludingFullAccess() = runBlocking {
         SettingsDataStore.init(context)
         val originalMode = AgentPermissionPolicy.mode()
         try {
@@ -123,9 +130,25 @@ class NexoExecutionGateTest {
             assertEquals(CapabilityAuthorization.Allowed,
                 NexoExecutionGate.authorize(context, request(), "terminal",
                     JSONObject().put("command", "fixture-command"), parent, expiry))
+
+            // Once PRIVATE_READ_ONLY (search_contacts) enters the run, RL4 prompts even in FULL_ACCESS!
             parent.dataBoundary.recordResult("search_contacts", "fixture contact", sensitive = true)
-            assertEquals(CapabilityAuthorization.Allowed,
-                NexoExecutionGate.authorize(context, request(), "web_search", search, child, expiry))
+            val rl4FullAccess = async(Dispatchers.Default) {
+                NexoExecutionGate.authorize(context, request(), "web_search", search, child, expiry)
+            }
+            try {
+                val approval = withTimeout(5_000) { NexoAppControlConfirmation.pending.filterNotNull().first() }
+                assertEquals(io.github.zhh_lgtm.nexo.kernel.api.HardRedLine.SENSITIVE_DATA_EXTERNAL_EGRESS, approval.redLine)
+                assertFalse(approval.allowForThisRunOption)
+                assertFalse(approval.learnable)
+                assertTrue(NexoAppControlConfirmation.approve(approval.id))
+                assertEquals(CapabilityAuthorization.Allowed, withTimeout(5_000) { rl4FullAccess.await() })
+            } finally {
+                rl4FullAccess.cancel()
+                NexoAppControlConfirmation.pending.value?.let { NexoAppControlConfirmation.cancel(it.id) }
+            }
+
+            // Cached fetch_url without external URL does not trigger RL4.
             assertEquals(CapabilityAuthorization.Allowed,
                 NexoExecutionGate.authorize(context, request(), "fetch_url", JSONObject().put("document_id", "cached"),
                     child, expiry))
@@ -198,7 +221,7 @@ class NexoExecutionGateTest {
         assertTrue(NexoExecutionGate.planModeAllows(RunMode.PLAN, "plan_manage", descriptor("plan_manage", EffectClass.REVERSIBLE_WRITE)))
         assertTrue(NexoExecutionGate.planModeAllows(RunMode.PLAN, "read_file", descriptor("read_file", EffectClass.READ)))
         assertFalse(NexoExecutionGate.planModeAllows(RunMode.PLAN, "terminal", descriptor("terminal", EffectClass.HIGH_RISK)))
-        assertFalse(NexoExecutionGate.planModeAllows(RunMode.PLAN, "pkg_external_time", null))
+        assertFalse(NexoExecutionGate.planModeAllows(RunMode.PLAN, "plugin__external__time", null))
         assertTrue(NexoExecutionGate.planModeAllows(RunMode.GOAL, "write_file", descriptor("write_file", EffectClass.REVERSIBLE_WRITE)))
     }
 
@@ -232,19 +255,19 @@ class NexoExecutionGateTest {
             assertEquals("PLAN_MODE_SIDE_EFFECT_DENIED", (denied as CapabilityAuthorization.Denied).code)
         }
 
-        val packageName = "pkg_fixture_clock"
-        val packageRead = ToolDescriptor(packageName, "package", "Clock", "Clock",
-            "package://fixture/clock/input", effectClass = EffectClass.READ,
+        val pluginName = "plugin__fixture__clock"
+        val pluginRead = ToolDescriptor(pluginName, "plugin", "Clock", "Clock",
+            "plugin2://fixture/clock/input", effectClass = EffectClass.READ,
             replayPolicy = ReplayPolicy.AUTOMATIC, timeoutMs = 5_000, hostKind = HostKind.PLUGIN)
-        val packageSchema = JSONArray().put(JSONObject().put("type", "function").put("function", JSONObject()
-            .put("name", packageName).put("parameters", JSONObject().put("type", "object"))))
-        NexoRunHosts(InMemoryCapabilityDirectory(emptyList()), listOf(RunHostBinding(HostId("package-fixture"),
-            listOf(packageRead), packageSchema, noopProvider()))).use { hosts ->
-            val descriptor = hosts.describe(packageName)!!
+        val pluginSchema = JSONArray().put(JSONObject().put("type", "function").put("function", JSONObject()
+            .put("name", pluginName).put("parameters", JSONObject().put("type", "object"))))
+        NexoRunHosts(InMemoryCapabilityDirectory(emptyList()), listOf(RunHostBinding(HostId("plugin-fixture"),
+            listOf(pluginRead), pluginSchema, noopProvider()))).use { hosts ->
+            val descriptor = hosts.describe(pluginName)!!
             assertEquals(EffectClass.READ, descriptor.effectClass)
             assertEquals(HostKind.PLUGIN, descriptor.hostKind)
-            val denied = NexoExecutionGate.authorize(context, plan, packageName, JSONObject(), AgentRunController(),
-                System.currentTimeMillis() + 60_000, toolDescriptor = descriptor, toolHostId = hosts.hostId(packageName))
+            val denied = NexoExecutionGate.authorize(context, plan, pluginName, JSONObject(), AgentRunController(),
+                System.currentTimeMillis() + 60_000, toolDescriptor = descriptor, toolHostId = hosts.hostId(pluginName))
             assertEquals("PLAN_MODE_SIDE_EFFECT_DENIED", (denied as CapabilityAuthorization.Denied).code)
         }
 
@@ -308,9 +331,9 @@ class NexoExecutionGateTest {
     ))
 
     private fun noopProvider() = object : io.github.mangi.nexo.agent.capability.CapabilityToolProvider {
-        override fun contains(toolName: String) = toolName.startsWith("pkg_fixture_")
+        override fun contains(toolName: String) = toolName.startsWith("plugin__fixture__")
         override fun close() = Unit
-        override fun execute(toolCall: AgentModelClient.ToolCall) =
+        override suspend fun execute(toolCall: AgentModelClient.ToolCall) =
             AgentModelClient.ToolResult("{\"ok\":true}")
     }
 
@@ -493,9 +516,9 @@ class NexoExecutionGateTest {
         )
         // Production inbound execution always persists the accepted task and token-bound grant
         // before entering Runtime. A forged handoff alone cannot reach the approval path.
-        accessStore.setCustomTools(peerId, originalAccess.allowedTools)
-        dao.upsertInboundTask(acceptedTask)
         try {
+            accessStore.setCustomTools(peerId, originalAccess.allowedTools)
+            dao.upsertInboundTask(acceptedTask)
             rootState.value = RootAccessState(RootAccessStatus.GRANTED, suPresent = true)
             AgentPermissionPolicy.setMode(AgentPermissionMode.SMART_APPROVAL)
             val arguments = JSONObject().put("path", "/data/local/tmp/fixture.txt").put("content", "fixture")
@@ -558,8 +581,9 @@ class NexoExecutionGateTest {
             ) as CapabilityAuthorization.Denied
             assertEquals("A2A_CURRENT_GRANT_DENIED", stopped.code)
         } finally {
-            accessStore.setCustomTools(peerId, emptySet())
-            dao.upsertInboundTask(acceptedTask.copy(state = A2ATaskState.CANCELED.name))
+            runCatching { accessStore.setCustomTools(peerId, emptySet()) }
+            runCatching { dao.upsertInboundTask(acceptedTask.copy(state = A2ATaskState.CANCELED.name)) }
+            A2ADatabase.closeForTests()
             rootState.value = originalRoot
             AgentPermissionPolicy.setMode(selectedMode)
             NexoAppControlConfirmation.pending.value?.let { NexoAppControlConfirmation.cancel(it.id) }

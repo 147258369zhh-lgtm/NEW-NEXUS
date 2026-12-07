@@ -75,6 +75,17 @@ class RootlessLinuxInstallerTest {
         assertFalse(File(temporary.root, "outside/sensitive").exists())
     }
 
+    @Test fun ensureSdcardSymlinkPointsToEmulatedStorageMatchingChrootInstaller() {
+        val rootfs = temporary.newFolder("rootfs-sdcard")
+        File(rootfs, "sdcard").writeText("stale-file")
+
+        RootlessLinuxInstaller.ensureSdcardSymlink(rootfs)
+
+        val sdcardPath = File(rootfs, "sdcard").toPath()
+        assertTrue(Files.isSymbolicLink(sdcardPath))
+        assertEquals("/storage/emulated/0", Files.readSymbolicLink(sdcardPath).toString().replace('\\', '/'))
+    }
+
     private fun archive(xz: Boolean, content: TarArchiveOutputStream.() -> Unit): File {
         val file = temporary.newFile(if (xz) "archive.tar.xz" else "archive.tar.gz")
         val output = if (xz) XZOutputStream(file.outputStream(), LZMA2Options()) else GZIPOutputStream(file.outputStream())

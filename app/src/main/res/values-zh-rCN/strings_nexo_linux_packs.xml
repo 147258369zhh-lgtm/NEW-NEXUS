@@ -6,4 +6,12 @@
     <string name="linux_toolbox_profile_structured_data">CSV / JSON / SQLite 数据整理</string>
     <string name="linux_toolbox_profile_excel_workbooks">Excel 表格（XLSX）</string>
     <string name="linux_toolbox_profile_ocr_chi_tra">OCR 扩展：繁体中文</string>
+    <string name="linux_toolbox_profile_office_modern">现代办公 · Typst</string>
+    <string name="linux_toolbox_profile_office_modern_summary">Typst 与办公解析</string>
+    <string name="linux_toolbox_profile_media_pro">全网媒体采集</string>
+    <string name="linux_toolbox_profile_media_pro_summary">音视频下载与处理</string>
+    <string name="linux_toolbox_profile_data_modern">现代数据分析</string>
+    <string name="linux_toolbox_profile_data_modern_summary">Polars 与出图</string>
+    <string name="linux_toolbox_profile_dev_cli">开发效率与知识库</string>
+    <string name="linux_toolbox_profile_dev_cli_summary">tmux、gh 与检索</string>
 </resources>

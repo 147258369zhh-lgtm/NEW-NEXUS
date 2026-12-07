@@ -15,6 +15,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -35,6 +36,8 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Feedback
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lightbulb
@@ -50,7 +53,9 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,8 +68,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -79,12 +87,18 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.ceil
 import io.github.mangi.nexo.R
+import io.github.mangi.nexo.ui.app.LocalAppearanceSettings
 import io.github.mangi.nexo.ui.components.StatusSuccess
 import io.github.mangi.nexo.ui.components.StatusWarning
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import io.github.mangi.nexo.ui.screens.artwork.NexoWebArtworkActivity
+import io.github.mangi.nexo.ui.components.ChatRichBlockCard
 import io.github.mangi.nexo.ui.components.NexoCompactAction
+import io.github.mangi.nexo.ui.components.classifyRichCodeBlock
 import io.github.mangi.nexo.ui.components.smoothShape
 import io.github.mangi.nexo.ui.screens.artwork.NexoWebArtworkStore
 import top.yukonga.miuix.kmp.basic.Icon
@@ -107,27 +121,53 @@ internal fun MarkdownContent(
     style: MarkdownStyle,
     modifier: Modifier = Modifier,
     reveal: SmoothTextRevealCoordinator? = null,
+    isStreaming: Boolean = false,
+    footnoteNavigation: FootnoteNavigation? = null,
 ) {
-    val scope = remember(style, reveal) { MarkdownRenderScope(style, reveal) }
-    val navigation = remember(document) { FootnoteNavigation() }
-    CompositionLocalProvider(LocalFootnoteNavigation provides navigation) {
+    val context = LocalContext.current
+    val fallbackUriHandler = LocalUriHandler.current
+    val uriHandler = remember(context, fallbackUriHandler) {
+        object : UriHandler {
+            override fun openUri(uri: String) {
+                val trimmed = uri.trim()
+                if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+                    runCatching {
+                        context.startActivity(
+                            io.github.mangi.nexo.ui.screens.browser.AgentBrowserActivity.createIntent(context, trimmed),
+                        )
+                    }.onFailure {
+                        fallbackUriHandler.openUri(trimmed)
+                    }
+                } else {
+                    fallbackUriHandler.openUri(trimmed)
+                }
+            }
+        }
+    }
+    val scope = remember(style, reveal, isStreaming) { MarkdownRenderScope(style, reveal, isStreaming) }
+    val navigation = footnoteNavigation ?: remember(document) { FootnoteNavigation() }
+    CompositionLocalProvider(
+        LocalFootnoteNavigation provides navigation,
+        LocalUriHandler provides uriHandler,
+    ) {
         MarkdownBlockColumn(blocks = document.blocks, scope = scope, compact = false, modifier = modifier)
     }
 }
 
 @Immutable
-private class MarkdownRenderScope(
+internal class MarkdownRenderScope(
     val style: MarkdownStyle,
     val reveal: SmoothTextRevealCoordinator?,
+    val isStreaming: Boolean = false,
 ) {
-    fun muted() = MarkdownRenderScope(style.muted(), reveal)
+    fun muted() = MarkdownRenderScope(style.muted(), reveal, isStreaming)
 }
 
 /** 嵌套列表的层级只影响 marker 字形，用 CompositionLocal 传递，块组件不必逐层转发。 */
 private val LocalListDepth = compositionLocalOf { 0 }
 
 @Composable
-private fun MarkdownBlockColumn(
+internal fun MarkdownBlockColumn(
     blocks: List<MarkdownBlock>,
     scope: MarkdownRenderScope,
     compact: Boolean,
@@ -154,6 +194,7 @@ private fun MarkdownBlockColumn(
 private fun MarkdownBlockView(block: MarkdownBlock, scope: MarkdownRenderScope) {
     when (block) {
         is MarkdownFlow -> MarkdownBlockColumn(block.blocks, scope, compact = true)
+        is MarkdownDetails -> MarkdownDetailsBlock(block, scope)
         is MarkdownMergedTable -> MarkdownMergedTableBlock(block, scope.style)
         is MarkdownParagraph -> MarkdownText(block, scope.style.body, scope)
         is MarkdownHeading -> MarkdownText(
@@ -185,28 +226,50 @@ private fun MarkdownBlockView(block: MarkdownBlock, scope: MarkdownRenderScope) 
 private fun MarkdownMathBlock(block: MarkdownMath, scope: MarkdownRenderScope) {
     val layout = rememberMathLayout(block.latex, display = true)
     val density = LocalDensity.current
+    val rawAppearance = LocalAppearanceSettings.current
+    val bubbleAlpha = remember(rawAppearance) { rawAppearance.normalized().chatBubbleOpacity }
     val body = scope.style.body
     val ink = body.color.takeIf { it != Color.Unspecified } ?: MiuixTheme.colorScheme.onSurface
-    Column(Modifier.fillMaxWidth().clip(smoothShape(12.dp)).background(scope.style.codeBackground).padding(10.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("LaTeX", style = MiuixTheme.textStyles.footnote2, modifier = Modifier.weight(1f))
-            CopyButton(block.rawSource, scope.style.secondaryColor)
-        }
-        Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-            val revealKey = RevealBlockKey(block.offset)
-            val raw = block.rawSource.replace('\r', ' ').replace('\n', ' ')
+    val shape = remember { smoothShape(12.dp) }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(scope.style.codeBackground.copy(alpha = (0.72f * bubbleAlpha).coerceIn(0.28f, 0.96f)))
+            .border(0.5.dp, scope.style.dividerColor.copy(alpha = 0.42f), shape)
+            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(end = 30.dp)
+                .horizontalScroll(rememberScrollState()),
+            contentAlignment = Alignment.Center,
+        ) {
+            val revealKey = remember(block.offset) { RevealBlockKey(block.offset) }
+            val raw = remember(block.rawSource) { block.rawSource.replace('\r', ' ').replace('\n', ' ') }
             if (layout == null || raw.isBlank()) {
-                RenderMarkdownText(AnnotatedString(block.rawSource), body, Modifier.padding(6.dp), false, revealKey, scope.reveal)
+                val formattedFallback = remember(block.latex, block.rawSource) {
+                    val unicode = LatexToUnicodeFormatter.format(block.latex)
+                    AnnotatedString(unicode.ifBlank { block.rawSource })
+                }
+                RenderMarkdownText(formattedFallback, body, Modifier.padding(4.dp), false, revealKey, scope.reveal)
             } else {
                 val pixels = with(density) { body.fontSize.toPx().coerceIn(8f, 96f) }
                 val width = ceil(layout.width * pixels).toFloat().coerceAtLeast(1f)
                 val height = ceil((layout.height + layout.depth) * pixels).toFloat() + 2f
                 val text = remember(raw) { AnnotatedString.Builder().apply { appendInlineContent("block-formula", raw) }.toAnnotatedString() }
-                val content = mapOf("block-formula" to InlineTextContent(
-                    Placeholder(with(density) { width.toSp() }, with(density) { height.toSp() }, PlaceholderVerticalAlign.AboveBaseline),
-                ) { NativeMathCanvas(layout, pixels, ink, Modifier.fillMaxSize()) })
-                RenderMarkdownText(text, body.copy(fontSize = 1.sp, lineHeight = 1.sp), Modifier, false, revealKey, scope.reveal, content)
+                val content = remember(layout, pixels, ink, width, height, density) {
+                    mapOf("block-formula" to InlineTextContent(
+                        Placeholder(with(density) { width.toSp() }, with(density) { height.toSp() }, PlaceholderVerticalAlign.AboveBaseline),
+                    ) { NativeMathCanvas(layout, pixels, ink, Modifier.fillMaxSize()) })
+                }
+                val compactBody = remember(body) { body.copy(fontSize = 1.sp, lineHeight = 1.sp) }
+                RenderMarkdownText(text, compactBody, Modifier, false, revealKey, scope.reveal, content)
             }
+        }
+        Box(Modifier.align(Alignment.TopEnd)) {
+            CopyButton(block.rawSource, scope.style.secondaryColor.copy(alpha = 0.72f))
         }
     }
 }
@@ -223,75 +286,117 @@ private fun MarkdownFootnoteBlock(block: MarkdownFootnote, scope: MarkdownRender
     Row(Modifier.fillMaxWidth().bringIntoViewRequester(requester).padding(vertical = 2.dp), verticalAlignment = Alignment.Top) {
         Text("[${block.label}]", style = scope.style.body.copy(fontWeight = FontWeight.SemiBold), color = scope.style.markerColor, modifier = Modifier.width(42.dp))
         MarkdownText(block, scope.style.body.copy(fontSize = scope.style.body.fontSize * .92f), scope, Modifier.weight(1f))
-        TextButton(text = "↩", onClick = { actions.launch { navigation.references[block.label]?.bringIntoView() } })
+        TextButton(text = "↩", onClick = {
+            if (navigation.onReturn != null) navigation.onReturn.invoke(block.label)
+            else actions.launch { navigation.references[block.label]?.bringIntoView() }
+        })
     }
 }
 
 @Composable
-private fun MarkdownText(
+internal fun MarkdownText(
     block: MarkdownTextBlock,
     style: TextStyle,
     scope: MarkdownRenderScope,
     modifier: Modifier = Modifier,
     softWrap: Boolean = true,
+    inTableCell: Boolean = false,
 ) {
-    val navigation = LocalFootnoteNavigation.current
-    val requester = remember(block.offset) { BringIntoViewRequester() }
-    val actions = rememberCoroutineScope()
-    val annotated = remember(block.text, navigation, requester, scope.style.markerColor) {
-        val result = AnnotatedString.Builder(block.text)
-        block.text.getStringAnnotations("NEXO_FOOTNOTE", 0, block.text.length).forEach { reference ->
-            result.addLink(LinkAnnotation.Clickable("footnote:${reference.item}", TextLinkStyles(SpanStyle(color = scope.style.markerColor)),
-                linkInteractionListener = {
-                    navigation.references[reference.item] = requester
-                    actions.launch { navigation.definitions[reference.item]?.bringIntoView() }
-                }), reference.start, reference.end)
-        }
-        result.toAnnotatedString()
+    // 绝大多数段落不含脚注：直接复用原 AnnotatedString，省去每段的 Builder 拷贝、BringIntoViewRequester 与协程作用域。
+    val hasFootnotes = remember(block.text) {
+        block.text.hasStringAnnotations("NEXO_FOOTNOTE", 0, block.text.length)
     }
-    val targetModifier = modifier.bringIntoViewRequester(requester)
-    val formulas = annotated.getStringAnnotations("NEXO_LATEX", 0, annotated.length)
+    val annotated: AnnotatedString
+    val targetModifier: Modifier
+    if (hasFootnotes) {
+        val navigation = LocalFootnoteNavigation.current
+        val requester = remember(block.offset) { BringIntoViewRequester() }
+        val actions = rememberCoroutineScope()
+        annotated = remember(block.text, navigation, requester, scope.style.markerColor) {
+            val result = AnnotatedString.Builder(block.text)
+            block.text.getStringAnnotations("NEXO_FOOTNOTE", 0, block.text.length).forEach { reference ->
+                result.addLink(LinkAnnotation.Clickable("footnote:${reference.item}", TextLinkStyles(SpanStyle(color = scope.style.markerColor)),
+                    linkInteractionListener = {
+                        if (navigation.onFollow != null) {
+                            navigation.onFollow.invoke(reference.item) {
+                                navigation.definitions[reference.item]?.bringIntoView()
+                            }
+                        } else {
+                            navigation.references[reference.item] = requester
+                            actions.launch { navigation.definitions[reference.item]?.bringIntoView() }
+                        }
+                    }), reference.start, reference.end)
+            }
+            result.toAnnotatedString()
+        }
+        targetModifier = modifier.bringIntoViewRequester(requester)
+    } else {
+        annotated = block.text
+        targetModifier = modifier
+    }
+    val formulas = remember(annotated) {
+        if (annotated.hasStringAnnotations("NEXO_LATEX", 0, annotated.length)) {
+            annotated.getStringAnnotations("NEXO_LATEX", 0, annotated.length)
+        } else {
+            emptyList()
+        }
+    }
     if (formulas.isEmpty()) {
         RenderMarkdownText(annotated, style, targetModifier, softWrap, block.revealKey, scope.reveal)
         return
     }
-    BoxWithConstraints(targetModifier) {
-        val density = LocalDensity.current
-        val basePixels = with(density) { style.fontSize.toPx().coerceIn(8f, 96f) }
-        val maxWidthPx = with(density) { minOf(maxWidth, 400.dp).toPx().coerceAtLeast(1f) }
-        val ink = style.color.takeIf { it != Color.Unspecified } ?: MiuixTheme.colorScheme.onSurface
-        val lineFont = remember(basePixels) { Paint().apply { textSize = basePixels }.fontMetrics }
-        val rich = AnnotatedString.Builder(annotated)
-        val contents = mutableMapOf<String, InlineTextContent>()
-        formulas.forEach { formula ->
-            val layout = key(formula.start, formula.item) { rememberMathLayout(formula.item, display = false) }
-                ?: return@forEach
-            // Keep the original source and all annotation offsets stable when async layout finishes.
-            val left = if (annotated.text.getOrNull(formula.start - 1)?.let { Character.isIdeographic(it.code) } == true) basePixels * .12f else 0f
-            val right = if (annotated.text.getOrNull(formula.end)?.let { Character.isIdeographic(it.code) } == true) basePixels * .12f else 0f
-            val fitWidth = (maxWidthPx - left - right - 1f).coerceAtLeast(1f)
-            val pixels = minOf(basePixels, (fitWidth / layout.width.coerceAtLeast(0.1)).toFloat()).coerceAtLeast(basePixels * 0.8f)
-            val drawWidth = ceil(layout.width * pixels + left + right).toFloat().coerceAtLeast(1f)
-            val boxWidth = minOf(drawWidth, maxWidthPx)
-            val baseline = inlineMathBaseline(layout.height, layout.depth, pixels, lineFont.ascent, lineFont.descent)
-            val height = baseline.boxHeightPx
-            val id = "formula-${formula.start}"
-            rich.addStringAnnotation(NATIVE_INLINE_CONTENT_TAG, id, formula.start, formula.end)
-            val spanInk = annotated.spanStyles.lastOrNull {
-                it.start <= formula.start && it.end >= formula.end && it.item.color != Color.Unspecified
-            }?.item?.color ?: ink
-            contents[id] = InlineTextContent(
-                Placeholder(with(density) { boxWidth.toSp() }, with(density) { height.toSp() }, PlaceholderVerticalAlign.TextCenter),
-            ) {
-                if (drawWidth > boxWidth) {
-                    Box(Modifier.fillMaxSize().horizontalScroll(rememberScrollState())) {
-                        NativeMathCanvas(layout, pixels, spanInk, Modifier.size(with(density) { drawWidth.toDp() }, with(density) { height.toDp() }), left, baseline.drawTopPx)
-                    }
-                } else NativeMathCanvas(layout, pixels, spanInk, Modifier.fillMaxSize(), left, baseline.drawTopPx)
+    // Avoid BoxWithConstraints (SubcomposeLayout) here so inline LaTeX inside GFM table cells
+    // never crashes Compose during maxIntrinsicWidth() table measurement!
+    val density = LocalDensity.current
+    val screenW = LocalConfiguration.current.screenWidthDp
+    val boundedMaxDp = if (inTableCell) 232.dp else minOf((screenW - 48).coerceAtLeast(220), 400).dp
+    val basePixels = with(density) { style.fontSize.toPx().coerceIn(8f, 96f) }
+    val maxWidthPx = with(density) { boundedMaxDp.toPx().coerceAtLeast(1f) }
+    val ink = style.color.takeIf { it != Color.Unspecified } ?: MiuixTheme.colorScheme.onSurface
+    val resolvedStyle = remember(style, ink) { if (style.color == ink) style else style.copy(color = ink) }
+    val lineFont = remember(basePixels) { Paint().apply { textSize = basePixels }.fontMetrics }
+    val rich = AnnotatedString.Builder(annotated)
+    val contents = mutableMapOf<String, InlineTextContent>()
+    formulas.forEach { formula ->
+        val layout = key(formula.start, formula.item) { rememberMathLayout(formula.item, display = false) }
+        val id = "formula-${formula.start}"
+        if (layout == null) {
+            val fallbackUnicode = remember(formula.item) { LatexToUnicodeFormatter.format(formula.item) }
+            if (fallbackUnicode.isNotBlank()) {
+                val fbWidth = with(density) { (fallbackUnicode.length * basePixels * 0.62f).coerceIn(basePixels, maxWidthPx) }
+                rich.addStringAnnotation(NATIVE_INLINE_CONTENT_TAG, id, formula.start, formula.end)
+                contents[id] = InlineTextContent(
+                    Placeholder(with(density) { fbWidth.toSp() }, with(density) { (basePixels * 1.32f).toSp() }, PlaceholderVerticalAlign.TextCenter),
+                ) {
+                    Text(text = fallbackUnicode, style = resolvedStyle, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                }
             }
+            return@forEach
         }
-        RenderMarkdownText(rich.toAnnotatedString(), style.copy(color = ink), Modifier, softWrap, block.revealKey, scope.reveal, contents)
+        // Keep the original source and all annotation offsets stable when async layout finishes.
+        val left = if (annotated.text.getOrNull(formula.start - 1)?.let { Character.isIdeographic(it.code) } == true) basePixels * .12f else 0f
+        val right = if (annotated.text.getOrNull(formula.end)?.let { Character.isIdeographic(it.code) } == true) basePixels * .12f else 0f
+        val fitWidth = (maxWidthPx - left - right - 1f).coerceAtLeast(1f)
+        val pixels = minOf(basePixels, (fitWidth / layout.width.coerceAtLeast(0.1)).toFloat()).coerceAtLeast(basePixels * 0.8f)
+        val drawWidth = ceil(layout.width * pixels + left + right).toFloat().coerceAtLeast(1f)
+        val boxWidth = minOf(drawWidth, maxWidthPx)
+        val baseline = inlineMathBaseline(layout.height, layout.depth, pixels, lineFont.ascent, lineFont.descent)
+        val height = baseline.boxHeightPx
+        rich.addStringAnnotation(NATIVE_INLINE_CONTENT_TAG, id, formula.start, formula.end)
+        val spanInk = annotated.spanStyles.lastOrNull {
+            it.start <= formula.start && it.end >= formula.end && it.item.color != Color.Unspecified
+        }?.item?.color ?: ink
+        contents[id] = InlineTextContent(
+            Placeholder(with(density) { boxWidth.toSp() }, with(density) { height.toSp() }, PlaceholderVerticalAlign.TextCenter),
+        ) {
+            if (drawWidth > boxWidth) {
+                Box(Modifier.fillMaxSize().horizontalScroll(rememberScrollState())) {
+                    NativeMathCanvas(layout, pixels, spanInk, Modifier.size(with(density) { drawWidth.toDp() }, with(density) { height.toDp() }), left, baseline.drawTopPx)
+                }
+            } else NativeMathCanvas(layout, pixels, spanInk, Modifier.fillMaxSize(), left, baseline.drawTopPx)
+        }
     }
+    RenderMarkdownText(rich.toAnnotatedString(), resolvedStyle, targetModifier, softWrap, block.revealKey, scope.reveal, contents)
 }
 
 // Compose uses this key for appendInlineContent. Tag an existing range so links/styles and copy
@@ -327,10 +432,20 @@ private fun RenderMarkdownText(
 
 @Composable
 private fun MarkdownCodeBlock(block: MarkdownCode, scope: MarkdownRenderScope) {
+    val isLiveStreaming = scope.isStreaming || scope.reveal != null
+    val richKind = remember(block.language, block.text.text, isLiveStreaming) {
+        if (!isLiveStreaming) classifyRichCodeBlock(block.language, block.text.text) else null
+    }
+    if (richKind != null) {
+        ChatRichBlockCard(kind = richKind, code = block.text.text, language = block.language)
+        return
+    }
     val context = LocalContext.current
     val actions = rememberCoroutineScope()
     var previewOpening by remember { mutableStateOf(false) }
     val style = scope.style
+    val rawAppearance = LocalAppearanceSettings.current
+    val bubbleAlpha = remember(rawAppearance) { rawAppearance.normalized().chatBubbleOpacity }
     val colors = MiuixTheme.colorScheme
     val palette = remember(style, colors) {
         CodeHighlightPalette(
@@ -342,30 +457,63 @@ private fun MarkdownCodeBlock(block: MarkdownCode, scope: MarkdownRenderScope) {
             type = colors.primary.copy(alpha = .82f),
         )
     }
-    val highlighted = remember(block.text, block.language, palette) {
-        highlightCode(block.text.text, block.language, palette)
+    val sourceText = block.text.text
+    val lastStreamingHighlight = remember(block.language, palette) { arrayOfNulls<AnnotatedString>(1) }
+    val highlighted = if (!isLiveStreaming) {
+        remember(sourceText, block.language, palette) {
+            val reused = lastStreamingHighlight[0]?.takeIf { it.text == sourceText }
+            if (reused != null) {
+                cacheHighlightedCode(sourceText, block.language, palette, reused)
+                reused
+            } else {
+                highlightCodeCached(sourceText, block.language, palette)
+            }
+        }
+    } else if (sourceText.length <= 800) {
+        remember(sourceText, block.language, palette) {
+            highlightCode(sourceText, block.language, palette).also {
+                lastStreamingHighlight[0] = it
+                cacheHighlightedCode(sourceText, block.language, palette, it)
+            }
+        }
+    } else {
+        rememberAsyncStreamingHighlight(
+            sourceText = sourceText,
+            language = block.language,
+            palette = palette,
+            seed = lastStreamingHighlight[0],
+            onComputed = {
+                lastStreamingHighlight[0] = it
+                cacheHighlightedCode(it.text, block.language, palette, it)
+            },
+        )
     }
+    val acceptsArtworkPreview = remember(block.language, block.text.text) {
+        NexoWebArtworkStore.accepts(block.language, block.text.text)
+    }
+    val codeShape = remember(style.codeCornerRadiusDp) { smoothShape(style.codeCornerRadiusDp.dp) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(smoothShape(style.codeCornerRadiusDp.dp))
-            .background(style.codeBackground),
+            .clip(codeShape)
+            .background(style.codeBackground.copy(alpha = (0.86f * bubbleAlpha).coerceIn(0.32f, 0.96f)))
+            .border(0.5.dp, style.dividerColor.copy(alpha = 0.42f), codeShape),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 14.dp * style.codePaddingScale, end = 4.dp * style.codePaddingScale, top = 2.dp),
+                .padding(start = 14.dp * style.codePaddingScale, end = 4.dp * style.codePaddingScale, top = 4.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = block.language ?: stringResource(R.string.markdown_code_block),
-                style = MiuixTheme.textStyles.footnote2,
+                style = MiuixTheme.textStyles.footnote2.copy(fontWeight = FontWeight.Medium),
                 color = style.secondaryColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            if (NexoWebArtworkStore.accepts(block.language, block.text.text)) {
+            if (acceptsArtworkPreview) {
                 NexoCompactAction(text = if (previewOpening) "正在打开" else "预览", enabled = !previewOpening, onClick = {
                     actions.launch {
                         previewOpening = true
@@ -377,12 +525,13 @@ private fun MarkdownCodeBlock(block: MarkdownCode, scope: MarkdownRenderScope) {
             }
             CopyButton(text = block.text.text, tint = style.secondaryColor)
         }
+        Box(Modifier.fillMaxWidth().height(0.5.dp).background(style.dividerColor.copy(alpha = 0.25f)))
         // 代码不折行，长行横向滚动，保留缩进与对齐。
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (style.codeWrap) Modifier else Modifier.horizontalScroll(rememberScrollState()))
-                .padding(start = 14.dp * style.codePaddingScale, end = 14.dp * style.codePaddingScale, bottom = 12.dp * style.codePaddingScale),
+                .padding(start = 14.dp * style.codePaddingScale, end = 14.dp * style.codePaddingScale, top = 10.dp * style.codePaddingScale, bottom = 12.dp * style.codePaddingScale),
         ) {
             HighlightedCodeText(block, highlighted, style.code, scope)
         }
@@ -410,6 +559,33 @@ private fun HighlightedCodeText(
         modifier = Modifier.smoothTextReveal(revealState),
         onTextLayout = { layout -> revealState.onTextLayout(text.text, layout) },
     )
+}
+
+@Composable
+private fun rememberAsyncStreamingHighlight(
+    sourceText: String,
+    language: String?,
+    palette: CodeHighlightPalette,
+    seed: AnnotatedString?,
+    onComputed: (AnnotatedString) -> Unit,
+): AnnotatedString {
+    val currentSource = rememberUpdatedState(sourceText)
+    val currentOnComputed = rememberUpdatedState(onComputed)
+    var latestComputed by remember(language, palette) { mutableStateOf(seed) }
+    LaunchedEffect(language, palette) {
+        snapshotFlow { currentSource.value }
+            .conflate()
+            .collect { text ->
+                val computed = withContext(Dispatchers.Default) {
+                    highlightCode(text, language, palette)
+                }
+                latestComputed = computed
+                currentOnComputed.value(computed)
+            }
+    }
+    return remember(sourceText, latestComputed) {
+        overlayPrefixHighlight(sourceText, latestComputed)
+    }
 }
 
 @Composable
@@ -449,6 +625,7 @@ private fun MarkdownQuoteBlock(block: MarkdownQuote, scope: MarkdownRenderScope)
     val barWidthDp = scope.style.quoteBarWidthDp.dp
     val bgAlpha = scope.style.quoteBgAlpha
     val quoteBg = MiuixTheme.colorScheme.onSurface.copy(alpha = bgAlpha)
+    val quoteShape = remember { smoothShape(10.dp) }
     val mutedScope = remember(scope) { scope.muted() }
     MarkdownBlockColumn(
         blocks = block.blocks,
@@ -459,7 +636,7 @@ private fun MarkdownQuoteBlock(block: MarkdownQuote, scope: MarkdownRenderScope)
             .then(
                 if (bgAlpha > 0.005f) {
                     Modifier
-                        .clip(smoothShape(10.dp))
+                        .clip(quoteShape)
                         .background(quoteBg)
                 } else {
                     Modifier
@@ -487,10 +664,11 @@ private fun MarkdownQuoteBlock(block: MarkdownQuote, scope: MarkdownRenderScope)
 @Composable
 private fun MarkdownAlertBlock(block: MarkdownAlert, scope: MarkdownRenderScope) {
     val accent = block.kind.accentColor()
+    val alertShape = remember { smoothShape(12.dp) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(smoothShape(12.dp))
+            .clip(alertShape)
             .background(accent.copy(alpha = 0.08f))
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
@@ -642,170 +820,14 @@ internal fun listMarkerVisible(
 
 private val BULLETS = listOf("•", "◦", "▪")
 
-// ── 表格 ────────────────────────────────────────────────────────────────
-
-/**
- * 列宽按内容自适应：每列取最宽单元格的自然宽度并限制在合理区间；总宽不足时按比例
- * 撑满可用宽度，超出时整体横向滚动。网格线与表头底色在绘制阶段按测量结果画出。
- */
-@Composable
-private fun MarkdownTableBlock(block: MarkdownTable, scope: MarkdownRenderScope) {
-    val style = scope.style
-    val bodyStyles = remember(style, block.alignments) {
-        block.alignments.map { align -> style.table.copy(textAlign = align.textAlign) }
-    }
-    val headerStyles = remember(bodyStyles) {
-        bodyStyles.map { it.copy(fontWeight = FontWeight.SemiBold) }
-    }
-    var grid by remember { mutableStateOf(TableGrid.Empty) }
-    val lineColor = style.dividerColor
-    val headerColor = style.tableHeaderBackground
-    val columns = block.header.size
-    val rows = remember(block) { listOf(block.header) + block.rows }
-
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val availableWidth = constraints.maxWidth
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-        ) {
-            Layout(
-                modifier = Modifier
-                    .clip(smoothShape(style.tableCornerRadiusDp.dp))
-                    .border(width = 0.5.dp, color = lineColor, shape = smoothShape(style.tableCornerRadiusDp.dp))
-                    .drawBehind {
-                        val current = grid
-                        val headerHeight = current.rowHeights.firstOrNull() ?: return@drawBehind
-                        drawRect(headerColor, size = Size(size.width, headerHeight.toFloat()))
-                        val stroke = 0.5.dp.toPx()
-                        var y = 0f
-                        current.rowHeights.dropLast(1).forEach { height ->
-                            y += height
-                            drawLine(lineColor, Offset(0f, y), Offset(size.width, y), stroke)
-                        }
-                        var x = 0f
-                        current.columnWidths.dropLast(1).forEach { width ->
-                            x += width
-                            drawLine(lineColor, Offset(x, 0f), Offset(x, size.height), stroke)
-                        }
-                    },
-                content = {
-                    rows.forEachIndexed { rowIndex, row ->
-                        row.forEachIndexed { column, cell ->
-                            MarkdownText(
-                                block = cell,
-                                style = if (rowIndex == 0) headerStyles[column] else bodyStyles[column],
-                                scope = scope,
-                                // 单元格以固定宽度测量，不需要 fill；fill 会干扰列宽的固有尺寸查询。
-                                modifier = Modifier.padding(horizontal = 12.dp * (style.tableDensity * style.tableColumnPaddingScale), vertical = 8.dp * style.tableDensity),
-                            )
-                        }
-                    }
-                },
-            ) { measurables, _ ->
-                val rowCount = measurables.size / columns
-                val minWidth = TableMinColumnWidth.roundToPx()
-                val maxWidth = TableMaxColumnWidth.roundToPx()
-                val widths = IntArray(columns) { column ->
-                    (0 until rowCount).maxOf { row ->
-                        measurables[row * columns + column].maxIntrinsicWidth(Constraints.Infinity)
-                    }.coerceIn(minWidth, maxWidth)
-                }
-                val natural = widths.sum()
-                if (natural in 1 until availableWidth) {
-                    val extra = availableWidth - natural
-                    var assigned = 0
-                    for (column in 0 until columns) {
-                        val share = if (column == columns - 1) {
-                            extra - assigned
-                        } else {
-                            (extra.toLong() * widths[column] / natural).toInt()
-                        }
-                        widths[column] += share
-                        assigned += share
-                    }
-                }
-                val placeables = measurables.mapIndexed { index, measurable ->
-                    measurable.measure(Constraints.fixedWidth(widths[index % columns]))
-                }
-                val heights = IntArray(rowCount) { row ->
-                    (0 until columns).maxOf { column -> placeables[row * columns + column].height }
-                }
-                val next = TableGrid(widths.toList(), heights.toList())
-                if (next != grid) grid = next
-                layout(widths.sum(), heights.sum()) {
-                    var y = 0
-                    for (row in 0 until rowCount) {
-                        var x = 0
-                        for (column in 0 until columns) {
-                            placeables[row * columns + column].place(x, y)
-                            x += widths[column]
-                        }
-                        y += heights[row]
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** 测量结果供绘制阶段画网格；只在绘制中读取，写入不会引起重组。 */
-@Immutable
-private data class TableGrid(val columnWidths: List<Int>, val rowHeights: List<Int>) {
-    companion object {
-        val Empty = TableGrid(emptyList(), emptyList())
-    }
-}
-
-private val MarkdownColumnAlign.textAlign: TextAlign
-    get() = when (this) {
-        MarkdownColumnAlign.Start -> TextAlign.Start
-        MarkdownColumnAlign.Center -> TextAlign.Center
-        MarkdownColumnAlign.End -> TextAlign.End
-    }
-
-private val TableMinColumnWidth = 72.dp
-private val TableMaxColumnWidth = 260.dp
-
-private class FootnoteNavigation {
+internal class FootnoteNavigation(
+    val onFollow: ((String, suspend () -> Unit) -> Unit)? = null,
+    val onReturn: ((String) -> Unit)? = null,
+) {
     val definitions = mutableMapOf<String, BringIntoViewRequester>()
     val references = mutableMapOf<String, BringIntoViewRequester>()
 }
 private val LocalFootnoteNavigation = compositionLocalOf { FootnoteNavigation() }
-
-/** Safe HTML table cells are measured natively; no scripts, style sheets or browser are involved. */
-@Composable
-private fun MarkdownMergedTableBlock(block: MarkdownMergedTable, style: MarkdownStyle) {
-    val border = style.dividerColor
-    var rectangles by remember(block) { mutableStateOf<List<androidx.compose.ui.geometry.Rect>>(emptyList()) }
-    Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-        Layout(modifier = Modifier.drawBehind {
-            rectangles.forEach { rect -> drawRect(border, rect.topLeft, rect.size, style = androidx.compose.ui.graphics.drawscope.Stroke(.5.dp.toPx())) }
-        }, content = {
-            block.cells.forEach { cell -> Text(cell.text, Modifier.padding(horizontal = 8.dp * (style.tableDensity * style.tableColumnPaddingScale), vertical = 8.dp * style.tableDensity),
-                style = style.table.copy(fontWeight = if (cell.header) FontWeight.SemiBold else FontWeight.Normal)) }
-        }) { measurables, _ ->
-            val columnWidth = 144.dp.roundToPx()
-            val heights = IntArray(block.rows) { (36.dp * style.tableDensity).roundToPx() }
-            val placeables = measurables.mapIndexed { index, measurable ->
-                measurable.measure(Constraints.fixedWidth(columnWidth * block.cells[index].columnSpan))
-            }
-            block.cells.forEachIndexed { index, cell ->
-                val allocated = (cell.row until cell.row + cell.rowSpan).sumOf { heights[it] }
-                if (placeables[index].height > allocated) heights[cell.row + cell.rowSpan - 1] += placeables[index].height - allocated
-            }
-            val boxes = block.cells.map { cell ->
-                val top = heights.take(cell.row).sum()
-                androidx.compose.ui.geometry.Rect((cell.column * columnWidth).toFloat(), top.toFloat(), ((cell.column + cell.columnSpan) * columnWidth).toFloat(), (top + heights.sliceArray(cell.row until cell.row + cell.rowSpan).sum()).toFloat())
-            }
-            if (rectangles != boxes) rectangles = boxes
-            layout(columnWidth * block.columns, heights.sum()) {
-                placeables.forEachIndexed { index, placeable -> placeable.place(boxes[index].left.toInt(), boxes[index].top.toInt()) }
-            }
-        }
-    }
-}
 
 /** Kernel CodePart shares typography without reparsing code as a Markdown fence. */
 @Composable

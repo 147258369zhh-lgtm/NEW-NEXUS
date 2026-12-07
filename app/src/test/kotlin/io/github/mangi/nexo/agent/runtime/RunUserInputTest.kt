@@ -64,7 +64,7 @@ class RunUserInputTest {
                     AgentModelClient.complete(AgentModelClient.ModelConfig(baseUrl = "https://fixture.invalid", apiKey = "fixture",
                         model = "fixture", systemPrompt = "fixture", supportsTools = true, browserTools = false, terminalTools = false,
                         subagentTools = false, autoCompactionEnabled = false), "Create a report",
-                        AgentModelClient.ToolExecutor { call -> RuntimeInvocationScope.withController(controller) { tools.execute(call) } },
+                        AgentModelClient.ToolExecutor { call -> RuntimeInvocationScope.withControllerSuspend(controller) { tools.execute(call) } },
                         provider = provider, runController = controller, runBudget = run.budget,
                         onEvent = recorder::record, onTranscript = { recorder.saveCheckpoint(it, null) })
                 }
@@ -106,7 +106,7 @@ class RunUserInputTest {
         NexoExecutionStore(context).use { store ->
             val run = request("input-cancel"); val recorder = NexoExecutionRecorder(store, run); val controller = AgentRunController()
             recorder.bindController(controller); recorder.start()
-            val task = async(Dispatchers.IO) { runCatching { RuntimeInvocationScope.withController(controller) { RunUserInput.execute(context, arguments) } } }
+            val task = async(Dispatchers.IO) { runCatching { RuntimeInvocationScope.withControllerSuspend(controller) { RunUserInput.execute(context, arguments) } } }
             try {
                 val pending = withTimeout(5000) { RunUserInput.pending.first { it.isNotEmpty() }.single() }
                 controller.pause()
@@ -122,11 +122,11 @@ class RunUserInputTest {
         assertTrue(RunUserInput.pending.value.isEmpty())
     }
 
-    @Test fun timeoutSettlesTheQuestionAndReusesTheSameRun() {
+    @Test fun timeoutSettlesTheQuestionAndReusesTheSameRun() = runBlocking {
         NexoExecutionStore(context).use { store ->
             val run = request("input-timeout"); val recorder = NexoExecutionRecorder(store, run); val controller = AgentRunController()
             recorder.bindController(controller); recorder.start()
-            val result = RuntimeInvocationScope.withController(controller) { RunUserInput.execute(context, arguments, timeoutMillis = 1) }
+            val result = RuntimeInvocationScope.withControllerSuspend(controller) { RunUserInput.execute(context, arguments, timeoutMillis = 1) }
             assertFalse(result.getBoolean("ok")); assertEquals("INPUT_TIMED_OUT", result.getString("code"))
             assertEquals(RunState.RUNNING, store.find(run.runId)!!.state)
             assertTrue(RunUserInput.pending.value.isEmpty())
@@ -138,7 +138,7 @@ class RunUserInputTest {
         NexoExecutionStore(context).use { store ->
             val run = request("input-stop"); val recorder = NexoExecutionRecorder(store, run); val controller = AgentRunController()
             recorder.bindController(controller); recorder.start()
-            val task = async(Dispatchers.IO) { runCatching { RuntimeInvocationScope.withController(controller) { RunUserInput.execute(context, arguments) } } }
+            val task = async(Dispatchers.IO) { runCatching { RuntimeInvocationScope.withControllerSuspend(controller) { RunUserInput.execute(context, arguments) } } }
             try {
                 val pending = withTimeout(5000) { RunUserInput.pending.first { it.isNotEmpty() }.single() }
                 controller.cancel()

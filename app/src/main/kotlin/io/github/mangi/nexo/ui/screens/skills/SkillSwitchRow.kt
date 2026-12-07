@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.runtime.Composable
@@ -54,11 +55,11 @@ internal fun SkillSwitchRow(
     var showDetails by remember(skill.id) { mutableStateOf(false) }
     val locale = LocalConfiguration.current.locales[0]
     val description = skill.description.ifBlank { stringResource(R.string.skills_no_description) }
-    val generated = skill.id.startsWith("auto-")
-    val sourceLabel = if (generated) "Nexo 生成" else skill.sourceName ?: when (skill.source) {
+    val sourceLabel = skill.sourceName ?: when (skill.source) {
         "builtin" -> stringResource(R.string.ui_built_in_skills_1ceedf)
         else -> stringResource(R.string.ui_user_skills_748e7f)
     }
+    val hasEvolutionHistory = skill.versions.isNotEmpty() || skill.source == "user"
     val metadata = buildList {
         add(sourceLabel)
         skill.version?.let { add("v$it") }
@@ -190,12 +191,24 @@ internal fun SkillSwitchRow(
             )
         },
     ) {
-        Text(
-            text = skill.name,
-            fontSize = MiuixTheme.textStyles.headline1.fontSize,
-            fontWeight = FontWeight.Medium,
-            color = if (enabled) MiuixTheme.colorScheme.onBackground else MiuixTheme.colorScheme.disabledOnSecondaryVariant,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (hasEvolutionHistory && skill.versions.isNotEmpty()) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    modifier = Modifier.padding(end = 5.dp).size(15.dp),
+                    tint = if (enabled) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.disabledOnSecondaryVariant,
+                )
+            }
+            Text(
+                text = skill.name,
+                fontSize = MiuixTheme.textStyles.headline1.fontSize,
+                fontWeight = FontWeight.Medium,
+                color = if (enabled) MiuixTheme.colorScheme.onBackground else MiuixTheme.colorScheme.disabledOnSecondaryVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         Text(
             text = description,
             style = MiuixTheme.textStyles.body2,
@@ -249,7 +262,7 @@ internal fun SkillSwitchRow(
     }
     if (showDetails) {
         ItemDescriptionDialog(
-            title = if (generated) "✦ ${skill.name}" else skill.name,
+            title = skill.name,
             description = details,
             onDismiss = { showDetails = false },
         )

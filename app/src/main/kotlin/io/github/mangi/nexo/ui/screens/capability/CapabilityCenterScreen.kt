@@ -69,9 +69,6 @@ import io.github.mangi.nexo.agent.cloud.CloudToolAvailability
 import io.github.mangi.nexo.agent.model.AgentCloudToolCatalog
 import io.github.mangi.nexo.agent.connector.ConnectorConfigStore
 import io.github.mangi.nexo.agent.connector.SavedConnectorConfig
-import io.github.mangi.nexo.agent.dsh.DshHostRepository
-import io.github.mangi.nexo.agent.packages.CapabilityPackage
-import io.github.mangi.nexo.agent.packages.CapabilityPackageStore
 import io.github.mangi.nexo.agent.plugin2.Plugin2InventorySnapshot
 import io.github.mangi.nexo.agent.plugin2.Plugin2Store
 import io.github.mangi.nexo.agent.runtime.AgentBoundaryStore
@@ -149,7 +146,7 @@ private const val TAB_UPDATES = 7
 private const val TAB_SETTINGS = 8
 private const val TAB_DEVICE = 9
 
-internal val capabilityTabs = listOf("Skill 工坊", "MCP 工坊", "连接中心", "插件工坊")
+internal val capabilityTabs = listOf("Skill", "MCP", "连接", "插件")
 
 private data class LocalCapabilityData(
     val sources: List<SkillSourceDefinition>?,
@@ -158,10 +155,8 @@ private data class LocalCapabilityData(
     val updateState: SkillUpdateState?,
     val apiCredentialAvailable: Map<String, Boolean>,
     val skillChecks: Map<String, List<SkillPrerequisiteReport>>,
-    val packages: List<CapabilityPackage>?,
     val plugin2: Plugin2InventorySnapshot?,
     val savedConnections: List<SavedConnectorConfig>?,
-    val dshCatalogSizes: Map<String, Int>,
     val a2aAgents: List<A2AAgentEntity>?,
     val platform: ToolPlatformSnapshot?,
     val boundary: AgentToolPolicy?,
@@ -195,9 +190,7 @@ internal fun CapabilityCenterScreen(
     onOpenLinux: () -> Unit,
     onOpenPermissions: () -> Unit,
     onOpenLocalModels: () -> Unit,
-    onDshInsert: suspend (String) -> Boolean = { false },
-    onDshCommand: (String, String) -> Boolean = { _, _ -> false },
-    dshDraft: suspend () -> String? = { null },
+    onLaunchForgePrompt: ((String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -226,7 +219,6 @@ internal fun CapabilityCenterScreen(
     var selectedServiceId by rememberSaveable { mutableStateOf<String?>(null) }
     var deviceInventoryName by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedInventoryKey by rememberSaveable { mutableStateOf<String?>(null) }
-    var packageDetailId by rememberSaveable { mutableStateOf<String?>(null) }
     var plugin2ManagementId by rememberSaveable { mutableStateOf<String?>(null) }
     var refreshGeneration by remember { mutableIntStateOf(0) }
     var localLoadGeneration by remember { mutableIntStateOf(0) }
@@ -257,8 +249,8 @@ internal fun CapabilityCenterScreen(
     var automaticUpdates by remember {
         mutableStateOf(SkillUpdateSettingsStore.enabled(context.applicationContext))
     }
-    var showDsh by rememberSaveable { mutableStateOf(false) }
     var sourcesReturnTab by key("ability-center-sources-return-v5") { rememberSaveable { mutableIntStateOf(TAB_SKILL) } }
+    var localReturnTab by key("ability-center-local-return-v5") { rememberSaveable { mutableIntStateOf(TAB_SKILL) } }
     val localLoadFailed = !localLoading && localData?.complete != true
     val canReadUpdates = localData?.skills != null && localData?.sources != null && updateState != null
     val availableUpdates = remember(installedSkills, sources, updateState) {
@@ -296,9 +288,6 @@ internal fun CapabilityCenterScreen(
                         skillsWithRequirements.associate { it.id to SkillReadinessInspector.inspect(it.dependencies, environment) }
                     }.orEmpty()
                     val connections = readAbilityData { ConnectorConfigStore(context).load() }
-                    val dsh = DshHostRepository(context)
-                    val dshCatalogSizes = connections.orEmpty().filter { it.enabled && it.protocol == "dsh" }
-                        .mapNotNull { host -> readAbilityData { dsh.cached(host)?.plugins?.size }?.let { host.id to it } }.toMap()
                     val platform = readAbilityData { ToolPlatformService(context).snapshot() }
                     val cloudToolIds = platform?.tools.orEmpty().map { it.descriptor.id }.filter { it in AgentCloudToolCatalog.names }
                     val cloudConfig = if (cloudToolIds.isEmpty()) null else readAbilityData {
@@ -314,10 +303,8 @@ internal fun CapabilityCenterScreen(
                         updateState = readAbilityData { SkillUpdateStore(context.applicationContext).read() },
                         apiCredentialAvailable = credentials,
                         skillChecks = skillChecks,
-                        packages = readAbilityData { CapabilityPackageStore.inventorySnapshot(context) },
                         plugin2 = readAbilityData { Plugin2Store.inventorySnapshot(context) },
                         savedConnections = connections,
-                        dshCatalogSizes = dshCatalogSizes,
                         a2aAgents = readAbilityData { abilityA2aRepository(context).observeAgents().first() },
                         platform = platform,
                         boundary = readAbilityData { AgentBoundaryStore.load() },
@@ -526,34 +513,24 @@ internal fun CapabilityCenterScreen(
         onDispose { service.close() }
     }
 
+    fun openLocalTab(target: Int) { if (tab <= TAB_PLUGIN) localReturnTab = tab; tab = target }
     // Keep in-flight Skill changes alive when a user switches to another workshop.
     val skillWorkshop = rememberCapabilitySkillWorkshop(
         active = tab == TAB_SKILL,
-        onFind = { tab = TAB_MARKET },
-        onUpdates = { tab = TAB_UPDATES },
+        onFind = { openLocalTab(TAB_MARKET) },
+        onUpdates = { openLocalTab(TAB_UPDATES) },
         onSources = ::openSources,
     )
 
     fun closeLocalPage() {
         when {
-            showDsh -> { showDsh = false; refreshGeneration++ }
-            tab == TAB_DEVICE -> {
-                deviceInventoryName = null
-                selectedInventoryKey = null
-                tab = TAB_SKILL
-            }
+            tab == TAB_DEVICE -> { deviceInventoryName = null; selectedInventoryKey = null; tab = localReturnTab }
             tab == TAB_SOURCES -> tab = sourcesReturnTab
-            tab > TAB_PLUGIN -> tab = TAB_SKILL
+            tab > TAB_PLUGIN -> tab = localReturnTab
             else -> onBack()
         }
     }
-    EntryBackHandler(enabled = !showDsh && tab > TAB_PLUGIN, onBack = ::closeLocalPage)
-    if (showDsh) {
-        DshHostsScreen(onBack = ::closeLocalPage, onOpenModelTools = onOpenMcp, insertDraft = onDshInsert, command = onDshCommand, draft = dshDraft,
-            openPage = { page -> when (page) { "skills" -> { onOpenSkills(); true }; "models" -> { onOpenLocalModels(); true }
-                "mcp" -> { onOpenMcp(); true }; else -> false } })
-        return
-    }
+    EntryBackHandler(enabled = tab > TAB_PLUGIN, onBack = ::closeLocalPage)
     val usageScroll = rememberLazyListState()
     val marketScroll = rememberLazyListState()
     val sourceScroll = rememberLazyListState()
@@ -579,19 +556,18 @@ internal fun CapabilityCenterScreen(
     }
     val inventory = remember(localData, mcpLoadState, mcpInventoryFacts, checkedAt, builtinTitles) {
         inventoryEntries(InventoryInputs(
-            skills = localData?.skills, skillChecks = localData?.skillChecks.orEmpty(), packages = localData?.packages,
+            skills = localData?.skills, skillChecks = localData?.skillChecks.orEmpty(),
             plugin2 = localData?.plugin2,
             mcp = (mcpLoadState as? McpServersLoadState.Loaded)?.servers,
             mcpCredentials = mcpInventoryFacts.credentials, mcpAcceptedNames = mcpInventoryFacts.acceptedNames,
             apis = localData?.apis, apiCredentials = localData?.apiCredentialAvailable.orEmpty(),
-            a2a = localData?.a2aAgents, connections = localData?.savedConnections, dshCatalogSizes = localData?.dshCatalogSizes.orEmpty(),
+            a2a = localData?.a2aAgents, connections = localData?.savedConnections,
             platform = localData?.platform, boundary = localData?.boundary, discoveryNames = NexoToolDiscoveryCatalog.NAMES,
             cloudAvailability = localData?.cloudAvailability.orEmpty(), builtinTitles = builtinTitles,
         ), now = checkedAt)
     }
     val inventoryMissing = buildList {
         if (localData?.skills == null) add("Skill")
-        if (localData?.packages == null) add("旧扩展包")
         if (localData?.plugin2 == null) add("Plugin2")
         if (mcpLoadState !is McpServersLoadState.Loaded) add("MCP")
         if (localData?.apis == null) add("REST API")
@@ -601,11 +577,9 @@ internal fun CapabilityCenterScreen(
     }
     fun ownerAction(entry: InventoryEntry): Pair<String, () -> Unit> = when (entry.owner) {
         InventoryOwner.SKILL -> "打开 Skill 工坊" to { tab = TAB_SKILL }
-        InventoryOwner.PACKAGE -> "打开扩展包详情" to { packageDetailId = entry.id }
         InventoryOwner.PLUGIN2 -> "打开插件管理" to { plugin2ManagementId = entry.id }
         InventoryOwner.MCP -> "打开 MCP 工坊" to { tab = TAB_MCP }
         InventoryOwner.API -> "打开 API 管理" to onOpenApiConnectors
-        InventoryOwner.DSH -> "打开 DSH 主机" to { showDsh = true }
         InventoryOwner.A2A -> "打开 A2A 管理" to onOpenA2A
         InventoryOwner.OTHER_CONNECTION -> "打开连接中心" to { tab = TAB_CONNECTION }
         InventoryOwner.BUILTIN -> "前往内置工具" to onOpenTools
@@ -624,16 +598,21 @@ internal fun CapabilityCenterScreen(
             (entry.status == InventoryStatus.BLOCKED && entry.group != InventoryGroup.BUILTIN)
     } else emptyList()
     val canRefresh = !localLoading && !sourceWorking && !checkingUpdates
-    packageDetailId?.let { id ->
-        CapabilityPluginWorkshop(onBack = { packageDetailId = null; refreshGeneration++ }, initialPackageId = id)
-        return
+    val centerActions = remember {
+        listOf(
+            "使用记录" to { openLocalTab(TAB_USAGE) },
+            "能力诊断" to { refreshGeneration++; openLocalTab(TAB_SETTINGS) },
+        )
     }
     plugin2ManagementId?.let { id ->
         val nav = io.github.mangi.nexo.ui.screens.plugin2.LocalPlugin2Navigator.current
         val back = { plugin2ManagementId = null; refreshGeneration++; Unit }
         EntryBackHandler(onBack = back)
         io.github.mangi.nexo.ui.screens.plugin2.Plugin2CenterScreen(
-            onBack = back, onNavigate = { route -> nav?.invoke(route) }, initialPluginId = id,
+            onBack = back,
+            onNavigate = { route -> nav?.invoke(route) },
+            initialPluginId = id,
+            onLaunchForgePrompt = onLaunchForgePrompt,
         )
         return
     }
@@ -643,10 +622,7 @@ internal fun CapabilityCenterScreen(
                 state = skillWorkshop,
                 onBack = onBack,
                 aboveContent = workshopTabs,
-                centerActions = listOf(
-                    "使用记录" to { tab = TAB_USAGE },
-                    "能力诊断" to { refreshGeneration++; tab = TAB_SETTINGS },
-                ),
+                centerActions = centerActions,
             )
         }
         return
@@ -657,26 +633,41 @@ internal fun CapabilityCenterScreen(
             io.github.mangi.nexo.ui.screens.plugin2.Plugin2CenterScreen(
                 onBack = onBack,
                 onNavigate = { route -> nav?.invoke(route) },
-                title = "插件工坊",
+                title = "扩展中心",
                 aboveContent = workshopTabs,
+                onLaunchForgePrompt = onLaunchForgePrompt,
+                embedded = true,
+                centerActions = centerActions,
             )
         }
         return
     }
     if (tab == TAB_MCP) {
         workshopState.SaveableStateProvider("mcp") {
-            McpWorkshopScreen(onBack = onBack, onOpenCatalog = onOpenMcpCatalog, embedded = true,
+            McpWorkshopScreen(
+                onBack = onBack,
+                onOpenCatalog = onOpenMcpCatalog,
+                embedded = true,
                 onNonMcpPreset = { id -> selectedServiceId = id; tab = TAB_CONNECTION },
-                aboveContent = workshopTabs)
+                aboveContent = workshopTabs,
+                centerActions = centerActions,
+            )
         }
         return
     }
     if (tab == TAB_CONNECTION) {
         workshopState.SaveableStateProvider("connections") {
-            ConnectorCenterScreen(onBack = onBack, onOpenA2A = onOpenA2A, onOpenMcp = onOpenMcp,
-                onOpenRest = onOpenApiConnectors, workshopTabs = workshopTabs, onOpenDsh = { showDsh = true },
-                onChanged = { refreshGeneration++ }, selectedServiceId = selectedServiceId,
-                onSelectedServiceHandled = { selectedServiceId = null })
+            ConnectorCenterScreen(
+                onBack = onBack,
+                onOpenA2A = onOpenA2A,
+                onOpenMcp = onOpenMcp,
+                onOpenRest = onOpenApiConnectors,
+                workshopTabs = workshopTabs,
+                onChanged = { refreshGeneration++ },
+                selectedServiceId = selectedServiceId,
+                onSelectedServiceHandled = { selectedServiceId = null },
+                centerActions = centerActions,
+            )
         }
         return
     }
@@ -926,7 +917,7 @@ internal fun CapabilityCenterScreen(
                     CapabilityGroup {
                         ArrowPreference(
                             title = "恢复内置来源",
-                            summary = "保留自定义来源，重新启用 OpenAI 精选 Skill 来源",
+                            summary = "保留自定义来源",
                             startAction = {
                                 Icon(
                                     Icons.Rounded.Refresh,
@@ -940,10 +931,7 @@ internal fun CapabilityCenterScreen(
                     }
                 }
                 item(key = "sources_note") {
-                    CapabilityNote(
-                        "GitHub 来源会先解析到固定 commit，再下载安装。HTTPS 目录必须使用 " +
-                            "${io.github.mangi.nexo.agent.capability.SkillCatalogParser.SCHEMA}；未提供 SHA-256 的包每次安装都会要求确认。",
-                    )
+                    CapabilityNote("GitHub 来源固定 commit 安装；无 SHA-256 包安装前需确认。")
                 }
             }
         }
@@ -968,7 +956,7 @@ internal fun CapabilityCenterScreen(
         WindowDialog(
             show = true,
             title = "安装未校验的 Skill？",
-            summary = "该来源没有提供 SHA-256。Nexo 仍会检查路径、大小和元数据，但无法证明下载内容与发布者一致。",
+            summary = "来源未提供 SHA-256，无法校验发布者一致性。",
             onDismissRequest = { pendingUnverified = null },
         ) {
             MiuixDialogActions(
@@ -988,7 +976,7 @@ internal fun CapabilityCenterScreen(
         WindowDialog(
             show = true,
             title = "替换现有 Skill？",
-            summary = replacement.displayName + " 已由用户安装。替换会先备份旧版本；内置 Skill 不会被覆盖。",
+            summary = "${replacement.displayName} 已安装，替换前将备份旧版。",
             onDismissRequest = { pendingReplacement = null },
         ) {
             MiuixDialogActions(
@@ -1087,7 +1075,6 @@ private fun MarketFiltersDialog(
     WindowDialog(
         show = true,
         title = "筛选 Skill",
-        summary = "筛选在已获取的结果内即时生效，不会额外请求来源。",
         onDismissRequest = onDismiss,
     ) {
         Column(
@@ -1507,7 +1494,6 @@ private fun AddSourceDialog(
     WindowDialog(
         show = true,
         title = "添加 Skill 来源",
-        summary = "来源配置保存在应用私有目录，不包含任何凭据。",
         onDismissRequest = onDismiss,
     ) {
         Column(Modifier.fillMaxWidth().heightIn(max = 560.dp)) {
@@ -1533,7 +1519,8 @@ private fun AddSourceDialog(
                 TextField(
                     value = location,
                     onValueChange = { location = it.take(2_048) },
-                    label = when (typeIndex) { 0 -> "owner/repository 或 GitHub URL"; 1 -> "group/project 或 GitLab URL"; 2 -> "owner/project 或 Gitee URL"; else -> "HTTPS 目录 JSON 地址" },
+                    label = if (typeIndex == 3) "目录地址" else "仓库地址",
+                    supportingText = when (typeIndex) { 0 -> "owner/repository 或 GitHub URL"; 1 -> "group/project 或 GitLab URL"; 2 -> "owner/project 或 Gitee URL"; else -> "HTTPS 目录 JSON 地址" },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1541,7 +1528,8 @@ private fun AddSourceDialog(
                     TextField(
                         value = ref,
                         onValueChange = { ref = it.take(200) },
-                        label = "分支、标签或 commit（可选）",
+                        label = "版本引用（可选）",
+                        supportingText = "分支、标签或 commit",
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -1554,14 +1542,11 @@ private fun AddSourceDialog(
                     )
                 }
                 CapabilityInlineWarning(
-                    if (typeIndex == 0) {
-                        "仅支持公共 github.com 仓库。搜索时解析并固定 commit，安装不会跟随分支变化。"
-                    } else if (typeIndex == 1) {
-                        "仅支持公共 gitlab.com 仓库。搜索时解析并固定 commit，安装不会跟随分支变化。"
-                    } else if (typeIndex == 2) {
-                        "仅支持公共 gitee.com 仓库。搜索时解析并固定 commit，安装不会跟随分支变化。"
-                    } else {
-                        "目录必须使用 HTTPS，且需声明 schema=${io.github.mangi.nexo.agent.capability.SkillCatalogParser.SCHEMA}；建议为每个包提供 SHA-256。"
+                    when (typeIndex) {
+                        0 -> "仅支持公共 github.com 仓库。搜索时解析并固定 commit，安装不会跟随分支变化。"
+                        1 -> "仅支持公共 gitlab.com 仓库。搜索时解析并固定 commit，安装不会跟随分支变化。"
+                        2 -> "仅支持公共 gitee.com 仓库。搜索时解析并固定 commit，安装不会跟随分支变化。"
+                        else -> "目录必须使用 HTTPS，且需声明 schema=${io.github.mangi.nexo.agent.capability.SkillCatalogParser.SCHEMA}；建议为每个包提供 SHA-256。"
                     },
                 )
             }
@@ -1581,78 +1566,6 @@ private fun AddSourceDialog(
                     )
                 },
             )
-        }
-    }
-}
-
-@Composable
-private fun CapabilityEmptyRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 22.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        PreferenceIcon(icon)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, style = MiuixTheme.textStyles.body2)
-            Text(
-                subtitle,
-                style = MiuixTheme.textStyles.footnote1,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            )
-        }
-    }
-}
-
-@Composable
-private fun CapabilityInlineWarning(text: String) {
-    Text(
-        text = text,
-        style = MiuixTheme.textStyles.footnote1.copy(lineHeight = 19.sp),
-        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-    )
-}
-
-@Composable
-private fun CapabilityNote(text: String) {
-    Card(Modifier.padding(horizontal = 16.dp, vertical = 3.dp)) {
-        Text(
-            text = text,
-            style = MiuixTheme.textStyles.footnote1.copy(lineHeight = 20.sp),
-            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            modifier = Modifier.padding(16.dp),
-        )
-    }
-}
-
-@Composable
-private fun LoadingCapabilityRow() {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        InfiniteProgressIndicator(size = 22.dp)
-        Spacer(Modifier.width(10.dp))
-        Text(stringResource(R.string.capability_local_data_loading), style = MiuixTheme.textStyles.body2)
-    }
-}
-
-@Composable
-private fun LocalCapabilityDataStatus(localLoading: Boolean, onRetry: () -> Unit) {
-    if (localLoading) {
-        LoadingCapabilityRow()
-    } else {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text("部分能力信息无法读取", color = MiuixTheme.colorScheme.error)
-            TextButton(text = stringResource(R.string.action_retry), onClick = onRetry)
         }
     }
 }

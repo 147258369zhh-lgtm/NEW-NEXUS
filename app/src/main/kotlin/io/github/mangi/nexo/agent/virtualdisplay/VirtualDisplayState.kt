@@ -3,6 +3,9 @@ package io.github.mangi.nexo.agent.virtualdisplay
 import android.graphics.Bitmap
 import android.view.Display
 import androidx.compose.runtime.Immutable
+import io.github.zhh_lgtm.nexo.kernel.api.VirtualDisplayInterventionReason
+import io.github.zhh_lgtm.nexo.kernel.api.VirtualDisplayMode
+import io.github.zhh_lgtm.nexo.kernel.api.VirtualDisplayState
 
 /** 虚拟屏生命周期。底层显示不存在或桥进程退出后，由控制器进入恢复流程。 */
 internal enum class VirtualDisplayLifecycle {
@@ -116,9 +119,74 @@ internal data class VirtualDisplaySnapshot(
     val surfacePaused: Boolean = false,
     val awaitingTargetWindow: Boolean = false,
     val inputResult: VirtualDisplayInputResult? = null,
+    /** Explicit 6-state machine projection synchronized by [VirtualDisplaySessionController]. */
+    val machineState: VirtualDisplayState = VirtualDisplayState.Idle,
+    val stepSummary: String = "",
+    val interventionReason: VirtualDisplayInterventionReason? = null,
+    val interventionPrompt: String = "",
+    val expandedForUser: Boolean = false,
 ) {
     val visible: Boolean get() = lifecycle in visibleLifecycles
     val hasPicture: Boolean get() = lastFrameAtElapsedMs > 0L
+
+    /** Projected 6-state machine state, falling back to legacy fields for reflection-seeded tests. */
+    val effectiveState: VirtualDisplayState
+        get() = if (machineState !is VirtualDisplayState.Idle) {
+            machineState
+        } else {
+            when {
+                lifecycle == VirtualDisplayLifecycle.STARTING ||
+                    lifecycle == VirtualDisplayLifecycle.RECOVERING -> VirtualDisplayState.Starting(
+                    sessionId = sessionId,
+                    ownerRunId = ownerRunId,
+                    recoveryAttempt = recoveryAttempt,
+                    reason = failureReason.orEmpty(),
+                )
+                lifecycle == VirtualDisplayLifecycle.FAILED -> VirtualDisplayState.Failed(
+                    sessionId = sessionId,
+                    ownerRunId = ownerRunId,
+                    code = failureReason.orEmpty(),
+                    recoveryAttempt = recoveryAttempt,
+                )
+                active && lifecycle == VirtualDisplayLifecycle.ACTIVE && interventionReason != null ->
+                    VirtualDisplayState.NeedsIntervention(
+                        sessionId = sessionId,
+                        ownerRunId = ownerRunId,
+                        displayId = displayId,
+                        reason = interventionReason,
+                        prompt = interventionPrompt,
+                        packageName = packageName,
+                        appName = appName,
+                    )
+                active && lifecycle == VirtualDisplayLifecycle.ACTIVE && (expandedForUser || userControlling) ->
+                    VirtualDisplayState.ExpandedForUser(
+                        sessionId = sessionId,
+                        ownerRunId = ownerRunId,
+                        displayId = displayId,
+                        packageName = packageName,
+                        appName = appName,
+                        manualTakeover = userControlling,
+                        surfacePaused = surfacePaused,
+                        stepSummary = stepSummary,
+                    )
+                active && lifecycle == VirtualDisplayLifecycle.ACTIVE ->
+                    VirtualDisplayState.RunningBackground(
+                        sessionId = sessionId,
+                        ownerRunId = ownerRunId,
+                        displayId = displayId,
+                        packageName = packageName,
+                        appName = appName,
+                        stepSummary = stepSummary,
+                        surfacePaused = surfacePaused,
+                    )
+                else -> VirtualDisplayState.Idle
+            }
+        }
+
+    val effectiveMode: VirtualDisplayMode get() = effectiveState.mode
+    val needsIntervention: Boolean get() = effectiveState is VirtualDisplayState.NeedsIntervention || interventionReason != null
+    val supportsVoice: Boolean get() = false
+
     /** Observable progress, not a claim that the app accepted input. */
     val readiness: VirtualDisplayReadiness
         get() = when {
@@ -161,8 +229,12 @@ internal data class VirtualDisplaySnapshot(
         }
 
     companion object {
-        private val visibleLifecycles = setOf(VirtualDisplayLifecycle.STARTING, VirtualDisplayLifecycle.ACTIVE,
-            VirtualDisplayLifecycle.RECOVERING, VirtualDisplayLifecycle.FAILED)
+        private val visibleLifecycles = setOf(
+            VirtualDisplayLifecycle.STARTING,
+            VirtualDisplayLifecycle.ACTIVE,
+            VirtualDisplayLifecycle.RECOVERING,
+            VirtualDisplayLifecycle.FAILED,
+        )
         const val FRAME_STALE_AFTER_MS = 10_000L
         val Inactive = VirtualDisplaySnapshot()
     }

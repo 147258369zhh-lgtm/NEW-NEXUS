@@ -1,6 +1,6 @@
 package io.github.zhh_lgtm.nexo.ui.chat
 
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.*
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -8,18 +8,22 @@ import androidx.compose.ui.platform.LocalDensity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.exp
 import kotlin.math.min
 
-data class ChatReadingPosition(
+class ChatReadingPosition(
     val scrollConnection: NestedScrollConnection,
     val retry: () -> Unit,
-    val isAtBottom: Boolean,
+    val isAtBottomState: State<Boolean>,
     val bottomItemIndex: Int,
-)
+) {
+    val isAtBottom: Boolean get() = isAtBottomState.value
+}
 
 @Composable
 fun rememberChatReadingPosition(
@@ -41,55 +45,121 @@ fun rememberChatReadingPosition(
     onHistoryViewportChanged: (Boolean) -> Unit,
 ): ChatReadingPosition {
     val bottomItemIndex = entryCount + if (displayEarlier) 1 else 0
-    val isUserDragging by scrollState.interactionSource.collectIsDraggedAsState()
-    val isAtBottom by remember(scrollState) {
+    val isAtBottomState = remember(scrollState) {
         derivedStateOf { !scrollState.canScrollForward }
     }
-    val isListMeasured by remember(scrollState) {
+    val isListMeasuredState = remember(scrollState) {
         derivedStateOf {
             scrollState.layoutInfo.let { it.totalItemsCount > 0 && it.viewportEndOffset > it.viewportStartOffset }
         }
     }
     val densityScale = LocalDensity.current.density
-    var initialPositionRequested by remember { mutableStateOf(false) }
-    LaunchedEffect(initiallyScrollToBottom, isListMeasured) {
-        if (initiallyScrollToBottom && isListMeasured && !initialPositionRequested) {
-            scrollState.requestScrollToItem(bottomItemIndex)
-            initialPositionRequested = true
+
+    // Track drag + post-drag fling inside snapshot state read ONLY by effects (never in composition),
+    // so 120Hz scrolling/flinging triggers zero recompositions and programmatic bottom-follow never
+    // cancels an active user fling.
+    val userDraggingState = remember(scrollState) { mutableStateOf(false) }
+    val userFlingActiveState = remember(scrollState) { mutableStateOf(false) }
+    LaunchedEffect(scrollState) {
+        val activeDrags = mutableListOf<DragInteraction.Start>()
+        scrollState.interactionSource.interactions.collect { interaction ->
+            when (interaction) {
+                is DragInteraction.Start -> {
+                    activeDrags.add(interaction)
+                    userDraggingState.value = true
+                    userFlingActiveState.value = true
+                }
+                is DragInteraction.Stop -> {
+                    activeDrags.remove(interaction.start)
+                    userDraggingState.value = activeDrags.isNotEmpty()
+                }
+                is DragInteraction.Cancel -> {
+                    activeDrags.remove(interaction.start)
+                    userDraggingState.value = activeDrags.isNotEmpty()
+                }
+            }
         }
     }
-
-    LaunchedEffect(
-        isListMeasured,
-        isUserDragging,
-        isAtBottom,
-        displayAnchored,
-    ) {
-        if (!isListMeasured) return@LaunchedEffect
-        val next = resolveKeepBottomAnchored(
-            current = displayAnchored,
-            isUserDragging = isUserDragging,
-            isAtBottom = isAtBottom,
-        )
-        if (next != displayAnchored) {
-            onBottomAnchorChanged(next)
-        }
+    LaunchedEffect(scrollState) {
+        snapshotFlow { userDraggingState.value || scrollState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { active ->
+                if (!active) userFlingActiveState.value = false
+            }
     }
 
-    var isBottomSettling by remember { mutableStateOf(displayStreaming) }
+    val currentDisplayAnchored by rememberUpdatedState(displayAnchored)
+    val currentDisplayStreaming by rememberUpdatedState(displayStreaming)
+    val currentIsTailRendering by rememberUpdatedState(isTailRendering)
+    val currentDisplayFollow by rememberUpdatedState(displayFollow)
+    val currentInitiallyScrollToBottom by rememberUpdatedState(initiallyScrollToBottom)
+    val currentBottomItemIndex by rememberUpdatedState(bottomItemIndex)
+    val currentOnBottomAnchorChanged by rememberUpdatedState(onBottomAnchorChanged)
 
-    LaunchedEffect(displayStreaming, isTailRendering, displayAnchored, isUserDragging, displayFollow) {
-        if (!displayAnchored || isUserDragging || !displayFollow) {
-            isBottomSettling = false
-        } else if (displayStreaming || isTailRendering) {
-            isBottomSettling = true
-        } else if (isBottomSettling) {
-            // 显现完成后还会切换稳定排版并插入操作行，等其完成测量再收口跟底。
-            withFrameNanos { }
-            withFrameNanos { }
-            snapshotFlow { !scrollState.canScrollForward }.first { it }
-            isBottomSettling = false
+    LaunchedEffect(scrollState) {
+        var initialPositionRequested = false
+        snapshotFlow { currentInitiallyScrollToBottom && isListMeasuredState.value }
+            .distinctUntilChanged()
+            .collect { ready ->
+                if (ready && !initialPositionRequested) {
+                    scrollState.requestScrollToItem(currentBottomItemIndex)
+                    initialPositionRequested = true
+                }
+            }
+    }
+
+    LaunchedEffect(scrollState) {
+        snapshotFlow {
+            AnchorCheckInput(
+                measured = isListMeasuredState.value,
+                userDragging = userDraggingState.value,
+                atBottom = isAtBottomState.value,
+                anchored = currentDisplayAnchored,
+            )
         }
+            .distinctUntilChanged()
+            .collect { input ->
+                if (!input.measured) return@collect
+                val next = resolveKeepBottomAnchored(
+                    current = input.anchored,
+                    isUserDragging = input.userDragging,
+                    isAtBottom = input.atBottom,
+                )
+                if (next != input.anchored) {
+                    currentOnBottomAnchorChanged(next)
+                }
+            }
+    }
+
+    val isBottomSettlingState = remember(scrollState) { mutableStateOf(displayStreaming) }
+
+    LaunchedEffect(scrollState) {
+        snapshotFlow {
+            BottomSettlingInput(
+                streaming = currentDisplayStreaming,
+                tailRendering = currentIsTailRendering,
+                anchored = currentDisplayAnchored,
+                userControlling = userDraggingState.value || userFlingActiveState.value,
+                follow = currentDisplayFollow,
+            )
+        }
+            .distinctUntilChanged()
+            .collectLatest { input ->
+                if (!input.anchored || input.userControlling || !input.follow) {
+                    isBottomSettlingState.value = false
+                } else if (input.streaming || input.tailRendering) {
+                    isBottomSettlingState.value = true
+                } else if (isBottomSettlingState.value) {
+                    // 显现完成后还会切换稳定排版并插入操作行，等其完成测量再收口跟底；
+                    // 加上有界超时兜底，防止微小像素误差导致跟底锁死。
+                    withFrameNanos { }
+                    withFrameNanos { }
+                    withTimeoutOrNull(BOTTOM_SETTLE_TIMEOUT_MS) {
+                        snapshotFlow { !scrollState.canScrollForward }.first { it }
+                    }
+                    isBottomSettlingState.value = false
+                }
+            }
     }
 
     val historyPaging = rememberChatHistoryPaging(
@@ -100,48 +170,52 @@ fun rememberChatReadingPosition(
         hasEarlier = displayEarlier,
         loadState = historyLoadState,
         enabled = !displayStreaming && !editingMessage,
-        canReleasePages = !isTailRendering && !isBottomSettling,
+        canReleasePages = { !currentIsTailRendering && !isBottomSettlingState.value },
         keepBottomAnchored = displayAnchored,
         onBottomAnchorChanged = onBottomAnchorChanged,
         onLoadEarlier = onLoadEarlierMessages,
         onViewportChanged = onHistoryViewportChanged,
     )
 
-    val shouldFollowBottom by rememberUpdatedState(
-        displayFollow && resolveBottomFollowEnabled(
-            isStreaming = displayStreaming,
-            keepBottomAnchored = displayAnchored,
-            isUserDragging = isUserDragging,
-            isBottomSettling = isBottomSettling,
-        )
+    fun isBottomFollowActive(): Boolean = currentDisplayFollow && resolveBottomFollowEnabled(
+        isStreaming = currentDisplayStreaming,
+        keepBottomAnchored = currentDisplayAnchored,
+        isUserDragging = userDraggingState.value || userFlingActiveState.value,
+        isBottomSettling = isBottomSettlingState.value,
     )
-    val currentBottomItemIndex by rememberUpdatedState(bottomItemIndex)
+
     val bottomFollowDecisions = remember(scrollState) {
         Channel<BottomFollowDecision>(Channel.CONFLATED)
     }
 
-    LaunchedEffect(
-        bottomItemIndex,
-        displayAnchored,
-        isUserDragging,
-        displayStreaming,
-        displayFollow,
-    ) {
-        if (displayFollow && shouldRequestInitialBottom(
-                isStreaming = displayStreaming,
-                keepBottomAnchored = displayAnchored,
-                isUserDragging = isUserDragging,
+    LaunchedEffect(scrollState) {
+        snapshotFlow {
+            InitialBottomRequestInput(
+                bottomItemIndex = currentBottomItemIndex,
+                anchored = currentDisplayAnchored,
+                userControlling = userDraggingState.value || userFlingActiveState.value,
+                streaming = currentDisplayStreaming,
+                follow = currentDisplayFollow,
             )
-        ) {
-            scrollState.requestScrollToItem(bottomItemIndex)
         }
+            .distinctUntilChanged()
+            .collect { input ->
+                if (input.follow && shouldRequestInitialBottom(
+                        isStreaming = input.streaming,
+                        keepBottomAnchored = input.anchored,
+                        isUserDragging = input.userControlling,
+                    )
+                ) {
+                    scrollState.requestScrollToItem(input.bottomItemIndex)
+                }
+            }
     }
 
     // 流式输出及渲染收尾期间发布最新的跟底距离。历史消息中的步骤/思考展开同样会改变
     // 列表高度，但那是用户主动查看内容，不能被误判成尾部文字增长。
     LaunchedEffect(scrollState) {
         snapshotFlow {
-            if (!shouldFollowBottom) {
+            if (!isBottomFollowActive()) {
                 BottomFollowLayout(false, 0, null, 0, null)
             } else {
                 val layoutInfo = scrollState.layoutInfo
@@ -173,7 +247,7 @@ fun rememberChatReadingPosition(
     }
 
     // 一个持续存在的帧时钟从当前屏幕位置追向最新目标。新字符继续到达时只更新目标，
-    // 不取消并重启动画，因此速度连续；用户开始拖动后，enabled=false 会立即停止跟随。
+    // 不取消并重启动画，因此速度连续；用户开始拖动或惯性滑动后，enabled=false 会立即停止跟随。
     LaunchedEffect(scrollState, bottomFollowDecisions) {
         var remainingDistancePx = 0f
         var requestIndex: Int? = null
@@ -194,7 +268,7 @@ fun rememberChatReadingPosition(
                 accept(latest)
             }
 
-            if (!shouldFollowBottom) {
+            if (!isBottomFollowActive()) {
                 remainingDistancePx = 0f
                 requestIndex = null
                 continue
@@ -220,7 +294,7 @@ fun rememberChatReadingPosition(
                 val latest = bottomFollowDecisions.tryReceive().getOrNull() ?: break
                 accept(latest)
             }
-            if (!shouldFollowBottom || requestIndex != null || remainingDistancePx <= 0f) continue
+            if (!isBottomFollowActive() || requestIndex != null || remainingDistancePx <= 0f) continue
 
             val step = smoothBottomFollowStep(
                 distancePx = remainingDistancePx,
@@ -230,10 +304,9 @@ fun rememberChatReadingPosition(
             var consumedStep = 0f
             try {
                 scrollState.scroll {
-                    scrollBy(step)
-                    consumedStep = step
+                    consumedStep = scrollBy(step)
                 }
-                remainingDistancePx = if (consumedStep > 0f) {
+                remainingDistancePx = if (consumedStep > BOTTOM_FOLLOW_MIN_STEP_PX * 0.5f) {
                     (remainingDistancePx - consumedStep).coerceAtLeast(0f)
                 } else {
                     0f
@@ -245,8 +318,35 @@ fun rememberChatReadingPosition(
         }
     }
 
-    return ChatReadingPosition(historyPaging.scrollConnection, historyPaging.retry, isAtBottom, bottomItemIndex)
+    return remember(historyPaging.scrollConnection, historyPaging.retry, isAtBottomState, bottomItemIndex) {
+        ChatReadingPosition(historyPaging.scrollConnection, historyPaging.retry, isAtBottomState, bottomItemIndex)
+    }
 }
+
+private data class AnchorCheckInput(
+    val measured: Boolean,
+    val userDragging: Boolean,
+    val atBottom: Boolean,
+    val anchored: Boolean,
+)
+
+private data class BottomSettlingInput(
+    val streaming: Boolean,
+    val tailRendering: Boolean,
+    val anchored: Boolean,
+    val userControlling: Boolean,
+    val follow: Boolean,
+)
+
+private data class InitialBottomRequestInput(
+    val bottomItemIndex: Int,
+    val anchored: Boolean,
+    val userControlling: Boolean,
+    val streaming: Boolean,
+    val follow: Boolean,
+)
+
+private const val BOTTOM_SETTLE_TIMEOUT_MS = 450L
 
 private data class BottomFollowLayout(
     val enabled: Boolean,

@@ -2,6 +2,8 @@ package io.github.mangi.nexo.ui.model
 
 import androidx.compose.runtime.Immutable
 import io.github.zhh_lgtm.nexo.approval.AgentPermissionMode
+import io.github.zhh_lgtm.nexo.kernel.api.PrivilegedServerState
+import io.github.zhh_lgtm.nexo.kernel.api.PrivilegedTier
 
 internal const val LOCAL_NETWORK_PERMISSION_ITEM_ID = "local_network"
 
@@ -12,9 +14,26 @@ data class PermissionHealthUiState(
     val rootAccessibilityRecovery: RootAccessibilityRecoveryUi? = null,
     val agentPermissionMode: AgentPermissionMode = AgentPermissionMode.SMART_APPROVAL,
     val wirelessAdb: WirelessAdbUi = WirelessAdbUi(),
+    val privilegedControl: PrivilegedControlUi = PrivilegedControlUi(),
 ) {
     val issueCount: Int get() = items.count { it.requiredForCore && it.status != PermissionStatusUi.Available }
 }
+
+@Immutable
+data class PrivilegedControlUi(
+    val activeTier: PrivilegedTier = PrivilegedTier.TIER_3_ACCESSIBILITY,
+    val serverState: PrivilegedServerState = PrivilegedServerState.STOPPED,
+    val serverTier: PrivilegedTier = PrivilegedTier.TIER_3_ACCESSIBILITY,
+    val lastError: String = "",
+    val rootGranted: Boolean = false,
+    val rootRevoked: Boolean = false,
+    val wirelessAdbReady: Boolean = false,
+    val wirelessAdbRevoked: Boolean = false,
+    val accessibilityAvailable: Boolean = false,
+    val uid: Int = -1,
+    val pid: Int = -1,
+    val transport: String = "",
+)
 
 @Immutable
 data class WirelessAdbUi(

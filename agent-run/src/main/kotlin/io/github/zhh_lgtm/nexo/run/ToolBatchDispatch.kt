@@ -2,15 +2,15 @@ package io.github.zhh_lgtm.nexo.run
 
 /** Selects and orders dispatch within one model turn. The host owns tool execution and receipts. */
 object ToolBatchDispatch {
-    fun <Call, Outcome> execute(
+    inline fun <Call, Outcome> execute(
         calls: List<Call>,
         acceptsToolCalls: Boolean,
         nameOf: (Call) -> String,
         decisionTool: String,
         subagentTool: String,
         steeringPending: () -> Boolean,
-        isAvailable: (String) -> Boolean,
-        slotOf: (String) -> ToolBatchSlot,
+        noinline isAvailable: (String) -> Boolean,
+        noinline slotOf: (String) -> ToolBatchSlot,
         rejectInvalidStop: (Call) -> Outcome,
         deferForDecision: (Call) -> Outcome,
         deferForSteering: (Call) -> Outcome,

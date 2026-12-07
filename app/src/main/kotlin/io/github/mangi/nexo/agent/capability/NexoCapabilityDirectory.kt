@@ -8,9 +8,11 @@ import io.github.mangi.nexo.data.repository.CloudToolsSettingsRepository
 import io.github.zhh_lgtm.nexo.application.api.CapabilityActivation
 import io.github.zhh_lgtm.nexo.application.api.CapabilityDirectory
 import io.github.zhh_lgtm.nexo.application.api.CapabilitySummary
+import io.github.zhh_lgtm.nexo.kernel.api.CapabilityBusKind
 import io.github.zhh_lgtm.nexo.kernel.api.EffectClass
 import io.github.zhh_lgtm.nexo.kernel.api.ReplayPolicy
 import io.github.zhh_lgtm.nexo.kernel.api.ToolDescriptor
+import io.github.zhh_lgtm.nexo.kernel.api.UnifiedCapabilityRegistration
 import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -23,12 +25,28 @@ internal class NexoCapabilityDirectory private constructor(context: Context) : C
     private val descriptors: Map<String, ToolDescriptor> get() = NexoToolDescriptors.byId
     private val active = linkedMapOf<String, CapabilityActivation>()
 
-    override fun list(query: String): List<CapabilitySummary> {
+    private data class CachedCloudConfig(
+        val generation: Long,
+        val providersSnapshot: List<io.github.mangi.nexo.data.model.ProviderSetting>?,
+        val cachedAtNanos: Long,
+        val config: CloudToolsRuntimeConfig,
+    )
+
+    @Volatile
+    private var cachedCloudConfig: CachedCloudConfig? = null
+
+    override fun list(query: String): List<CapabilitySummary> =
+        list(query, UnifiedSecretCustodian(appContext))
+
+    internal fun list(
+        query: String,
+        custodian: UnifiedSecretCustodian,
+    ): List<CapabilitySummary> {
         val needle = query.trim()
         val capabilities = AgentToolCapabilities.capture(appContext)
         // Resolve secrets at most once per listing, and only if a cloud tool matches the query.
         val cloudConfig by lazy { currentCloudConfig() }
-        return synchronized(active) {
+        val native = synchronized(active) {
             descriptors.values.asSequence()
                 .filter { descriptor ->
                     needle.isEmpty() || listOf(descriptor.id, descriptor.namespace, descriptor.shortDescription)
@@ -46,10 +64,65 @@ internal class NexoCapabilityDirectory private constructor(context: Context) : C
                         active = descriptor.id in active,
                     )
                 }
-                .sortedWith(compareBy(CapabilitySummary::namespace, CapabilitySummary::id))
                 .toList()
         }
+        val projected = projectBusSummaries(needle, custodian)
+        return (native + projected)
+            .distinctBy(CapabilitySummary::id)
+            .sortedWith(compareBy(CapabilitySummary::namespace, CapabilitySummary::id))
     }
+
+    internal fun unifiedRegistrations(
+        query: String = "",
+        custodian: UnifiedSecretCustodian = UnifiedSecretCustodian(appContext),
+    ): List<UnifiedCapabilityRegistration> {
+        val needle = query.trim()
+        return runCatching {
+            UnifiedCapabilityBusRegistry.registrations(appContext, custodian)
+        }.getOrDefault(emptyList()).filter { reg ->
+            needle.isEmpty() ||
+                listOf(reg.registrationId, reg.displayName, reg.namespace, reg.kind.wireValue, reg.endpointSummary)
+                    .any { it.contains(needle, ignoreCase = true) } ||
+                reg.toolIds.any { it.contains(needle, ignoreCase = true) }
+        }
+    }
+
+    private fun projectBusSummaries(
+        needle: String,
+        custodian: UnifiedSecretCustodian,
+    ): List<CapabilitySummary> = unifiedRegistrations(query = "", custodian = custodian)
+        .asSequence()
+        .filter { it.kind != CapabilityBusKind.PLUGIN2 }
+        .flatMap { reg ->
+            if (reg.toolIds.isNotEmpty()) {
+                reg.toolIds.asSequence().map { toolId ->
+                    CapabilitySummary(
+                        id = toolId,
+                        namespace = reg.namespace,
+                        description = "${reg.displayName} (${reg.kind.wireValue})",
+                        effectClass = NexoToolEffectClassifier.classify(toolId),
+                        available = reg.readyForDispatch,
+                        active = false,
+                    )
+                }
+            } else {
+                sequenceOf(
+                    CapabilitySummary(
+                        id = reg.registrationId,
+                        namespace = reg.namespace,
+                        description = "${reg.displayName} (${reg.healthStatus})",
+                        effectClass = EffectClass.EXTERNAL_SIDE_EFFECT,
+                        available = reg.readyForDispatch,
+                        active = false,
+                    ),
+                )
+            }
+        }
+        .filter { summary ->
+            needle.isEmpty() || listOf(summary.id, summary.namespace, summary.description)
+                .any { it.contains(needle, ignoreCase = true) }
+        }
+        .toList()
 
     override fun describe(toolId: String): ToolDescriptor? = descriptors[toolId]
 
@@ -69,15 +142,47 @@ internal class NexoCapabilityDirectory private constructor(context: Context) : C
 
     internal fun schema(toolId: String): JSONObject? = schemas[toolId]?.let { JSONObject(it.toString()) }
 
-    private fun currentCloudConfig(): CloudToolsRuntimeConfig? = try {
-        runBlocking(Dispatchers.IO) { CloudToolsSettingsRepository.resolveRuntimeConfig(appContext) }
-    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-        throw cancelled
-    } catch (_: Exception) {
-        null
+    internal fun invalidateCloudConfigCache() {
+        cachedCloudConfig = null
+    }
+
+    internal fun currentCloudConfig(
+        nowNanos: Long = System.nanoTime(),
+        loader: () -> CloudToolsRuntimeConfig? = {
+            runBlocking(Dispatchers.IO) { CloudToolsSettingsRepository.resolveRuntimeConfig(appContext) }
+        },
+    ): CloudToolsRuntimeConfig? {
+        val generation = CloudToolsSettingsRepository.cacheGeneration()
+        val providersSnapshot = io.github.mangi.nexo.data.repository.ProviderRepository.cachedProviders()
+        cachedCloudConfig?.let { cached ->
+            if (cached.generation == generation &&
+                cached.providersSnapshot === providersSnapshot &&
+                nowNanos - cached.cachedAtNanos in 0L until CLOUD_CONFIG_CACHE_TTL_NANOS
+            ) {
+                return cached.config
+            }
+        }
+        return try {
+            loader()?.also { resolved ->
+                if (CloudToolsSettingsRepository.cacheGeneration() == generation) {
+                    cachedCloudConfig = CachedCloudConfig(
+                        generation = generation,
+                        providersSnapshot = providersSnapshot,
+                        cachedAtNanos = nowNanos,
+                        config = resolved,
+                    )
+                }
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
     }
 
     companion object {
+        private const val CLOUD_CONFIG_CACHE_TTL_NANOS = 3_000_000_000L
+
         @Volatile
         private var instance: NexoCapabilityDirectory? = null
 
@@ -89,14 +194,30 @@ internal class NexoCapabilityDirectory private constructor(context: Context) : C
 }
 
 internal object NexoToolEffectClassifier {
+    internal val BROWSER_READ_ONLY_ACTIONS = setOf(
+        "inspect", "get_dom_tree", "find_elements", "get_readable", "get_text",
+        "get_page_info", "get_console", "get_network", "get_storage",
+        "tab_list", "get_downloads", "screenshot", "list_frames",
+        "wait_for_selector", "wait_for_network_idle", "wait_for_text",
+        "wait_for_url", "wait_for_response",
+    )
+
     /** Small, locally owned allowlist. Unknown shell syntax and external annotations stay denied. */
     fun isProvenReadOnlyCall(toolId: String, arguments: JSONObject): Boolean = when (toolId) {
+        "browser_use" -> arguments.optString("action").trim().lowercase() in BROWSER_READ_ONLY_ACTIONS
         "terminal_job" -> arguments.optString("action") in setOf("list", "read", "wait")
         "terminal_daemon" -> arguments.optString("action") in setOf("list", "logs")
         "terminal" -> arguments.optString("action", "exec") == "exec" &&
             arguments.optString("session_id").isBlank() &&
             arguments.optString("command").trim() in READ_ONLY_FIXED_COMMANDS
         else -> false
+    }
+
+    /** Returns a tab-scoped concurrency key for `browser_use` calls targeting distinct tabs. */
+    fun concurrencyKeyFor(toolId: String, arguments: JSONObject): String? {
+        if (toolId != "browser_use") return null
+        val tabId = arguments.optString("tab_id").trim()
+        return if (tabId.isNotEmpty()) "browser.tab.$tabId" else "browser.active"
     }
     private val READ_ONLY_FIXED_COMMANDS = setOf(
         "/system/bin/pwd", "/system/bin/id", "/system/bin/id -u", "/system/bin/uname", "/system/bin/uname -a",
@@ -111,7 +232,9 @@ internal object NexoToolEffectClassifier {
         "read_image", "recent_notifications", "search_notification_history", "recent_app_activity",
         "app_usage_summary", "get_current_location", "get_device_environment", "get_setting",
         "memory_search", "conversation_history", "request_user_input",
+        "knowledge_search", "knowledge_read_section", "knowledge_table_query",
         "project_workspace_status",
+        "mail_list_accounts", "mail_check_inbox", "drive_status", "drive_list_folder",
     )
     private val gui = setOf(
         "tap", "tap_area", "tap_element", "long_press", "long_press_element", "swipe", "scroll",
@@ -122,10 +245,13 @@ internal object NexoToolEffectClassifier {
         "write_file", "edit_file", "deliver_file", "set_clipboard", "memory_write", "character_memory_write",
         "make_directory", "copy_file", "move_file", "skills_prepare_runtime",
         "schedule_create", "schedule_pause", "schedule_delete", "set_alarm", "set_timer",
-        "goal_manage", "plan_manage", "notepad_manage",
+        "goal_manage", "plan_manage", "notepad_manage", "knowledge_table_upsert",
     )
     private val idempotentWrite = setOf("set_volume", "set_device_state")
-    private val external = setOf("connector_call", "voice_synthesize", "download_media", "cloud_document", "cloud_media")
+    private val external = setOf(
+        "connector_call", "voice_synthesize", "download_media", "cloud_document", "cloud_media",
+        "mail_send",
+    )
     private val highRisk = setOf(
         "terminal", "terminal_job", "terminal_daemon", "nexo_control", "plugin", "automation_manage",
         "skills_install_from_github", "skills_inspect_github", "app_state_control", "set_setting",

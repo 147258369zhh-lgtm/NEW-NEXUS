@@ -8,6 +8,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.agent.memory.MemoryEntry
@@ -84,7 +85,7 @@ internal fun MemoryUsagePanel(context: Context, entryId: String?, entries: List<
 
 @Composable
 internal fun MemoryLearningDrafts(context: Context, onOpen: (SkillRecipe) -> Unit) {
-    val drafts by remember(context) { SkillEvolution.observeDrafts(context).map { Result.success(it) }.catch { emit(Result.failure(it)) } }.collectAsState(initial = null)
+    val drafts by remember(context) { SkillEvolution.observeDrafts(context).map { Result.success(it) }.catch { emit(Result.failure(it)) } }.collectAsStateWithLifecycle(initialValue = null)
     Column(Modifier.fillMaxWidth()) {
         NexoSettingsSmallTitle("待审阅的学习草稿")
         BasicComponent(title = "从会话整理做法", summary = "完成一轮使用工具的任务后，说「把上面的做法总结成 Skill」。审阅后才发布，不会自动执行或更改权限。")

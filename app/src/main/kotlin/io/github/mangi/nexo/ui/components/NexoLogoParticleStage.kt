@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
@@ -47,6 +48,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.hypot
@@ -216,7 +218,7 @@ internal fun NexoLogoParticleStage(
                 },
         ) {
             val unusedTick = frameTick
-            if (unusedTick < 0L) return@Canvas
+            if (unusedTick == Long.MIN_VALUE) return@Canvas
 
             val w = size.width
             val h = size.height
@@ -244,19 +246,13 @@ internal fun NexoLogoParticleStage(
 
             // 1. 柔和光学呼吸背光晕
             val haloRadius = emblemRadius * (1.76f + 0.08f * breath)
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        palette.haloCenter,
-                        palette.haloOuter,
-                        Color.Transparent,
-                    ),
-                    center = Offset(centerX, emblemCenterY),
-                    radius = haloRadius,
-                ),
-                radius = haloRadius,
-                center = Offset(centerX, emblemCenterY),
-            )
+            val haloScale = (haloRadius / 100f).coerceAtLeast(1e-3f)
+            withTransform({
+                translate(left = centerX, top = emblemCenterY)
+                scale(scaleX = haloScale, scaleY = haloScale, pivot = Offset.Zero)
+            }) {
+                drawCircle(brush = palette.haloBrush, radius = 100f, center = Offset.Zero)
+            }
 
             // 2. 舞台专属几何底影与动态连接丝线
             drawStageBackdropStructure(
@@ -372,6 +368,7 @@ internal fun NexoLogoParticleStage(
             // 5. 高速流道/轨道彗星能量粒子流
             drawStageEnergyStreams(
                 kind = stageKind,
+                sim = sim,
                 model = model,
                 palette = palette,
                 centerX = centerX,
@@ -385,6 +382,7 @@ internal fun NexoLogoParticleStage(
 }
 
 private class StagePalette(
+    val isDark: Boolean,
     val coreInk: Color,
     val rimInk: Color,
     val mistInk: Color,
@@ -394,7 +392,42 @@ private class StagePalette(
     val streamAccent: Color,
     val haloCenter: Color,
     val haloOuter: Color,
-)
+) {
+    val haloBrush: Brush = Brush.radialGradient(listOf(haloCenter, haloOuter, Color.Transparent), Offset.Zero, 100f)
+    val horizonBrush: Brush = Brush.radialGradient(
+        listOf(
+            if (isDark) Color(0xFF04060A) else Color(0xFF121620),
+            if (isDark) Color(0xFF080C14) else Color(0xFF1E2433),
+            accentA.copy(alpha = 0.35f),
+            Color.Transparent,
+        ),
+        Offset.Zero,
+        100f,
+    )
+    val ribbonBrushes: Array<Brush> = Array(5) { ribbon ->
+        val rf = ribbon / 4f
+        val tint = if (rf < 0.5f) lerp(accentA, accentB, rf * 2f) else lerp(accentB, accentC, (rf - 0.5f) * 2f)
+        Brush.linearGradient(
+            listOf(
+                tint.copy(alpha = if (isDark) 0.04f else 0.03f),
+                tint.copy(alpha = if (isDark) 0.18f else 0.14f),
+                streamAccent.copy(alpha = if (isDark) 0.14f else 0.11f),
+                tint.copy(alpha = if (isDark) 0.04f else 0.03f),
+            ),
+            start = Offset(-100f, -45f),
+            end = Offset(100f, 45f),
+        )
+    }
+    val causticRayBrushes: Array<Brush> = Array(3) { idx ->
+        val tint = when (idx) { 0 -> accentA; 1 -> accentB; else -> accentC }
+        val rayAlpha = if (isDark) 0.28f else 0.22f
+        Brush.linearGradient(
+            listOf(tint.copy(alpha = rayAlpha), Color.Transparent),
+            start = Offset.Zero,
+            end = Offset(100f, 0f),
+        )
+    }
+}
 
 private fun buildStagePalette(
     kind: NexoParticleStageKind,
@@ -414,6 +447,7 @@ private fun buildStagePalette(
                 lerp(Color(0xFFFFFFFF), primary, 0.08f).copy(alpha = 0.55f)
             }
             StagePalette(
+                isDark = dark,
                 coreInk = coreInk,
                 rimInk = rimInk,
                 mistInk = mistInk,
@@ -431,6 +465,7 @@ private fun buildStagePalette(
             val b = if (dark) Color(0xFF38BDF8) else Color(0xFF0284C7)
             val c = if (dark) Color(0xFFA78BFA) else Color(0xFF7C3AED)
             StagePalette(
+                isDark = dark,
                 coreInk = coreInk,
                 rimInk = rimInk,
                 mistInk = mistInk,
@@ -448,6 +483,7 @@ private fun buildStagePalette(
             val b = if (dark) Color(0xFFFB923C) else Color(0xFFEA580C)
             val c = if (dark) Color(0xFFFDE68A) else Color(0xFFB45309)
             StagePalette(
+                isDark = dark,
                 coreInk = coreInk,
                 rimInk = rimInk,
                 mistInk = mistInk,
@@ -465,6 +501,7 @@ private fun buildStagePalette(
             val b = if (dark) Color(0xFF2DD4BF) else Color(0xFF0D9488)
             val c = if (dark) Color(0xFF60A5FA) else Color(0xFF2563EB)
             StagePalette(
+                isDark = dark,
                 coreInk = coreInk,
                 rimInk = rimInk,
                 mistInk = mistInk,
@@ -482,6 +519,7 @@ private fun buildStagePalette(
             val b = if (dark) Color(0xFFC084FC) else Color(0xFF9333EA)
             val c = if (dark) Color(0xFFFBBF24) else Color(0xFFD97706)
             StagePalette(
+                isDark = dark,
                 coreInk = coreInk,
                 rimInk = rimInk,
                 mistInk = mistInk,
@@ -499,6 +537,7 @@ private fun buildStagePalette(
             val b = if (dark) Color(0xFFE2E8F0) else Color(0xFF334155)
             val c = if (dark) Color(0xFFE879F9) else Color(0xFFA21CAF)
             StagePalette(
+                isDark = dark,
                 coreInk = coreInk,
                 rimInk = rimInk,
                 mistInk = mistInk,
@@ -516,6 +555,7 @@ private fun buildStagePalette(
             val b = if (dark) Color(0xFF60A5FA) else Color(0xFF2563EB)
             val c = if (dark) Color(0xFFF472B6) else Color(0xFFDB2777)
             StagePalette(
+                isDark = dark,
                 coreInk = coreInk,
                 rimInk = rimInk,
                 mistInk = mistInk,
@@ -533,6 +573,7 @@ private fun buildStagePalette(
             val b = if (dark) Color(0xFF818CF8) else Color(0xFF4F46E5)
             val c = if (dark) Color(0xFF22D3EE) else Color(0xFF0891B2)
             StagePalette(
+                isDark = dark,
                 coreInk = coreInk,
                 rimInk = rimInk,
                 mistInk = mistInk,
@@ -550,6 +591,7 @@ private fun buildStagePalette(
             val b = if (dark) Color(0xFFC084FC) else Color(0xFF7C3AED)
             val c = if (dark) Color(0xFFFDE047) else Color(0xFFD97706)
             StagePalette(
+                isDark = dark,
                 coreInk = coreInk,
                 rimInk = rimInk,
                 mistInk = mistInk,
@@ -567,6 +609,7 @@ private fun buildStagePalette(
             val b = if (dark) Color(0xFFF97316) else Color(0xFFEA580C)
             val c = if (dark) Color(0xFF38BDF8) else Color(0xFF0284C7)
             StagePalette(
+                isDark = dark,
                 coreInk = coreInk,
                 rimInk = rimInk,
                 mistInk = mistInk,
@@ -584,6 +627,7 @@ private fun buildStagePalette(
             val b = if (dark) Color(0xFF22D3EE) else Color(0xFF0891B2)
             val c = if (dark) Color(0xFF818CF8) else Color(0xFF4F46E5)
             StagePalette(
+                isDark = dark,
                 coreInk = coreInk,
                 rimInk = rimInk,
                 mistInk = mistInk,
@@ -601,6 +645,7 @@ private fun buildStagePalette(
             val b = if (dark) Color(0xFFFB7185) else Color(0xFFE11D48)
             val c = if (dark) Color(0xFF2DD4BF) else Color(0xFF0D9488)
             StagePalette(
+                isDark = dark,
                 coreInk = coreInk,
                 rimInk = rimInk,
                 mistInk = mistInk,
@@ -640,49 +685,35 @@ private fun DrawScope.drawStageBackdropStructure(
             )
         }
         NexoParticleStageKind.AURORA_MOBIUS -> {
-            // 莫比乌斯双环轻透流线骨架
             val path = sim.scratchPath
+            val p = sim.proj
             path.rewind()
             val steps = 84
             for (s in 0..steps) {
-                val u = (s.toFloat() / steps) * 2f * PI.toFloat()
-                val pt = projectMobiusPoint(u, v = 0f, t = t)
-                val x = centerX + pt.first * radius
-                val y = centerY + pt.second * radius
+                projectMobiusPoint((s.toFloat() / steps) * 2f * PI.toFloat(), v = 0f, t = t, out = p)
+                val x = centerX + p[0] * radius
+                val y = centerY + p[1] * radius
                 if (s == 0) path.moveTo(x, y) else path.lineTo(x, y)
             }
             path.close()
-            drawPath(
-                path = path,
-                color = palette.accentB.copy(alpha = if (dark) 0.14f else 0.11f),
-                style = Stroke(width = 1.1.dp.toPx(), cap = StrokeCap.Round),
-            )
+            drawPath(path, palette.accentB.copy(alpha = if (dark) 0.14f else 0.11f), style = Stroke(width = 1.1.dp.toPx(), cap = StrokeCap.Round))
         }
         NexoParticleStageKind.CELESTIAL_ARMILLARY -> {
-            // 三道赤道/黄道/子午线星环淡金细轨
-            val strokeW = 0.85.dp.toPx()
+            val ringStroke = Stroke(width = 0.85.dp.toPx())
+            val p = sim.proj
             for (ring in 0..2) {
                 val path = sim.scratchPath
                 path.rewind()
                 val steps = 64
                 for (s in 0..steps) {
-                    val u = (s.toFloat() / steps) * 2f * PI.toFloat()
-                    val pt = projectArmillaryRingPoint(ring, u, t)
-                    val x = centerX + pt.first * radius
-                    val y = centerY + pt.second * radius
+                    projectArmillaryRingPoint(ring, (s.toFloat() / steps) * 2f * PI.toFloat(), t, p)
+                    val x = centerX + p[0] * radius
+                    val y = centerY + p[1] * radius
                     if (s == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
                 path.close()
-                val ringTint = when (ring) {
-                    0 -> palette.accentA
-                    1 -> palette.accentB
-                    else -> palette.accentC
-                }
-                drawPath(
-                    path = path,
-                    color = ringTint.copy(alpha = if (dark) 0.16f else 0.13f),
-                    style = Stroke(width = strokeW),
-                )
+                val ringTint = when (ring) { 0 -> palette.accentA; 1 -> palette.accentB; else -> palette.accentC }
+                drawPath(path, ringTint.copy(alpha = if (dark) 0.16f else 0.13f), style = ringStroke)
             }
         }
         NexoParticleStageKind.BIOLUM_HELIX -> {
@@ -728,164 +759,131 @@ private fun DrawScope.drawStageBackdropStructure(
             )
         }
         NexoParticleStageKind.PRISM_TESSERACT -> {
-            // 四维超立方体 16 顶点与 32 条棱镜折光晶棱实时投影
             val vx = sim.tesseractScreenX
             val vy = sim.tesseractScreenY
             val vz = sim.tesseractDepth
+            val p = sim.proj
             for (v in 0 until 16) {
-                val pt = projectTesseractVertex(v, t)
-                vx[v] = centerX + pt.first * radius
-                vy[v] = centerY + pt.second * radius
-                vz[v] = pt.third
+                projectTesseractVertex(v, t, p)
+                vx[v] = centerX + p[0] * radius
+                vy[v] = centerY + p[1] * radius
+                vz[v] = p[2]
             }
             val edgeW = 1.05.dp.toPx()
             for (e in 0 until TESSERACT_EDGES.size step 2) {
                 val a = TESSERACT_EDGES[e]
                 val b = TESSERACT_EDGES[e + 1]
                 val depth = ((vz[a] + vz[b]) * 0.5f + 1f) * 0.5f
-                val isInner = (a < 8 && b < 8)
-                val edgeColor = when {
-                    isInner -> palette.accentA
-                    a >= 8 && b >= 8 -> palette.accentB
-                    else -> palette.accentC
-                }
+                val edgeColor = when { a < 8 && b < 8 -> palette.accentA; a >= 8 && b >= 8 -> palette.accentB; else -> palette.accentC }
                 val alpha = ((if (dark) 0.14f else 0.11f) + 0.18f * depth).coerceIn(0.06f, 0.36f)
-                drawLine(
-                    color = edgeColor.copy(alpha = alpha),
-                    start = Offset(vx[a], vy[a]),
-                    end = Offset(vx[b], vy[b]),
-                    strokeWidth = edgeW * (0.75f + 0.45f * depth),
-                    cap = StrokeCap.Round,
-                )
+                drawLine(edgeColor.copy(alpha = alpha), Offset(vx[a], vy[a]), Offset(vx[b], vy[b]), edgeW * (0.75f + 0.45f * depth), StrokeCap.Round)
             }
         }
         NexoParticleStageKind.AURORA_SILK_RIBBON -> {
-            // 多层 3D 半透明正弦交织极光丝绸流带与高光折光边
             val ribbonCount = 5
             val steps = 56
+            val p = sim.proj
+            val rScale = (radius / 100f).coerceAtLeast(1e-3f)
+            val scaledRibbonStroke = Stroke(width = 1.05.dp.toPx() / rScale, cap = StrokeCap.Round, join = StrokeJoin.Round)
             for (ribbon in 0 until ribbonCount) {
                 val rf = ribbon.toFloat() / (ribbonCount - 1)
-                val ribbonTint = when {
-                    rf < 0.5f -> lerp(palette.accentA, palette.accentB, rf * 2f)
-                    else -> lerp(palette.accentB, palette.accentC, (rf - 0.5f) * 2f)
-                }
+                val ribbonTint = if (rf < 0.5f) lerp(palette.accentA, palette.accentB, rf * 2f) else lerp(palette.accentB, palette.accentC, (rf - 0.5f) * 2f)
                 val fillPath = sim.scratchPath
                 fillPath.rewind()
                 for (s in 0..steps) {
-                    val u = (s.toFloat() / steps) * 2f - 1f
-                    val top = projectSilkRibbonPoint(ribbon, u, edge = 1f, t = t)
-                    val x = centerX + top.first * radius
-                    val y = centerY + top.second * radius
+                    projectSilkRibbonPoint(ribbon, (s.toFloat() / steps) * 2f - 1f, edge = 1f, t = t, out = p)
+                    val x = p[0] * 100f
+                    val y = p[1] * 100f
                     if (s == 0) fillPath.moveTo(x, y) else fillPath.lineTo(x, y)
                 }
                 for (s in steps downTo 0) {
-                    val u = (s.toFloat() / steps) * 2f - 1f
-                    val bot = projectSilkRibbonPoint(ribbon, u, edge = -1f, t = t)
-                    val x = centerX + bot.first * radius
-                    val y = centerY + bot.second * radius
-                    fillPath.lineTo(x, y)
+                    projectSilkRibbonPoint(ribbon, (s.toFloat() / steps) * 2f - 1f, edge = -1f, t = t, out = p)
+                    fillPath.lineTo(p[0] * 100f, p[1] * 100f)
                 }
                 fillPath.close()
-                drawPath(
-                    path = fillPath,
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            ribbonTint.copy(alpha = if (dark) 0.04f else 0.03f),
-                            ribbonTint.copy(alpha = if (dark) 0.18f else 0.14f),
-                            palette.streamAccent.copy(alpha = if (dark) 0.14f else 0.11f),
-                            ribbonTint.copy(alpha = if (dark) 0.04f else 0.03f),
-                        ),
-                        start = Offset(centerX - radius, centerY - radius * 0.45f),
-                        end = Offset(centerX + radius, centerY + radius * 0.45f),
-                    ),
-                )
-                drawPath(
-                    path = fillPath,
-                    color = ribbonTint.copy(alpha = if (dark) 0.32f else 0.25f),
-                    style = Stroke(width = 1.05.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
-                )
+                withTransform({
+                    translate(left = centerX, top = centerY)
+                    scale(scaleX = rScale, scaleY = rScale, pivot = Offset.Zero)
+                }) {
+                    drawPath(path = fillPath, brush = palette.ribbonBrushes[ribbon])
+                    drawPath(fillPath, ribbonTint.copy(alpha = if (dark) 0.32f else 0.25f), style = scaledRibbonStroke)
+                }
             }
         }
         NexoParticleStageKind.QUANTUM_GRAVITY_RIPPLE -> {
-            // 3D 极坐标时空曲率同心波纹网格与相干光波涟漪
             val rings = 8
             val segs = 54
+            val p = sim.proj
             for (rIdx in 1..rings) {
                 val rNorm = rIdx.toFloat() / rings
                 val path = sim.scratchPath
                 path.rewind()
                 for (s in 0..segs) {
-                    val theta = (s.toFloat() / segs) * 2f * PI.toFloat()
-                    val pt = projectGravityRipplePoint(rNorm, theta, t)
-                    val x = centerX + pt.first * radius
-                    val y = centerY + pt.second * radius
+                    projectGravityRipplePoint(rNorm, (s.toFloat() / segs) * 2f * PI.toFloat(), t, p)
+                    val x = centerX + p[0] * radius
+                    val y = centerY + p[1] * radius
                     if (s == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
                 path.close()
                 val waveCrest = 0.5f + 0.5f * sin(rNorm * 9.5f - t * 3.1f)
                 val ringTint = lerp(palette.accentB, palette.accentA, waveCrest)
-                drawPath(
-                    path = path,
-                    color = ringTint.copy(alpha = (if (dark) 0.14f else 0.11f) + 0.22f * waveCrest),
-                    style = Stroke(width = (0.8f + 0.8f * waveCrest).dp.toPx()),
-                )
+                drawPath(path, ringTint.copy(alpha = (if (dark) 0.14f else 0.11f) + 0.22f * waveCrest), style = Stroke(width = (0.8f + 0.8f * waveCrest).dp.toPx()))
             }
             val spokes = 12
             val spokeSteps = 22
+            val spokeStroke = Stroke(width = 0.75.dp.toPx(), cap = StrokeCap.Round)
+            val spokeColor = palette.accentC.copy(alpha = if (dark) 0.14f else 0.10f)
             for (sp in 0 until spokes) {
                 val theta = (sp.toFloat() / spokes) * 2f * PI.toFloat() + t * 0.12f
                 val path = sim.scratchPath
                 path.rewind()
                 for (s in 1..spokeSteps) {
-                    val rNorm = s.toFloat() / spokeSteps
-                    val pt = projectGravityRipplePoint(rNorm, theta, t)
-                    val x = centerX + pt.first * radius
-                    val y = centerY + pt.second * radius
+                    projectGravityRipplePoint(s.toFloat() / spokeSteps, theta, t, p)
+                    val x = centerX + p[0] * radius
+                    val y = centerY + p[1] * radius
                     if (s == 1) path.moveTo(x, y) else path.lineTo(x, y)
                 }
-                drawPath(
-                    path = path,
-                    color = palette.accentC.copy(alpha = if (dark) 0.14f else 0.10f),
-                    style = Stroke(width = 0.75.dp.toPx(), cap = StrokeCap.Round),
-                )
+                drawPath(path, spokeColor, style = spokeStroke)
             }
         }
         NexoParticleStageKind.HOLO_CRYSTAL_PRISM -> {
-            // 3D 旋转双金字塔水晶晶面、半透明折射面片与虹彩焦散光束
+            val rayWidthPx = 8.dp.toPx()
+            val radToDeg = 180f / PI.toFloat()
             for (ray in 0 until 6) {
                 val rayAngle = ray * (PI.toFloat() / 3f) + t * 0.28f
                 val len = radius * (1.02f + 0.12f * sin(t * 1.8f + ray))
-                val rx = centerX + cos(rayAngle) * len
-                val ry = centerY + sin(rayAngle) * len * 0.85f
-                val rayTint = when (ray % 3) {
-                    0 -> palette.accentA
-                    1 -> palette.accentB
-                    else -> palette.accentC
+                val dx = cos(rayAngle) * len
+                val dy = sin(rayAngle) * len * 0.85f
+                val rayDist = hypot(dx, dy)
+                if (rayDist > 1f) {
+                    val rayScale = (rayDist / 100f).coerceAtLeast(1e-3f)
+                    val angleDeg = atan2(dy, dx) * radToDeg
+                    withTransform({
+                        translate(left = centerX, top = centerY)
+                        rotate(degrees = angleDeg, pivot = Offset.Zero)
+                        scale(scaleX = rayScale, scaleY = rayScale, pivot = Offset.Zero)
+                    }) {
+                        drawLine(
+                            brush = palette.causticRayBrushes[ray % 3],
+                            start = Offset.Zero,
+                            end = Offset(100f, 0f),
+                            strokeWidth = rayWidthPx / rayScale,
+                            cap = StrokeCap.Round,
+                        )
+                    }
                 }
-                drawLine(
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            rayTint.copy(alpha = if (dark) 0.28f else 0.22f),
-                            Color.Transparent,
-                        ),
-                        start = Offset(centerX, centerY),
-                        end = Offset(rx, ry),
-                    ),
-                    start = Offset(centerX, centerY),
-                    end = Offset(rx, ry),
-                    strokeWidth = 8.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
             }
             val vx = sim.tesseractScreenX
             val vy = sim.tesseractScreenY
             val vz = sim.tesseractDepth
+            val p = sim.proj
             for (v in 0 until 6) {
-                val pt = projectOctaCrystalVertex(v, t)
-                vx[v] = centerX + pt.first * radius
-                vy[v] = centerY + pt.second * radius
-                vz[v] = pt.third
+                projectOctaCrystalVertex(v, t, p)
+                vx[v] = centerX + p[0] * radius
+                vy[v] = centerY + p[1] * radius
+                vz[v] = p[2]
             }
+            val faceStroke = Stroke(width = 1.15.dp.toPx(), join = StrokeJoin.Round)
             for (f in 0 until OCTA_FACES.size step 3) {
                 val a = OCTA_FACES[f]
                 val b = OCTA_FACES[f + 1]
@@ -897,147 +895,96 @@ private fun DrawScope.drawStageBackdropStructure(
                 path.lineTo(vx[b], vy[b])
                 path.lineTo(vx[c], vy[c])
                 path.close()
-                val faceTint = when ((f / 3) % 3) {
-                    0 -> palette.accentA
-                    1 -> palette.accentB
-                    else -> palette.accentC
-                }
+                val faceTint = when ((f / 3) % 3) { 0 -> palette.accentA; 1 -> palette.accentB; else -> palette.accentC }
                 val faceAlpha = ((if (dark) 0.08f else 0.06f) + (zAvg + 1f) * 0.055f).coerceIn(0.03f, 0.22f)
-                drawPath(path = path, color = faceTint.copy(alpha = faceAlpha))
-                drawPath(
-                    path = path,
-                    color = lerp(faceTint, palette.rimInk, 0.35f).copy(alpha = (faceAlpha * 2.2f).coerceAtMost(0.48f)),
-                    style = Stroke(width = 1.15.dp.toPx(), join = StrokeJoin.Round),
-                )
+                drawPath(path, faceTint.copy(alpha = faceAlpha))
+                drawPath(path, lerp(faceTint, palette.rimInk, 0.35f).copy(alpha = (faceAlpha * 2.2f).coerceAtMost(0.48f)), style = faceStroke)
             }
         }
         NexoParticleStageKind.GARGANTUA_ACCRETION -> {
-            // 卡冈图雅引力透镜星环：上下弯曲引力透镜光冕 + 多普勒赤蓝吸积盘 + 视界奇点
             val steps = 72
-            for (arcSign in intArrayOf(-1, 1)) {
+            val p = sim.proj
+            val lensStroke = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
+            val lensColor = palette.accentA.copy(alpha = if (dark) 0.22f else 0.18f)
+            for (mode in 1..2) {
                 val lensPath = sim.scratchPath
                 lensPath.rewind()
                 for (s in 0..steps) {
-                    val u = (s.toFloat() / steps) * 2f * PI.toFloat()
-                    val pt = projectGargantuaPoint(mode = if (arcSign > 0) 1 else 2, u = u, radial = 0.66f, t = t)
-                    val x = centerX + pt.first * radius
-                    val y = centerY + pt.second * radius
+                    projectGargantuaPoint(mode = mode, u = (s.toFloat() / steps) * 2f * PI.toFloat(), radial = 0.66f, t = t, out = p)
+                    val x = centerX + p[0] * radius
+                    val y = centerY + p[1] * radius
                     if (s == 0) lensPath.moveTo(x, y) else lensPath.lineTo(x, y)
                 }
                 lensPath.close()
-                drawPath(
-                    path = lensPath,
-                    color = palette.accentA.copy(alpha = if (dark) 0.22f else 0.18f),
-                    style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round),
-                )
+                drawPath(lensPath, lensColor, style = lensStroke)
             }
             for (band in 0..3) {
                 val rBand = 0.72f + band * 0.11f
                 val diskPath = sim.scratchPath
                 diskPath.rewind()
                 for (s in 0..steps) {
-                    val u = (s.toFloat() / steps) * 2f * PI.toFloat()
-                    val pt = projectGargantuaPoint(mode = 0, u = u, radial = rBand, t = t)
-                    val x = centerX + pt.first * radius
-                    val y = centerY + pt.second * radius
+                    projectGargantuaPoint(mode = 0, u = (s.toFloat() / steps) * 2f * PI.toFloat(), radial = rBand, t = t, out = p)
+                    val x = centerX + p[0] * radius
+                    val y = centerY + p[1] * radius
                     if (s == 0) diskPath.moveTo(x, y) else diskPath.lineTo(x, y)
                 }
                 diskPath.close()
-                val bandColor = when (band) {
-                    0 -> palette.streamAccent
-                    1 -> palette.accentA
-                    2 -> palette.accentB
-                    else -> palette.accentC
-                }
-                drawPath(
-                    path = diskPath,
-                    color = bandColor.copy(alpha = (if (dark) 0.28f else 0.22f) - band * 0.04f),
-                    style = Stroke(width = (2.2f - band * 0.35f).dp.toPx(), cap = StrokeCap.Round),
-                )
+                val bandColor = when (band) { 0 -> palette.streamAccent; 1 -> palette.accentA; 2 -> palette.accentB; else -> palette.accentC }
+                drawPath(diskPath, bandColor.copy(alpha = (if (dark) 0.28f else 0.22f) - band * 0.04f), style = Stroke(width = (2.2f - band * 0.35f).dp.toPx(), cap = StrokeCap.Round))
             }
             val horizonR = radius * 0.34f
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        if (dark) Color(0xFF04060A) else Color(0xFF121620),
-                        if (dark) Color(0xFF080C14) else Color(0xFF1E2433),
-                        palette.accentA.copy(alpha = 0.35f),
-                        Color.Transparent,
-                    ),
-                    center = Offset(centerX, centerY),
-                    radius = horizonR * 1.32f,
-                ),
-                radius = horizonR * 1.32f,
-                center = Offset(centerX, centerY),
-            )
-            drawCircle(
-                color = palette.streamAccent.copy(alpha = if (dark) 0.55f else 0.45f),
-                radius = horizonR,
-                center = Offset(centerX, centerY),
-                style = Stroke(width = 1.25.dp.toPx()),
-            )
+            val horizonScale = (horizonR * 1.32f / 100f).coerceAtLeast(1e-3f)
+            withTransform({
+                translate(left = centerX, top = centerY)
+                scale(scaleX = horizonScale, scaleY = horizonScale, pivot = Offset.Zero)
+            }) {
+                drawCircle(brush = palette.horizonBrush, radius = 100f, center = Offset.Zero)
+            }
+            drawCircle(palette.streamAccent.copy(alpha = if (dark) 0.55f else 0.45f), horizonR, Offset(centerX, centerY), style = Stroke(width = 1.25.dp.toPx()))
         }
         NexoParticleStageKind.CYBER_NEON_TOPOGRAPHY -> {
-            // 3D 透视多层动态正弦等高线波浪场与脉冲光脊
             val rows = 11
             val cols = 44
+            val p = sim.proj
             for (rIdx in 0 until rows) {
                 val v = (rIdx.toFloat() / (rows - 1)) * 2f - 1f
                 val path = sim.scratchPath
                 path.rewind()
                 for (cIdx in 0..cols) {
-                    val u = (cIdx.toFloat() / cols) * 2f - 1f
-                    val pt = projectTopographyWavePoint(u, v, t)
-                    val x = centerX + pt.first * radius
-                    val y = centerY + pt.second * radius
+                    projectTopographyWavePoint((cIdx.toFloat() / cols) * 2f - 1f, v, t, p)
+                    val x = centerX + p[0] * radius
+                    val y = centerY + p[1] * radius
                     if (cIdx == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
                 val rowMix = rIdx.toFloat() / (rows - 1)
-                val lineTint = when {
-                    rowMix < 0.5f -> lerp(palette.accentC, palette.accentB, rowMix * 2f)
-                    else -> lerp(palette.accentB, palette.accentA, (rowMix - 0.5f) * 2f)
-                }
+                val lineTint = if (rowMix < 0.5f) lerp(palette.accentC, palette.accentB, rowMix * 2f) else lerp(palette.accentB, palette.accentA, (rowMix - 0.5f) * 2f)
                 val alpha = (if (dark) 0.14f else 0.11f) + 0.22f * (1f - abs(v) * 0.5f)
-                drawPath(
-                    path = path,
-                    color = lineTint.copy(alpha = alpha),
-                    style = Stroke(width = (0.9f + 0.7f * rowMix).dp.toPx(), cap = StrokeCap.Round),
-                )
+                drawPath(path, lineTint.copy(alpha = alpha), style = Stroke(width = (0.9f + 0.7f * rowMix).dp.toPx(), cap = StrokeCap.Round))
             }
         }
         NexoParticleStageKind.SACRED_FIBONACCI_BLOOM -> {
-            // 黄金螺线神圣几何多层半透明流体花瓣随呼吸相位开合流转
             val layers = 3
             val petalsPerLayer = 8
             val steps = 64
+            val petalStroke = Stroke(width = 1.15.dp.toPx(), join = StrokeJoin.Round)
             for (layer in 0 until layers) {
                 val path = sim.scratchPath
                 path.rewind()
                 val layerScale = 0.52f + layer * 0.24f
                 val rot = t * (0.28f - layer * 0.11f) + layer * 0.4f
+                val dir = if (layer % 2 == 0) 1f else -1f
                 for (s in 0..steps) {
                     val theta = (s.toFloat() / steps) * 2f * PI.toFloat()
-                    val bloom = 0.76f + 0.24f * cos(petalsPerLayer * theta + t * 1.4f * (if (layer % 2 == 0) 1f else -1f))
+                    val bloom = 0.76f + 0.24f * cos(petalsPerLayer * theta + t * 1.4f * dir)
                     val rNow = radius * layerScale * bloom
                     val x = centerX + cos(theta + rot) * rNow
                     val y = centerY + sin(theta + rot) * rNow
                     if (s == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
                 path.close()
-                val layerTint = when (layer) {
-                    0 -> palette.accentA
-                    1 -> palette.accentB
-                    else -> palette.accentC
-                }
-                drawPath(
-                    path = path,
-                    color = layerTint.copy(alpha = if (dark) 0.08f else 0.06f),
-                )
-                drawPath(
-                    path = path,
-                    color = layerTint.copy(alpha = if (dark) 0.30f else 0.24f),
-                    style = Stroke(width = 1.15.dp.toPx(), join = StrokeJoin.Round),
-                )
+                val layerTint = when (layer) { 0 -> palette.accentA; 1 -> palette.accentB; else -> palette.accentC }
+                drawPath(path, layerTint.copy(alpha = if (dark) 0.08f else 0.06f))
+                drawPath(path, layerTint.copy(alpha = if (dark) 0.30f else 0.24f), style = petalStroke)
             }
         }
     }
@@ -1045,6 +992,7 @@ private fun DrawScope.drawStageBackdropStructure(
 
 private fun DrawScope.drawStageEnergyStreams(
     kind: NexoParticleStageKind,
+    sim: NexoParticleSimulation,
     model: NexoParticleFieldModel,
     palette: StagePalette,
     centerX: Float,
@@ -1054,6 +1002,8 @@ private fun DrawScope.drawStageEnergyStreams(
     dark: Boolean,
 ) {
     val streamCount = model.streamCount
+    val p = sim.proj
+    val pB = sim.projB
     for (i in 0 until streamCount) {
         val progress = ((model.streamOffset[i] + t * model.streamSpeed[i]) % 1f + 1f) % 1f
         val fade = sin(progress * PI.toFloat()).coerceIn(0f, 1f)
@@ -1066,95 +1016,62 @@ private fun DrawScope.drawStageEnergyStreams(
                 Offset(centerX + s.x * radius, centerY + s.y * radius)
             }
             NexoParticleStageKind.AURORA_MOBIUS -> {
-                val u = progress * 4f * PI.toFloat()
-                val v = model.streamLane[i] * 0.24f
-                val p3 = projectMobiusPoint(u, v, t)
-                Offset(centerX + p3.first * radius, centerY + p3.second * radius)
+                projectMobiusPoint(progress * 4f * PI.toFloat(), model.streamLane[i] * 0.24f, t, p)
+                Offset(centerX + p[0] * radius, centerY + p[1] * radius)
             }
             NexoParticleStageKind.CELESTIAL_ARMILLARY -> {
-                val ring = i % 3
-                val u = progress * 2f * PI.toFloat()
-                val p3 = projectArmillaryRingPoint(ring, u, t)
-                Offset(centerX + p3.first * radius, centerY + p3.second * radius)
+                projectArmillaryRingPoint(i % 3, progress * 2f * PI.toFloat(), t, p)
+                Offset(centerX + p[0] * radius, centerY + p[1] * radius)
             }
             NexoParticleStageKind.BIOLUM_HELIX -> {
-                val strand = i % 2
-                val u = (progress * 2f - 1f)
-                val p3 = projectHelixPoint(strand, u, radialJitter = model.streamLane[i] * 0.04f, t = t)
-                Offset(centerX + p3.first * radius, centerY + p3.second * radius)
+                projectHelixPoint(i % 2, progress * 2f - 1f, model.streamLane[i] * 0.04f, t, p)
+                Offset(centerX + p[0] * radius, centerY + p[1] * radius)
             }
             NexoParticleStageKind.LORENZ_BUTTERFLY -> {
-                val idx = ((progress * (model.lorenzTrailCount - 1)).toInt())
-                    .coerceIn(0, (model.lorenzTrailCount - 1).coerceAtLeast(0))
-                val p3 = project3DPoint(
-                    x = model.lorenzX[idx],
-                    y = model.lorenzY[idx],
-                    z = model.lorenzZ[idx],
-                    rotY = t * 0.38f,
-                    rotX = 0.32f + sin(t * 0.25f) * 0.14f,
-                )
-                Offset(centerX + p3.first * radius, centerY + p3.second * radius)
+                val idx = ((progress * (model.lorenzTrailCount - 1)).toInt()).coerceIn(0, (model.lorenzTrailCount - 1).coerceAtLeast(0))
+                project3DPoint(model.lorenzX[idx], model.lorenzY[idx], model.lorenzZ[idx], t * 0.38f, 0.32f + sin(t * 0.25f) * 0.14f, 0f, p)
+                Offset(centerX + p[0] * radius, centerY + p[1] * radius)
             }
             NexoParticleStageKind.PRISM_TESSERACT -> {
                 val edgeIndex = (i % (TESSERACT_EDGES.size / 2)) * 2
-                val va = projectTesseractVertex(TESSERACT_EDGES[edgeIndex], t)
-                val vb = projectTesseractVertex(TESSERACT_EDGES[edgeIndex + 1], t)
-                val lx = va.first + (vb.first - va.first) * progress
-                val ly = va.second + (vb.second - va.second) * progress
-                Offset(centerX + lx * radius, centerY + ly * radius)
+                projectTesseractVertex(TESSERACT_EDGES[edgeIndex], t, p)
+                projectTesseractVertex(TESSERACT_EDGES[edgeIndex + 1], t, pB)
+                Offset(centerX + (p[0] + (pB[0] - p[0]) * progress) * radius, centerY + (p[1] + (pB[1] - p[1]) * progress) * radius)
             }
             NexoParticleStageKind.AURORA_SILK_RIBBON -> {
-                val ribbon = i % 5
-                val u = progress * 2f - 1f
-                val p3 = projectSilkRibbonPoint(ribbon, u, edge = model.streamLane[i] * 0.6f, t = t)
-                Offset(centerX + p3.first * radius, centerY + p3.second * radius)
+                projectSilkRibbonPoint(i % 5, progress * 2f - 1f, model.streamLane[i] * 0.6f, t, p)
+                Offset(centerX + p[0] * radius, centerY + p[1] * radius)
             }
             NexoParticleStageKind.QUANTUM_GRAVITY_RIPPLE -> {
                 val theta = (i.toFloat() / streamCount) * 2f * PI.toFloat() + t * 0.35f
-                val p3 = projectGravityRipplePoint(progress.coerceIn(0.08f, 1f), theta, t)
-                Offset(centerX + p3.first * radius, centerY + p3.second * radius)
+                projectGravityRipplePoint(progress.coerceIn(0.08f, 1f), theta, t, p)
+                Offset(centerX + p[0] * radius, centerY + p[1] * radius)
             }
             NexoParticleStageKind.HOLO_CRYSTAL_PRISM -> {
                 val edgeIdx = (i % (OCTA_EDGES.size / 2)) * 2
-                val va = projectOctaCrystalVertex(OCTA_EDGES[edgeIdx], t)
-                val vb = projectOctaCrystalVertex(OCTA_EDGES[edgeIdx + 1], t)
-                val lx = va.first + (vb.first - va.first) * progress
-                val ly = va.second + (vb.second - va.second) * progress
-                Offset(centerX + lx * radius, centerY + ly * radius)
+                projectOctaCrystalVertex(OCTA_EDGES[edgeIdx], t, p)
+                projectOctaCrystalVertex(OCTA_EDGES[edgeIdx + 1], t, pB)
+                Offset(centerX + (p[0] + (pB[0] - p[0]) * progress) * radius, centerY + (p[1] + (pB[1] - p[1]) * progress) * radius)
             }
             NexoParticleStageKind.GARGANTUA_ACCRETION -> {
                 val mode = if (i % 5 == 0) 1 else if (i % 5 == 1) 2 else 0
-                val u = progress * 2f * PI.toFloat()
-                val radial = 0.68f + (i % 4) * 0.10f
-                val p3 = projectGargantuaPoint(mode, u, radial, t)
-                Offset(centerX + p3.first * radius, centerY + p3.second * radius)
+                projectGargantuaPoint(mode, progress * 2f * PI.toFloat(), 0.68f + (i % 4) * 0.10f, t, p)
+                Offset(centerX + p[0] * radius, centerY + p[1] * radius)
             }
             NexoParticleStageKind.CYBER_NEON_TOPOGRAPHY -> {
-                val row = (i % 9)
-                val v = (row.toFloat() / 8f) * 2f - 1f
-                val u = progress * 2f - 1f
-                val p3 = projectTopographyWavePoint(u, v, t)
-                Offset(centerX + p3.first * radius, centerY + p3.second * radius)
+                projectTopographyWavePoint(progress * 2f - 1f, ((i % 9).toFloat() / 8f) * 2f - 1f, t, p)
+                Offset(centerX + p[0] * radius, centerY + p[1] * radius)
             }
             NexoParticleStageKind.SACRED_FIBONACCI_BLOOM -> {
-                val arm = i % 8
-                val p3 = projectFibonacciBloomPoint(progress, arm, t)
-                Offset(centerX + p3.first * radius, centerY + p3.second * radius)
+                projectFibonacciBloomPoint(progress, i % 8, t, p)
+                Offset(centerX + p[0] * radius, centerY + p[1] * radius)
             }
         }
 
         val r = model.streamSizeDp[i].dp.toPx() * (0.75f + 0.42f * fade)
         val tint = if (i % 2 == 0) palette.streamAccent else palette.accentA
-        drawCircle(
-            color = tint.copy(alpha = alpha * 0.26f),
-            radius = r * 2.45f,
-            center = pt,
-        )
-        drawCircle(
-            color = tint.copy(alpha = alpha),
-            radius = r,
-            center = pt,
-        )
+        drawCircle(tint.copy(alpha = alpha * 0.26f), r * 2.45f, pt)
+        drawCircle(tint.copy(alpha = alpha), r, pt)
     }
 }
 
@@ -1203,6 +1120,8 @@ private class NexoParticleSimulation(private val model: NexoParticleFieldModel) 
     private val velY = FloatArray(model.count)
 
     val scratchPath = Path()
+    val proj = FloatArray(3)
+    val projB = FloatArray(3)
     val tesseractScreenX = FloatArray(16)
     val tesseractScreenY = FloatArray(16)
     val tesseractDepth = FloatArray(16)
@@ -1287,6 +1206,8 @@ private class NexoParticleSimulation(private val model: NexoParticleFieldModel) 
         val cx = lastCenterX
         val cy = lastEmblemY
         val r = lastRadius
+        val p = proj
+        val pB = projB
         for (i in 0 until model.count) {
             if (model.isWordmark[i]) {
                 homeX[i] = cx + model.normX[i] * lastWordmarkHalfW
@@ -1299,158 +1220,47 @@ private class NexoParticleSimulation(private val model: NexoParticleFieldModel) 
                     homeX[i] = cx + model.normX[i] * r
                     homeY[i] = cy + model.normY[i] * r
                     posZ[i] = 0.2f
+                    continue
                 }
-                NexoParticleStageKind.AURORA_MOBIUS -> {
-                    val p3 = projectMobiusPoint(model.paramU[i], model.paramV[i], t)
-                    homeX[i] = cx + p3.first * r
-                    homeY[i] = cy + p3.second * r
-                    posZ[i] = p3.third
-                }
+                NexoParticleStageKind.AURORA_MOBIUS -> projectMobiusPoint(model.paramU[i], model.paramV[i], t, p)
                 NexoParticleStageKind.CELESTIAL_ARMILLARY -> {
                     val ringTag = model.paramV[i].toInt()
-                    val p3 = if (ringTag < 0) {
-                        project3DPoint(
-                            x = model.normX[i],
-                            y = model.normY[i],
-                            z = model.normZ[i],
-                            rotY = t * 0.42f,
-                            rotX = 0.28f + sin(t * 0.3f) * 0.15f,
-                        )
-                    } else {
-                        projectArmillaryRingPoint(ringTag, model.paramU[i] + model.normZ[i] * 0.04f, t)
-                    }
-                    homeX[i] = cx + p3.first * r
-                    homeY[i] = cy + p3.second * r
-                    posZ[i] = p3.third
+                    if (ringTag < 0) project3DPoint(model.normX[i], model.normY[i], model.normZ[i], t * 0.42f, 0.28f + sin(t * 0.3f) * 0.15f, 0f, p)
+                    else projectArmillaryRingPoint(ringTag, model.paramU[i] + model.normZ[i] * 0.04f, t, p)
                 }
-                NexoParticleStageKind.BIOLUM_HELIX -> {
-                    val strand = if (model.paramV[i] >= 0f) 0 else 1
-                    val p3 = projectHelixPoint(
-                        strand = strand,
-                        u = model.paramU[i],
-                        radialJitter = model.normZ[i],
-                        t = t,
-                    )
-                    homeX[i] = cx + p3.first * r
-                    homeY[i] = cy + p3.second * r
-                    posZ[i] = p3.third
-                }
-                NexoParticleStageKind.LORENZ_BUTTERFLY -> {
-                    val p3 = project3DPoint(
-                        x = model.normX[i],
-                        y = model.normY[i],
-                        z = model.normZ[i],
-                        rotY = t * 0.38f,
-                        rotX = 0.32f + sin(t * 0.25f) * 0.14f,
-                    )
-                    homeX[i] = cx + p3.first * r
-                    homeY[i] = cy + p3.second * r
-                    posZ[i] = p3.third
-                }
+                NexoParticleStageKind.BIOLUM_HELIX -> projectHelixPoint(if (model.paramV[i] >= 0f) 0 else 1, model.paramU[i], model.normZ[i], t, p)
+                NexoParticleStageKind.LORENZ_BUTTERFLY -> project3DPoint(model.normX[i], model.normY[i], model.normZ[i], t * 0.38f, 0.32f + sin(t * 0.25f) * 0.14f, 0f, p)
                 NexoParticleStageKind.PRISM_TESSERACT -> {
                     val edgeIdx = model.paramV[i].toInt()
-                    val p3 = if (edgeIdx >= 0 && edgeIdx * 2 + 1 < TESSERACT_EDGES.size) {
-                        val va = projectTesseractVertex(TESSERACT_EDGES[edgeIdx * 2], t)
-                        val vb = projectTesseractVertex(TESSERACT_EDGES[edgeIdx * 2 + 1], t)
+                    if (edgeIdx >= 0 && edgeIdx * 2 + 1 < TESSERACT_EDGES.size) {
+                        projectTesseractVertex(TESSERACT_EDGES[edgeIdx * 2], t, p)
+                        projectTesseractVertex(TESSERACT_EDGES[edgeIdx * 2 + 1], t, pB)
                         val u = model.paramU[i]
-                        Triple(
-                            va.first + (vb.first - va.first) * u,
-                            va.second + (vb.second - va.second) * u,
-                            va.third + (vb.third - va.third) * u,
-                        )
-                    } else {
-                        project3DPoint(
-                            x = model.normX[i],
-                            y = model.normY[i],
-                            z = model.normZ[i],
-                            rotY = -t * 0.34f,
-                            rotX = t * 0.22f,
-                        )
-                    }
-                    homeX[i] = cx + p3.first * r
-                    homeY[i] = cy + p3.second * r
-                    posZ[i] = p3.third
+                        p[0] += (pB[0] - p[0]) * u
+                        p[1] += (pB[1] - p[1]) * u
+                        p[2] += (pB[2] - p[2]) * u
+                    } else project3DPoint(model.normX[i], model.normY[i], model.normZ[i], -t * 0.34f, t * 0.22f, 0f, p)
                 }
-                NexoParticleStageKind.AURORA_SILK_RIBBON -> {
-                    val ribbon = model.paramV[i].toInt().coerceIn(0, 4)
-                    val p3 = projectSilkRibbonPoint(
-                        ribbon = ribbon,
-                        u = model.paramU[i],
-                        edge = model.normZ[i],
-                        t = t,
-                    )
-                    homeX[i] = cx + p3.first * r
-                    homeY[i] = cy + p3.second * r
-                    posZ[i] = p3.third
-                }
-                NexoParticleStageKind.QUANTUM_GRAVITY_RIPPLE -> {
-                    val p3 = projectGravityRipplePoint(
-                        rNorm = model.paramU[i],
-                        theta = model.paramV[i],
-                        t = t,
-                    )
-                    homeX[i] = cx + p3.first * r
-                    homeY[i] = cy + p3.second * r
-                    posZ[i] = p3.third
-                }
+                NexoParticleStageKind.AURORA_SILK_RIBBON -> projectSilkRibbonPoint(model.paramV[i].toInt().coerceIn(0, 4), model.paramU[i], model.normZ[i], t, p)
+                NexoParticleStageKind.QUANTUM_GRAVITY_RIPPLE -> projectGravityRipplePoint(model.paramU[i], model.paramV[i], t, p)
                 NexoParticleStageKind.HOLO_CRYSTAL_PRISM -> {
                     val edgeIdx = model.paramV[i].toInt()
-                    val p3 = if (edgeIdx >= 0 && edgeIdx * 2 + 1 < OCTA_EDGES.size) {
-                        val va = projectOctaCrystalVertex(OCTA_EDGES[edgeIdx * 2], t)
-                        val vb = projectOctaCrystalVertex(OCTA_EDGES[edgeIdx * 2 + 1], t)
+                    if (edgeIdx >= 0 && edgeIdx * 2 + 1 < OCTA_EDGES.size) {
+                        projectOctaCrystalVertex(OCTA_EDGES[edgeIdx * 2], t, p)
+                        projectOctaCrystalVertex(OCTA_EDGES[edgeIdx * 2 + 1], t, pB)
                         val u = model.paramU[i]
-                        Triple(
-                            va.first + (vb.first - va.first) * u,
-                            va.second + (vb.second - va.second) * u,
-                            va.third + (vb.third - va.third) * u,
-                        )
-                    } else {
-                        project3DPoint(
-                            x = model.normX[i],
-                            y = model.normY[i],
-                            z = model.normZ[i],
-                            rotY = t * 0.48f,
-                            rotX = 0.35f + sin(t * 0.3f) * 0.16f,
-                        )
-                    }
-                    homeX[i] = cx + p3.first * r
-                    homeY[i] = cy + p3.second * r
-                    posZ[i] = p3.third
+                        p[0] += (pB[0] - p[0]) * u
+                        p[1] += (pB[1] - p[1]) * u
+                        p[2] += (pB[2] - p[2]) * u
+                    } else project3DPoint(model.normX[i], model.normY[i], model.normZ[i], t * 0.48f, 0.35f + sin(t * 0.3f) * 0.16f, 0f, p)
                 }
-                NexoParticleStageKind.GARGANTUA_ACCRETION -> {
-                    val mode = model.paramV[i].toInt()
-                    val p3 = projectGargantuaPoint(
-                        mode = mode,
-                        u = model.paramU[i],
-                        radial = model.normZ[i],
-                        t = t,
-                    )
-                    homeX[i] = cx + p3.first * r
-                    homeY[i] = cy + p3.second * r
-                    posZ[i] = p3.third
-                }
-                NexoParticleStageKind.CYBER_NEON_TOPOGRAPHY -> {
-                    val p3 = projectTopographyWavePoint(
-                        u = model.paramU[i],
-                        v = model.paramV[i],
-                        t = t,
-                    )
-                    homeX[i] = cx + p3.first * r
-                    homeY[i] = cy + p3.second * r
-                    posZ[i] = p3.third
-                }
-                NexoParticleStageKind.SACRED_FIBONACCI_BLOOM -> {
-                    val arm = model.paramV[i].toInt()
-                    val p3 = projectFibonacciBloomPoint(
-                        rNorm = model.paramU[i],
-                        arm = arm,
-                        t = t,
-                    )
-                    homeX[i] = cx + p3.first * r
-                    homeY[i] = cy + p3.second * r
-                    posZ[i] = p3.third
-                }
+                NexoParticleStageKind.GARGANTUA_ACCRETION -> projectGargantuaPoint(model.paramV[i].toInt(), model.paramU[i], model.normZ[i], t, p)
+                NexoParticleStageKind.CYBER_NEON_TOPOGRAPHY -> projectTopographyWavePoint(model.paramU[i], model.paramV[i], t, p)
+                NexoParticleStageKind.SACRED_FIBONACCI_BLOOM -> projectFibonacciBloomPoint(model.paramU[i], model.paramV[i].toInt(), t, p)
             }
+            homeX[i] = cx + p[0] * r
+            homeY[i] = cy + p[1] * r
+            posZ[i] = p[2]
         }
     }
 
@@ -1544,84 +1354,51 @@ private fun project3DPoint(
     rotY: Float,
     rotX: Float,
     rotZ: Float = 0f,
-): Triple<Float, Float, Float> {
+    out: FloatArray,
+) {
     val cy = cos(rotY)
     val sy = sin(rotY)
     val x1 = x * cy + z * sy
     val z1 = -x * sy + z * cy
-
     val cx = cos(rotX)
     val sx = sin(rotX)
     val y2 = y * cx - z1 * sx
     val z2 = y * sx + z1 * cx
-
     val cz = cos(rotZ)
     val sz = sin(rotZ)
     val x3 = x1 * cz - y2 * sz
     val y3 = x1 * sz + y2 * cz
-
     val perspective = 2.6f / (2.6f - z2.coerceIn(-1.4f, 1.4f))
-    return Triple(x3 * perspective, y3 * perspective, z2)
+    out[0] = x3 * perspective
+    out[1] = y3 * perspective
+    out[2] = z2
 }
 
-/**
- * 3D 莫比乌斯极光流环参数曲面投影 (`u` ∈ [0, 2π], `v` ∈ [-0.32, 0.32])。
- */
-private fun projectMobiusPoint(u: Float, v: Float, t: Float): Triple<Float, Float, Float> {
+private fun projectMobiusPoint(u: Float, v: Float, t: Float, out: FloatArray) {
     val twist = u * 0.5f + t * 0.55f
-    val majorR = 0.78f
     val halfW = v * 0.85f
-    val r = majorR + halfW * cos(twist)
+    val r = 0.78f + halfW * cos(twist)
     val x = r * cos(u + t * 0.22f)
     val y = r * sin(u + t * 0.22f) * 0.72f
     val z = halfW * sin(twist) + 0.28f * sin(u * 2f + t * 0.4f)
-    return project3DPoint(
-        x = x,
-        y = y,
-        z = z,
-        rotY = sin(t * 0.35f) * 0.42f,
-        rotX = 0.52f + cos(t * 0.28f) * 0.16f,
-        rotZ = -0.24f,
-    )
+    project3DPoint(x, y, z, sin(t * 0.35f) * 0.42f, 0.52f + cos(t * 0.28f) * 0.16f, -0.24f, out)
 }
 
-/**
- * 3D 浑天仪三轴陀螺星环投影 (`ring` ∈ 0..2, `u` ∈ [0, 2π])。
- */
-private fun projectArmillaryRingPoint(ring: Int, u: Float, t: Float): Triple<Float, Float, Float> {
-    val ringScale = when (ring) {
-        0 -> 0.82f
-        1 -> 0.96f
-        else -> 1.08f
-    }
+private fun projectArmillaryRingPoint(ring: Int, u: Float, t: Float, out: FloatArray) {
+    val ringScale = when (ring) { 0 -> 0.82f; 1 -> 0.96f; else -> 1.08f }
     val x = cos(u) * ringScale
     val y = sin(u) * ringScale
-    val z = 0f
-    return when (ring) {
-        0 -> project3DPoint(x, y, z, rotY = t * 0.62f, rotX = 0.72f, rotZ = t * 0.18f)
-        1 -> project3DPoint(x, y, z, rotY = -t * 0.46f, rotX = -0.58f, rotZ = 0.65f + t * 0.15f)
-        else -> project3DPoint(x, y, z, rotY = 0.48f + sin(t * 0.4f) * 0.4f, rotX = t * 0.52f, rotZ = -0.42f)
+    when (ring) {
+        0 -> project3DPoint(x, y, 0f, t * 0.62f, 0.72f, t * 0.18f, out)
+        1 -> project3DPoint(x, y, 0f, -t * 0.46f, -0.58f, 0.65f + t * 0.15f, out)
+        else -> project3DPoint(x, y, 0f, 0.48f + sin(t * 0.4f) * 0.4f, t * 0.52f, -0.42f, out)
     }
 }
 
-/**
- * 3D 赛博双螺旋突触链投影 (`strand` ∈ 0..1, `u` ∈ [-1, 1])。
- */
-private fun projectHelixPoint(strand: Int, u: Float, radialJitter: Float, t: Float): Triple<Float, Float, Float> {
-    val turns = 2.65f * PI.toFloat()
-    val angle = u * turns + t * 0.95f + strand * PI.toFloat()
+private fun projectHelixPoint(strand: Int, u: Float, radialJitter: Float, t: Float, out: FloatArray) {
+    val angle = u * 2.65f * PI.toFloat() + t * 0.95f + strand * PI.toFloat()
     val radius = (0.52f + radialJitter) * (1f - 0.12f * u * u)
-    val x = cos(angle) * radius
-    val y = u * 0.94f
-    val z = sin(angle) * radius
-    return project3DPoint(
-        x = x,
-        y = y,
-        z = z,
-        rotY = sin(t * 0.3f) * 0.25f,
-        rotX = 0.22f,
-        rotZ = -0.36f,
-    )
+    project3DPoint(cos(angle) * radius, u * 0.94f, sin(angle) * radius, sin(t * 0.3f) * 0.25f, 0.22f, -0.36f, out)
 }
 
 private val TESSERACT_EDGES: IntArray = run {
@@ -1638,49 +1415,28 @@ private val TESSERACT_EDGES: IntArray = run {
     list.toIntArray()
 }
 
-/**
- * 4D 超立方体 (Tesseract) 顶点在 XW 与 YW 四维平面旋转后向 3D/2D 透视投影。
- */
-private fun projectTesseractVertex(index: Int, t: Float): Triple<Float, Float, Float> {
+private fun projectTesseractVertex(index: Int, t: Float, out: FloatArray) {
     var x = if ((index and 1) != 0) 0.56f else -0.56f
     var y = if ((index and 2) != 0) 0.56f else -0.56f
-    var z = if ((index and 4) != 0) 0.56f else -0.56f
+    val z = if ((index and 4) != 0) 0.56f else -0.56f
     var w = if ((index and 8) != 0) 0.56f else -0.56f
-
-    // 4D XW 平面旋转
     val aXW = t * 0.52f
     val c1 = cos(aXW)
     val s1 = sin(aXW)
     val nx = x * c1 - w * s1
-    val nw = x * s1 + w * c1
+    w = x * s1 + w * c1
     x = nx
-    w = nw
-
-    // 4D YW 平面旋转
     val aYW = t * 0.36f
     val c2 = cos(aYW)
     val s2 = sin(aYW)
     val ny = y * c2 - w * s2
-    val nw2 = y * s2 + w * c2
+    w = y * s2 + w * c2
     y = ny
-    w = nw2
-
-    // 4D -> 3D 球极透视投影
     val wScale = 1.42f / (1.58f - w)
-    return project3DPoint(
-        x = x * wScale,
-        y = y * wScale,
-        z = z * wScale,
-        rotY = t * 0.32f,
-        rotX = 0.42f,
-        rotZ = 0.24f,
-    )
+    project3DPoint(x * wScale, y * wScale, z * wScale, t * 0.32f, 0.42f, 0.24f, out)
 }
 
-/**
- * 6. 极光流体丝绸曲面投影 (`ribbon` ∈ 0..4, `u` ∈ [-1, 1], `edge` ∈ [-1, 1])。
- */
-private fun projectSilkRibbonPoint(ribbon: Int, u: Float, edge: Float, t: Float): Triple<Float, Float, Float> {
+private fun projectSilkRibbonPoint(ribbon: Int, u: Float, edge: Float, t: Float, out: FloatArray) {
     val phase = ribbon * 0.72f
     val wave1 = sin(u * 2.9f + t * 1.15f + phase) * 0.32f
     val wave2 = cos(u * 1.7f - t * 0.82f + phase * 1.3f) * 0.22f
@@ -1688,36 +1444,16 @@ private fun projectSilkRibbonPoint(ribbon: Int, u: Float, edge: Float, t: Float)
     val x = u * 1.04f
     val y = (ribbon - 2) * 0.17f + wave1 + edge * ribbonWidth
     val z = wave2 + sin(u * 3.4f + t * 0.9f + edge) * 0.28f
-    return project3DPoint(
-        x = x,
-        y = y,
-        z = z,
-        rotY = sin(t * 0.32f) * 0.28f,
-        rotX = 0.24f + cos(t * 0.26f) * 0.12f,
-        rotZ = -0.15f,
-    )
+    project3DPoint(x, y, z, sin(t * 0.32f) * 0.28f, 0.24f + cos(t * 0.26f) * 0.12f, -0.15f, out)
 }
 
-/**
- * 7. 量子引力波纹极坐标曲面投影 (`rNorm` ∈ [0, 1], `theta` ∈ [0, 2π])。
- */
-private fun projectGravityRipplePoint(rNorm: Float, theta: Float, t: Float): Triple<Float, Float, Float> {
-    val k = 10.5f
-    val omega = 3.2f
-    val envelope = (1f - 0.32f * rNorm)
-    val rippleZ = sin(rNorm * k - t * omega) * 0.26f * envelope +
-        cos(theta * 3f + t * 1.2f) * 0.06f * rNorm
+private fun projectGravityRipplePoint(rNorm: Float, theta: Float, t: Float, out: FloatArray) {
+    val envelope = 1f - 0.32f * rNorm
+    val rippleZ = sin(rNorm * 10.5f - t * 3.2f) * 0.26f * envelope + cos(theta * 3f + t * 1.2f) * 0.06f * rNorm
     val x = cos(theta) * rNorm * 1.02f
     val z = sin(theta) * rNorm * 1.02f
     val y = -rippleZ + 0.12f * exp(-rNorm * 3.2f) * sin(t * 2.4f)
-    return project3DPoint(
-        x = x,
-        y = y,
-        z = z,
-        rotY = t * 0.22f,
-        rotX = 0.68f + sin(t * 0.3f) * 0.08f,
-        rotZ = 0f,
-    )
+    project3DPoint(x, y, z, t * 0.22f, 0.68f + sin(t * 0.3f) * 0.08f, 0f, out)
 }
 
 private val OCTA_EDGES: IntArray = intArrayOf(
@@ -1737,10 +1473,7 @@ private val OCTA_FACES: IntArray = intArrayOf(
     1, 2, 5,
 )
 
-/**
- * 8. 全息双金字塔水晶棱镜 6 顶点 3D 旋转投影。
- */
-private fun projectOctaCrystalVertex(index: Int, t: Float): Triple<Float, Float, Float> {
+private fun projectOctaCrystalVertex(index: Int, t: Float, out: FloatArray) {
     val x: Float
     val y: Float
     val z: Float
@@ -1752,85 +1485,34 @@ private fun projectOctaCrystalVertex(index: Int, t: Float): Triple<Float, Float,
         4 -> { x = 0f; y = 0f; z = 0.82f }
         else -> { x = 0f; y = 0f; z = -0.82f }
     }
-    return project3DPoint(
-        x = x,
-        y = y,
-        z = z,
-        rotY = t * 0.54f,
-        rotX = 0.34f + sin(t * 0.38f) * 0.18f,
-        rotZ = 0.18f + cos(t * 0.29f) * 0.12f,
-    )
+    project3DPoint(x, y, z, t * 0.54f, 0.34f + sin(t * 0.38f) * 0.18f, 0.18f + cos(t * 0.29f) * 0.12f, out)
 }
 
-/**
- * 9. 卡冈图雅黑洞吸积盘与引力透镜光冕投影 (`mode`: 0=吸积盘, 1=上透镜弧, 2=下透镜弧)。
- */
-private fun projectGargantuaPoint(mode: Int, u: Float, radial: Float, t: Float): Triple<Float, Float, Float> {
+private fun projectGargantuaPoint(mode: Int, u: Float, radial: Float, t: Float, out: FloatArray) {
     val spin = u + t * (1.25f / radial.coerceAtLeast(0.45f))
-    return when (mode) {
-        0 -> {
-            val x = cos(spin) * radial
-            val z = sin(spin) * radial
-            val y = sin(spin * 2f + t) * 0.03f
-            project3DPoint(x, y, z, rotY = sin(t * 0.25f) * 0.18f, rotX = 1.18f, rotZ = -0.26f)
-        }
-        1 -> {
-            val x = cos(spin) * radial * 0.78f
-            val y = -abs(sin(spin)) * radial * 0.76f - 0.08f
-            val z = cos(spin) * 0.22f
-            project3DPoint(x, y, z, rotY = sin(t * 0.25f) * 0.18f, rotX = 0.15f, rotZ = -0.26f)
-        }
-        else -> {
-            val x = cos(spin) * radial * 0.78f
-            val y = abs(sin(spin)) * radial * 0.72f + 0.08f
-            val z = -cos(spin) * 0.22f
-            project3DPoint(x, y, z, rotY = sin(t * 0.25f) * 0.18f, rotX = 0.15f, rotZ = -0.26f)
-        }
+    val rotY = sin(t * 0.25f) * 0.18f
+    when (mode) {
+        0 -> project3DPoint(cos(spin) * radial, sin(spin * 2f + t) * 0.03f, sin(spin) * radial, rotY, 1.18f, -0.26f, out)
+        1 -> project3DPoint(cos(spin) * radial * 0.78f, -abs(sin(spin)) * radial * 0.76f - 0.08f, cos(spin) * 0.22f, rotY, 0.15f, -0.26f, out)
+        else -> project3DPoint(cos(spin) * radial * 0.78f, abs(sin(spin)) * radial * 0.72f + 0.08f, -cos(spin) * 0.22f, rotY, 0.15f, -0.26f, out)
     }
 }
 
-/**
- * 10. 赛博流光山形 3D 透视等高线波浪场投影 (`u` ∈ [-1, 1], `v` ∈ [-1, 1])。
- */
-private fun projectTopographyWavePoint(u: Float, v: Float, t: Float): Triple<Float, Float, Float> {
+private fun projectTopographyWavePoint(u: Float, v: Float, t: Float, out: FloatArray) {
     val dist = hypot(u, v)
     val ridge = exp(-u * u * 2.2f) * (0.34f + 0.16f * sin(v * 3.8f - t * 1.6f))
     val harmonic = sin(u * 4.5f + t * 1.3f) * cos(v * 3.5f - t * 0.9f) * 0.14f
     val elevation = (ridge + harmonic) * (1.05f - 0.35f * dist.coerceAtMost(1.2f))
-    val x = u * 1.02f
-    val y = -elevation + 0.14f
-    val z = v * 0.88f
-    return project3DPoint(
-        x = x,
-        y = y,
-        z = z,
-        rotY = sin(t * 0.24f) * 0.28f,
-        rotX = 0.64f,
-        rotZ = 0f,
-    )
+    project3DPoint(u * 1.02f, -elevation + 0.14f, v * 0.88f, sin(t * 0.24f) * 0.28f, 0.64f, 0f, out)
 }
 
-/**
- * 11. 斐波那契流光曼陀罗花瓣投影 (`rNorm` ∈ [0, 1], `arm` ∈ 0..15)。
- */
-private fun projectFibonacciBloomPoint(rNorm: Float, arm: Int, t: Float): Triple<Float, Float, Float> {
+private fun projectFibonacciBloomPoint(rNorm: Float, arm: Int, t: Float, out: FloatArray) {
     val breath = 0.88f + 0.16f * sin(t * 1.35f - rNorm * 2.4f)
     val dir = if (arm % 2 == 0) 1f else -1f
-    val baseAngle = (arm.toFloat() / 16f) * 2f * PI.toFloat()
-    val spiralTwist = dir * rNorm * 2.2f * PI.toFloat() + t * 0.42f * dir
-    val angle = baseAngle + spiralTwist
+    val angle = (arm.toFloat() / 16f) * 2f * PI.toFloat() + dir * rNorm * 2.2f * PI.toFloat() + t * 0.42f * dir
     val r = (0.14f + 0.88f * rNorm) * breath
-    val x = cos(angle) * r
-    val y = sin(angle) * r
     val z = sin(rNorm * PI.toFloat() * 2f - t * 1.6f) * 0.26f * (1f - 0.4f * rNorm)
-    return project3DPoint(
-        x = x,
-        y = y,
-        z = z,
-        rotY = sin(t * 0.3f) * 0.24f,
-        rotX = 0.32f + cos(t * 0.25f) * 0.14f,
-        rotZ = t * 0.12f,
-    )
+    project3DPoint(cos(angle) * r, sin(angle) * r, z, sin(t * 0.3f) * 0.24f, 0.32f + cos(t * 0.25f) * 0.14f, t * 0.12f, out)
 }
 
 /**

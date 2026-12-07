@@ -1,9 +1,7 @@
 package io.github.mangi.nexo.ui.screens.localmodel
 
-import android.content.Context
 import io.github.mangi.nexo.agent.model.LocalModelApplicationService
 import io.github.mangi.nexo.agent.model.supportsBuiltInRuntime
-import io.github.mangi.nexo.agent.voice.WakeWordStore
 import io.github.mangi.nexo.agent.voice.localSpeechKind
 import io.github.mangi.nexo.application.localmodel.LocalModelCatalogService
 import io.github.mangi.nexo.data.repository.LocalModelFormat
@@ -15,35 +13,25 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 internal class LocalModelRuntimePageHost(
-    private val context: Context,
     private val service: LocalModelApplicationService,
     private val kind: (LocalModelRecord) -> LocalCatalogKind,
 ) : LocalRuntimeOperations.Host<LocalModelRecord> {
     override fun id(record: LocalModelRecord) = record.id
     override fun name(record: LocalModelRecord) = record.displayName
-    override fun route(record: LocalModelRecord): Route = when {
-        "keyword" in record.outputModalities -> Route.KEYWORD
-        "speaker_embedding" in record.outputModalities -> Route.SPEAKER
-        else -> when (kind(record)) {
-            LocalCatalogKind.EMBEDDING -> Route.VECTOR
-            LocalCatalogKind.TTS, LocalCatalogKind.ASR -> if (record.format == LocalModelFormat.LITERT_LM || record.format == LocalModelFormat.ONNX)
-                Route.SPEECH else Route.UNSUPPORTED_SPEECH
-            else -> if (record.format.supportsBuiltInRuntime()) Route.TEXT else Route.EXTERNAL
-        }
+    override fun route(record: LocalModelRecord): Route = when (kind(record)) {
+        LocalCatalogKind.EMBEDDING -> Route.VECTOR
+        LocalCatalogKind.TTS, LocalCatalogKind.ASR -> if (record.format == LocalModelFormat.LITERT_LM || record.format == LocalModelFormat.ONNX)
+            Route.SPEECH else Route.UNSUPPORTED_SPEECH
+        else -> if (record.format.supportsBuiltInRuntime()) Route.TEXT else Route.EXTERNAL
     }
 
     override fun canRegister(record: LocalModelRecord) = record.format.supportsBuiltInRuntime() &&
         kind(record) in setOf(LocalCatalogKind.TEXT, LocalCatalogKind.VISION)
 
-    override fun selectSpeechRecognitionModel(record: LocalModelRecord, keyword: Boolean) {
-        val store = WakeWordStore(context)
-        val wake = store.read()
-        store.write(if (keyword) wake.copy(modelId = record.id) else wake.copy(speakerModelId = record.id, voiceprintEnabled = false))
-    }
-
     override suspend fun startText(record: LocalModelRecord, automatic: Boolean) { service.startText(record, automatic) }
-    override suspend fun startSpeech(record: LocalModelRecord): String? {
-        service.startSpeech(record)
+    override suspend fun startSpeech(record: LocalModelRecord): String? = startSpeech(record, automatic = false)
+    override suspend fun startSpeech(record: LocalModelRecord, automatic: Boolean): String? {
+        service.startSpeech(record, automatic)
         return service.speechStates.value[localSpeechKind(record)]?.activeBackend
     }
     override suspend fun startVector(record: LocalModelRecord) { service.startEmbedding(record) }

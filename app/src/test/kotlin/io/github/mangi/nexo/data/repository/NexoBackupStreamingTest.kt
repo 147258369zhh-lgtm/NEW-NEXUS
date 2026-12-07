@@ -36,8 +36,7 @@ class NexoBackupStreamingTest {
     @Before
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
-        NexoDatabase.closeForTests()
-        context.deleteDatabase("nexo.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         io.github.mangi.nexo.config.Prefs.initLocal(context)
         SettingsDataStore.init(context)
         ProviderRepository.init(context, testProviderApiKeyCipher())
@@ -103,7 +102,6 @@ class NexoBackupStreamingTest {
         dao.insertConversations(listOf(conversation("large-field")))
         dao.insertMessages(listOf(ConversationMessageEntity("large-message", "large-field", 0, "thinking", text)))
         dao.insertContextCheckpoints(listOf(ConversationContextCheckpointEntity("large-field", history, journal)))
-        dao.dedupeIdenticalContextCheckpoints()
         val file = File(context.cacheDir, "large-field-backup-test.json")
         try {
             file.outputStream().use { NexoBackupRepository.export(context, it) }

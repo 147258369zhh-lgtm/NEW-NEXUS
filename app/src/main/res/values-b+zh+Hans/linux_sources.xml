@@ -6,7 +6,6 @@
   <string name="linux_sources_priority_tab">来源与优先级</string>
   <string name="linux_sources_custom_tab">自定义</string>
   <string name="linux_sources_latest_tab">最新正式版本</string>
-  <string name="linux_sources_distribution">Linux 系统</string>
   <string name="linux_sources_purpose">来源用途</string>
   <string name="linux_sources_transport_note">按用途选择优先来源；失败后尝试其他来源。系统与工具归档保持官方摘要校验。</string>
   <string name="linux_sources_china">中国源</string>
@@ -14,7 +13,7 @@
   <string name="linux_sources_preferred">优先</string>
   <string name="linux_sources_prefer">设为优先</string>
   <string name="linux_sources_delete">删除</string>
-  <string name="linux_sources_jdk_note">OpenJDK 官方归档仅支持 Debian glibc；Alpine 使用其 APK 兼容版本。镜像缺少对应正式版本时回退官方源。</string>
+  <string name="linux_sources_jdk_note">OpenJDK 官方归档适用于 glibc Linux（Ubuntu 24.04）。镜像缺少对应正式版本时回退官方源。</string>
   <string name="linux_sources_name">来源名称</string>
   <string name="linux_sources_url">HTTPS 地址或归档路径模板</string>
   <string name="linux_sources_security">APT security HTTPS 地址</string>
@@ -27,7 +26,6 @@
   <string name="linux_sources_save">保存并优先使用</string>
   <string name="linux_sources_invalid">来源无效</string>
   <string name="linux_sources_rootfs">RootFS 系统镜像</string>
-  <string name="linux_sources_apk">APK 软件包</string>
   <string name="linux_sources_apt">APT 软件包</string>
   <string name="linux_sources_uv">uv 工具归档</string>
   <string name="linux_sources_node">Node.js 归档</string>

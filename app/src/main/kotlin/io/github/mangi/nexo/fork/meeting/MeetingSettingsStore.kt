@@ -1,6 +1,7 @@
 package io.github.mangi.nexo.fork.meeting
 
 import android.content.Context
+import io.github.mangi.nexo.data.repository.AgentRuntimeLimitsStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,6 +19,7 @@ internal data class MeetingSettings(
     val candidateRoutingEnabled: Boolean = false,
     val workflowMaxCalls: Int = 40,
     val workflowMaxMinutes: Int = 20,
+    val defaultHostProfileId: String? = null,
 )
 
 /** Meeting-specific defaults shared by the room UI and runtime. */
@@ -44,6 +46,11 @@ internal class MeetingSettingsStore private constructor(context: Context) {
             .putBoolean(KEY_CANDIDATE_ROUTING, updated.candidateRoutingEnabled)
             .putInt(KEY_WORKFLOW_CALLS, updated.workflowMaxCalls)
             .putInt(KEY_WORKFLOW_MINUTES, updated.workflowMaxMinutes)
+            .apply {
+                val hostId = updated.defaultHostProfileId
+                if (hostId.isNullOrBlank()) remove(KEY_DEFAULT_HOST_PROFILE_ID)
+                else putString(KEY_DEFAULT_HOST_PROFILE_ID, hostId)
+            }
             .apply()
         mutableSettings.value = updated
     }
@@ -59,8 +66,13 @@ internal class MeetingSettingsStore private constructor(context: Context) {
             fallbackToAllAgents = preferences.getBoolean(KEY_FALLBACK_TO_ALL_AGENTS, true),
             autoSummarizeResults = preferences.getBoolean(KEY_AUTO_SUMMARIZE_RESULTS, true),
             candidateRoutingEnabled = preferences.getBoolean(KEY_CANDIDATE_ROUTING, false),
-            workflowMaxCalls = preferences.getInt(KEY_WORKFLOW_CALLS, 40),
+            workflowMaxCalls = if (preferences.contains(KEY_WORKFLOW_CALLS)) {
+                preferences.getInt(KEY_WORKFLOW_CALLS, 40)
+            } else {
+                AgentRuntimeLimitsStore.current().meetingWorkflowMaxCalls
+            },
             workflowMaxMinutes = preferences.getInt(KEY_WORKFLOW_MINUTES, 20),
+            defaultHostProfileId = preferences.getString(KEY_DEFAULT_HOST_PROFILE_ID, null),
         ),
     )
 
@@ -68,8 +80,9 @@ internal class MeetingSettingsStore private constructor(context: Context) {
         maxParallelParticipants = settings.maxParallelParticipants.coerceIn(1, 8),
         summaryPreviewLines = settings.summaryPreviewLines.takeIf { it == 0 || it in 1..12 } ?: 1,
         requestTimeoutSeconds = settings.requestTimeoutSeconds.coerceIn(60, 3_600),
-        workflowMaxCalls = settings.workflowMaxCalls.coerceIn(4, 64),
+        workflowMaxCalls = settings.workflowMaxCalls.coerceIn(4, 256),
         workflowMaxMinutes = settings.workflowMaxMinutes.coerceIn(2, 60),
+        defaultHostProfileId = settings.defaultHostProfileId?.trim()?.takeIf(String::isNotBlank),
     )
 
     companion object {
@@ -85,6 +98,7 @@ internal class MeetingSettingsStore private constructor(context: Context) {
         private const val KEY_CANDIDATE_ROUTING = "candidate_routing_enabled"
         private const val KEY_WORKFLOW_CALLS = "workflow_max_calls"
         private const val KEY_WORKFLOW_MINUTES = "workflow_max_minutes"
+        private const val KEY_DEFAULT_HOST_PROFILE_ID = "default_host_profile_id"
 
         @Volatile
         private var instance: MeetingSettingsStore? = null

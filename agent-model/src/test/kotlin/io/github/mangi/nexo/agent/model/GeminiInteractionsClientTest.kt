@@ -109,6 +109,29 @@ class GeminiInteractionsClientTest {
         assertEquals(listOf(ProviderEvent.RequestStarted, ProviderEvent.ResponseHeaders(200)), events)
     }
 
+    @Test
+    fun developerMapsToSystemInstructionAndTrailingPrefillEmitsModelOutputStep() {
+        val messages = JSONArray()
+            .put(JSONObject().put("role", "system").put("content", "System rule"))
+            .put(JSONObject().put("role", "developer").put("content", "Developer rule"))
+            .put(JSONObject().put("role", "user").put("content", "Question"))
+            .put(JSONObject().put("role", "assistant").put("content", "Prefill text").put("_nexo_prompt_injection", true))
+        val body = GeminiInteractionsRequest.build(
+            options = GeminiInteractionsRequestOptions(model = "gemini-fixture"),
+            messages = messages,
+            tools = JSONArray(),
+        )
+        assertTrue(body.getString("system_instruction").contains("Developer rule"))
+        val input = body.getJSONArray("input")
+        assertEquals(2, input.length())
+        assertEquals("user_input", input.getJSONObject(0).getString("type"))
+        val prefill = input.getJSONObject(1)
+        assertEquals("model_output", prefill.getString("type"))
+        assertEquals("model", prefill.getString("role"))
+        assertEquals("Prefill text", prefill.getJSONArray("content").getJSONObject(0).getString("text"))
+        assertFalse(input.toString().contains("历史对话文本记录"))
+    }
+
     private fun stub(observe: (okhttp3.Interceptor.Chain) -> Unit): OkHttpClient = OkHttpClient.Builder()
         .addInterceptor { chain ->
             observe(chain)

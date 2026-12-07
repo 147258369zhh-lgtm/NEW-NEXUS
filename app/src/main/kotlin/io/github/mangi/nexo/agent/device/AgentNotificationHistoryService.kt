@@ -6,6 +6,7 @@ import android.content.Context
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import io.github.mangi.nexo.data.repository.NotificationHistoryRepository
+import io.github.mangi.nexo.fork.tasks.AutomationEventIngress
 
 open class AgentNotificationHistoryService : NotificationListenerService() {
     private val repository by lazy { NotificationHistoryRepository(this) }
@@ -35,12 +36,23 @@ open class AgentNotificationHistoryService : NotificationListenerService() {
         // them pollutes real notification history and can recursively expose Agent run text.
         if (sbn.packageName == packageName) return
         val extras = sbn.notification.extras
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+        val text = notificationText(extras)
+        val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()
         repository.record(
             key = sbn.key,
             packageName = sbn.packageName,
-            title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
-            text = notificationText(extras),
-            subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString(),
+            title = title,
+            text = text,
+            subText = subText,
+            postedAt = sbn.postTime,
+        )
+        AutomationEventIngress.onNotificationPosted(
+            context = applicationContext,
+            packageName = sbn.packageName,
+            title = title,
+            text = text,
+            subText = subText,
             postedAt = sbn.postTime,
         )
     }

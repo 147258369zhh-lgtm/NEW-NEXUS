@@ -18,22 +18,19 @@ class LinuxSourceSettingsTest {
     @Before fun clean() { java.io.File(context.filesDir, "linux-environment/sources.json").delete() }
 
     @Test fun persistsCustomHttpsRootfsAndAptSourcesAndRejectsCredentials() {
-        LinuxSourceSettings.add(context, "Alpine mirror", LinuxDistribution.ALPINE, LinuxSourceSettings.ROOTFS,
-            "https://mirror.example.com/alpine")
+        LinuxSourceSettings.add(context, "Debian rootfs mirror", LinuxDistribution.DEBIAN, LinuxSourceSettings.ROOTFS,
+            "https://mirror.example.com/debian-rootfs/{file}")
         LinuxSourceSettings.add(context, "Debian mirror", LinuxDistribution.DEBIAN, LinuxSourceSettings.APT,
             "https://mirror.example.com/debian", "https://mirror.example.com/security")
         val entries = LinuxSourceSettings.entries(context)
         assertEquals(2, entries.size)
         assertThrows(IllegalArgumentException::class.java) {
-            LinuxSourceSettings.add(context, "unsafe", LinuxDistribution.ALPINE, LinuxSourceSettings.APK,
-                "https://user:pass@mirror.example.com/alpine")
+            LinuxSourceSettings.add(context, "unsafe", LinuxDistribution.DEBIAN, LinuxSourceSettings.APT,
+                "https://user:pass@mirror.example.com/debian")
         }
     }
 
     @Test fun configuredMirrorsPrecedeBuiltinsInArtifactsAndScripts() {
-        val alpine = AlpineEnvironmentInstaller.artifactForAbis(listOf("arm64-v8a"), listOf("https://mirror.example.com/alpine"))!!
-        assertTrue(alpine.preferredUrls.first().startsWith("https://mirror.example.com/alpine/v3.24"))
-        assertTrue(AlpineEnvironmentInstaller.apkMirrorScript(listOf("https://mirror.example.com/apk")).contains("mirror.example.com/apk"))
         val debian = DebianEnvironmentInstaller.artifactForAbis(listOf("arm64-v8a"), listOf("https://mirror.example.com/debian/rootfs.tar.xz"))!!
         assertEquals("https://mirror.example.com/debian/rootfs.tar.xz", debian.preferredUrls.first())
         assertTrue(DebianEnvironmentInstaller.aptMirrorScript(listOf(
@@ -70,26 +67,27 @@ class LinuxSourceSettingsTest {
         } }
     }
 
-    @Test fun oldV1SourceFileRemainsReadableAfterPreferredSourceChanges() {
+    @Test fun oldV1SourceFileRemainsReadableAndMigratesLegacyDebianToUbuntu() {
         val file = java.io.File(context.filesDir, "linux-environment/sources.json")
         file.parentFile!!.mkdirs()
-        file.writeText("""{"version":1,"sources":[{"id":"source-legacy","name":"legacy","distribution":"ALPINE","kind":"apk","archiveUrl":"https://mirror.example.com/alpine"}]}""")
+        file.writeText("""{"version":1,"sources":[{"id":"source-removed","name":"old","distribution":"ALPINE","kind":"apk","archiveUrl":"https://mirror.example.com/old"},{"id":"source-legacy","name":"legacy","distribution":"DEBIAN","kind":"apt","archiveUrl":"https://mirror.example.com/ubuntu-ports"}]}""")
+        val migrated = LinuxSourceSettings.entries(context).single()
+        assertEquals("source-legacy", migrated.id)
+        assertEquals(LinuxDistribution.UBUNTU, migrated.distribution)
+        LinuxSourceSettings.select(context, LinuxDistribution.UBUNTU, LinuxSourceSettings.APT, "overseas")
         assertEquals("source-legacy", LinuxSourceSettings.entries(context).single().id)
-        LinuxSourceSettings.select(context, LinuxDistribution.ALPINE, LinuxSourceSettings.APK, "overseas")
-        assertEquals("source-legacy", LinuxSourceSettings.entries(context).single().id)
-        assertEquals("https://dl-cdn.alpinelinux.org/alpine", LinuxSourceSettings.sourceUrls(context, LinuxDistribution.ALPINE, LinuxSourceSettings.APK).first())
+        assertEquals("https://ports.ubuntu.com/ubuntu-ports", LinuxSourceSettings.sourceUrls(context, LinuxDistribution.UBUNTU, LinuxSourceSettings.APT).first())
     }
     @Test fun rootfsTemplateUsesArchitectureFromFileName() {
-        val artifact = AlpineEnvironmentInstaller.artifactForAbis(listOf("arm64-v8a"))!!
-        assertEquals("aarch64", LinuxSourceSettings.artifactArchitecture(artifact))
-        val mirrored = LinuxSourceSettings.resolveArtifact(context, LinuxDistribution.ALPINE, artifact, LinuxSourceSettings.ROOTFS)
-        assertTrue(mirrored.preferredUrls.first().contains("/aarch64/alpine-minirootfs-3.24.4-aarch64.tar.gz"))
-        assertEquals("x86_64", LinuxSourceSettings.artifactArchitecture(AlpineEnvironmentInstaller.artifactForAbis(listOf("x86_64"))!!))
+        val artifact = UbuntuEnvironmentInstaller.artifactForAbis(listOf("arm64-v8a"))!!
+        assertEquals("arm64", LinuxSourceSettings.artifactArchitecture(artifact))
+        val mirrored = LinuxSourceSettings.resolveArtifact(context, LinuxDistribution.UBUNTU, artifact, LinuxSourceSettings.ROOTFS)
+        assertTrue(mirrored.preferredUrls.first().contains("ubuntu-base-24.04.5-base-arm64.tar.gz"))
+        assertEquals("amd64", LinuxSourceSettings.artifactArchitecture(UbuntuEnvironmentInstaller.artifactForAbis(listOf("x86_64"))!!))
     }
 
     @Test fun uvAndNodeBuiltinTemplatesResolveBeforeDownload() {
         val cases = listOf(
-            Triple(ManagedLinuxTool.UV, LinuxDistribution.ALPINE, LinuxSourceSettings.UV),
             Triple(ManagedLinuxTool.UV, LinuxDistribution.DEBIAN, LinuxSourceSettings.UV),
             Triple(ManagedLinuxTool.NODE, LinuxDistribution.DEBIAN, LinuxSourceSettings.NODE),
         )

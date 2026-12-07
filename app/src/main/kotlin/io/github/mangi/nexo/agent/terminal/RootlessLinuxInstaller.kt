@@ -1,5 +1,6 @@
 package io.github.mangi.nexo.agent.terminal
 
+import io.github.mangi.nexo.agent.cli.NexoCliScriptDeployer
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -107,42 +108,88 @@ internal object RootlessLinuxInstaller {
         return path
     }
 
-    suspend fun installBase(artifact: VerifiedArtifact, archive: File, rootfs: File, distribution: LinuxDistribution): Boolean {
+    @Suppress("DEPRECATION")
+    suspend fun installBase(
+        artifact: VerifiedArtifact,
+        archive: File,
+        rootfs: File,
+        distribution: LinuxDistribution,
+        aptMirrors: List<DebianAptMirror> = emptyList(),
+    ): Boolean {
         val staging = File(rootfs.parentFile, "rootfs.installing")
         try {
             if (!staging.parentFile!!.mkdirs() && !staging.parentFile!!.isDirectory) throw RootlessInstallFailure("INSTALL_DIRECTORY_UNAVAILABLE", "无法创建环境目录，请检查内部存储")
             val available = staging.parentFile!!.usableSpace
             if (available in 1 until 512L * 1024 * 1024) throw RootlessInstallFailure("INSUFFICIENT_STORAGE", "安装 Linux 至少需要 512 MB 可用内部存储，请清理后重试")
             if (staging.exists() && !staging.deleteRecursively()) throw RootlessInstallFailure("STAGING_CLEANUP_FAILED", "无法清理未完成安装，请重启 Nexo 后重试")
-            extract(archive, staging, xz = distribution == LinuxDistribution.DEBIAN, stripComponents = if (distribution == LinuxDistribution.DEBIAN) 1 else 0)
-            listOf("proc", "sys", "dev", "dev/shm", "workspace", "storage/emulated/0", "tmp", "usr/local/bin", "root").forEach { File(staging, it).mkdirs() }
+            val isXz = archive.name.endsWith(".tar.xz", ignoreCase = true)
+            val stripComponents = if (distribution == LinuxDistribution.DEBIAN && isXz) 1 else 0
+            extract(archive, staging, xz = isXz, stripComponents = stripComponents)
+            listOf(
+                "proc", "sys", "dev", "dev/shm", "workspace", "storage/emulated/0",
+                "tmp", "usr/local/bin", "root", "etc/apt/apt.conf.d", "etc/apt/sources.list.d",
+                "etc/dpkg/dpkg.cfg.d", "etc/profile.d", "etc/uv", "usr/sbin",
+                LinuxOfflinePackageStore.GUEST_STORE_PATH.removePrefix("/"),
+            ).forEach { File(staging, it).mkdirs() }
+            ensureSdcardSymlink(staging)
             File(staging, "etc/resolv.conf").apply {
                 Files.deleteIfExists(toPath())
                 writeText("nameserver 223.5.5.5\nnameserver 119.29.29.29\nnameserver 1.1.1.1\n")
             }
-            val helper = when (distribution) {
-                LinuxDistribution.ALPINE -> {
-                    File(staging, "etc/apk/repositories").writeText(AlpineEnvironmentInstaller.APK_MIRROR_BASE_URLS.first().let { "$it/v3.24/main\n$it/v3.24/community\n" })
-                    "nexo-apk" to AlpineEnvironmentInstaller.apkMirrorScript()
-                }
-                LinuxDistribution.DEBIAN -> {
-                    val mirror = DebianEnvironmentInstaller.APT_MIRRORS.first()
-                    File(staging, "etc/apt/sources.list").writeText("deb ${mirror.archiveBaseUrl} trixie main\ndeb ${mirror.archiveBaseUrl} trixie-updates main\ndeb ${mirror.securityBaseUrl} trixie-security main\n")
-                    File(staging, "etc/apt/apt.conf.d").mkdirs()
-                    File(staging, "etc/apt/apt.conf.d/99nexo-rootless").writeText("APT::Sandbox::User \"root\";\nAcquire::Retries \"2\";\n")
-                    File(staging, "usr/sbin/policy-rc.d").apply { writeText("#!/bin/sh\nexit 101\n"); setExecutable(true, false) }
-                    "nexo-apt" to DebianEnvironmentInstaller.aptMirrorScript()
-                }
+            val effectiveMirrors = aptMirrors.ifEmpty { UbuntuEnvironmentInstaller.defaultAptMirrors() }
+            File(staging, "etc/apt/sources.list").delete()
+            File(staging, "etc/apt/sources.list.d/ubuntu.sources").delete()
+            File(staging, "etc/apt/sources.list.d/nexo-ubuntu.sources").writeText(
+                UbuntuEnvironmentInstaller.deb822SourcesText(effectiveMirrors.first().archiveBaseUrl),
+            )
+            File(staging, "etc/dpkg/dpkg.cfg.d/99nexo-rootless").writeText(ROOTLESS_DPKG_CONF)
+            File(staging, "etc/apt/apt.conf.d/99nexo-rootless").writeText(ROOTLESS_APT_CONF)
+            File(staging, "usr/sbin/policy-rc.d").apply { writeText("#!/bin/sh\nexit 101\n"); setExecutable(true, false) }
+            File(staging, "etc/profile.d/nexo-env.sh").writeText(UbuntuEnvironmentInstaller.nexoEnvProfileScript())
+            File(staging, "etc/environment").writeText(UbuntuEnvironmentInstaller.etcEnvironmentText())
+            File(staging, "etc/pip.conf").writeText(UbuntuEnvironmentInstaller.pipConfText())
+            File(staging, "etc/uv/uv.toml").writeText(UbuntuEnvironmentInstaller.uvTomlText())
+            File(staging, "etc/npmrc").writeText(UbuntuEnvironmentInstaller.npmrcText())
+            File(staging, "usr/local/bin/nexo-apt").apply {
+                writeText(UbuntuEnvironmentInstaller.aptMirrorScript(effectiveMirrors) + "\n")
+                setExecutable(true, false)
             }
-            File(staging, "usr/local/bin/${helper.first}").apply { writeText(helper.second + "\n"); setExecutable(true, false) }
-            val result = InstallerShellRunner.run("/bin/sh -c ':'", 20, distribution.terminalEnvironment, staging.absolutePath)
+            File(staging, "usr/local/bin/nexo").apply {
+                writeText(NexoCliScriptDeployer.renderPosixScript())
+                setExecutable(true, false)
+            }
+            val result = InstallerShellRunner.run(
+                command = "/bin/sh -c ':'",
+                timeoutSeconds = 20,
+                environment = distribution.terminalEnvironment,
+                linuxRootfsPath = staging.absolutePath,
+                identity = "user",
+                linuxBackend = LinuxExecutionBackend.PROOT,
+            )
             if (result.exitCode != 0) throw RootlessInstallFailure("PROOT_START_FAILED", "免 Root Linux 无法启动（退出码 ${result.exitCode}），请确认使用受支持的 64 位设备并重试")
-            File(staging, LinuxEnvironmentPaths.READY_MARKER).writeText("version=${artifact.version}\nsha256=${artifact.sha256}\nbackend=proot\n")
+            File(staging, LinuxEnvironmentPaths.READY_MARKER).writeText(
+                "version=${artifact.version}\ndistribution=${distribution.wireName}\nsha256=${artifact.sha256}\nbackend=proot\n",
+            )
             if (rootfs.exists()) throw RootlessInstallFailure("ENVIRONMENT_ALREADY_EXISTS", "已保留原环境目录，无法覆盖；请先导出所需文件再处理未完成的环境")
             if (!staging.renameTo(rootfs)) throw RootlessInstallFailure("ENVIRONMENT_ACTIVATION_FAILED", "无法启用新环境，请检查内部存储空间后重试")
             return true
         } finally {
             if (staging.exists()) staging.deleteRecursively()
         }
+    }
+
+    internal const val ROOTLESS_DPKG_CONF: String = "force-unsafe-io\n"
+    internal const val ROOTLESS_APT_CONF: String =
+        "APT::Sandbox::User \"root\";\n" +
+            "Acquire::Retries \"4\";\n" +
+            "Acquire::http::Timeout \"25\";\n" +
+            "Acquire::https::Timeout \"25\";\n" +
+            "Acquire::http::Pipeline-Depth \"0\";\n" +
+            "Dpkg::Options { \"--force-confdef\"; \"--force-confold\"; \"--force-unsafe-io\"; };\n"
+
+    internal fun ensureSdcardSymlink(rootfs: File) {
+        val sdcard = File(rootfs, "sdcard").toPath()
+        Files.deleteIfExists(sdcard)
+        Files.createSymbolicLink(sdcard, java.nio.file.Paths.get("/storage/emulated/0"))
     }
 }

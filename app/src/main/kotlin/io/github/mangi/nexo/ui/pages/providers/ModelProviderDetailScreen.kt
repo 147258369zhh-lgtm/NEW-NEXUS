@@ -2,6 +2,9 @@
 
 package io.github.mangi.nexo.ui.pages.providers
 
+import android.widget.Toast
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,7 +22,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -37,6 +40,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import io.github.mangi.nexo.NexoApp
 import io.github.mangi.nexo.R
+import io.github.mangi.nexo.application.model.CatalogLoadState
+import io.github.mangi.nexo.application.model.NexoModelCatalog
 import io.github.mangi.nexo.data.model.GeminiEndpointMode
 import io.github.mangi.nexo.data.model.GeminiProviderSetting
 import io.github.mangi.nexo.data.model.AnthropicProviderSetting
@@ -59,6 +64,7 @@ import io.github.mangi.nexo.ui.model.healthIsStale
 import io.github.mangi.nexo.data.repository.RemoteModelFetcher
 import io.github.mangi.nexo.data.repository.RuntimeConfigRepository
 import io.github.mangi.nexo.ui.components.MiuixDialogActions
+import io.github.mangi.nexo.ui.components.NexoCompactAction
 import io.github.mangi.nexo.ui.components.MiuixPageBottomSpacer
 import io.github.mangi.nexo.ui.components.MiuixScaffold
 import io.github.mangi.nexo.ui.components.MiuixScaffoldPage
@@ -98,25 +104,22 @@ internal fun ModelProviderDetailScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val connectionHealth by ProviderConnectionHealthStore.records.collectAsState()
-    val modelHealth by ProviderConnectionHealthStore.modelRecords.collectAsState()
+    val catalogSnapshot by remember { NexoModelCatalog.snapshot }.collectAsStateWithLifecycle()
+    val connectionHealth = catalogSnapshot.providerHealth
+    val modelHealth = catalogSnapshot.modelHealth
     LaunchedEffect(context) {
         withContext(Dispatchers.IO) { ProviderConnectionHealthStore.observe(context) }
     }
     var createdId by remember { mutableStateOf<String?>(null) }
     var testingProviderId by remember { mutableStateOf<String?>(null) }
     val effectiveId = providerId ?: createdId
-    val providerLoadState by remember(effectiveId) {
-        effectiveId?.let { id -> io.github.mangi.nexo.ui.providerSettingsLoadState(
-            ProviderRepository.providerByIdFlow(id).map { listOfNotNull(it) },
-        ) } ?: kotlinx.coroutines.flow.flowOf(io.github.mangi.nexo.ui.ProviderSettingsLoadState.Loaded(emptyList()))
-    }.collectAsState(initial = io.github.mangi.nexo.ui.ProviderSettingsLoadState.Loading)
-    val provider = (providerLoadState as? io.github.mangi.nexo.ui.ProviderSettingsLoadState.Loaded)
-        ?.providers?.singleOrNull()?.takeIf { it.id == effectiveId }
+    val provider = effectiveId?.let { catalogSnapshot.providerById(it) }
     var batchProbeJob by remember(effectiveId) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var batchProbeProgress by remember(effectiveId) { mutableIntStateOf(0) }
     var batchProbeTotal by remember(effectiveId) { mutableIntStateOf(0) }
     var activeProbingModelId by remember(effectiveId) { mutableStateOf<String?>(null) }
+    var showDeleteUnavailableDialog by remember(effectiveId) { mutableStateOf(false) }
+    var deletingUnavailable by remember(effectiveId) { mutableStateOf(false) }
     val draft = remember(newType) {
         when (newType) {
             NewProviderType.OpenAiCompatible -> CustomProviderSetting(
@@ -159,10 +162,10 @@ internal fun ModelProviderDetailScreen(
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(when (providerLoadState) {
-                        io.github.mangi.nexo.ui.ProviderSettingsLoadState.Loading -> "正在加载服务商信息…"
-                        io.github.mangi.nexo.ui.ProviderSettingsLoadState.Failed -> "服务商信息加载失败，请重试"
-                        is io.github.mangi.nexo.ui.ProviderSettingsLoadState.Loaded -> stringResource(R.string.ui_provider_does_not_exist_83cee6)
+                    Text(when (catalogSnapshot.loadState) {
+                        CatalogLoadState.LOADING -> "正在加载服务商信息…"
+                        CatalogLoadState.FAILED -> "服务商信息加载失败，请重试"
+                        CatalogLoadState.LOADED -> stringResource(R.string.ui_provider_does_not_exist_83cee6)
                     })
                     Spacer(modifier = Modifier.height(12.dp))
                     TextButton(text = stringResource(R.string.ui_return_11d024), onClick = onBack)
@@ -180,13 +183,15 @@ internal fun ModelProviderDetailScreen(
             currentTab = 1
         }
     }
-    var configDraft by rememberSaveable(
-        initial.id,
-        stateSaver = ProviderConfigDraftSaver,
-    ) {
+    // Keep draft in composition memory only: never serialize plaintext API keys, headers, or unbounded prompts into Bundle.
+    var configDraft by remember(initial.id) {
         mutableStateOf(ProviderConfigDraft.from(initial))
     }
     val title = if (isNew) context.getString(R.string.page_create_new_provider_36cab9) else initial.name
+
+    val unavailableModels = remember(initial, modelHealth, isNew) {
+        if (isNew) emptyList() else collectUnavailableModels(listOf(initial), modelHealth)
+    }
 
     MiuixScaffold(title = title, onBack = onBack) { paddingValues, scrollBehavior, sidePadding ->
         Column(
@@ -201,10 +206,7 @@ internal fun ModelProviderDetailScreen(
                     val rec = modelHealth[ModelHealthKey(initial.id, model.id)]
                     rec != null && rec.wireModelId == model.modelId && !healthIsStale(rec.checkedAt) && rec.verified
                 }
-                val failCount = probeTargets.count { model ->
-                    val rec = modelHealth[ModelHealthKey(initial.id, model.id)]
-                    rec != null && rec.wireModelId == model.modelId && !healthIsStale(rec.checkedAt) && !rec.verified
-                }
+                val failCount = unavailableModels.size
                 ProviderDetailStatusCard(
                     provider = initial,
                     health = connectionHealth[initial.id],
@@ -213,6 +215,8 @@ internal fun ModelProviderDetailScreen(
                     probeProgress = batchProbeProgress,
                     probeTotal = batchProbeTotal,
                     canProbeModels = probeTargets.isNotEmpty() && initial.isEnabled && initial.hasUsableConnection(),
+                    unavailableCount = failCount,
+                    deletingUnavailable = deletingUnavailable,
                     modelProbeSummary = when {
                         okCount > 0 && failCount > 0 -> "模型测通：已通 $okCount · 不通 $failCount"
                         okCount > 0 -> "模型测通：已通 $okCount/${probeTargets.size}"
@@ -262,6 +266,7 @@ internal fun ModelProviderDetailScreen(
                             }
                         }
                     },
+                    onDeleteUnavailable = { showDeleteUnavailableDialog = true },
                     modifier = Modifier.padding(horizontal = sidePadding + 16.dp, vertical = 6.dp),
                 )
             }
@@ -300,10 +305,39 @@ internal fun ModelProviderDetailScreen(
                         scrollBehavior = scrollBehavior,
                         contentSidePadding = sidePadding,
                         externalProbingModelId = activeProbingModelId,
+                        unavailableCount = unavailableModels.size,
+                        onDeleteUnavailable = if (unavailableModels.isNotEmpty() && !deletingUnavailable && batchProbeJob?.isActive != true) {
+                            { showDeleteUnavailableDialog = true }
+                        } else null,
                     )
                 }
             }
         }
+    }
+
+    if (showDeleteUnavailableDialog) {
+        UnavailableModelsConfirmDialog(
+            refs = unavailableModels,
+            deleting = deletingUnavailable,
+            onDismiss = { showDeleteUnavailableDialog = false },
+            onConfirm = {
+                if (deletingUnavailable) return@UnavailableModelsConfirmDialog
+                deletingUnavailable = true
+                scope.launch {
+                    try {
+                        val deleted = deleteUnavailableModels(context, unavailableModels)
+                        showDeleteUnavailableDialog = false
+                        Toast.makeText(context, "已删除 $deleted 个不可用模型", Toast.LENGTH_SHORT).show()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        Toast.makeText(context, "删除失败，请稍后重试", Toast.LENGTH_LONG).show()
+                    } finally {
+                        deletingUnavailable = false
+                    }
+                }
+            },
+        )
     }
 }
 
@@ -316,9 +350,12 @@ private fun ProviderDetailStatusCard(
     probeProgress: Int,
     probeTotal: Int,
     canProbeModels: Boolean,
+    unavailableCount: Int,
+    deletingUnavailable: Boolean,
     modelProbeSummary: String?,
     onTest: () -> Unit,
     onProbeModels: () -> Unit,
+    onDeleteUnavailable: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val currentHealth = health?.takeIf { it.modelId.isBlank() }
@@ -384,19 +421,26 @@ private fun ProviderDetailStatusCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                TextButton(
+                NexoCompactAction(
                     text = if (checking) "检测中…" else "检测目录",
                     enabled = catalogSupported && !checking && !probingModels && provider.hasUsableConnection(),
                     onClick = onTest,
-                    minHeight = 34.dp,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(
+                NexoCompactAction(
                     text = if (probingModels) "停止测通 ($probeProgress/$probeTotal)" else "全部测通",
                     enabled = (canProbeModels || probingModels) && !checking,
                     onClick = onProbeModels,
-                    minHeight = 34.dp,
                     modifier = Modifier.weight(1f),
+                )
+            }
+            if (unavailableCount > 0 && !probingModels) {
+                DestructiveCompactAction(
+                    text = if (deletingUnavailable) "正在删除不可用模型…" else "删除不可用 ($unavailableCount)",
+                    icon = Icons.Rounded.DeleteOutline,
+                    enabled = !checking && !deletingUnavailable,
+                    onClick = onDeleteUnavailable,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
@@ -431,7 +475,7 @@ private fun ProviderConfigTab(
     var loginInProgress by rememberSaveable(provider.id) { mutableStateOf(false) }
     var pendingInterruption by remember(provider.id) { mutableStateOf(loginInProgress) }
     val loginStore = remember(provider.id, scope) { ProviderLoginStore(provider.id, scope) }
-    val loginState by loginStore.state.collectAsState()
+    val loginState by loginStore.state.collectAsStateWithLifecycle()
     var browserError by remember(loginState.prompt) { mutableStateOf<String?>(null) }
     val openBrowser: () -> Unit = {
         loginState.prompt?.let { browserError = openProviderAccountLink(context, it.authorizationUrl) }
@@ -495,8 +539,7 @@ private fun ProviderConfigTab(
                             onCancel = loginStore::cancel,
                         )
                         BasicComponent(
-                            title = if (GeminiEndpointMode.isVertex(draft.endpointMode) ||
-                                io.github.mangi.nexo.agent.packages.PackageAiRegistry.isPackageProvider(provider.id))
+                            title = if (GeminiEndpointMode.isVertex(draft.endpointMode))
                                 "测试草稿连接（可能计费）" else "测试草稿目录",
                             summary = testStatus,
                             enabled = !isWorking && !loginState.isBusy,
@@ -675,8 +718,7 @@ private fun ProviderConfigTab(
                     scope.launch {
                         isWorking = true
                         try {
-                            ProviderRepository.deleteProvider(provider.id)
-                            RuntimeConfigRepository.syncToRemotePreferences(NexoApp.serviceInstance)
+                            NexoModelCatalog.deleteProvider(provider.id)
                             showDeleteDialog = false
                             onDeleted()
                         } catch (cancelled: CancellationException) {
@@ -714,8 +756,7 @@ private fun ProviderConfigTab(
                     scope.launch {
                         isWorking = true
                         try {
-                            ProviderRepository.resetBuiltIn(provider.id)
-                            RuntimeConfigRepository.syncToRemotePreferences(NexoApp.serviceInstance)
+                            NexoModelCatalog.resetBuiltIn(provider.id)
                             status = context.getString(R.string.page_reset_a0cc65)
                             showResetDialog = false
                         } catch (cancelled: CancellationException) {
@@ -740,16 +781,6 @@ private suspend fun testConnection(
     context: android.content.Context,
     provider: ProviderSetting,
 ): String {
-    if (io.github.mangi.nexo.agent.packages.PackageAiRegistry.isPackageProvider(provider.id)) return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        kotlinx.coroutines.suspendCancellableCoroutine { pending ->
-            val owner = io.github.mangi.nexo.agent.runtime.AgentRunController()
-            pending.invokeOnCancellation { owner.cancel() }
-            try { pending.resumeWith(Result.success(io.github.mangi.nexo.agent.packages.PackageAiCatalog(context).test(provider, owner))) }
-            catch (cancelled: kotlinx.coroutines.CancellationException) { pending.cancel(cancelled) }
-            catch (failure: Exception) { pending.resumeWith(Result.success(context.getString(R.string.provider_error, connectionHealthFailure(failure)))) }
-            finally { owner.cancel() }
-        }
-    }
     if (provider is io.github.mangi.nexo.data.model.GeminiProviderSetting && GeminiEndpointMode.isVertex(provider.geminiEndpointMode)) {
         return ProviderConnectionProbe.testDraft(provider)
             .fold({ it.message }, { context.getString(R.string.provider_error, connectionHealthFailure(it)) })

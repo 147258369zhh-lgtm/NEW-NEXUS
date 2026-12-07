@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
 import android.net.Uri
+import io.github.mangi.nexo.storage.MediaArtifactStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -18,7 +19,7 @@ internal object NexoRegionImageLoader {
     data class Info(val width: Int, val height: Int)
     private val gate = Semaphore(1)
     suspend fun info(context: Context, source: String): Info? = withContext(Dispatchers.IO) {
-        val uri = Uri.parse(source)
+        val uri = Uri.parse(MediaArtifactStore.resolveToFileUri(context, source))
         if (uri.scheme !in setOf("file", "content")) return@withContext null
         runCatching {
             context.contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
@@ -44,7 +45,7 @@ internal object NexoRegionImageLoader {
         gate.withPermit {
             currentCoroutineContext().ensureActive()
             val result = runCatching {
-                context.contentResolver.openFileDescriptor(Uri.parse(source), "r")?.use { descriptor ->
+                context.contentResolver.openFileDescriptor(Uri.parse(MediaArtifactStore.resolveToFileUri(context, source)), "r")?.use { descriptor ->
                     require(descriptor.statSize in 1..256L * 1024 * 1024)
                     val decoder = BitmapRegionDecoder.newInstance(descriptor.fileDescriptor, false) ?: return@use null
                     try {

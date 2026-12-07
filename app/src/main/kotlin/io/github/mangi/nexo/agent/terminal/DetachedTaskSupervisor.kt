@@ -5,6 +5,7 @@ import io.github.mangi.nexo.core.AgentLogger
 import android.content.Context
 import io.github.mangi.nexo.agent.device.RootAccess
 import io.github.mangi.nexo.agent.device.RootExecutionLifetime
+import io.github.mangi.nexo.data.repository.AgentRuntimeLimitsStore
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -48,6 +49,11 @@ internal class DetachedTaskSupervisor(
     private val oneShotSupervisor: ShellProcessSupervisor = ShellProcessSupervisor(rootAvailable = rootAvailable, workspacePath = workspacePath, linuxLimits = linuxLimits),
     private val acquireUserLease: (String, () -> Unit) -> Boolean = TerminalRuntime::acquireUserTask,
     private val releaseUserLease: (String) -> Unit = TerminalRuntime::releaseUserTask,
+    private val linuxBackend: LinuxExecutionBackend? = null,
+    private val linuxBackendProvider: ((TerminalEnvironment) -> LinuxExecutionBackend)? = null,
+    private val cliEnvProvider: (daemonId: String?) -> Map<String, String> = { id ->
+        ShellProcessSupervisor.defaultDaemonCliBridgeEnv(id)
+    },
 ) {
     companion object {
         const val DEFAULT_DAEMON_DIR = "${TerminalRuntime.ROOT_WORKSPACE_PATH}/daemon"
@@ -80,19 +86,21 @@ internal class DetachedTaskSupervisor(
         if (identity != "root" && identity != "user") return DaemonStartResult.Failed("INVALID_ARGUMENT", "执行身份无效")
         val rootLifetime = if (identity == "root") RootAccess.executionLifetime else null
         if (identity == "root" && !rootAvailable()) return DaemonStartResult.Failed("ROOT_REQUIRED", "Root 授权不可用")
-        if (identity == "user" && environment.isLinux && LinuxEnvironmentPaths.backendOf(rootfsPath(environment)) != LinuxExecutionBackend.PROOT) {
+        val effectiveBackend = resolveLinuxBackend(environment)
+        if (identity == "user" && environment.isLinux && effectiveBackend != LinuxExecutionBackend.PROOT) {
             return DaemonStartResult.Failed("LINUX_ENVIRONMENT_REQUIRES_ROOT", "所选 Linux 环境需要 Root")
         }
-        if (identity == "root" && environment.isLinux && LinuxEnvironmentPaths.backendOf(rootfsPath(environment)) == LinuxExecutionBackend.PROOT) {
+        if (identity == "root" && environment.isLinux && effectiveBackend == LinuxExecutionBackend.PROOT) {
             return DaemonStartResult.Failed("INVALID_IDENTITY", "免 Root Linux 使用普通应用身份")
         }
-        if (list().count { it.running } >= MAX_TASKS) {
-            return DaemonStartResult.Failed("MAX_TASKS_REACHED", "守护任务数量已达上限 $MAX_TASKS，请先停止不用的任务")
+        val maxTasks = AgentRuntimeLimitsStore.current().detachedDaemonMaxCount
+        if (list().count { it.running } >= maxTasks) {
+            return DaemonStartResult.Failed("MAX_TASKS_REACHED", "守护任务数量已达上限 $maxTasks，请先停止不用的任务")
         }
         val id = (if (commandTask) "job_" else "dm_") + UUID.randomUUID().toString().take(8)
         val token = UUID.randomUUID().toString().replace("-", "")
         if (commandTask) return startCommand(id, command, cwd, identity, environment, description, timeoutMs, rootLifetime)
-        if (identity == "user") return startUserDaemon(id, token, command, cwd, environment)
+        if (identity == "user") return startUserDaemon(id, token, command, cwd, environment, description)
         val wireDir = wireDaemonDir(environment)
         val wirePidFile = "$wireDir/$id.pid"
         val wireLogFile = "$wireDir/$id.log"
@@ -119,7 +127,16 @@ internal class DetachedTaskSupervisor(
             append("cat ${shellQuote(wirePidFile)} 2>/dev/null")
         }
         // 启动器必须裸跑：托管壳的 wait 会卡住已后台化的子进程，退出前的同组清理也会杀死它们。
-        val result = launchRaw(identity, environment, launcherScript, 10, requireNotNull(rootLifetime))
+        val daemonCliEnv = resolveSafeDaemonCliEnv(id)
+        val result = launchRaw(
+            identity = identity,
+            environment = environment,
+            script = launcherScript,
+            timeoutSeconds = 10,
+            lifetime = requireNotNull(rootLifetime),
+            extraEnv = daemonCliEnv,
+            forDaemon = true,
+        )
         if (result.exitCode == -3) {
             val code = result.stderr.decodeToString()
             return DaemonStartResult.Failed(code, code)
@@ -147,7 +164,7 @@ internal class DetachedTaskSupervisor(
             commandTask = commandTask,
             description = description,
             timeoutMs = timeoutMs,
-            backend = LinuxEnvironmentPaths.backendOf(rootfsPath(environment)),
+            backend = effectiveBackend,
             hostWorkspace = if (environment.isLinux) hostWorkspaceFor(environment, identity) else null,
         )
         if (!synchronized(RECORDS_LOCK) { saveTasksLocked(loadTasksLocked() + task) }) {
@@ -191,15 +208,20 @@ internal class DetachedTaskSupervisor(
             }
         }
         // 探测失败的任务保守视为仍在运行，不误报死亡；确认死亡的才允许被 prune 清掉。
+        val workspacesToFixup = linkedSetOf<String>()
         val statuses = tasks.map { task ->
             if (task.completedAt != null) return@map DetachedTaskStatus(task, false)
             var running = aliveById[task.id] ?: true
             if (!task.commandTask && task.identity == "user" && aliveById[task.id] == true && !adoptUserTask(task)) running = false
+            if (!running && task.environment.isLinux && task.identity == "root" && task.backend == LinuxExecutionBackend.CHROOT) {
+                workspacesToFixup += task.hostWorkspace ?: hostWorkspaceFor(task.environment, task.identity)
+            }
             if (task.commandTask && !running) {
                 val exitCode = readCommandExit(task)
                 DetachedTaskStatus(completeCommand(task.id, exitCode, if (exitCode == null) "interrupted" else null) ?: task, false)
             } else DetachedTaskStatus(task, running)
         }
+        workspacesToFixup.forEach { ws -> oneShotSupervisor.fixupWorkspaceOwnership(ws) }
         if (aliveById.isNotEmpty()) {
             pruneExitedRecords(statuses)
         }
@@ -245,9 +267,11 @@ internal class DetachedTaskSupervisor(
         val logPath = "$wireDir/$id.log"
         val script = "mkdir -p ${shellQuote(wireDir)} && { cd ${shellQuote(cwd)} && " +
             commandPayload(command, "$wireDir/$id.exit") + "; } > ${shellQuote(logPath)} 2>&1"
+        val effectiveBackend = resolveLinuxBackend(environment)
         val process = oneShotSupervisor.startShellProcess(identity, script, true, environment,
             linuxRootfsPath = rootfsPath(environment), linuxSharedMounts = linuxSharedMountsProvider(),
-            rootLifetime = rootLifetime)
+            rootLifetime = rootLifetime,
+            linuxBackend = if (environment.isLinux) effectiveBackend else null)
             ?: return DaemonStartResult.Failed("PROCESS_START_FAILED", "无法启动后台命令")
         val ownership = oneShotSupervisor.ownershipOf(process)
         if (ownership == null) {
@@ -256,7 +280,7 @@ internal class DetachedTaskSupervisor(
             return DaemonStartResult.Failed("PROCESS_START_FAILED", "后台命令未完成进程归属确认")
         }
         val task = DetachedTask(id, ownership.pid, ownership.token, command, cwd, identity, environment,
-            logPath, System.currentTimeMillis(), LinuxEnvironmentPaths.backendOf(rootfsPath(environment)), workspace,
+            logPath, System.currentTimeMillis(), effectiveBackend, workspace,
             commandTask = true, description = description, timeoutMs = timeoutMs, isolatedGroup = ownership.isolatedGroup)
         if (!synchronized(RECORDS_LOCK) { saveTasksLocked(loadTasksLocked() + task) }) {
             oneShotSupervisor.terminateAndReap(process)
@@ -276,6 +300,9 @@ internal class DetachedTaskSupervisor(
                 val reason = running.stopReason ?: "ROOT_OUTCOME_UNKNOWN".takeIf { rootLifetime?.isRevoked == true }
                 completeCommand(id, exitCode.takeIf { reason == null }, reason)
             } finally {
+                if (environment.isLinux && identity == "root" && effectiveBackend == LinuxExecutionBackend.CHROOT) {
+                    oneShotSupervisor.fixupWorkspaceOwnership(workspace, rootLifetime)
+                }
                 oneShotSupervisor.retireExitedProcess(process)
                 COMMAND_PROCESSES.remove(id, running)
             }
@@ -395,7 +422,12 @@ internal class DetachedTaskSupervisor(
             timeoutSeconds = 20,
         )
         return when (val verification = classifyStopExit(result.exitCode)) {
-            StopVerification.CONFIRMED_GONE -> true
+            StopVerification.CONFIRMED_GONE -> {
+                if (task.environment.isLinux && task.identity == "root" && task.backend == LinuxExecutionBackend.CHROOT) {
+                    oneShotSupervisor.fixupWorkspaceOwnership(task.hostWorkspace ?: hostWorkspaceFor(task.environment, task.identity))
+                }
+                true
+            }
             else -> {
                 logger.warn("Agent terminal task stop outcome=$verification taskId=${task.id}")
                 false
@@ -427,19 +459,26 @@ internal class DetachedTaskSupervisor(
     private fun ownerProof(task: DetachedTask): String = "$NEXO_PROCESS_OWNER_ENV=${task.token}"
 
     /** 普通守护任务保留完整宿主壳和 tracer；guest 内不能再次脱离 PRoot 的生命周期。 */
-    private fun startUserDaemon(id: String, token: String, command: String, cwd: String, environment: TerminalEnvironment): DaemonStartResult {
+    private fun startUserDaemon(
+        id: String,
+        token: String,
+        command: String,
+        cwd: String,
+        environment: TerminalEnvironment,
+        description: String = "",
+    ): DaemonStartResult {
         val workspace = if (environment.isLinux || daemonDir == DEFAULT_DAEMON_DIR) hostWorkspaceFor(environment, "user") else File(daemonDir).parent!!
         val hostDir = if (environment.isLinux || daemonDir == DEFAULT_DAEMON_DIR) File(workspace, "daemon") else File(daemonDir)
         if (!hostDir.mkdirs() && !hostDir.isDirectory) return DaemonStartResult.Failed("WORKSPACE_UNAVAILABLE", "工作目录不可访问")
         val pidFile = File(hostDir, "$id.pid")
         val logFile = File(hostDir, "$id.log")
-        val commandBody = "exec sh -c ${shellQuote(if (environment.isLinux) linuxLimits?.command(command) ?: command else command)}"
-        val payload = if (environment.isLinux) {
-            val rootfs = rootfsPath(environment)
-            if (!LinuxEnvironmentPaths.rootfsReady(rootfs)) return DaemonStartResult.Failed("LINUX_ENVIRONMENT_NOT_READY", "Linux 环境尚未安装")
-            if (!ProotCommandBuilder.available()) return DaemonStartResult.Failed("PROOT_UNAVAILABLE", "当前设备没有可用的免 Root Linux 运行组件")
-            ProotCommandBuilder.payload(requireNotNull(rootfs), "cd ${shellQuote(cwd)} && $commandBody", linuxSharedMountsProvider(), workspace = workspace)
-        } else "cd ${shellQuote(cwd)} && $commandBody"
+        val daemonCliEnv = resolveSafeDaemonCliEnv(id)
+        val payload = buildUserDaemonPayload(command, cwd, environment, workspace, daemonCliEnv)
+            ?: return if (environment.isLinux && !LinuxEnvironmentPaths.rootfsReady(rootfsPath(environment))) {
+                DaemonStartResult.Failed("LINUX_ENVIRONMENT_NOT_READY", "Linux 环境尚未安装")
+            } else {
+                DaemonStartResult.Failed("PROOT_UNAVAILABLE", "当前设备没有可用的免 Root Linux 运行组件")
+            }
         val lease = "daemon:$id"
         val stopped = java.util.concurrent.atomic.AtomicBoolean(false)
         val launchLock = Any()
@@ -458,7 +497,10 @@ internal class DetachedTaskSupervisor(
             val process = try {
                 ProcessBuilder("sh", "-c", launcher).apply {
                     environment()[NEXO_PROCESS_OWNER_ENV] = token
-                    if (environment == TerminalEnvironment.ANDROID) environment()["HOME"] = workspace
+                    if (environment == TerminalEnvironment.ANDROID) {
+                        environment()["HOME"] = workspace
+                        daemonCliEnv.forEach { (k, v) -> environment()[k] = v }
+                    }
                     redirectInput(File("/dev/null"))
                     redirectOutput(logFile)
                     redirectErrorStream(true)
@@ -475,9 +517,20 @@ internal class DetachedTaskSupervisor(
                 releaseUserLease(lease)
                 return@synchronized DaemonStartResult.Failed("PROCESS_START_FAILED", "后台任务未完成启动")
             }
-            val task = DetachedTask(id, pid, token, command, cwd, "user", environment,
-                if (environment.isLinux) "$LINUX_DAEMON_DIR/$id.log" else logFile.absolutePath,
-                System.currentTimeMillis(), if (environment.isLinux) LinuxExecutionBackend.PROOT else LinuxExecutionBackend.CHROOT, workspace)
+            val task = DetachedTask(
+                id = id,
+                pid = pid,
+                token = token,
+                command = command,
+                cwd = cwd,
+                identity = "user",
+                environment = environment,
+                logPath = if (environment.isLinux) "$LINUX_DAEMON_DIR/$id.log" else logFile.absolutePath,
+                startedAt = System.currentTimeMillis(),
+                backend = if (environment.isLinux) LinuxExecutionBackend.PROOT else LinuxExecutionBackend.CHROOT,
+                hostWorkspace = workspace,
+                description = description,
+            )
             USER_WAITERS.add(id)
             if (!synchronized(RECORDS_LOCK) { saveTasksLocked(loadTasksLocked() + task) }) {
                 USER_WAITERS.remove(id)
@@ -537,21 +590,21 @@ internal class DetachedTaskSupervisor(
         script: String,
         timeoutSeconds: Long,
         lifetime: RootExecutionLifetime,
+        extraEnv: Map<String, String> = emptyMap(),
+        forDaemon: Boolean = true,
     ): OneShotShellResult {
-        val payload = when (environment) {
-            TerminalEnvironment.ANDROID -> oneShotSupervisor.buildAndroidPayload(identity, script)
-            else -> {
-                val rootfs = rootfsPath(environment)
-                    ?: return OneShotShellResult(-1, ByteArray(0), "Linux rootfs 未配置".toByteArray())
-                oneShotSupervisor.buildLinuxPayload(rootfs, script, linuxSharedMountsProvider())
-            }
-        }
+        val safeEnv = ShellProcessSupervisor.filterSafeExtraEnv(extraEnv)
+        val payload = buildRawPayload(identity, environment, script, safeEnv, forDaemon)
+            ?: return OneShotShellResult(-1, ByteArray(0), "Linux rootfs 未配置".toByteArray())
         if (lifetime.isRevoked) return OneShotShellResult(-3, ByteArray(0), "ROOT_REVOKED".toByteArray())
         val process = runCatching {
             val builder = if (identity == "root") {
                 ProcessBuilder("su", "-c", payload)
             } else {
                 ProcessBuilder("sh", "-c", payload)
+            }
+            if (identity != "root") {
+                safeEnv.forEach { (k, v) -> builder.environment()[k] = v }
             }
             builder.redirectErrorStream(true).start()
         }.getOrElse {
@@ -581,6 +634,61 @@ internal class DetachedTaskSupervisor(
         }
     }
 
+    internal fun resolveSafeDaemonCliEnv(daemonId: String?): Map<String, String> =
+        ShellProcessSupervisor.filterSafeExtraEnv(runCatching { cliEnvProvider(daemonId) }.getOrDefault(emptyMap()))
+
+    internal fun buildUserDaemonPayload(
+        command: String,
+        cwd: String,
+        environment: TerminalEnvironment,
+        workspace: String,
+        cliEnv: Map<String, String>,
+        prootAvailableOverride: Boolean? = null,
+        prootNativeDirOverride: File? = null,
+        inputsWorkspaceOverride: String? = null,
+    ): String? {
+        val bounded = if (environment.isLinux) linuxLimits?.command(command, forDaemon = true) ?: command else command
+        val commandBody = "exec sh -c ${shellQuote(bounded)}"
+        if (!environment.isLinux) return "cd ${shellQuote(cwd)} && $commandBody"
+        val rootfs = rootfsPath(environment)
+        if (!LinuxEnvironmentPaths.rootfsReady(rootfs)) return null
+        val prootReady = prootAvailableOverride ?: ProotCommandBuilder.available()
+        if (!prootReady) return null
+        return ProotCommandBuilder.payload(
+            rootfsPath = requireNotNull(rootfs),
+            command = "cd ${shellQuote(cwd)} && $commandBody",
+            sharedMounts = linuxSharedMountsProvider(),
+            nativeDirectory = prootNativeDirOverride ?: TerminalRuntime.nativeLibraryDir,
+            workspace = workspace,
+            inputsWorkspace = inputsWorkspaceOverride ?: TerminalRuntime.userWorkspacePath,
+            extraEnv = ShellProcessSupervisor.filterSafeExtraEnv(cliEnv),
+        )
+    }
+
+    internal fun buildRawPayload(
+        identity: String,
+        environment: TerminalEnvironment,
+        script: String,
+        safeEnv: Map<String, String>,
+        forDaemon: Boolean = true,
+    ): String? = when (environment) {
+        TerminalEnvironment.ANDROID -> {
+            val envPrefix = safeEnv.entries.joinToString("") { (k, v) -> "export $k=${shellQuote(v)}; " }
+            oneShotSupervisor.buildAndroidPayload(identity, envPrefix + script)
+        }
+        else -> {
+            val rootfs = rootfsPath(environment) ?: return null
+            oneShotSupervisor.buildLinuxPayload(
+                rootfsPath = rootfs,
+                command = script,
+                sharedMounts = linuxSharedMountsProvider(),
+                linuxBackend = resolveLinuxBackend(environment),
+                extraEnv = safeEnv,
+                forDaemon = forDaemon,
+            )
+        }
+    }
+
     private fun wireDaemonDir(environment: TerminalEnvironment): String =
         if (environment.isLinux) LINUX_DAEMON_DIR else daemonDir
 
@@ -598,9 +706,14 @@ internal class DetachedTaskSupervisor(
     private fun rootfsPath(environment: TerminalEnvironment): String? =
         linuxRootfsPathProvider?.invoke(environment) ?: linuxRootfsPath
 
+    private fun resolveLinuxBackend(environment: TerminalEnvironment): LinuxExecutionBackend =
+        linuxBackendProvider?.invoke(environment)
+            ?: linuxBackend
+            ?: LinuxEnvironmentPaths.backendOf(rootfsPath(environment))
+
     internal fun hostWorkspaceFor(environment: TerminalEnvironment, identity: String): String =
         if (environment.isLinux) (workspacePath ?: TerminalRuntime.userWorkspacePath)
-        else if (identity == "user") TerminalRuntime.userWorkspacePath else TerminalRuntime.ROOT_WORKSPACE_PATH
+        else TerminalRuntime.workspace(identity)
 
     private fun pruneExitedRecords(statuses: List<DetachedTaskStatus>) {
         val excess = statuses.size - MAX_RETAINED_RECORDS

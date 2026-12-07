@@ -37,7 +37,6 @@ internal fun LinuxSourceSettingsRow(context: Context) {
     var entries by remember(context) { mutableStateOf(LinuxSourceSettings.entries(context)) }
     var show by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
-    var distribution by remember { mutableIntStateOf(0) }
     var kind by remember { mutableIntStateOf(0) }
     var url by remember { mutableStateOf("") }
     var security by remember { mutableStateOf("") }
@@ -47,7 +46,7 @@ internal fun LinuxSourceSettingsRow(context: Context) {
     var latest by remember { mutableStateOf(LinuxLatestVersionChecker(context).recorded()) }
     var checking by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val dist = if (distribution == 0) LinuxDistribution.ALPINE else LinuxDistribution.DEBIAN
+    val dist = LinuxDistribution.UBUNTU
     val kinds = LinuxSourceSettings.kindsFor(dist)
     val selectedKind = kinds[kind.coerceIn(kinds.indices)]
     NexoSettingsCard(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
@@ -59,8 +58,6 @@ internal fun LinuxSourceSettingsRow(context: Context) {
             NexoSegmentedTabs(listOf(stringResource(R.string.linux_sources_priority_tab), stringResource(R.string.linux_sources_custom_tab), stringResource(R.string.linux_sources_latest_tab)), category, { category = it })
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if(category != 2) {
-                    DialogChoicePreference(title = stringResource(R.string.linux_sources_distribution), value = dist.displayName(), options = listOf("Alpine", "Debian"), selectedIndex = distribution,
-                        onSelectedIndexChange = { distribution = it; kind = 0; error = null })
                     DialogChoicePreference(title = stringResource(R.string.linux_sources_purpose), value = context.getString(sourceLabel(selectedKind)), options = kinds.map { context.getString(sourceLabel(it)) }, selectedIndex = kind,
                         onSelectedIndexChange = { kind = it; error = null })
                 }
@@ -118,7 +115,6 @@ internal fun LinuxSourceSettingsRow(context: Context) {
 
 private fun sourceLabel(kind: String): Int = when(kind) {
     LinuxSourceSettings.ROOTFS -> R.string.linux_sources_rootfs
-    LinuxSourceSettings.APK -> R.string.linux_sources_apk
     LinuxSourceSettings.APT -> R.string.linux_sources_apt
     LinuxSourceSettings.UV -> R.string.linux_sources_uv
     LinuxSourceSettings.NODE -> R.string.linux_sources_node

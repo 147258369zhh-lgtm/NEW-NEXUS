@@ -3,6 +3,7 @@ package io.github.mangi.nexo.agent.memory
 import androidx.room.withTransaction
 import io.github.mangi.nexo.fork.learning.LearningDatabase
 import io.github.mangi.nexo.fork.learning.LearningPolicy
+import io.github.zhh_lgtm.nexo.kernel.api.TemporalKnowledgeEdge
 import io.github.zhh_lgtm.nexo.memory.MemoryEntityExtractor
 import io.github.zhh_lgtm.nexo.memory.MemoryGraphEdge
 import io.github.zhh_lgtm.nexo.memory.MemoryGraphLayoutEngine
@@ -10,10 +11,12 @@ import io.github.zhh_lgtm.nexo.memory.MemoryGraphNode
 import io.github.zhh_lgtm.nexo.memory.MemoryGraphNodeKind
 import io.github.zhh_lgtm.nexo.memory.MemoryGraphSnapshot
 import io.github.zhh_lgtm.nexo.memory.MemoryGraphTriple
+import io.github.zhh_lgtm.nexo.memory.MemoryTemporalGraphQuery
 
 internal data class CrossProjectNeighbor(
     val entry: MemoryEntry,
     val bridgeEntities: List<String>,
+    val graphBoost: Double = 0.0,
 )
 
 /** SQLite-backed entity graph & 1-hop cross-project associative bridge for Memory V2 & Obsidian Graph UI. */
@@ -28,13 +31,98 @@ internal class MemoryGraphRepository(
         extraTriples: List<MemoryGraphTriple> = emptyList(),
         scopeLabel: String? = null,
     ) {
-        if (entry.status != "active") {
+        if (entry.status == "forgotten") {
             dao.deleteEdgesForEntry(entry.id)
+            return
+        }
+        if (entry.status != "active") {
+            dao.closeEdgesForEntry(entry.id, entry.validTo ?: clock())
             return
         }
         val triples = (MemoryEntityExtractor.extract(entry.topic, entry.content, entry.scope, scopeLabel) + extraTriples)
             .distinctBy { "${MemoryEntityExtractor.canonicalize(it.source)}|${it.relation}|${MemoryEntityExtractor.canonicalize(it.target)}" }
         syncEntryInternal(entry, triples)
+    }
+
+    suspend fun closeEdgesForEntry(entryId: String, closedAt: Long = clock()): Int =
+        dao.closeEdgesForEntry(entryId, closedAt)
+
+    suspend fun edgesValidAt(atMs: Long = clock()): List<TemporalKnowledgeEdge> =
+        dao.edgesValidAt(atMs).map { it.toTemporalContract() }
+
+    suspend fun allTemporalEdges(): List<TemporalKnowledgeEdge> =
+        dao.allEdges().map { it.toTemporalContract() }
+
+    /**
+     * Computes same-scope temporal-graph activation boost for Layer 3 hybrid recall.
+     * Matches query terms to known entity nodes, then scores active edges at [atMs] within [primaryScopes].
+     */
+    suspend fun temporalGraphBoost(
+        query: String,
+        primaryScopes: Set<String>,
+        atMs: Long = clock(),
+    ): Map<String, Double> {
+        if (query.isBlank() || primaryScopes.isEmpty()) return emptyMap()
+        val queryTokens = buildSet {
+            Regex("""[A-Za-z0-9_+.-]{2,}|[\u4e00-\u9fff]{2,}""").findAll(query).forEach { m ->
+                val clean = MemoryEntityExtractor.canonicalize(m.value)
+                if (clean.length >= 2) add(clean)
+            }
+            MemoryLexicalIndex.query(query).forEach { token ->
+                val clean = MemoryEntityExtractor.canonicalize(token.substringAfter(':'))
+                if (clean.length >= 2) add(clean)
+            }
+        }
+        if (queryTokens.isEmpty()) return emptyMap()
+        val entities = dao.allEntities()
+        if (entities.isEmpty()) return emptyMap()
+        val entityById = entities.associateBy { it.id }
+        val seedEntityIds = entities.asSequence()
+            .filter { ent ->
+                ent.kind != "project" && matchesAnyQueryToken(ent.canonicalName, queryTokens)
+            }
+            .map { it.id }
+            .toSet()
+        if (seedEntityIds.isEmpty()) return emptyMap()
+        val validEdges = dao.edgesValidAt(atMs)
+            .asSequence()
+            .filter { it.scope in primaryScopes }
+            .map { edge ->
+                MemoryGraphEdge(
+                    id = edge.id,
+                    sourceId = edge.sourceEntityId,
+                    targetId = edge.targetEntityId,
+                    relation = edge.relation,
+                    weight = edge.weight,
+                    entryId = edge.entryId,
+                    active = edge.validTo == null || edge.validTo > atMs,
+                    crossScope = false,
+                    validFrom = edge.validFrom,
+                    validTo = edge.validTo,
+                    observedAt = edge.createdAt,
+                )
+            }
+            .toList()
+        val directBoosts = MemoryTemporalGraphQuery.activationBoostForEntries(validEdges, seedEntityIds, atMs)
+        // Expand 1 hop across non-project bridge entities connected via active edges in primaryScopes so
+        // graph-linked memories with zero raw lexical overlap can also surface into Layer 3 recall.
+        val neighborEntityIds = buildSet {
+            for (edge in validEdges) {
+                val srcSeed = edge.sourceId in seedEntityIds
+                val dstSeed = edge.targetId in seedEntityIds
+                if (srcSeed && !dstSeed && entityById[edge.targetId]?.kind != "project") add(edge.targetId)
+                if (dstSeed && !srcSeed && entityById[edge.sourceId]?.kind != "project") add(edge.sourceId)
+            }
+        }
+        if (neighborEntityIds.isEmpty()) return directBoosts
+        val neighborBoosts = MemoryTemporalGraphQuery.activationBoostForEntries(validEdges, neighborEntityIds, atMs)
+        val combined = linkedMapOf<String, Double>()
+        directBoosts.forEach { (id, score) -> combined[id] = score }
+        neighborBoosts.forEach { (id, score) ->
+            val damped = (score * 0.85).coerceIn(0.0, 1.0)
+            combined[id] = maxOf(combined[id] ?: 0.0, damped)
+        }
+        return combined
     }
 
     internal suspend fun syncEntryInTransaction(
@@ -45,9 +133,17 @@ internal class MemoryGraphRepository(
     }
 
     private suspend fun syncEntryInternal(entry: MemoryEntry, triples: List<MemoryGraphTriple>) {
-        dao.deleteEdgesForEntry(entry.id)
-        if (entry.status != "active" || triples.isEmpty()) return
+        if (entry.status == "forgotten") {
+            dao.deleteEdgesForEntry(entry.id)
+            return
+        }
         val now = clock()
+        if (entry.status != "active") {
+            dao.closeEdgesForEntry(entry.id, entry.validTo ?: now)
+            return
+        }
+        dao.closeEdgesForEntry(entry.id, now)
+        if (triples.isEmpty()) return
         val canonicalNames = triples.flatMap {
             listOf(MemoryEntityExtractor.canonicalize(it.source), MemoryEntityExtractor.canonicalize(it.target))
         }.filter { it.length >= 2 }.distinct()
@@ -171,32 +267,75 @@ internal class MemoryGraphRepository(
         }
         if (matchedEntities.isEmpty()) return emptyList()
 
-        val matchedIds = matchedEntities.map { it.id }
+        val matchedIds = matchedEntities.mapTo(hashSetOf()) { it.id }
         val entityById = allEntities.associateBy { it.id }
         val hitEdges = matchedIds.chunked(300).flatMap { dao.edgesByEntityIds(it) }
 
-        val bridgesByEntry = linkedMapOf<String, MutableSet<String>>()
+        val bridgesByEntry = linkedMapOf<String, LinkedHashSet<MemoryEntityNode>>()
         for (edge in hitEdges) {
             if (edge.scope in primaryScopes) continue
             val targetEntry = activeById[edge.entryId] ?: continue
             if (targetEntry.scope in primaryScopes) continue
             val matchedSet = bridgesByEntry.getOrPut(targetEntry.id) { linkedSetOf() }
-            if (edge.sourceEntityId in matchedIds) entityById[edge.sourceEntityId]?.displayName?.let { matchedSet += it }
-            if (edge.targetEntityId in matchedIds) entityById[edge.targetEntityId]?.displayName?.let { matchedSet += it }
+            if (edge.sourceEntityId in matchedIds) entityById[edge.sourceEntityId]?.let { matchedSet += it }
+            if (edge.targetEntityId in matchedIds) entityById[edge.targetEntityId]?.let { matchedSet += it }
         }
 
+        data class ScoredNeighbor(
+            val neighbor: CrossProjectNeighbor,
+            val queryScore: Int,
+            val queryBridgeHits: Int,
+        )
+
         return bridgesByEntry.entries
-            .mapNotNull { (entryId, bridges) ->
+            .mapNotNull { (entryId, matchedNodes) ->
                 val entry = activeById[entryId] ?: return@mapNotNull null
-                CrossProjectNeighbor(entry = entry, bridgeEntities = bridges.toList().take(3))
+                val queryMatchedNodes = if (queryTokens.isEmpty()) {
+                    emptyList()
+                } else {
+                    matchedNodes.filter { matchesAnyQueryToken(it.canonicalName, queryTokens) }
+                }
+                val queryBridgeHits = queryMatchedNodes.size
+                val entryCanonical = MemoryEntityExtractor.canonicalize("${entry.topic} ${entry.content}")
+                val queryEntryHits = if (queryTokens.isEmpty()) {
+                    0
+                } else {
+                    queryTokens.count { token -> entryCanonical.contains(token) }
+                }
+                val queryScore = queryBridgeHits * 3 + queryEntryHits
+                if (queryTokens.isNotEmpty() && queryScore == 0) return@mapNotNull null
+                val prioritizedBridges = (queryMatchedNodes + matchedNodes)
+                    .distinctBy { it.id }
+                    .map { it.displayName }
+                    .take(3)
+                val boost = if (queryBridgeHits > 0) (0.25 + 0.12 * queryBridgeHits).coerceAtMost(0.75) else 0.0
+                ScoredNeighbor(
+                    neighbor = CrossProjectNeighbor(
+                        entry = entry,
+                        bridgeEntities = prioritizedBridges,
+                        graphBoost = boost,
+                    ),
+                    queryScore = queryScore,
+                    queryBridgeHits = queryBridgeHits,
+                )
             }
             .sortedWith(
-                compareByDescending<CrossProjectNeighbor> { it.bridgeEntities.size }
-                    .thenByDescending { it.entry.importance }
-                    .thenByDescending { it.entry.updatedAt },
+                compareByDescending<ScoredNeighbor> { it.queryScore }
+                    .thenByDescending { it.queryBridgeHits }
+                    .thenByDescending { it.neighbor.bridgeEntities.size }
+                    .thenByDescending { it.neighbor.entry.importance }
+                    .thenByDescending { it.neighbor.entry.updatedAt },
             )
             .take(limit)
+            .map { it.neighbor }
     }
+
+    private fun matchesAnyQueryToken(canonicalName: String, queryTokens: Collection<String>): Boolean =
+        queryTokens.any { token ->
+            canonicalName == token ||
+                (token.length >= 3 && canonicalName.contains(token)) ||
+                (canonicalName.length >= 3 && token.contains(canonicalName))
+        }
 
     suspend fun buildGraphSnapshot(
         scopeNames: Map<String, String> = emptyMap(),
@@ -213,16 +352,12 @@ internal class MemoryGraphRepository(
             }
         }
         val activeIds = visibleEntries.map { it.id }.toSet()
-        val rawEdges = dao.allActiveEdges().filter { it.entryId in activeIds }
+        val rawEdges = (if (includeArchived) dao.allEdges() else dao.edgesValidAt(now))
+            .filter { it.entryId in activeIds }
         val entitiesById = dao.allEntities().associateBy { it.id }
 
         val nodesById = linkedMapOf<String, MemoryGraphNode>()
         val graphEdges = mutableListOf<MemoryGraphEdge>()
-        val degrees = hashMapOf<String, Int>()
-
-        fun bumpDegree(id: String) {
-            degrees[id] = (degrees[id] ?: 0) + 1
-        }
 
         // Add primary memory nodes
         visibleEntries
@@ -254,7 +389,13 @@ internal class MemoryGraphRepository(
             else -> "会话:${scopeKey.substringAfter(':').take(10)}"
         }
 
-        // Pre-create scope hubs so project entities resolve directly onto their canonical hub
+        fun scopeHubKind(scopeKey: String): MemoryGraphNodeKind = when {
+            scopeKey == "global" -> MemoryGraphNodeKind.CORE
+            scopeKey.startsWith("project:") -> MemoryGraphNodeKind.PROJECT
+            else -> MemoryGraphNodeKind.SESSION
+        }
+
+        // Pre-create scope hubs so project/global/session entities resolve onto their canonical hub
         val scopeGroups = visibleEntries.groupBy { it.scope }.filter { (s, list) ->
             (s != "global" && list.isNotEmpty()) || (s == "global" && list.size >= 2)
         }
@@ -265,7 +406,7 @@ internal class MemoryGraphRepository(
                 nodesById[scopeHubId] = MemoryGraphNode(
                     id = scopeHubId,
                     label = scopeLabel,
-                    kind = MemoryGraphNodeKind.PROJECT,
+                    kind = scopeHubKind(scopeKey),
                     scope = scopeKey,
                     importance = 0.88,
                     summary = "$scopeLabel · 共 ${groupEntries.size} 条记忆",
@@ -284,8 +425,10 @@ internal class MemoryGraphRepository(
                             weight = 0.65,
                             entryId = entry.id,
                             active = entry.status == "active",
+                            validFrom = entry.effectiveValidFrom(),
+                            validTo = entry.validTo,
+                            observedAt = entry.createdAt,
                         )
-                        bumpDegree(scopeHubId); bumpDegree(memNodeId)
                     }
                 }
             }
@@ -334,14 +477,16 @@ internal class MemoryGraphRepository(
                     relation = edge.relation,
                     weight = edge.weight,
                     entryId = edge.entryId,
-                    active = ownerEntry.status == "active",
+                    active = ownerEntry.status == "active" && (edge.validTo == null || edge.validTo > now),
                     crossScope = crossScope,
+                    validFrom = edge.validFrom,
+                    validTo = edge.validTo,
+                    observedAt = edge.createdAt,
                 )
-                bumpDegree(srcId); bumpDegree(dstId)
             }
 
-            // Connect the owning memory node cleanly to genuine concept/tech entities (avoid redundant self/hub edges)
-            if (nodesById.containsKey(ownerMemId) && dstId != ownerMemId && !dstId.startsWith("scope:")) {
+            // Connect the owning memory node cleanly to genuine concept/tech entities (avoid redundant self/hub/already-linked edges)
+            if (nodesById.containsKey(ownerMemId) && dstId != ownerMemId && srcId != ownerMemId && !dstId.startsWith("scope:")) {
                 graphEdges += MemoryGraphEdge(
                     id = "me:${ownerEntry.id}:$dstId",
                     sourceId = ownerMemId,
@@ -349,12 +494,14 @@ internal class MemoryGraphRepository(
                     relation = "涉及",
                     weight = 0.72,
                     entryId = ownerEntry.id,
-                    active = ownerEntry.status == "active",
+                    active = ownerEntry.status == "active" && (edge.validTo == null || edge.validTo > now),
                     crossScope = ownerEntry.scope != dstEnt.scope,
+                    validFrom = edge.validFrom,
+                    validTo = edge.validTo,
+                    observedAt = edge.createdAt,
                 )
-                bumpDegree(ownerMemId); bumpDegree(dstId)
             }
-            if (nodesById.containsKey(ownerMemId) && srcId != ownerMemId && !srcId.startsWith("scope:") && srcEnt.kind != "topic") {
+            if (nodesById.containsKey(ownerMemId) && srcId != ownerMemId && dstId != ownerMemId && !srcId.startsWith("scope:") && srcEnt.kind != "topic") {
                 graphEdges += MemoryGraphEdge(
                     id = "me:${ownerEntry.id}:$srcId",
                     sourceId = ownerMemId,
@@ -362,16 +509,45 @@ internal class MemoryGraphRepository(
                     relation = "涉及",
                     weight = 0.72,
                     entryId = ownerEntry.id,
-                    active = ownerEntry.status == "active",
+                    active = ownerEntry.status == "active" && (edge.validTo == null || edge.validTo > now),
                     crossScope = ownerEntry.scope != srcEnt.scope,
+                    validFrom = edge.validFrom,
+                    validTo = edge.validTo,
+                    observedAt = edge.createdAt,
                 )
-                bumpDegree(ownerMemId); bumpDegree(srcId)
             }
         }
 
-        val finalEdges = graphEdges.distinctBy { "${it.sourceId}|${it.targetId}|${it.relation}" }
-        val finalNodes = nodesById.values.map { node -> node.copy(degree = degrees[node.id] ?: 0) }
+        // Deduplicate edges strictly BEFORE computing node degrees so degree matches visible unique neighbors 1:1
+        val finalEdges = graphEdges
+            .filter { it.sourceId != it.targetId && nodesById.containsKey(it.sourceId) && nodesById.containsKey(it.targetId) }
+            .distinctBy { edge ->
+                val a = minOf(edge.sourceId, edge.targetId)
+                val b = maxOf(edge.sourceId, edge.targetId)
+                "$a|$b|${edge.relation}"
+            }
+        val neighborSets = hashMapOf<String, HashSet<String>>()
+        for (edge in finalEdges) {
+            neighborSets.getOrPut(edge.sourceId) { hashSetOf() }.add(edge.targetId)
+            neighborSets.getOrPut(edge.targetId) { hashSetOf() }.add(edge.sourceId)
+        }
+        val finalNodes = nodesById.values.map { node ->
+            node.copy(degree = neighborSets[node.id]?.size ?: 0)
+        }
         val positions = MemoryGraphLayoutEngine.computeLayout(finalNodes, finalEdges)
         return MemoryGraphSnapshot(nodes = finalNodes, edges = finalEdges, positions = positions)
     }
+
+    private fun MemoryEntityEdge.toTemporalContract(): TemporalKnowledgeEdge = TemporalKnowledgeEdge(
+        id = id,
+        sourceEntityId = sourceEntityId,
+        targetEntityId = targetEntityId,
+        relation = relation,
+        entryId = entryId,
+        scope = scope,
+        validFrom = validFrom.coerceAtLeast(0L),
+        validTo = validTo?.let { maxOf(it, validFrom.coerceAtLeast(0L)) },
+        observedAt = createdAt.coerceAtLeast(0L),
+        weight = weight.coerceIn(0.2, 2.0),
+    )
 }

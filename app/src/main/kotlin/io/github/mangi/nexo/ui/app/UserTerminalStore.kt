@@ -7,6 +7,7 @@ import io.github.mangi.nexo.agent.terminal.commandStatus
 import io.github.mangi.nexo.agent.terminal.DetachedTaskStatus
 import io.github.mangi.nexo.agent.terminal.DetachedTaskSupervisor
 import io.github.mangi.nexo.agent.terminal.LinuxEnvironmentPaths
+import io.github.mangi.nexo.agent.terminal.LinuxExecutionBackend
 import io.github.mangi.nexo.agent.terminal.SharedFolderMounts
 import io.github.mangi.nexo.agent.terminal.TerminalEnvironment
 import io.github.mangi.nexo.agent.terminal.TerminalRuntime
@@ -71,7 +72,7 @@ internal data class UserTerminalUiState(
     val cwd: String = "",
     val running: Boolean = false,
     val linuxReady: Boolean = false,
-    val linuxEnvironment: TerminalEnvironment = TerminalEnvironment.DEBIAN,
+    val linuxEnvironment: TerminalEnvironment = TerminalEnvironment.UBUNTU,
     val daemonTasks: List<DaemonTaskUi> = emptyList(),
     val failMessage: String? = null,
 )
@@ -104,6 +105,11 @@ internal class UserTerminalStore(
             sessionLeases.remove(sessionId)?.release()
             scope.launch { updateSessionEntry(sessionId) { it.copy(alive = false) } }
         },
+        linuxBackendProvider = { environment ->
+            environment.linuxDistribution?.let { distribution ->
+                LinuxEnvironmentSettingsRepository.backend(appContext, distribution)
+            } ?: LinuxExecutionBackend.PROOT
+        },
     )
     private val daemonSupervisor = DetachedTaskSupervisor(
         logger = AndroidAgentLogger,
@@ -114,6 +120,11 @@ internal class UserTerminalStore(
             }
         },
         linuxSharedMountsProvider = { SharedFolderMounts.current() },
+        linuxBackendProvider = { environment ->
+            environment.linuxDistribution?.let { distribution ->
+                LinuxEnvironmentSettingsRepository.backend(appContext, distribution)
+            } ?: LinuxExecutionBackend.PROOT
+        },
     )
     private val initialLinuxEnvironment =
         LinuxEnvironmentSettingsRepository.current(appContext).terminalEnvironment
@@ -334,14 +345,24 @@ internal class UserTerminalStore(
     private fun selectedRootfs(environment: TerminalEnvironment): String? =
         environment.linuxDistribution?.let { LinuxEnvironmentPaths.rootfsDir(appContext, it).absolutePath }
 
+    private fun selectedBackend(environment: TerminalEnvironment): LinuxExecutionBackend? =
+        environment.linuxDistribution?.let { LinuxEnvironmentSettingsRepository.backend(appContext, it) }
+
     private fun openLeasedSession(environment: TerminalEnvironment, cwd: String? = null, rootfs: String? = selectedRootfs(environment)): UserTerminalController.OpenResult {
-        val identity = TerminalRuntime.defaultIdentity(environment, rootfs)
+        val backend = selectedBackend(environment)
+        val identity = TerminalRuntime.defaultIdentity(environment, rootfs, backend)
         val lease = if (identity == "user") {
             TerminalSessionLease.acquire(appContext) { sessionId -> scope.launch { closeSession(sessionId) } }
                 ?: return UserTerminalController.OpenResult.Failed("BACKGROUND_START_NOT_ALLOWED", appContext.getString(R.string.capability_background_failed))
         } else null
         val result = try {
-            controller.openSession(environment, cwd = cwd, identity = identity, linuxRootfsPathOverride = rootfs)
+            controller.openSession(
+                environment,
+                cwd = cwd,
+                identity = identity,
+                linuxRootfsPathOverride = rootfs,
+                linuxBackendOverride = backend,
+            )
         } catch (failure: Throwable) {
             lease?.release()
             throw failure
@@ -591,9 +612,9 @@ internal class UserTerminalStore(
     }
 }
 
+@Suppress("DEPRECATION")
 internal val TerminalEnvironment.displayName: String
     get() = when (this) {
         TerminalEnvironment.ANDROID -> "Android"
-        TerminalEnvironment.ALPINE -> "Alpine"
-        TerminalEnvironment.DEBIAN -> "Debian"
+        TerminalEnvironment.UBUNTU, TerminalEnvironment.DEBIAN -> "Ubuntu"
     }

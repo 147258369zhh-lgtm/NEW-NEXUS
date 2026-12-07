@@ -73,11 +73,11 @@ internal data class McpWorkshopPreset(
     val opensAuthorization: Boolean get() = auth == McpPresetAuth.BROWSER_OAUTH ||
         McpConnectorAuthorization.officialCredentialPage(draft()) != null
 
-    fun draft() = McpServerSetting(
+    fun draft(enabled: Boolean = false) = McpServerSetting(
         id = serverId,
         name = name,
         url = endpoint,
-        enabled = false,
+        enabled = enabled,
         transportType = McpTransportType.HTTP,
         authorizationType = auth.setting,
     )

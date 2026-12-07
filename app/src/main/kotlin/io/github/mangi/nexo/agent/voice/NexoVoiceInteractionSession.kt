@@ -48,6 +48,7 @@ internal class NexoVoiceInteractionSession(context: Context) : VoiceInteractionS
         screenContext = NexoAssistantScreenContexts.begin(
             showFlags,
             args?.getParcelableArrayList(KEY_FOREGROUND_ACTIVITIES, ComponentName::class.java).orEmpty(),
+            context.applicationContext,
         )
     }
 
@@ -65,7 +66,7 @@ internal class NexoVoiceInteractionSession(context: Context) : VoiceInteractionS
                     "Assistant overlay permission launch rejected: type=${exception.javaClass.simpleName}"
                 }
             } finally {
-                NexoAssistantScreenContexts.release(screenContext?.id)
+                NexoAssistantScreenContexts.release(context.applicationContext, screenContext?.id)
                 screenContext = null
                 shown = false
                 try {
@@ -79,7 +80,7 @@ internal class NexoVoiceInteractionSession(context: Context) : VoiceInteractionS
             return
         }
         shown = true
-        NexoAssistantOverlayService.show(context, screenContext?.id)
+        NexoAssistantOverlayService.show(context, screenContext?.id, screenContext?.readyMessenger)
     }
 
     override fun onHandleAssist(state: AssistState) {
@@ -92,7 +93,7 @@ internal class NexoVoiceInteractionSession(context: Context) : VoiceInteractionS
     }
 
     override fun onHide() {
-        NexoAssistantScreenContexts.release(screenContext?.id)
+        NexoAssistantScreenContexts.release(context.applicationContext, screenContext?.id)
         screenContext = null
         shown = false
         super.onHide()
@@ -110,7 +111,7 @@ internal class NexoVoiceInteractionSession(context: Context) : VoiceInteractionS
 
     override fun onDestroy() {
         // 浮窗拥有独立生命周期；系统会话重建不代表用户关闭了助理。
-        if (!shown) NexoAssistantScreenContexts.release(screenContext?.id)
+        if (!shown) NexoAssistantScreenContexts.release(context.applicationContext, screenContext?.id)
         screenContext = null
         context.unregisterReceiver(controlReceiver)
         super.onDestroy()

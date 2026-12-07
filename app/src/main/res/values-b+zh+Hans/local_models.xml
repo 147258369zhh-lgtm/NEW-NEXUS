@@ -96,7 +96,7 @@
     <string name="local_models_runtime_stop">停止</string>
     <string name="local_models_runtime_starting">正在启动…</string>
     <string name="local_models_runtime_stopping">正在停止…</string>
-    <string name="local_models_runtime_started">已启动 %1$s：新的会话、会议室和子 Agent 将使用该模型</string>
+    <string name="local_models_runtime_started">已启动 %1$s，现已在模型选择器中可用（不会覆盖当前主力模型）</string>
     <string name="local_models_runtime_stopped">本地运行已停止：下次会话需要时会自动重新加载</string>
     <string name="local_models_runtime_start_failed">无法启动 %1$s：%2$s。模型仍然保留，之前的模型仍处于选中状态。可在运行设置中改用 CPU、释放内存、校验文件后再试。</string>
     <string name="local_models_runtime_registered_only">已将 %1$s 加入模型选择器：需要时点击“启动”即可在本机对话</string>

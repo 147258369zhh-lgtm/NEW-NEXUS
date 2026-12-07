@@ -104,15 +104,31 @@ internal fun McpWorkshopPresetCatalog(
     }
     var query by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf<ConnectorCategory?>(null) }
-    var remoteOnly by rememberSaveable { mutableStateOf(false) }
+    var readiness by rememberSaveable { mutableStateOf(ConnectorReadinessFilter.ALL) }
     var domesticOnly by rememberSaveable { mutableStateOf(false) }
-    val result = remember(directory, query, category, remoteOnly, domesticOnly) {
-        directory?.let { ConnectorCatalog.browse(it.entries, query, category, it.remoteDrafts, remoteOnly, domesticOnly) }.orEmpty()
+    val result = remember(directory, query, category, readiness, domesticOnly) {
+        directory?.let {
+            ConnectorCatalog.browse(
+                entries = it.entries,
+                query = query,
+                category = category,
+                remoteDrafts = it.remoteDrafts,
+                remoteOnly = false,
+                domesticOnly = domesticOnly,
+                readiness = readiness,
+            )
+        }.orEmpty()
     }
     val groups = remember(result) { result.groupBy { it.category } }
     val categoryOptions = remember(directory) {
         val present = directory?.entries?.mapTo(mutableSetOf()) { it.category }.orEmpty()
         ConnectorCategory.entries.filter { it in present }
+    }
+    val orderedGroups = remember(categoryOptions, groups, directory) {
+        val drafts = directory?.remoteDrafts.orEmpty()
+        categoryOptions.filter { !groups[it].isNullOrEmpty() }.sortedBy { group ->
+            groups[group].orEmpty().minOfOrNull { it.readinessTier(drafts[it.id]).priority } ?: Int.MAX_VALUE
+        }
     }
     val servers = (serversLoad as? McpServersLoadState.Loaded)?.servers.orEmpty()
     val busy = addingPreset != null || transferRunning
@@ -142,12 +158,24 @@ internal fun McpWorkshopPresetCatalog(
             )
         }
         if (directory != null) {
+            item(key = "preset-readiness") {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ConnectorReadinessFilter.entries.forEach { option ->
+                        NexoChoiceChip(option.label, readiness == option, { readiness = option })
+                    }
+                    NexoChoiceChip("国内服务", domesticOnly, { domesticOnly = !domesticOnly })
+                }
+            }
             item(key = "preset-categories") {
                 Row(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 3.dp),
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    NexoChoiceChip("全部", category == null, { category = null })
+                    NexoChoiceChip("全部分类", category == null, { category = null })
                     categoryOptions.forEach { option ->
                         NexoChoiceChip(option.label, category == option, { category = option })
                     }
@@ -155,16 +183,15 @@ internal fun McpWorkshopPresetCatalog(
             }
             item(key = "preset-filter") {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("${result.size} 项", style = MiuixTheme.textStyles.body2,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        NexoChoiceChip("国内服务", domesticOnly, { domesticOnly = !domesticOnly })
-                        NexoChoiceChip("有远程预设", remoteOnly, { remoteOnly = !remoteOnly })
-                    }
+                    Text(
+                        "${result.size} 项 · 优先显示可直接使用的远程服务",
+                        style = MiuixTheme.textStyles.footnote1,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
                 }
             }
         }
@@ -203,22 +230,25 @@ internal fun McpWorkshopPresetCatalog(
                 ListEmptyState(title = "没有匹配的服务", icon = Icons.Rounded.Search)
             }
         }
-        categoryOptions.forEach { group ->
+        orderedGroups.forEach { group ->
             val entries = groups[group].orEmpty()
             if (entries.isEmpty()) return@forEach
             item(key = "preset-group:${group.name}") { NexoSettingsSmallTitle(group.label) }
             items(entries, key = { "preset:${it.id}" }) { entry ->
                 val preset = directory?.remoteDrafts?.get(entry.id)
+                val tier = entry.readinessTier(preset)
                 val installed = remember(entry.id, entry.auth, preset, servers) {
                     if (entry.auth == ConnectorAuth.COMMAND) {
                         McpPresetServerIds.installedStdio(servers, entry.id)
                     } else preset?.installedIn(servers)
                 }
-                val status = when {
-                    entry.isNonMcp -> "连接中心" to McpConnectionTone.Neutral
-                    preset != null -> preset.auth.label to if (preset.auth == McpPresetAuth.PUBLIC) McpConnectionTone.Neutral else McpConnectionTone.Warning
-                    entry.auth == ConnectorAuth.COMMAND -> "本地配置" to McpConnectionTone.Neutral
-                    else -> "手动配置" to McpConnectionTone.Neutral
+                val status = when (tier) {
+                    ConnectorReadinessTier.REMOTE_PUBLIC -> tier.badge to McpConnectionTone.Positive
+                    ConnectorReadinessTier.REMOTE_OAUTH -> tier.badge to McpConnectionTone.Positive
+                    ConnectorReadinessTier.REMOTE_KEY -> tier.badge to McpConnectionTone.Warning
+                    ConnectorReadinessTier.NATIVE_CONNECTOR -> tier.badge to McpConnectionTone.Neutral
+                    ConnectorReadinessTier.LOCAL_LINUX -> tier.badge to McpConnectionTone.Neutral
+                    ConnectorReadinessTier.CUSTOM -> tier.badge to McpConnectionTone.Neutral
                 }
                 McpWorkshopRow(
                     title = entry.name,

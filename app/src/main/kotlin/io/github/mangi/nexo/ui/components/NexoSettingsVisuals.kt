@@ -1,8 +1,9 @@
 package io.github.mangi.nexo.ui.components
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -14,10 +15,15 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -31,13 +37,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -53,11 +59,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import io.github.mangi.nexo.data.model.AppearanceDividerInset
 import io.github.mangi.nexo.ui.app.LocalAppearanceSettings
 import io.github.mangi.nexo.ui.app.LocalNexoDesignTokens
+import io.github.mangi.nexo.ui.app.LocalNexoThemeTokens
+import io.github.zhh_lgtm.nexo.ui.foundation.NexoTokenSwitch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.basic.BasicComponent
@@ -71,6 +80,7 @@ import top.yukonga.miuix.kmp.basic.DropdownColors
 import top.yukonga.miuix.kmp.basic.DropdownDefaults
 import top.yukonga.miuix.kmp.basic.DropdownImpl
 import top.yukonga.miuix.kmp.basic.DropdownItem
+import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.ListPopupColumn
 import top.yukonga.miuix.kmp.basic.PopupPositionProvider
 import top.yukonga.miuix.kmp.basic.SliderColors
@@ -79,9 +89,6 @@ import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.SmallTitleDefaults
 import top.yukonga.miuix.kmp.basic.SwitchColors
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.preference.ArrowPreference
-import top.yukonga.miuix.kmp.preference.SliderPreference
-import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -95,79 +102,104 @@ private val LocalSettingsCard = staticCompositionLocalOf { false }
 internal fun NexoSettingsTheme(content: @Composable () -> Unit) {
     val base = MiuixTheme.colorScheme
     val text = MiuixTheme.textStyles
-    val glass = LocalNexoDesignTokens.current.skin.isGlass
-    val appearance = LocalAppearanceSettings.current
-    val light = base.background.luminance() > 0.5f
-    val defaultTint = appearance.canvasTintPreset == io.github.mangi.nexo.data.model.AppearanceCanvasTint.DEFAULT
-    val colors = when {
-        glass && !light -> base
-        glass -> base.copy(
-            onBackground = Color(0xFF16181D),
-            onBackgroundVariant = Color(0xFF6E7380),
-            onSurface = Color(0xFF16181D),
-            onSurfaceContainer = Color(0xFF16181D),
-            onSurfaceVariantSummary = Color(0xFF6E7380),
-            onSurfaceVariantActions = Color(0xFF6E7380),
-            outline = Color.White.copy(alpha = 0.65f),
-        )
-        !light -> base.copy(
-            // 保留 AgentAppTheme 根据 canvasTintPreset 与 pureBlackEnabled 计算的画布底色
-            background = if (appearance.pureBlackEnabled) Color.Black else if (defaultTint) Color(0xFF0B0C10) else base.background,
-            surface = if (appearance.pureBlackEnabled) Color.Black else if (defaultTint) Color(0xFF0B0C10) else base.surface,
-            surfaceContainer = if (defaultTint) Color(0xFF1C1C1E) else base.surfaceContainer,
-            surfaceContainerHigh = Color(0xFF28282B),
-            surfaceContainerHighest = Color(0xFF323236),
-            onBackground = Color(0xF2FFFFFF),
-            onBackgroundVariant = Color(0x80FFFFFF),
-            onSurface = Color(0xF2FFFFFF),
-            onSurfaceContainer = Color(0xF2FFFFFF),
-            onSurfaceVariantSummary = Color(0x80FFFFFF),
-            onSurfaceVariantActions = Color(0x66FFFFFF),
-            dividerLine = Color(0x1FFFFFFF),
-            outline = Color(0x1FFFFFFF),
-        )
-        else -> base.copy(
-            // 保留 AgentAppTheme 根据 canvasTintPreset 计算的冷暖画布底色
-            background = if (defaultTint) Color(0xFFF0F1F2) else base.background,
-            surface = if (defaultTint) Color(0xFFF0F1F2) else base.surface,
-            surfaceContainer = if (defaultTint) Color.White else base.surfaceContainer,
-            surfaceContainerHigh = Color(0xFFF5F6F7),
-            surfaceContainerHighest = Color(0xFFE6E8EC),
-            onBackground = Color(0xE5000000),
-            onBackgroundVariant = Color(0x8C000000),
-            onSurface = Color(0xE5000000),
-            onSurfaceContainer = Color(0xE5000000),
-            onSurfaceVariantSummary = Color(0x8C000000),
-            onSurfaceVariantActions = Color(0x66000000),
-            secondaryVariant = Color(0xFFE6E8EC),
-            dividerLine = Color(0x14000000),
-            outline = Color(0x14000000),
+    val themeTokens = LocalNexoThemeTokens.current
+    val colors = remember(base, themeTokens) {
+        val summaryColor = if (themeTokens.isDark) Color(0xFFA8B0BE) else Color(0xFF5B6270)
+        val actionsColor = if (themeTokens.isDark) Color(0xFF9AA3B2) else Color(0xFF5A6373)
+        // In Classic mode, surfaceContainerHigh drives the Settings search capsule: crisp white on #F5F6F8 (Light) / #1A1D24 on #0F1115 (Dark).
+        val searchPillFill = if (!themeTokens.isGlass) themeTokens.surface.card else base.surfaceContainerHigh.compositeOver(themeTokens.canvasUnderlay)
+        base.copy(
+            surfaceContainerHigh = searchPillFill,
+            onBackgroundVariant = summaryColor,
+            onSurfaceVariantSummary = summaryColor,
+            onSurfaceVariantActions = actionsColor,
+            dividerLine = themeTokens.border.dividerColor,
+            outline = themeTokens.border.hairlineColor,
         )
     }
-    // 完整保留 AgentAppTheme 中已按用户 DIY 缩放的 fontSize、lineHeight、letterSpacing 与 fontWeight
+    // 完整保留 AgentAppTheme 中已按用户 DIY 缩放的色板与字阶，保证设置页与全端零色差，并注入四角圆弧压感波纹
+    val rowCornerDp = themeTokens.radius.innerFor(themeTokens.radius.card, 4.dp).value.coerceIn(10f, 20f)
+    val settingsIndication = io.github.zhh_lgtm.nexo.ui.foundation.rememberNexoPressIndication(
+        cornerRadiusDp = rowCornerDp, rowInsetHorizontalDp = 4f, rowInsetVerticalDp = 2f,
+    )
     CompositionLocalProvider(LocalNexoSettingsVisuals provides true) {
-        MiuixTheme(colors = colors, textStyles = text, content = content)
+        MiuixTheme(colors = colors, textStyles = text) {
+            CompositionLocalProvider(LocalIndication provides settingsIndication, content = content)
+        }
     }
 }
 
 @Composable
-internal fun settingsCardColor(): Color = when {
-    LocalNexoDesignTokens.current.skin.isGlass -> Color.Transparent
-    MiuixTheme.colorScheme.background.luminance() > 0.5f -> Color.White
-    else -> MiuixTheme.colorScheme.surfaceContainer
+internal fun settingsCardColor(): Color {
+    val themeTokens = LocalNexoThemeTokens.current
+    return if (themeTokens.isGlass) Color.Transparent else themeTokens.surface.card
+}
+
+/**
+ * Shared Settings card surface:
+ * - Liquid Glass mode preserves translucent frosted/clear optical glass via [nexoGlassSurface].
+ * - Classic mode renders pure crisp ColorOS cards (#FFFFFF Light / #1A1D24 Dark, 22dp continuous corners)
+ *   with zero muddy grey border or shadow halo.
+ */
+@Composable
+internal fun Modifier.nexoSettingsSurfaceFill(
+    cornerRadius: Dp = LocalNexoThemeTokens.current.radius.card,
+): Modifier {
+    val themeTokens = LocalNexoThemeTokens.current
+    if (themeTokens.isGlass) {
+        return nexoGlassSurface(
+            cornerRadius = cornerRadius,
+            shadowElevation = themeTokens.elevation.cardShadow,
+            scaleCorner = false,
+            canvasUnderlay = themeTokens.canvasUnderlay,
+        )
+    }
+    val appearance = LocalAppearanceSettings.current
+    val tokens = LocalNexoDesignTokens.current
+    val opacityMul = appearance.glassOpacityMultiplier
+    val classicAlpha = if (opacityMul >= 0.99f) 1f else opacityMul.coerceIn(0.20f, 1f)
+    val fillColor = when {
+        themeTokens.isDark && appearance.pureBlackEnabled -> Color(0xFF14161D).copy(alpha = classicAlpha)
+        else -> themeTokens.surface.card.copy(alpha = classicAlpha)
+    }
+    val safeRadius = cornerRadius.coerceAtLeast(4.dp)
+    val shape = remember(safeRadius) { smoothShape(safeRadius) }
+    val showExplicitBorder = tokens.borderIntensity > 1.05f
+    val borderColor = if (showExplicitBorder) themeTokens.border.hairlineColor else Color.Transparent
+    return this
+        .clip(shape)
+        .background(fillColor.compositeOver(themeTokens.canvasUnderlay), shape)
+        .then(
+            if (showExplicitBorder && borderColor.alpha > 0.004f) {
+                Modifier.border(themeTokens.border.hairlineWidth, borderColor, shape)
+            } else {
+                Modifier
+            },
+        )
 }
 
 @Composable
 internal fun Modifier.nexoSettingsCardSurface(): Modifier {
-    val glass = LocalNexoDesignTokens.current.skin.isGlass
-    return if (glass) {
+    val themeTokens = LocalNexoThemeTokens.current
+    return if (themeTokens.isGlass) {
         nexoGlassSurface(
-            cornerRadius = 22.dp,
-            shadowElevation = 2.dp,
+            cornerRadius = themeTokens.radius.card,
+            shadowElevation = themeTokens.elevation.cardShadow,
+            scaleCorner = false,
         )
     } else {
         this
     }
+}
+
+internal fun resolveSettingsDividerStartInset(
+    insetMode: AppearanceDividerInset,
+    hasIcon: Boolean,
+    iconSizeDp: Float,
+): Dp {
+    if (insetMode == AppearanceDividerInset.FULL_BLEED || !hasIcon) return 16.dp
+    val iconSlotDp = maxOf(26.dp, iconSizeDp.coerceIn(18f, 30f).dp + 2.dp)
+    return 16.dp + iconSlotDp + 14.dp
 }
 
 /** Row position is read only by drawing, so dividers do not add a composition per frame. */
@@ -177,34 +209,32 @@ private fun Modifier.settingsRowDivider(hasIcon: Boolean): Modifier {
     val appearance = LocalAppearanceSettings.current
     val insetMode = appearance.dividerInsetMode
     if (insetMode == AppearanceDividerInset.HIDDEN) return this
-    val dividerScale = appearance.dividerAlphaScale.coerceIn(0f, 1.8f)
-    if (dividerScale <= 0.02f) return this
-    val thicknessDp = appearance.dividerThicknessDp.coerceIn(0.3f, 1.5f).dp
+    val themeTokens = LocalNexoThemeTokens.current
+    val lineColor = themeTokens.border.dividerColor
+    if (lineColor.alpha <= 0.002f) return this
+    val thicknessDp = themeTokens.border.dividerThickness
     val hasPreviousRow = remember { mutableStateOf(false) }
-    val glass = LocalNexoDesignTokens.current.skin.isGlass
-    val dark = MiuixTheme.colorScheme.background.luminance() < 0.5f
-    val baseAlpha = when {
-        glass && dark -> 0.08f
-        glass -> 0.06f
-        dark -> 0.10f
-        else -> 0.07f
+    val startInset = resolveSettingsDividerStartInset(insetMode, hasIcon, appearance.iconSizeDp)
+    val dividerMod = remember(hasPreviousRow, startInset, thicknessDp, lineColor) {
+        Modifier
+            .onPlaced { hasPreviousRow.value = it.positionInParent().y > 0.5f }
+            .drawWithCache {
+                val startOffset = Offset(startInset.toPx(), 0f)
+                val endOffset = Offset((size.width - 16.dp.toPx()).coerceAtLeast(0f), 0f)
+                val strokePx = thicknessDp.toPx()
+                onDrawBehind {
+                    if (hasPreviousRow.value) {
+                        drawLine(
+                            color = lineColor,
+                            start = startOffset,
+                            end = endOffset,
+                            strokeWidth = strokePx,
+                        )
+                    }
+                }
+            }
     }
-    val lineColor = (if (dark) Color.White else if (glass) Color(0xFF0F172A) else Color.Black)
-        .copy(alpha = (baseAlpha * dividerScale).coerceIn(0f, 0.38f))
-    val startInset = when {
-        insetMode == AppearanceDividerInset.FULL_BLEED -> 16.dp
-        hasIcon -> 54.dp
-        else -> 16.dp
-    }
-    return onPlaced { hasPreviousRow.value = it.positionInParent().y > 0.5f }
-        .drawBehind {
-            if (hasPreviousRow.value) drawLine(
-                color = lineColor,
-                start = Offset(startInset.toPx(), 0f),
-                end = Offset((size.width - 16.dp.toPx()).coerceAtLeast(0f), 0f),
-                strokeWidth = thicknessDp.toPx(),
-            )
-        }
+    return this.then(dividerMod)
 }
 
 @Composable
@@ -217,19 +247,19 @@ internal fun NexoSettingsCard(
 ) {
     val settings = LocalNexoSettingsVisuals.current
     val tokens = LocalNexoDesignTokens.current
-    val glass = tokens.skin.isGlass
-    val baseRadius = if (glass) 22.dp else if (settings) 16.dp else cornerRadius
-    val effectiveRadius = baseRadius.scaledNexoCorner(tokens.cornerRadiusScale)
-    val cardModifier = modifier.nexoGlassSurface(
-        cornerRadius = baseRadius,
-        shadowElevation = if (glass) 2.5.dp else 1.5.dp,
-    )
+    val themeTokens = LocalNexoThemeTokens.current
+    val resolvedRadius = if (settings || themeTokens.isGlass) {
+        themeTokens.radius.card
+    } else {
+        cornerRadius.scaledNexoCorner(tokens.cornerRadiusScale)
+    }
+    val cardModifier = modifier.nexoSettingsSurfaceFill(cornerRadius = resolvedRadius)
     val cardColors = colors.copy(
         color = Color.Transparent,
         contentColor = MiuixTheme.colorScheme.onSurface,
     )
     CompositionLocalProvider(LocalSettingsCard provides settings) {
-        Card(cardModifier, effectiveRadius, insideMargin, cardColors, content)
+        Card(cardModifier, resolvedRadius, insideMargin, cardColors, content)
     }
 }
 
@@ -248,21 +278,21 @@ internal fun NexoSettingsCard(
 ) {
     val settings = LocalNexoSettingsVisuals.current
     val tokens = LocalNexoDesignTokens.current
-    val glass = tokens.skin.isGlass
-    val baseRadius = if (glass) 22.dp else if (settings) 16.dp else cornerRadius
-    val effectiveRadius = baseRadius.scaledNexoCorner(tokens.cornerRadiusScale)
+    val themeTokens = LocalNexoThemeTokens.current
+    val resolvedRadius = if (settings || themeTokens.isGlass) {
+        themeTokens.radius.card
+    } else {
+        cornerRadius.scaledNexoCorner(tokens.cornerRadiusScale)
+    }
     val cardModifier = modifier
-        .then(if (onClick != null) Modifier.nexoTactileBounce(pressedScale = 0.978f, label = "settings-card") else Modifier)
-        .nexoGlassSurface(
-            cornerRadius = baseRadius,
-            shadowElevation = if (glass) 2.5.dp else 1.5.dp,
-        )
+        .then(if (onClick != null) Modifier.nexoTactileBounce(pressedScale = 0.968f, label = "settings-card") else Modifier)
+        .nexoSettingsSurfaceFill(cornerRadius = resolvedRadius)
     val cardColors = colors.copy(
         color = Color.Transparent,
         contentColor = MiuixTheme.colorScheme.onSurface,
     )
     CompositionLocalProvider(LocalSettingsCard provides settings) {
-        Card(modifier = cardModifier, cornerRadius = effectiveRadius,
+        Card(modifier = cardModifier, cornerRadius = resolvedRadius,
             insideMargin = insideMargin, colors = cardColors, pressFeedbackType = pressFeedbackType,
             showIndication = showIndication, holdDownState = holdDownState,
             onClick = onClick, onLongPress = onLongPress, content = content)
@@ -272,26 +302,30 @@ internal fun NexoSettingsCard(
 private val NexoSettingsRowPadding = PaddingValues(horizontal = 16.dp, vertical = 13.dp)
 
 @Composable
+private fun rememberSettingsRowShape() = LocalNexoThemeTokens.current.radius.let { r ->
+    remember(r.card) { smoothShape(r.innerFor(r.card, 4.dp)) }
+}
+
+@Composable
 internal fun NexoSettingsSmallTitle(
     text: String,
     modifier: Modifier = Modifier,
-    textColor: Color = MiuixTheme.colorScheme.onBackgroundVariant,
+    textColor: Color = Color.Unspecified,
     insideMargin: PaddingValues = SmallTitleDefaults.InsideMargin,
 ) {
-    val glass = LocalNexoDesignTokens.current.skin.isGlass
+    val themeTokens = LocalNexoThemeTokens.current
     val spacingScale = LocalAppearanceSettings.current.cardSpacingScale.coerceIn(0.6f, 1.5f)
+    val resolvedColor = when {
+        textColor != Color.Unspecified -> textColor
+        LocalNexoSettingsVisuals.current -> if (themeTokens.isDark) Color(0xFF8C93A3) else Color(0xFF767B86)
+        else -> MiuixTheme.colorScheme.onBackgroundVariant
+    }
     val effectiveMargin = when {
-        LocalNexoSettingsVisuals.current && !glass -> PaddingValues(
-            start = 28.dp,
-            top = (16f * spacingScale).dp,
-            end = 20.dp,
-            bottom = (7f * spacingScale).dp,
-        )
         LocalNexoSettingsVisuals.current -> PaddingValues(
-            start = 26.dp,
+            start = 28.dp,
             top = (18f * spacingScale).dp,
             end = 20.dp,
-            bottom = (7f * spacingScale).dp,
+            bottom = (8f * spacingScale).dp,
         )
         insideMargin == SmallTitleDefaults.InsideMargin -> PaddingValues(
             start = 24.dp,
@@ -301,7 +335,59 @@ internal fun NexoSettingsSmallTitle(
         )
         else -> insideMargin
     }
-    SmallTitle(text, modifier, textColor, effectiveMargin)
+    if (LocalNexoSettingsVisuals.current) {
+        Text(
+            text = text,
+            modifier = modifier.padding(effectiveMargin),
+            style = MiuixTheme.textStyles.subtitle.copy(
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.Medium,
+            ),
+            color = resolvedColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    } else {
+        SmallTitle(text, modifier, resolvedColor, effectiveMargin)
+    }
+}
+
+internal data class ArrowPreferenceTextSlots(
+    val belowSummary: String?,
+    val inlineTrailingValue: String?,
+)
+
+internal fun resolveArrowPreferenceTextSlots(
+    inSettings: Boolean,
+    summary: String?,
+    trailingValue: String?,
+    hasEndActions: Boolean,
+): ArrowPreferenceTextSlots {
+    val explicitTrailing = trailingValue?.trim()?.takeIf { it.isNotEmpty() }
+    if (explicitTrailing != null) {
+        return ArrowPreferenceTextSlots(
+            belowSummary = summary?.takeIf { it.isNotBlank() },
+            inlineTrailingValue = explicitTrailing,
+        )
+    }
+    val cleanSummary = summary?.takeIf { it.isNotBlank() }
+    val promoteToTrailing = inSettings &&
+        cleanSummary != null &&
+        !hasEndActions &&
+        cleanSummary.length <= 16 &&
+        !cleanSummary.contains('\n')
+    return if (promoteToTrailing) {
+        ArrowPreferenceTextSlots(
+            belowSummary = null,
+            inlineTrailingValue = cleanSummary,
+        )
+    } else {
+        ArrowPreferenceTextSlots(
+            belowSummary = cleanSummary,
+            inlineTrailingValue = null,
+        )
+    }
 }
 
 @Composable
@@ -312,31 +398,90 @@ internal fun NexoSettingsArrowPreference(
     summary: String? = null,
     summaryColor: BasicComponentColors = BasicComponentDefaults.summaryColor(),
     startAction: @Composable (() -> Unit)? = null,
-    endActions: @Composable RowScope.() -> Unit = {},
+    endActions: (@Composable RowScope.() -> Unit)? = null,
     bottomAction: (@Composable () -> Unit)? = null,
     insideMargin: PaddingValues = NexoSettingsRowPadding,
     onClick: (() -> Unit)? = null,
     holdDownState: Boolean = false,
     enabled: Boolean = true,
+    trailingValue: String? = null,
 ) {
     val appearance = LocalAppearanceSettings.current
-    val resolvedPadding = if (insideMargin == NexoSettingsRowPadding) {
-        PaddingValues(horizontal = 16.dp, vertical = appearance.rowVerticalPaddingDp.coerceIn(8f, 20f).dp)
-    } else {
-        insideMargin
+    val themeTokens = LocalNexoThemeTokens.current
+    val inSettings = LocalNexoSettingsVisuals.current
+    val rowVerticalPaddingDp = appearance.rowVerticalPaddingDp.coerceIn(8f, 20f)
+    val resolvedPadding = remember(insideMargin, rowVerticalPaddingDp) {
+        if (insideMargin == NexoSettingsRowPadding) {
+            PaddingValues(horizontal = 16.dp, vertical = rowVerticalPaddingDp.dp)
+        } else {
+            insideMargin
+        }
     }
-    ArrowPreference(
-        title = title,
-        modifier = modifier
-            .settingsRowDivider(startAction != null)
-            .nexoTactileBounce(enabled = enabled && onClick != null, pressedScale = 0.976f, label = "arrow:$title"),
-        titleColor = titleColor,
+    val slots = resolveArrowPreferenceTextSlots(
+        inSettings = inSettings,
         summary = summary,
+        trailingValue = trailingValue,
+        hasEndActions = endActions != null,
+    )
+    val trailingColor = when {
+        !enabled -> MiuixTheme.colorScheme.disabledOnSecondaryVariant
+        themeTokens.isDark -> Color(0xFF8E95A4)
+        else -> Color(0xFF8A8F99)
+    }
+    val chevronTint = when {
+        !enabled -> MiuixTheme.colorScheme.disabledOnSecondaryVariant
+        themeTokens.isDark -> Color(0xFF5A6170)
+        else -> Color(0xFFB4B8C2)
+    }
+    BasicComponent(
+        modifier = modifier
+            .defaultMinSize(minHeight = NexoUiMetrics.rowMinHeight)
+            .settingsRowDivider(startAction != null)
+            .nexoTactileBounce(enabled = enabled && onClick != null, pressedScale = 0.968f, label = "arrow:$title")
+            .clip(rememberSettingsRowShape()),
+        insideMargin = resolvedPadding,
+        title = title,
+        titleColor = titleColor,
+        summary = slots.belowSummary,
         summaryColor = summaryColor,
         startAction = startAction,
-        endActions = endActions,
+        endActions = {
+            if (endActions != null) {
+                Row(
+                    modifier = Modifier
+                        .padding(end = if (slots.inlineTrailingValue != null) 6.dp else 4.dp)
+                        .align(Alignment.CenterVertically)
+                        .weight(1f, fill = false),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    endActions()
+                }
+            }
+            if (slots.inlineTrailingValue != null) {
+                Text(
+                    text = slots.inlineTrailingValue,
+                    modifier = Modifier
+                        .padding(start = 8.dp, end = 4.dp)
+                        .align(Alignment.CenterVertically)
+                        .widthIn(max = 148.dp),
+                    fontSize = 14.sp,
+                    lineHeight = 19.sp,
+                    color = trailingColor,
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = chevronTint,
+                modifier = Modifier
+                    .size(18.dp)
+                    .align(Alignment.CenterVertically),
+            )
+        },
         bottomAction = bottomAction,
-        insideMargin = resolvedPadding,
         onClick = onClick,
         holdDownState = holdDownState,
         enabled = enabled,
@@ -368,29 +513,46 @@ internal fun NexoSettingsSwitchPreference(
 ) {
     val appearance = LocalAppearanceSettings.current
     val view = LocalView.current
-    val resolvedPadding = if (insideMargin == NexoSettingsRowPadding) {
-        PaddingValues(horizontal = 16.dp, vertical = appearance.rowVerticalPaddingDp.coerceIn(8f, 20f).dp)
-    } else {
-        insideMargin
+    val rowVerticalPaddingDp = appearance.rowVerticalPaddingDp.coerceIn(8f, 20f)
+    val resolvedPadding = remember(insideMargin, rowVerticalPaddingDp) {
+        if (insideMargin == NexoSettingsRowPadding) {
+            PaddingValues(horizontal = 16.dp, vertical = rowVerticalPaddingDp.dp)
+        } else {
+            insideMargin
+        }
     }
-    SwitchPreference(
-        checked = checked,
-        onCheckedChange = { next ->
-            performNexoHaptic(view, appearance, NexoHapticEvent.SWITCH)
-            onCheckedChange(next)
-        },
-        title = title,
+    BasicComponent(
         modifier = modifier
+            .defaultMinSize(minHeight = NexoUiMetrics.rowMinHeight)
             .settingsRowDivider(startAction != null)
-            .nexoTactileBounce(enabled = enabled, pressedScale = 0.978f, label = "switch:$title"),
+            .nexoTactileBounce(enabled = enabled, pressedScale = 0.968f, label = "switch:$title")
+            .clip(rememberSettingsRowShape()),
+        insideMargin = resolvedPadding,
+        title = title,
         titleColor = titleColor,
         summary = summary,
         summaryColor = summaryColor,
         startAction = startAction,
-        endActions = endActions,
+        endActions = {
+            endActions()
+            NexoTokenSwitch(
+                checked = checked,
+                onCheckedChange = { next ->
+                    performNexoHaptic(view, appearance, NexoHapticEvent.SWITCH)
+                    onCheckedChange(next)
+                },
+                enabled = enabled,
+                colors = switchColors,
+                modifier = Modifier.align(Alignment.CenterVertically),
+            )
+        },
         bottomAction = bottomAction,
-        switchColors = switchColors,
-        insideMargin = resolvedPadding,
+        onClick = {
+            if (enabled) {
+                performNexoHaptic(view, appearance, NexoHapticEvent.SWITCH)
+                onCheckedChange(!checked)
+            }
+        },
         holdDownState = holdDownState,
         enabled = enabled,
     )
@@ -435,20 +597,26 @@ internal fun NexoSettingsDropdownPreference(
             currentOnExpandedChange?.invoke(next)
         }
     }
+    val appearance = LocalAppearanceSettings.current
+    val rowVerticalPaddingDp = appearance.rowVerticalPaddingDp.coerceIn(8f, 20f)
+    val resolvedPadding = remember(insideMargin, rowVerticalPaddingDp) {
+        if (insideMargin == NexoSettingsRowPadding) {
+            PaddingValues(horizontal = 16.dp, vertical = rowVerticalPaddingDp.dp)
+        } else {
+            insideMargin
+        }
+    }
     val hostAvailable = LocalNexoOverlayHostAvailable.current
     val resolvedRenderInRoot = if (LocalNexoInDialogWindow.current) false else renderInRootScaffold
 
     BasicComponent(
         modifier = modifier
+            .defaultMinSize(minHeight = NexoUiMetrics.rowMinHeight)
             .settingsRowDivider(startAction != null)
-            .nexoPressScale(
-                interactionSource = interactionSource,
-                enabled = actualEnabled,
-                pressedScale = 0.976f,
-                label = "dropdown:$title",
-            ),
+            .nexoPressScale(interactionSource = interactionSource, enabled = actualEnabled, pressedScale = 0.968f, label = "dropdown:$title")
+            .clip(rememberSettingsRowShape()),
         interactionSource = interactionSource,
-        insideMargin = insideMargin,
+        insideMargin = resolvedPadding,
         title = title,
         titleColor = titleColor,
         summary = summary,
@@ -467,11 +635,13 @@ internal fun NexoSettingsDropdownPreference(
                         fontSize = MiuixTheme.textStyles.body2.fontSize,
                         color = actionColor,
                         textAlign = TextAlign.End,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
             DropdownArrowEndAction(actionColor = actionColor)
-            if (itemsNotEmpty) {
+            if (itemsNotEmpty && (isDropdownExpanded || isHoldDown)) {
                 Box(modifier = Modifier.align(Alignment.CenterVertically)) {
                     val popupContent: @Composable () -> Unit = {
                         ListPopupColumn {
@@ -561,6 +731,7 @@ internal fun NexoSettingsSliderPreference(
     val colors = MiuixTheme.colorScheme
     val dark = colors.surface.luminance() < 0.42f
     val view = LocalView.current
+    val currentAppearance by rememberUpdatedState(appearance)
     val currentOnValueChange by rememberUpdatedState(onValueChange)
     val currentOnValueChangeFinished by rememberUpdatedState(onValueChangeFinished)
     val minVal = valueRange.start
@@ -569,12 +740,13 @@ internal fun NexoSettingsSliderPreference(
     val coercedValue = value.coerceIn(minVal, maxVal)
     val fraction = ((coercedValue - minVal) / span).coerceIn(0f, 1f)
 
-    var isDragging by remember { mutableStateOf(false) }
+    val isDraggingState = remember { mutableStateOf(false) }
     var lastHapticBucket by remember { mutableIntStateOf((fraction * 20f).roundToInt()) }
-    val thumbScale by animateFloatAsState(
-        targetValue = if (isDragging) 1.15f else 1f,
+    val thumbScaleState = animateFloatAsState(
+        targetValue = if (isDraggingState.value) 1.15f else 1f,
         label = "slider-thumb-scale",
     )
+    val fractionState = rememberUpdatedState(fraction)
 
     val trackHeightDp = appearance.sliderTrackHeightDp.coerceIn(3f, 14f).dp
     val thumbSizeDp = appearance.sliderThumbSizeDp.coerceIn(14f, 26f).dp
@@ -628,7 +800,7 @@ internal fun NexoSettingsSliderPreference(
                     if (onClick != null && enabled) {
                         Modifier.clickable(
                             interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
+                            indication = nexoRippleIndication(),
                             onClick = onClick,
                         )
                     } else {
@@ -683,7 +855,7 @@ internal fun NexoSettingsSliderPreference(
                     if (!enabled) return@pointerInput
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        isDragging = true
+                        isDraggingState.value = true
                         val thumbRadiusPx = (thumbSizeDp.toPx() * 0.5f).coerceAtLeast(1f)
                         val usableWidth = (size.width - thumbRadiusPx * 2f).coerceAtLeast(1f)
 
@@ -693,7 +865,7 @@ internal fun NexoSettingsSliderPreference(
                             val nextBucket = (((nextVal - minVal) / span) * 20f).roundToInt()
                             if (nextBucket != lastHapticBucket) {
                                 lastHapticBucket = nextBucket
-                                performNexoHaptic(view, appearance, NexoHapticEvent.SLIDER_STEP)
+                                performNexoHaptic(view, currentAppearance, NexoHapticEvent.SLIDER_STEP)
                             }
                             currentOnValueChange(nextVal)
                         }
@@ -715,89 +887,107 @@ internal fun NexoSettingsSliderPreference(
                                 }
                             }
                         } finally {
-                            isDragging = false
+                            isDraggingState.value = false
                             currentOnValueChangeFinished?.invoke()
                         }
                     }
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Canvas(modifier = Modifier.fillMaxWidth().height(maxOf(26.dp, thumbSizeDp + 6.dp))) {
-                val trackH = trackHeightDp.toPx().coerceIn(3.dp.toPx(), size.height * 0.65f)
-                val thumbR = (thumbSizeDp.toPx() * 0.5f * thumbScale).coerceAtLeast(trackH * 0.6f)
-                val baseThumbR = (thumbSizeDp.toPx() * 0.5f).coerceAtLeast(trackH * 0.6f)
-                val startX = baseThumbR
-                val endX = (size.width - baseThumbR).coerceAtLeast(startX + 1f)
-                val usableW = endX - startX
-                val cy = size.height * 0.5f
-                val activeX = startX + usableW * fraction
-                val trackCorner = CornerRadius(trackH * 0.5f)
-
-                // 1. 纤细底轨（Recessed Inactive Track）
-                drawRoundRect(
-                    color = inactiveTrackColor,
-                    topLeft = Offset(startX, cy - trackH * 0.5f),
-                    size = Size(usableW, trackH),
-                    cornerRadius = trackCorner,
-                )
-
-                // 2. 渐变高亮填充轨（Active Gradient Fill Track）
-                val activeW = (activeX - startX).coerceAtLeast(trackH * 0.5f)
-                if (fraction > 0.002f) {
-                    drawRoundRect(
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(
-                                primaryTop.copy(alpha = activeTrackAlpha),
-                                primary.copy(alpha = activeTrackAlpha),
-                            ),
-                            startX = startX,
-                            endX = activeX.coerceAtLeast(startX + 1f),
-                        ),
-                        topLeft = Offset(startX, cy - trackH * 0.5f),
-                        size = Size(activeW, trackH),
-                        cornerRadius = trackCorner,
+            val activeTrackStartColor = primaryTop.copy(alpha = activeTrackAlpha)
+            val activeTrackEndColor = primary.copy(alpha = activeTrackAlpha)
+            val keyPointInactiveColor = colors.onSurfaceVariantActions.copy(alpha = 0.38f)
+            val trackDrawMod = remember(
+                trackHeightDp, thumbSizeDp, activeTrackStartColor, activeTrackEndColor,
+                inactiveTrackColor, keyPointInactiveColor, showKeyPoints, keyPoints,
+                minVal, span, dark, primary, enabled, isDraggingState, thumbScaleState, fractionState,
+            ) {
+                Modifier.drawWithCache {
+                    val trackH = trackHeightDp.toPx().coerceIn(3.dp.toPx(), size.height * 0.65f)
+                    val baseThumbR = (thumbSizeDp.toPx() * 0.5f).coerceAtLeast(trackH * 0.6f)
+                    val startX = baseThumbR
+                    val endX = (size.width - baseThumbR).coerceAtLeast(startX + 1f)
+                    val usableW = endX - startX
+                    val cy = size.height * 0.5f
+                    val trackCorner = CornerRadius(trackH * 0.5f)
+                    val activeTrackBrush = Brush.horizontalGradient(
+                        colors = listOf(activeTrackStartColor, activeTrackEndColor),
+                        startX = startX,
+                        endX = endX,
                     )
-                }
-
-                // 3. 磁吸关键刻度点（KeyPoints）
-                if (showKeyPoints && !keyPoints.isNullOrEmpty()) {
                     val dotR = (trackH * 0.24f).coerceIn(1.2.dp.toPx(), 2.6.dp.toPx())
-                    keyPoints.forEach { kp ->
-                        val kpFrac = ((kp - minVal) / span).coerceIn(0f, 1f)
-                        val kpX = startX + usableW * kpFrac
-                        val covered = kpFrac <= fraction
+                    val shadowExpandPx = 1.2.dp.toPx()
+                    val shadowOffsetY = 1.dp.toPx()
+                    val minInnerDotR = 2.dp.toPx()
+                    val dragStroke = Stroke(width = 1.8.dp.toPx())
+                    val idleStroke = Stroke(width = 1.3.dp.toPx())
+                    onDrawBehind {
+                        val dragging = isDraggingState.value
+                        val currentFraction = fractionState.value
+                        val thumbR = (baseThumbR * thumbScaleState.value).coerceAtLeast(trackH * 0.6f)
+                        val activeX = startX + usableW * currentFraction
+
+                        drawRoundRect(
+                            color = inactiveTrackColor,
+                            topLeft = Offset(startX, cy - trackH * 0.5f),
+                            size = Size(usableW, trackH),
+                            cornerRadius = trackCorner,
+                        )
+
+                        val activeW = (activeX - startX).coerceAtLeast(trackH * 0.5f)
+                        if (currentFraction > 0.002f) {
+                            drawRoundRect(
+                                brush = activeTrackBrush,
+                                topLeft = Offset(startX, cy - trackH * 0.5f),
+                                size = Size(activeW, trackH),
+                                cornerRadius = trackCorner,
+                            )
+                        }
+
+                        if (showKeyPoints && !keyPoints.isNullOrEmpty()) {
+                            keyPoints.forEach { kp ->
+                                val kpFrac = ((kp - minVal) / span).coerceIn(0f, 1f)
+                                val kpX = startX + usableW * kpFrac
+                                val covered = kpFrac <= currentFraction
+                                drawCircle(
+                                    color = if (covered) Color.White.copy(alpha = 0.78f) else keyPointInactiveColor,
+                                    radius = dotR,
+                                    center = Offset(kpX, cy),
+                                )
+                            }
+                        }
+
+                        val thumbCenter = Offset(activeX, cy)
                         drawCircle(
-                            color = if (covered) Color.White.copy(alpha = 0.78f) else colors.onSurfaceVariantActions.copy(alpha = 0.38f),
-                            radius = dotR,
-                            center = Offset(kpX, cy),
+                            color = Color.Black.copy(alpha = if (dark) 0.36f else 0.14f),
+                            radius = thumbR + shadowExpandPx,
+                            center = Offset(thumbCenter.x, thumbCenter.y + shadowOffsetY),
+                        )
+                        drawCircle(
+                            color = Color.White.copy(alpha = if (enabled) 1f else 0.65f),
+                            radius = thumbR,
+                            center = thumbCenter,
+                        )
+                        drawCircle(
+                            color = primary.copy(alpha = if (enabled) (if (dragging) 0.95f else 0.72f) else 0.30f),
+                            radius = thumbR,
+                            center = thumbCenter,
+                            style = if (dragging) dragStroke else idleStroke,
+                        )
+                        drawCircle(
+                            color = primary.copy(alpha = if (enabled) 0.88f else 0.35f),
+                            radius = (thumbR * 0.32f).coerceAtLeast(minInnerDotR),
+                            center = thumbCenter,
                         )
                     }
                 }
-
-                // 4. 立体悬浮圆滑块（Sculpted Floating Thumb）
-                val thumbCenter = Offset(activeX, cy)
-                drawCircle(
-                    color = Color.Black.copy(alpha = if (dark) 0.36f else 0.14f),
-                    radius = thumbR + 1.2.dp.toPx(),
-                    center = Offset(thumbCenter.x, thumbCenter.y + 1.dp.toPx()),
-                )
-                drawCircle(
-                    color = Color.White.copy(alpha = if (enabled) 1f else 0.65f),
-                    radius = thumbR,
-                    center = thumbCenter,
-                )
-                drawCircle(
-                    color = primary.copy(alpha = if (enabled) (if (isDragging) 0.95f else 0.72f) else 0.30f),
-                    radius = thumbR,
-                    center = thumbCenter,
-                    style = Stroke(width = (if (isDragging) 1.8.dp else 1.3.dp).toPx()),
-                )
-                drawCircle(
-                    color = primary.copy(alpha = if (enabled) 0.88f else 0.35f),
-                    radius = (thumbR * 0.32f).coerceAtLeast(2.dp.toPx()),
-                    center = thumbCenter,
-                )
             }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(maxOf(26.dp, thumbSizeDp + 6.dp))
+                    .then(trackDrawMod),
+            )
         }
     }
 }

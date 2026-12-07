@@ -38,7 +38,11 @@ internal data class A2APeerPolicy(
             throw A2AProtocolException("A2A URLs must not contain credentials or fragments")
         }
         if (!url.hasSameA2AOrigin(origin)) throw A2AProtocolException("A2A URL does not match the approved origin")
-        if (url.scheme != "https" && !url.host.isNumericA2ALoopback()) {
+        val allowedHttp = url.scheme == "http" && (
+            url.host.isNumericA2ALoopback() ||
+                (allowHttpForDebug && isAllowedPrivateHttpHost(url.host))
+            )
+        if (url.scheme != "https" && !allowedHttp) {
             throw A2AProtocolException("Remote A2A endpoints must use HTTPS")
         }
         // OkHttp may handle numeric hosts without invoking the configured DNS resolver.
@@ -46,11 +50,24 @@ internal data class A2APeerPolicy(
         return url
     }
 
-    fun a2aDns(delegate: Dns = Dns.SYSTEM): Dns = object : Dns {
+    fun a2aDns(
+        delegate: Dns = Dns.SYSTEM,
+        skipSystemDns: (String) -> Boolean = { false },
+    ): Dns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             val origin = approvedA2AOrigin ?: throw A2AProtocolException("A2A connection has no approved origin")
-            if (hostname != origin.host) throw A2AProtocolException("A2A DNS host does not match the approved origin")
-            val addresses = hostname.numericAddress()?.let(::listOf) ?: delegate.lookup(hostname)
+            if (!hostname.equals(origin.host, ignoreCase = true)) {
+                throw A2AProtocolException("A2A DNS host does not match the approved origin")
+            }
+            hostname.numericAddress()?.let { literal ->
+                requireA2AAddressScope(hostname, listOf(literal))
+                return listOf(literal)
+            }
+            if (isTailnetDomain(hostname) && skipSystemDns(hostname)) {
+                // Tailscale MagicDNS (*.ts.net) is resolved through the active Tailscale proxy.
+                return listOf(InetAddress.getByAddress(hostname, TAILSCALE_PROXY_PLACEHOLDER_IPV4))
+            }
+            val addresses = delegate.lookup(hostname)
             requireA2AAddressScope(hostname, addresses)
             return addresses
         }
@@ -98,21 +115,41 @@ internal data class A2APeerPolicy(
 internal fun HttpUrl.hasSameA2AOrigin(other: HttpUrl): Boolean =
     scheme == other.scheme && host == other.host && port == other.port
 
+private val TAILSCALE_PROXY_PLACEHOLDER_IPV4 = byteArrayOf(100, 64, 0, 1)
+
 private fun String.numericAddress(): InetAddress? {
-    if (!contains(':') && !all { it.isDigit() || it == '.' }) return null
-    if (!contains(':') && count { it == '.' } != 3) return null
-    if (contains('%')) return null
-    return runCatching { InetAddress.getByName(this) }.getOrNull()
+    val unbracketed = trim().removeSurrounding("[", "]")
+    if (!unbracketed.contains(':') && !unbracketed.all { it.isDigit() || it == '.' }) return null
+    if (!unbracketed.contains(':') && unbracketed.count { it == '.' } != 3) return null
+    if (unbracketed.contains('%')) return null
+    return runCatching { InetAddress.getByName(unbracketed) }.getOrNull()
 }
 
-private fun String.isNumericA2ALoopback(): Boolean = this in setOf("127.0.0.1", "::1")
+private fun String.isNumericA2ALoopback(): Boolean =
+    trim().removeSurrounding("[", "]") in setOf("127.0.0.1", "::1")
+
+internal fun isTailnetDomain(host: String): Boolean {
+    val normalized = host.trim().trimEnd('.').lowercase()
+    return normalized.endsWith(".ts.net") && normalized.length > ".ts.net".length
+}
+
+internal fun isAllowedPrivateHttpHost(host: String): Boolean {
+    val normalized = host.trim().removeSurrounding("[", "]").trimEnd('.').lowercase()
+    if (normalized.isEmpty()) return false
+    if (normalized.isNumericA2ALoopback() || normalized == "localhost" || normalized.endsWith(".local") || isTailnetDomain(normalized)) {
+        return true
+    }
+    val literal = normalized.numericAddress() ?: return false
+    return literal.isLoopbackAddress || literal.isA2ALanAddress() || literal.isA2ATailnetAddress()
+}
 
 private fun requireA2AAddressScope(host: String, addresses: List<InetAddress>) {
-    val expected = host.removeSuffix(".")
+    val expected = host.trim().removeSurrounding("[", "]").removeSuffix(".").lowercase()
     val literal = expected.numericAddress()
     val matches: (InetAddress) -> Boolean = when {
         expected.isNumericA2ALoopback() -> { address -> address == literal }
-        expected.endsWith(".ts.net") || literal?.isA2ATailnetAddress() == true -> InetAddress::isA2ATailnetAddress
+        expected == "localhost" -> InetAddress::isLoopbackAddress
+        isTailnetDomain(expected) || literal?.isA2ATailnetAddress() == true -> InetAddress::isA2ATailnetAddress
         expected.endsWith(".local") || literal?.isA2ALanAddress() == true -> InetAddress::isA2ALanAddress
         else -> { address -> !isForbiddenAddress(address) }
     }
@@ -121,7 +158,7 @@ private fun requireA2AAddressScope(host: String, addresses: List<InetAddress>) {
     }
 }
 
-private fun InetAddress.isA2ATailnetAddress(): Boolean {
+internal fun InetAddress.isA2ATailnetAddress(): Boolean {
     val bytes = address
     return when (bytes.size) {
         4 -> bytes[0].toInt() and 0xff == 100 && (bytes[1].toInt() and 0xff) in 64..127
@@ -130,8 +167,18 @@ private fun InetAddress.isA2ATailnetAddress(): Boolean {
     }
 }
 
-private fun InetAddress.isA2ALanAddress(): Boolean = !isA2ATailnetAddress() &&
-    (isSiteLocalAddress || (address.size == 16 && address[0].toInt() and 0xfe == 0xfc))
+internal fun InetAddress.isA2ALanAddress(): Boolean {
+    if (isA2ATailnetAddress() || isLinkLocalAddress || isLoopbackAddress || isAnyLocalAddress || isMulticastAddress) {
+        return false
+    }
+    val bytes = address
+    if (bytes.size == 4) {
+        val first = bytes[0].toInt() and 0xff
+        val second = bytes[1].toInt() and 0xff
+        return first == 10 || (first == 172 && second in 16..31) || (first == 192 && second == 168)
+    }
+    return isSiteLocalAddress || (bytes.size == 16 && (bytes[0].toInt() and 0xfe) == 0xfc)
+}
 
 internal fun isForbiddenAddress(address: InetAddress): Boolean {
     if (
@@ -161,7 +208,7 @@ internal fun isForbiddenAddress(address: InetAddress): Boolean {
     return true
 }
 
-/** Historical URL/DNS checks are also used by DSH. A2A calls use the bound-origin methods. */
+/** Manual URL/DNS checks for peer endpoints; bound-origin A2A calls use the bound-origin methods. */
 internal fun a2aPeerPolicyForManualEndpoint(rawUrl: String): A2APeerPolicy {
     val url = rawUrl.toHttpUrlOrNull() ?: throw A2AProtocolException("Invalid A2A URL")
     val localHttp = url.scheme == "http" && isLocalEndpointHost(url.host)
@@ -177,17 +224,15 @@ internal fun a2aPeerPolicyForManualEndpoint(rawUrl: String): A2APeerPolicy {
 }
 
 internal fun isLocalEndpointHost(host: String): Boolean {
-    val normalized = host.trim().trimEnd('.').lowercase()
-    if (normalized == "localhost" || normalized.endsWith(".local")) return true
+    val normalized = host.trim().removeSurrounding("[", "]").trimEnd('.').lowercase()
+    if (normalized.isEmpty()) return false
+    if (normalized == "localhost" || normalized.endsWith(".local") || isTailnetDomain(normalized)) return true
+    normalized.numericAddress()?.let { return isPrivateLanAddress(it) }
     return runCatching { InetAddress.getAllByName(normalized).toList() }
         .getOrNull()
         ?.takeIf(List<InetAddress>::isNotEmpty)
         ?.all(::isPrivateLanAddress) == true
 }
 
-private fun isPrivateLanAddress(address: InetAddress): Boolean {
-    if (address.isLoopbackAddress || address.isSiteLocalAddress) return true
-    val bytes = address.address
-    if (bytes.size == 4 && (bytes[0].toInt() and 0xff) == 100 && (bytes[1].toInt() and 0xff) in 64..127) return true
-    return bytes.size == 16 && (bytes[0].toInt() and 0xfe) == 0xfc
-}
+private fun isPrivateLanAddress(address: InetAddress): Boolean =
+    address.isLoopbackAddress || address.isA2ALanAddress() || address.isA2ATailnetAddress()

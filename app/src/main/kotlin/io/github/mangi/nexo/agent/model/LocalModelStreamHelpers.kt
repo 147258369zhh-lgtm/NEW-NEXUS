@@ -50,7 +50,7 @@ internal class LocalModelEventStreamBridge(
         }
     }
 
-    fun flushPartial() {
+    private fun drainPendingDeltas() {
         if (exposedTools.isNotEmpty()) {
             streamFilter.finish().takeIf(String::isNotEmpty)?.let(thinkingSplitter::accept)
         }
@@ -58,8 +58,13 @@ internal class LocalModelEventStreamBridge(
         coalescer?.flush()
     }
 
+    fun flushPartial() {
+        drainPendingDeltas()
+        closeActiveBlock(replacementContent = null)
+    }
+
     fun finishWithDecoded(decoded: LocalTextToolProtocol.Decoded) {
-        flushPartial()
+        drainPendingDeltas()
         if (currentKind == AssistantBlockKind.TEXT) {
             closeActiveBlock(replacementContent = decoded.visibleText)
         } else {

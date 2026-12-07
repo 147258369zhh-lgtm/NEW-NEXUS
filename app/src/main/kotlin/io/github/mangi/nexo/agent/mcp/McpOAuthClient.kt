@@ -7,8 +7,10 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -24,12 +26,15 @@ import okhttp3.RequestBody.Companion.toRequestBody
 internal const val MCP_OAUTH_ATTEMPT_AGE_MILLIS = 10 * 60 * 1000L
 internal const val NEXO_MCP_OAUTH_REDIRECT_URI = "io.github.nexo.app://oauth/mcp"
 
-/** Trusted configuration for a Nexo public client pre-registered at this exact issuer. */
+/** Trusted configuration for a Nexo client pre-registered at this exact issuer. */
 internal data class McpOAuthRegistration(
     val issuer: String,
     val clientId: String,
     val redirectUri: String = NEXO_MCP_OAUTH_REDIRECT_URI,
-)
+    val clientSecret: String? = null,
+) {
+    override fun toString(): String = "McpOAuthRegistration(issuer=$issuer, clientId=$clientId, redirectUri=$redirectUri)"
+}
 
 internal data class McpOAuthBinding(
     val resource: String,
@@ -37,7 +42,10 @@ internal data class McpOAuthBinding(
     val clientId: String,
     val redirectUri: String,
     val tokenEndpoint: HttpUrl,
-)
+    val clientSecret: String? = null,
+) {
+    override fun toString(): String = "McpOAuthBinding(resource=$resource, issuer=$issuer, clientId=$clientId, redirectUri=$redirectUri, tokenEndpoint=$tokenEndpoint)"
+}
 
 internal class McpOAuthProvider internal constructor(
     val binding: McpOAuthBinding,
@@ -95,11 +103,19 @@ internal class McpOAuthClient(
             probe(url, legacy = true)
         } else {
             val modern = probe(url, legacy = false)
-            if (protocolMode == McpProtocolMode.AUTO && (modern.status == 400 || modern.status == 404 || modern.status == 405)) {
+            if (protocolMode == McpProtocolMode.AUTO && (modern.status == 400 || modern.status == 404 || modern.status == 405 || modern.status == 415 || modern.status == 422)) {
                 probe(url, legacy = true)
             } else modern
         }
-        return if (response.status == 401) response.challenges else emptyList()
+        if (response.status == 401) return response.challenges
+        if (response.status == 404 || response.status == 405) {
+            val sseProbe = transport.execute(Request.Builder().url(url)
+                .header("Accept", "text/event-stream")
+                .tag(McpOAuthProbe::class.java, McpOAuthProbe)
+                .get().build())
+            if (sseProbe.status == 401) return sseProbe.challenges
+        }
+        return emptyList()
     }
 
     private suspend fun probe(url: HttpUrl, legacy: Boolean): McpOAuthResponse {
@@ -150,7 +166,11 @@ internal class McpOAuthClient(
             resourceAddress.wellKnown("oauth-protected-resource", includePath = false),
         ).distinct()
         val resourceMetadata = metadata(resourceCandidates)
-        oauthCheck(resourceMetadata.oauthString("resource") == resource, McpOAuthError.RESOURCE_MISMATCH)
+        val advertisedResource = resourceMetadata.oauthString("resource")
+        oauthCheck(
+            advertisedResource == resource || advertisedResource?.removeSuffix("/") == resource.removeSuffix("/"),
+            McpOAuthError.RESOURCE_MISMATCH,
+        )
         val advertisedIssuers = resourceMetadata.oauthStrings("authorization_servers").orEmpty().distinct()
         val issuerId = suppliedRegistration?.issuer ?: advertisedIssuers.singleOrNull()
             ?: throw McpOAuthException(McpOAuthError.UNSUPPORTED_PROVIDER)
@@ -173,10 +193,17 @@ internal class McpOAuthClient(
         }
         val authMetadata = metadata(issuerCandidates)
         oauthCheck(authMetadata.oauthString("issuer") == issuerId, McpOAuthError.ISSUER_MISMATCH)
+        val authMethods = authMetadata.oauthStrings("token_endpoint_auth_methods_supported")
+        val hasClientSecret = !suppliedRegistration?.clientSecret.isNullOrBlank()
+        val authMethodSupported = if (hasClientSecret) {
+            authMethods == null || "client_secret_post" in authMethods || "client_secret_basic" in authMethods || "none" in authMethods
+        } else {
+            authMethods?.contains("none") != false
+        }
         oauthCheck(authMetadata.oauthStrings("code_challenge_methods_supported")?.contains("S256") == true &&
             authMetadata.oauthStrings("response_types_supported")?.contains("code") != false &&
             authMetadata.oauthStrings("grant_types_supported")?.contains("authorization_code") != false &&
-            authMetadata.oauthStrings("token_endpoint_auth_methods_supported")?.contains("none") != false,
+            authMethodSupported,
             McpOAuthError.UNSUPPORTED_PROVIDER)
         val authorization = mcpOAuthHttpsUrl(authMetadata.oauthString("authorization_endpoint").orEmpty()).also { it.requirePublicOAuthHost() }
         val token = mcpOAuthHttpsUrl(authMetadata.oauthString("token_endpoint").orEmpty()).also { it.requirePublicOAuthHost() }
@@ -188,9 +215,11 @@ internal class McpOAuthClient(
                 ?: throw McpOAuthException(McpOAuthError.INVALID_CONFIGURATION)
         }
         val registration = suppliedRegistration ?: registerPublicClient(authMetadata, issuerId, checkNotNull(loopbackRedirect))
-        // The native redirect is shared across issuers, so require the issuer parameter for mix-up defense.
+        // Verify RFC 9207 iss when the provider advertises it (or always when present in callback);
+        // do not reject pre-registered/domestic providers that omit iss.
         return McpOAuthProvider(McpOAuthBinding(resource, registration.issuer, registration.clientId,
-            registration.redirectUri, token), authorization, scopes, requireIssuer || registration.redirectUri == NEXO_MCP_OAUTH_REDIRECT_URI)
+            registration.redirectUri, token, registration.clientSecret?.takeIf(String::isNotBlank)),
+            authorization, scopes, requireIssuer)
     }
 
     private suspend fun registerPublicClient(metadata: JsonObject, issuer: String, redirect: String): McpOAuthRegistration {
@@ -282,17 +311,26 @@ internal class McpOAuthClient(
     suspend fun refresh(provider: McpOAuthProvider, credential: McpOAuthCredential): McpOAuthCredential {
         oauthCheck(provider.binding == credential.binding, McpOAuthError.BINDING_MISMATCH)
         val oldToken = credential.refreshToken ?: throw McpOAuthException(McpOAuthError.REAUTHORIZATION_REQUIRED)
-        val replacement = exchange(provider.binding, FormBody.Builder()
-            .add("grant_type", "refresh_token").add("refresh_token", oldToken), credential.scopes)
-        // MCP requires public-client rotation. Do not retain or retry using the old refresh token.
-        oauthCheck(replacement.refreshToken != null && replacement.refreshToken != oldToken,
-            McpOAuthError.REAUTHORIZATION_REQUIRED)
-        return replacement
+        // RFC 6749 §6: servers MAY omit refresh_token (or return a non-rotating token) on refresh.
+        // Replace it when a new non-blank refresh_token is issued; otherwise preserve the stored token.
+        return exchange(
+            binding = provider.binding,
+            form = FormBody.Builder().add("grant_type", "refresh_token").add("refresh_token", oldToken),
+            fallbackScopes = credential.scopes,
+            fallbackRefreshToken = oldToken,
+        )
     }
 
-    private suspend fun exchange(binding: McpOAuthBinding, form: FormBody.Builder, fallbackScopes: List<String>): McpOAuthCredential {
+    private suspend fun exchange(
+        binding: McpOAuthBinding,
+        form: FormBody.Builder,
+        fallbackScopes: List<String>,
+        fallbackRefreshToken: String? = null,
+    ): McpOAuthCredential {
+        form.add("client_id", binding.clientId).add("resource", binding.resource)
+        binding.clientSecret?.takeIf(String::isNotBlank)?.let { form.add("client_secret", it) }
         val request = Request.Builder().url(binding.tokenEndpoint).header("Accept", "application/json")
-            .header("Cache-Control", "no-store").post(form.add("client_id", binding.clientId).add("resource", binding.resource).build()).build()
+            .header("Cache-Control", "no-store").post(form.build()).build()
         val response = transport.execute(request)
         if (response.status != 200) {
             val invalidGrant = response.status == 400 && runCatching {
@@ -309,8 +347,12 @@ internal class McpOAuthClient(
                 oauthCheck(seconds >= 0, McpOAuthError.INVALID_TOKEN_RESPONSE)
                 Math.addExact(clock(), Math.multiplyExact(seconds, 1000L))
             }
-            oauthCredential(binding, json.oauthString("access_token"), json.oauthString("refresh_token"), expiresAt,
+            val returnedRefresh = json.oauthNullableString("refresh_token")
+            val resolvedRefresh = if (returnedRefresh.isNullOrBlank()) fallbackRefreshToken else returnedRefresh
+            oauthCredential(binding, json.oauthString("access_token"), resolvedRefresh, expiresAt,
                 json.oauthString("scope")?.let(::parseScopes) ?: fallbackScopes)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
             throw McpOAuthException(McpOAuthError.INVALID_TOKEN_RESPONSE)
         }
@@ -370,6 +412,10 @@ internal fun validateMcpOAuthRegistration(registration: McpOAuthRegistration): H
     oauthCheck(issuer.query == null && registration.clientId.length in 1..1024 &&
         registration.clientId.trim() == registration.clientId && registration.clientId.all { it in ' '..'~' },
         McpOAuthError.INVALID_CONFIGURATION)
+    registration.clientSecret?.let { secret ->
+        oauthCheck(secret.length in 1..4096 && secret.trim() == secret && secret.all { it in ' '..'~' },
+            McpOAuthError.INVALID_CONFIGURATION)
+    }
     validateRedirect(registration.redirectUri)
     return issuer
 }
@@ -406,6 +452,12 @@ internal fun parseOAuthJson(value: String): JsonObject = try {
 
 internal fun JsonObject.oauthString(key: String): String? = this[key]?.let {
     (it as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content
+        ?: throw McpOAuthException(McpOAuthError.INVALID_CONFIGURATION)
+}
+
+private fun JsonObject.oauthNullableString(key: String): String? = this[key]?.let { element ->
+    if (element is JsonNull) null
+    else (element as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content
         ?: throw McpOAuthException(McpOAuthError.INVALID_CONFIGURATION)
 }
 

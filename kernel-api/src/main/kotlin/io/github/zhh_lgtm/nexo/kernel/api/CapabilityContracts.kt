@@ -23,7 +23,6 @@ enum class HostKind {
     LINUX,
     MCP,
     A2A,
-    DSH,
     SKILLS,
     CONNECTOR,
     PLUGIN,

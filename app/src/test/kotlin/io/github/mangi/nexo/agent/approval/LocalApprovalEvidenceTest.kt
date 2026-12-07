@@ -1,12 +1,15 @@
 package io.github.mangi.nexo.agent.approval
 
 import android.app.Application
-import io.github.mangi.nexo.agent.model.ProviderResponse
 import io.github.mangi.nexo.agent.runtime.DeviceExecutionChannel
 import io.github.mangi.nexo.agent.runtime.DeviceExecutionStage
 import io.github.mangi.nexo.agent.runtime.DeviceExecutionTrace
+import io.github.zhh_lgtm.nexo.approval.AgentPermissionMode
+import io.github.zhh_lgtm.nexo.approval.ApprovalEvidence
 import io.github.zhh_lgtm.nexo.approval.ApprovalReviewCause
+import io.github.zhh_lgtm.nexo.approval.ApprovalReviewRouter
 import io.github.zhh_lgtm.nexo.kernel.api.EffectClass
+import io.github.zhh_lgtm.nexo.kernel.api.HardRedLine
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -115,16 +118,32 @@ class LocalApprovalEvidenceTest {
         assertFalse(executed.toString().contains("provider-call"))
     }
 
-    @Test fun reviewerRejectsInvalidAndIncompleteProviderResponsesWithDistinctCauses() {
-        fun parse(stop: String, text: String) = IndependentApprovalReviewer.parse(
-            ProviderResponse(JSONObject().put("finish_reason", stop).put("content", text)))
-        assertEquals(ApprovalReviewCause.INVALID_RESPONSE, parse("stop", "not json").cause)
-        assertEquals(ApprovalReviewCause.FILTERED_RESPONSE, parse("content_filter", "").cause)
-        assertEquals(ApprovalReviewCause.INCOMPLETE_RESPONSE, parse("length", "").cause)
-        val unsure = parse("stop", """{"decision":"ask_user","reason":"unclear"}""")
-        assertEquals("ask_user", unsure.decision)
-        assertEquals(ApprovalReviewCause.UNCERTAIN, unsure.cause)
-        assertEquals("allow", parse("stop", """{"decision":"allow","reason":"review opinion"}""").decision)
+    @Test fun deterministicLocalRouterAndRedLineNeverLearnGuard() {
+        val context = RuntimeEnvironment.getApplication()
+        val store = ApprovalLearningStore(context)
+        val scope = ActionScope("bank_transfer", "native-android", "schema", EffectClass.EXTERNAL_SIDE_EFFECT,
+            "project", "redline-args", learnable = true)
+        repeat(5) {
+            store.recordLocalUserDecision(
+                scope = scope,
+                approved = true,
+                runId = "run-rl",
+                requestId = "rl-$it",
+                redLine = HardRedLine.FINANCIAL_TRANSACTION,
+            )
+        }
+        // Hard red lines MUST be audited, NEVER learned into automatic preferences.
+        assertNull(store.matching(scope))
+        assertTrue(ApprovalAuditJournal.get(context).records().any { it.optString("red_line") == HardRedLine.FINANCIAL_TRANSACTION.wireValue })
+
+        val qualified = ApprovalEvidence(approvals = 3, refusals = 0, expiresAt = Long.MAX_VALUE, revoked = false, isCandidate = true)
+        val autoAllowed = ApprovalReviewRouter.review(AgentPermissionMode.SMART_APPROVAL, true, { qualified }, redLine = null)
+        assertEquals("allow", autoAllowed.decision)
+        assertEquals(ApprovalReviewCause.LEARNED_PREFERENCE, autoAllowed.cause)
+
+        val redLineAsk = ApprovalReviewRouter.review(AgentPermissionMode.SMART_APPROVAL, true, { qualified }, redLine = HardRedLine.FINANCIAL_TRANSACTION)
+        assertEquals("ask_user", redLineAsk.decision)
+        assertEquals(ApprovalReviewCause.HARD_RED_LINE, redLineAsk.cause)
     }
 
     @Test fun pluginPageDraftAndToolResultStayLinkedAcrossAuditReopen() {

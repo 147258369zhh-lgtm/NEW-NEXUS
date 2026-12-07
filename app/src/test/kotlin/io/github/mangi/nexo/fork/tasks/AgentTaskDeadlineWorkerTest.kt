@@ -54,7 +54,7 @@ class AgentTaskDeadlineWorkerTest {
         assertNotEquals(before.id, pendingDeadline(manager).id)
         assertEquals(schedule, dao.schedule(schedule.id))
         assertTrue(dao.runsForDefinition(schedule.definitionId).isEmpty())
-        assertEquals(WorkInfo.State.ENQUEUED, manager.getWorkInfoById(queuedExecution.id).get(5, TimeUnit.SECONDS).state)
+        assertEquals(WorkInfo.State.ENQUEUED, manager.getWorkInfoById(queuedExecution.id).get(5, TimeUnit.SECONDS)?.state)
     }
 
     @Test fun clockChangeDoesNotAdvanceRecoveryOfAnApparentlyExpiredRunningLease() = withClockChangeFixture { dao, manager ->
@@ -105,7 +105,7 @@ class AgentTaskDeadlineWorkerTest {
         val manager = WorkManager.getInstance(context)
         manager.cancelAllWork().result.get(5, TimeUnit.SECONDS)
         AgentTaskDatabase.closeForTests()
-        context.deleteDatabase("nexo_task.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         try {
             ShadowAlarmManager.setCanScheduleExactAlarms(true)
             block(AgentTaskDatabase.get(context).agentTaskDao(), manager)
@@ -167,7 +167,7 @@ class AgentTaskDeadlineWorkerTest {
         val manager = WorkManager.getInstance(context)
         manager.cancelAllWork().result.get(5, TimeUnit.SECONDS)
         AgentTaskDatabase.closeForTests()
-        context.deleteDatabase("nexo_task.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         val dao = AgentTaskDatabase.get(context).agentTaskDao()
         val definition = "deadline-definition"
         val now = System.currentTimeMillis()
@@ -198,6 +198,24 @@ class AgentTaskDeadlineWorkerTest {
         } finally {
             manager.cancelAllWork().result.get(5, TimeUnit.SECONDS)
             AgentTaskDatabase.closeForTests()
+        }
+    }
+
+    @Test
+    @Config(application = PendingTaskTestApplication::class)
+    fun exactAlarmDispatchesExpeditedAgentTaskWorkerDirectlyWithoutDeadlineDoubleHop() {
+        val context = RuntimeEnvironment.getApplication()
+        val manager = WorkManager.getInstance(context)
+        manager.cancelAllWork().result.get(5, TimeUnit.SECONDS)
+        try {
+            AgentTaskWorkScheduler.dispatchAlarm(context).result.get(5, TimeUnit.SECONDS)
+            val infos = manager.getWorkInfosForUniqueWork("nexo_agent_task_alarm_dispatch").get(5, TimeUnit.SECONDS)
+            val work = infos.single()
+            assertTrue("Expected direct AgentTaskWorker tag, got ${work.tags}", AgentTaskWorker::class.java.name in work.tags)
+            assertFalse("Must not double-hop through AgentTaskDeadlineWorker", AgentTaskDeadlineWorker::class.java.name in work.tags)
+            assertTrue("nexo_task_alarm_dispatch" in work.tags)
+        } finally {
+            manager.cancelAllWork().result.get(5, TimeUnit.SECONDS)
         }
     }
 }

@@ -7,7 +7,12 @@ import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.findViewTreeSavedStateRegistryOwner
+import io.github.mangi.nexo.agent.overlay.AgentOverlayState
+import io.github.mangi.nexo.agent.runtime.GuiControlCoordinator
+import io.github.mangi.nexo.agent.runtime.RuntimeOverlayViewFactory
+import io.github.mangi.nexo.agent.virtualdisplay.VirtualDisplaySnapshot
 import io.github.mangi.nexo.ui.app.ComposeRuntimeOverlayViewFactory
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -44,5 +49,47 @@ class ComposeRuntimeOverlayViewFactoryTest {
             assertSame(owner, view.findViewTreeSavedStateRegistryOwner())
         }
         assertEquals(0, contentReads)
+    }
+
+    @Test
+    fun capsuleViewSharesOwnersAndBindsTextSupplementWithoutAnyVoiceBindings() {
+        val context = RuntimeEnvironment.getApplication()
+        val owner = object : SavedStateRegistryOwner {
+            override val lifecycle = LifecycleRegistry(this)
+            override val savedStateRegistry = SavedStateRegistryController.create(this).savedStateRegistry
+        }
+        var stateReads = 0
+        val bindings = RuntimeOverlayViewFactory.CapsuleBindings(
+            guiState = MutableStateFlow(GuiControlCoordinator.State()),
+            shownRunId = { stateReads++; "run-1" },
+            virtualDisplay = { stateReads++; VirtualDisplaySnapshot.Inactive },
+            previewSource = { null },
+            displaySessions = { emptyList() },
+            pendingTakeoverRunId = { null },
+            fullPreview = { false },
+            compactState = { stateReads++; RuntimeOverlayViewFactory.CompactState(AgentOverlayState.Initial, expanded = false, yielded = false) },
+            onToggleExpanded = {},
+            onCollapsedSettled = {},
+            onPause = {},
+            onResumeFullPreview = { _, _ -> },
+            onResumeCapsule = { _, _ -> },
+            onStop = {},
+            onSupplementModeChange = {},
+            onSupplement = { _, _ -> },
+            onSelectSession = { _, _ -> },
+            onTakeOver = { _, _ -> },
+            onResumeAuto = { _, _ -> },
+            onPreview = {},
+            onMove = { _, _ -> },
+            onRetry = { _, _ -> },
+            onGesture = { _, _, _, _, _, _, _ -> },
+        )
+        val capsule = ComposeRuntimeOverlayViewFactory.createCapsule(context, owner, bindings)
+        assertTrue(capsule is ComposeView)
+        assertSame(context, capsule.context)
+        assertSame(owner, capsule.findViewTreeLifecycleOwner())
+        assertSame(owner, capsule.findViewTreeSavedStateRegistryOwner())
+        assertEquals(0, stateReads)
+        assertTrue(RuntimeOverlayViewFactory.CapsuleBindings::class.java.declaredFields.none { it.name.contains("voice", ignoreCase = true) })
     }
 }

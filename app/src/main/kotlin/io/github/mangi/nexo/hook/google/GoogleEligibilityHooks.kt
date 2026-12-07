@@ -6,7 +6,9 @@ import io.github.mangi.nexo.core.HookRegistrar
 import io.github.mangi.nexo.core.ModuleConfig
 import io.github.mangi.nexo.core.ModuleLogger
 
+import io.github.mangi.nexo.hook.HookCircuitGuards
 import io.github.libxposed.api.XposedModule
+import io.github.zhh_lgtm.nexo.kernel.api.HookModuleId
 
 internal object GoogleEligibilityHooks {
     private const val PROP_OPA_ELIGIBLE_DEVICE = "ro.opa.eligible_device"
@@ -46,10 +48,12 @@ internal object GoogleEligibilityHooks {
         }
 
         HookSupport.findMethod(systemPropertiesClass, "get", String::class.java)?.let { method ->
-            hooks.intercept(
+            hooks.interceptGuarded(
+                moduleId = HookModuleId.VIRTUAL_DISPLAY_UNLOCK,
                 id = "google.system-properties.get",
                 executable = method,
-                description = "SystemProperties.get(String)"
+                description = "SystemProperties.get(String)",
+                guard = HookCircuitGuards.googleEligibility,
             ) { chain ->
                 val key = chain.getArg(0) as? String
                 if (key == PROP_OPA_ELIGIBLE_DEVICE) "true" else chain.proceed()
@@ -66,10 +70,12 @@ internal object GoogleEligibilityHooks {
             String::class.java,
             String::class.java
         )?.let { method ->
-            hooks.intercept(
+            hooks.interceptGuarded(
+                moduleId = HookModuleId.VIRTUAL_DISPLAY_UNLOCK,
                 id = "google.system-properties.get-default",
                 executable = method,
-                description = "SystemProperties.get(String,String)"
+                description = "SystemProperties.get(String,String)",
+                guard = HookCircuitGuards.googleEligibility,
             ) { chain ->
                 val key = chain.getArg(0) as? String
                 if (key == PROP_OPA_ELIGIBLE_DEVICE) "true" else chain.proceed()
@@ -86,10 +92,12 @@ internal object GoogleEligibilityHooks {
             String::class.java,
             Boolean::class.javaPrimitiveType!!
         )?.let { method ->
-            hooks.intercept(
+            hooks.interceptGuarded(
+                moduleId = HookModuleId.VIRTUAL_DISPLAY_UNLOCK,
                 id = "google.system-properties.get-boolean",
                 executable = method,
-                description = "SystemProperties.getBoolean(String,boolean)"
+                description = "SystemProperties.getBoolean(String,boolean)",
+                guard = HookCircuitGuards.googleEligibility,
             ) { chain ->
                 val key = chain.getArg(0) as? String
                 if (key == PROP_OPA_ELIGIBLE_DEVICE) true else chain.proceed()
@@ -152,10 +160,12 @@ internal object GoogleEligibilityHooks {
             return
         }
         methods.forEach { method ->
-            hooks.intercept(
+            hooks.interceptGuarded(
+                moduleId = HookModuleId.VIRTUAL_DISPLAY_UNLOCK,
                 id = "google.package-manager-features.${method.parameterTypes.size}",
                 executable = method,
-                description = "ApplicationPackageManager.${method.name}/${method.parameterTypes.size}"
+                description = "ApplicationPackageManager.${method.name}/${method.parameterTypes.size}",
+                guard = HookCircuitGuards.googleEligibility,
             ) { chain ->
                 val feature = chain.getArg(0) as? String
                 if (feature in googleFeatures) true else chain.proceed()

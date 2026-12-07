@@ -4,6 +4,7 @@ import io.github.mangi.nexo.agent.cloud.CloudApiException
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.agent.runtime.AgentRunCancelledException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,7 +30,7 @@ class AgentCloudScreenOcrHandlerTest {
     )
 
     @Test
-    fun validatesThenAtomicallyConsumesSameObservationBeforeCloudCall() {
+    fun validatesThenAtomicallyConsumesSameObservationBeforeCloudCall() = runBlocking {
         val token = Any()
         val claimedTokens = mutableListOf<Any?>()
         val consuming = mutableListOf<Boolean>()
@@ -60,7 +61,7 @@ class AgentCloudScreenOcrHandlerTest {
     }
 
     @Test
-    fun approvalRejectionStopsBeforeConsumingScreenshot() {
+    fun approvalRejectionStopsBeforeConsumingScreenshot() = runBlocking {
         var claimCalls = 0
         var cloudCalled = false
         val handler = AgentCloudScreenOcrHandler(
@@ -85,7 +86,7 @@ class AgentCloudScreenOcrHandlerTest {
     }
 
     @Test
-    fun cloudApiFailureIsMappedAndCancellationIsPropagated() {
+    fun cloudApiFailureIsMappedAndCancellationIsPropagated() = runBlocking {
         val apiFailure = CloudApiException("provider_unavailable", 503, outcomeUnknown = true)
         val apiHandler = handler { _, _, _ -> throw apiFailure }
         val apiToolResult = apiHandler.execute(call, args)
@@ -97,13 +98,13 @@ class AgentCloudScreenOcrHandlerTest {
         val cancelled = AgentRunCancelledException()
         val cancelledHandler = handler { _, _, _ -> throw cancelled }
         assertSame(cancelled, assertThrows(AgentRunCancelledException::class.java) {
-            cancelledHandler.execute(call, args)
+            runBlocking { cancelledHandler.execute(call, args) }
         })
 
         val coroutineCancellation = CancellationException("cancelled")
         val coroutineHandler = handler { _, _, _ -> throw coroutineCancellation }
         assertSame(coroutineCancellation, assertThrows(CancellationException::class.java) {
-            coroutineHandler.execute(call, args)
+            runBlocking { coroutineHandler.execute(call, args) }
         })
     }
 

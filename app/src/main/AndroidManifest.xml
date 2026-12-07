@@ -12,9 +12,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_HEALTH" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
@@ -99,6 +96,22 @@
         <intent>
             <action android:name="android.support.customtabs.action.CustomTabsService" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="geo" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="androidamap" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="baidumap" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="qqmap" />
+        </intent>
     </queries>
 
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -140,12 +153,6 @@
             android:process=":embedding" />
 
         <service
-            android:name="io.github.mangi.nexo.agent.packages.PackageSandboxService"
-            android:exported="false"
-            android:isolatedProcess="true"
-            android:process=":package_sandbox" />
-
-        <service
             android:name="io.github.mangi.nexo.agent.plugin2.Plugin2SandboxService"
             android:exported="false"
             android:isolatedProcess="true"
@@ -163,6 +170,13 @@
             android:exported="false"
             android:theme="@android:style/Theme.DeviceDefault.DayNight" />
 
+        <activity
+            android:name="io.github.mangi.nexo.ui.screens.capability.ConnectorWebLoginActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="false"
+            android:theme="@android:style/Theme.DeviceDefault.DayNight"
+            android:windowSoftInputMode="adjustResize" />
+
         <provider
             android:name="androidx.startup.InitializationProvider"
             android:authorities="${applicationId}.androidx-startup"
@@ -171,8 +185,8 @@
             <meta-data android:name="androidx.work.WorkManagerInitializer" tools:node="remove" />
         </provider>
 
-        <!-- WorkManager 2.9 的 SystemForegroundService 未声明前台服务类型；targetSdk 34+ 下不补这一行
-             setForeground(dataSync) 会被系统拒绝，本地模型下载会直接失败。 -->
+        <!-- WorkManager 的 SystemForegroundService 未声明前台服务类型；targetSdk 34+ 下不补这一行
+             setForeground(dataSync) 会被系统拒绝，本地模型下载与后台任务会直接失败。 -->
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"
@@ -207,23 +221,27 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="*/*" />
             </intent-filter>
-        </activity>
-
-        <receiver
-            android:name="io.github.mangi.nexo.agent.packages.PackageDesktopWidgetReceiver"
-            android:exported="false"
-            android:label="@string/package_widget_name">
-            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
-            <meta-data android:name="android.appwidget.provider" android:resource="@xml/package_widget_info" />
-        </receiver>
-        <activity
-            android:name="io.github.mangi.nexo.ui.widget.PackageWidgetActivity"
-            android:exported="true"
-            android:excludeFromRecents="true"
-            android:theme="@style/Theme.Nexo">
+            <!-- Support "Open with Nexo" (e.g., WeChat 用其他应用打开 for PDF/Office/archives/images/text) -->
             <intent-filter>
-                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+                <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="application/msword" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
+                <data android:mimeType="application/vnd.ms-excel" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+                <data android:mimeType="application/vnd.ms-powerpoint" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.presentation" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="application/xml" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="text/*" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="audio/*" />
+                <data android:mimeType="video/*" />
             </intent-filter>
         </activity>
 
@@ -268,7 +286,9 @@
 
         <activity
             android:name="io.github.mangi.nexo.ui.screens.browser.AgentBrowserActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
             android:exported="false"
+            android:launchMode="singleTop"
             android:theme="@style/Theme.Nexo"
             android:windowSoftInputMode="adjustResize" />
 
@@ -344,9 +364,6 @@
         <service android:name="io.github.mangi.nexo.agent.workflow.NotebookRecordingService"
             android:exported="false" android:foregroundServiceType="microphone" />
 
-        <service android:name="io.github.mangi.nexo.agent.voice.BackgroundWakeWordService" android:exported="false"
-            android:foregroundServiceType="microphone" />
-
         <service
             android:name="io.github.mangi.nexo.agent.runtime.AgentRuntimeService"
             android:exported="true"
@@ -371,6 +388,14 @@
                 <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
         </receiver>
+        <receiver
+            android:name="io.github.mangi.nexo.agent.accessibility.AccessibilityWatchdogReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <service android:name="io.github.mangi.nexo.fork.tasks.AutomationMonitorService" android:exported="false" android:foregroundServiceType="specialUse|location">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-enabled automation event and selected directory monitoring" />
         </service>
@@ -380,7 +405,7 @@
             android:exported="false"
             android:process=":a2a"
             android:stopWithTask="false"
-            android:foregroundServiceType="specialUse|dataSync">
+            android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-enabled private A2A agent endpoint on the local network" />
@@ -435,6 +460,13 @@
             android:exported="true"
             android:grantUriPermissions="false"
             android:permission="android.permission.MANAGE_ACCESSIBILITY" />
+
+        <provider
+            android:name="io.github.mangi.nexo.core.NexoHookTelemetryProvider"
+            android:authorities="io.github.zhh_lgtm.nexo.hook.telemetry"
+            android:exported="true"
+            android:grantUriPermissions="false"
+            tools:ignore="ExportedContentProvider" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

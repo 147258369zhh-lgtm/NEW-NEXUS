@@ -99,8 +99,10 @@ class GeminiRuntimeIntegrationTest {
             .put(signedCall()).put(JSONObject().put("role", "tool")
                 .put("tool_call_id", "call-1").put("content", "已执行"))
         val failure = assertThrows(AgentModelFailure::class.java) {
-            AgentContextCompactor(config, provider { _, _ -> error("不能发送摘要请求") }, AgentRunController())
-                .compact(messages, 0, emptySet())
+            kotlinx.coroutines.runBlocking {
+                AgentContextCompactor(config, provider { _, _ -> error("不能发送摘要请求") }, AgentRunController())
+                    .compact(messages, 0, emptySet())
+            }
         }
         assertEquals("GEMINI_THINKING_CONTEXT_LOCKED", failure.code)
         messages.put(JSONObject().put("role", "assistant").put("content", "任务完成"))

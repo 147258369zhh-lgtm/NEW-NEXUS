@@ -13,6 +13,10 @@ import io.github.mangi.nexo.core.AndroidAgentLogger
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -107,6 +111,26 @@ class AgentRuntimeConnectionRecoveryTest {
             host.connections[1].onBindingDied(component)
             shadowOf(Looper.getMainLooper()).idle()
         } finally { executor.shutdownNow() }
+    }
+
+    @Test fun suspendRuntimeConnectionNeverReturnsStaleMessengerAfterDisconnectRace() = runBlocking {
+        val host = Host()
+        val owner = SuspendRuntimeConnection.Owner(bindTimeoutMs = 2_000L)
+        val component = ComponentName(host, "Runtime")
+        // Start UNDISPATCHED on the runBlocking event loop so acquire() suspends at deferred.await(),
+        // then onServiceConnected + onServiceDisconnected both execute before acquire() resumes.
+        val acquired = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            owner.acquire(host, AndroidAgentLogger)
+        }
+        await { host.connections.size == 1 }
+        val connection = host.connections[0]
+        val deadMessenger = Messenger(Handler(Looper.getMainLooper()))
+        connection.onServiceConnected(component, deadMessenger.binder)
+        connection.onServiceDisconnected(component)
+        val lease = withTimeout(3_000L) { acquired.await() }
+        // Because attempt.messenger became null on disconnect, Owner must NOT return the dead messenger.
+        assertNull("Disconnected attempt must never yield a stale Messenger lease", lease)
+        shadowOf(Looper.getMainLooper()).idle()
     }
 
     private fun await(condition: () -> Boolean) {

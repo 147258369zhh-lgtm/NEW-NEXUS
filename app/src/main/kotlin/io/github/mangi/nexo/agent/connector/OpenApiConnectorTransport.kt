@@ -15,9 +15,10 @@ internal class OpenApiConnectorTransport(
     context: Context,
     private val connectorId: String,
     private val security: ConnectorSecurityManager,
+    private val allowPrivateEndpoints: Boolean = false,
 ) : ConnectorTransport {
     private val appContext = context.applicationContext
-    private val service = ApiConnectorService(appContext)
+    private val service = ApiConnectorService(appContext, allowPrivateEndpoints = allowPrivateEndpoints)
 
     override val descriptor: ConnectorDescriptor
         get() {
@@ -60,12 +61,13 @@ internal class OpenApiConnectorTransport(
             ?: throw IllegalArgumentException("OpenAPI 操作未启用")
         val modelName = ApiConnectorSnapshot.modelToolName(connector.id, action.name)
         val snapshot = ApiConnectorSnapshot(listOf(ApiConnectorRunTool(modelName, connector, action)))
-        val result = ApiToolExecutor(appContext, snapshot).use { executor ->
+        val forwardedArguments = JSONObject(request.arguments.toString()).apply { remove("confirmed") }
+        val result = ApiToolExecutor(appContext, snapshot, allowPrivateEndpoints = allowPrivateEndpoints).use { executor ->
             executor.execute(
                 AgentModelClient.ToolCall(
                     id = UUID.randomUUID().toString(),
                     name = modelName,
-                    argumentsJson = request.arguments.toString(),
+                    argumentsJson = forwardedArguments.toString(),
                 ),
             )
         }

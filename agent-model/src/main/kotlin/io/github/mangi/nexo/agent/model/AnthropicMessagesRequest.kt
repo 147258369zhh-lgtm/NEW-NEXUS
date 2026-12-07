@@ -13,6 +13,7 @@ object AnthropicMessagesRequest {
     private const val ADAPTIVE_MODEL_DEFAULT_MAX_TOKENS = 16_384
     private val TOP_LEVEL_COMBINATORS = listOf("oneOf", "anyOf", "allOf")
     private const val TRANSIENT_BLOCK = "_nexo_transient"
+    private const val PREFILL_MESSAGE = "_nexo_prefill_message"
 
     fun build(
         options: AnthropicMessagesRequestOptions,
@@ -24,12 +25,16 @@ object AnthropicMessagesRequest {
         // 当前轮（最后一条真实用户消息之后）的助手消息都原样带回签名块：工具循环中逐轮保持
         // 同一前缀，缓存才能在每一轮续用；更早轮次统一去掉思考，形态在各轮之间同样稳定。
         val currentTurnStart = (messages.length() - 1 downTo 0).firstOrNull { index ->
-            messages.optJSONObject(index)?.let { it.optString("role") == "user" && !it.optBoolean("_nexo_observation") } == true
+            messages.optJSONObject(index)?.let {
+                it.optString("role") == "user" && !it.optBoolean("_nexo_observation") &&
+                    !it.optBoolean("_nexo_context_summary") && !it.optBoolean("_nexo_prompt_injection")
+            } == true
         } ?: -1
+        val lastObjectIndex = (messages.length() - 1 downTo 0).firstOrNull { messages.optJSONObject(it) != null } ?: -1
         for (index in 0 until messages.length()) {
             val message = messages.optJSONObject(index) ?: continue
             when (message.optString("role")) {
-                "system" -> providerMessageText(message.opt("content"))
+                "system", "developer" -> providerMessageText(message.opt("content"))
                     .takeIf { it.isNotBlank() }
                     ?.let(systemParts::add)
                 "user" -> appendTurn(
@@ -41,11 +46,15 @@ object AnthropicMessagesRequest {
                         }
                     },
                 )
-                "assistant" -> appendTurn(
-                    anthropicMessages,
-                    "assistant",
-                    convertAssistantContent(message, index > currentTurnStart),
-                )
+                "assistant" -> {
+                    val isInjectedPrefill = message.optBoolean("_nexo_prompt_injection")
+                    if (isInjectedPrefill && index != lastObjectIndex) continue
+                    val blocks = convertAssistantContent(message, index > currentTurnStart && !isInjectedPrefill)
+                    if (isInjectedPrefill) {
+                        for (block in 0 until blocks.length()) blocks.optJSONObject(block)?.put(TRANSIENT_BLOCK, true)
+                    }
+                    appendTurn(anthropicMessages, "assistant", blocks, isPrefill = isInjectedPrefill)
+                }
                 "tool" -> appendTurn(
                     anthropicMessages,
                     "user",
@@ -58,12 +67,38 @@ object AnthropicMessagesRequest {
                 )
             }
         }
+        // Anthropic Messages API requires messages[0].role == "user". Compacted histories or
+        // assistant-leading transcripts must never be sent with messages[0].role == "assistant".
+        val normalizedMessages = if (
+            anthropicMessages.length() > 0 &&
+            anthropicMessages.optJSONObject(0)?.optString("role") != "user"
+        ) {
+            JSONArray().apply {
+                put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put(
+                            "content",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("type", "text")
+                                    .put("text", "[Nexo 对话上下文续接：请基于以下已压缩的历史摘要继续处理。]"),
+                            ),
+                        ),
+                )
+                for (i in 0 until anthropicMessages.length()) {
+                    put(anthropicMessages.get(i))
+                }
+            }
+        } else {
+            anthropicMessages
+        }
 
         return JSONObject()
             .put("model", options.model)
             .put("max_tokens", defaultMaxTokens(options.model))
             .put("stream", true)
-            .put("messages", anthropicMessages)
+            .put("messages", normalizedMessages)
             .also { request ->
                 val system = systemParts.joinToString("\n\n").trim()
                 if (system.isNotBlank()) {
@@ -73,7 +108,7 @@ object AnthropicMessagesRequest {
                     converted.optJSONObject(converted.length() - 1)?.let(::cacheBreakpoint)
                     request.put("tools", converted)
                 }
-                markConversationBreakpoint(anthropicMessages)
+                markConversationBreakpoint(normalizedMessages)
                 options.applyModelPolicy(request)
             }
     }
@@ -86,20 +121,29 @@ object AnthropicMessagesRequest {
         block.put("cache_control", JSONObject().put("type", "ephemeral"))
 
     private fun markConversationBreakpoint(messages: JSONArray) {
-        val content = messages.optJSONObject(messages.length() - 1)?.optJSONArray("content") ?: return
-        val blocks = (0 until content.length()).mapNotNull(content::optJSONObject)
-        // 观察截图只活一轮，断点落在它之前才能被下一轮命中；思考块不可标记，空文本标记会被拒绝。
-        val target = blocks.lastOrNull { block ->
-            !block.optBoolean(TRANSIENT_BLOCK) && when (block.optString("type")) {
-                "text" -> block.optString("text").isNotEmpty()
-                "image", "tool_result", "tool_use", "document" -> true
-                else -> false
+        val lastIndex = messages.length() - 1
+        if (lastIndex < 0) return
+        val lastMessage = messages.optJSONObject(lastIndex)
+        // Do not place cache_control on a trailing assistant prefill; fall back to the preceding turn.
+        val candidateIndex = if (lastMessage?.optBoolean(PREFILL_MESSAGE) == true) lastIndex - 1 else lastIndex
+        if (candidateIndex >= 0) {
+            val content = messages.optJSONObject(candidateIndex)?.optJSONArray("content")
+            val blocks = if (content != null) (0 until content.length()).mapNotNull(content::optJSONObject) else emptyList()
+            // 观察截图只活一轮，断点落在它之前才能被下一轮命中；思考块不可标记，空文本标记会被拒绝。
+            val target = blocks.lastOrNull { block ->
+                !block.optBoolean(TRANSIENT_BLOCK) && when (block.optString("type")) {
+                    "text" -> block.optString("text").isNotEmpty()
+                    "image", "tool_result", "tool_use", "document" -> true
+                    else -> false
+                }
             }
+            target?.let(::cacheBreakpoint)
         }
-        target?.let(::cacheBreakpoint)
         // 标记只服务于选断点，发送前从所有消息中清除。
         for (message in 0 until messages.length()) {
-            val blocksOfMessage = messages.optJSONObject(message)?.optJSONArray("content") ?: continue
+            val msg = messages.optJSONObject(message) ?: continue
+            msg.remove(PREFILL_MESSAGE)
+            val blocksOfMessage = msg.optJSONArray("content") ?: continue
             for (block in 0 until blocksOfMessage.length()) blocksOfMessage.optJSONObject(block)?.remove(TRANSIENT_BLOCK)
         }
     }
@@ -108,14 +152,17 @@ object AnthropicMessagesRequest {
      * 同一批工具结果、随后的观察图片与用户补充必须落在同一条 user 消息里，且 tool_result 在前。
      * 官方接口会合并连续同角色消息，但兼容端点不一定这样做，会把第二条 tool_result 判为孤立块。
      */
-    private fun appendTurn(target: JSONArray, role: String, content: JSONArray) {
+    private fun appendTurn(target: JSONArray, role: String, content: JSONArray, isPrefill: Boolean = false) {
         val previous = target.optJSONObject(target.length() - 1)
         if (previous?.optString("role") != role) {
-            target.put(JSONObject().put("role", role).put("content", content))
+            val turn = JSONObject().put("role", role).put("content", content)
+            if (isPrefill) turn.put(PREFILL_MESSAGE, true)
+            target.put(turn)
             return
         }
         val merged = previous.getJSONArray("content")
         for (index in 0 until content.length()) merged.put(content.get(index))
+        if (isPrefill) previous.put(PREFILL_MESSAGE, true)
     }
 
     private fun defaultMaxTokens(model: String): Int =

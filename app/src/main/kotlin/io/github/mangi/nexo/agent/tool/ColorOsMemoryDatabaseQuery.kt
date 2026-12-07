@@ -30,6 +30,7 @@ internal object ColorOsMemoryDatabaseQuery {
             toolName = "search_personal_orders",
         )
         ColorOsMemoryBridgeProtocol.OPERATION_PLACES -> searchPlaces(database, args)
+        ColorOsMemoryBridgeProtocol.OPERATION_SYNC_INCREMENTAL -> syncIncremental(database, args)
         else -> error("COLOROS_MEMORY_OPERATION_UNSUPPORTED", "不支持的 ColorOS 系统记忆查询")
     }
 
@@ -195,6 +196,105 @@ internal object ColorOsMemoryDatabaseQuery {
             .toString()
     }
 
+    /**
+     * Watermarked incremental sync query: returns active rows strictly after `(since_ms, last_memory_id)`
+     * ordered ascending by `COALESCE(update_time, created_time, 0), memory_id` for deterministic pagination.
+     */
+    private fun syncIncremental(database: ColorOsMemoryReadDatabase, args: JSONObject): String {
+        val memoryColumns = database.tableColumns(MEMORIES_TABLE)
+        if (memoryColumns.isEmpty() || "memory_id" !in memoryColumns) {
+            return error("COLOROS_MEMORY_SCHEMA_UNSUPPORTED", "当前系统记忆数据库结构暂不受支持")
+        }
+        val projection = CORE_COLUMNS.filter(memoryColumns::contains)
+        val sinceMs = args.optLong("since_ms", 0L).coerceAtLeast(0L)
+        val lastMemoryId = args.optString("last_memory_id", "").trim()
+        val limit = args.optInt("limit", SYNC_DEFAULT_LIMIT).coerceIn(1, SYNC_MAX_LIMIT)
+        val hasUpdateTime = "update_time" in memoryColumns
+        val hasCreatedTime = "created_time" in memoryColumns
+        val watermarkExpr = when {
+            hasUpdateTime && hasCreatedTime ->
+                "MAX(COALESCE(CAST(${"update_time".sqlIdentifier()} AS INTEGER), 0), COALESCE(CAST(${"created_time".sqlIdentifier()} AS INTEGER), 0), 0)"
+            hasUpdateTime -> "MAX(COALESCE(CAST(${"update_time".sqlIdentifier()} AS INTEGER), 0), 0)"
+            hasCreatedTime -> "MAX(COALESCE(CAST(${"created_time".sqlIdentifier()} AS INTEGER), 0), 0)"
+            else -> "0"
+        }
+        val selectionParts = mutableListOf<String>()
+        val selectionArgs = mutableListOf<String>()
+        if ("deleted" in memoryColumns) selectionParts += "${"deleted".sqlIdentifier()}=0"
+        if ("recycle_time" in memoryColumns) selectionParts += "${"recycle_time".sqlIdentifier()}=0"
+        when {
+            lastMemoryId.isNotEmpty() -> {
+                selectionParts += "(($watermarkExpr) > CAST(? AS INTEGER) OR (($watermarkExpr) = CAST(? AS INTEGER) AND ${"memory_id".sqlIdentifier()} > ?))"
+                selectionArgs += sinceMs.toString()
+                selectionArgs += sinceMs.toString()
+                selectionArgs += lastMemoryId
+            }
+            sinceMs > 0L -> {
+                selectionParts += "(($watermarkExpr) > CAST(? AS INTEGER))"
+                selectionArgs += sinceMs.toString()
+            }
+        }
+        val orderBy = "($watermarkExpr) ASC, ${"memory_id".sqlIdentifier()} ASC"
+        val cursor = database.query(
+            MEMORIES_TABLE,
+            projection.sqlProjection(),
+            selectionParts.takeIf { it.isNotEmpty() }?.joinToString(" AND "),
+            selectionArgs.takeIf { it.isNotEmpty() }?.toTypedArray(),
+            null,
+            null,
+            orderBy,
+            (limit + 1).toString(),
+        )
+        val items = JSONArray()
+        var resultBytes = 0
+        var hasMore = false
+        var nextSinceMs = sinceMs
+        var nextLastMemoryId = lastMemoryId
+        cursor.use {
+            while (it.moveToNext()) {
+                if (items.length() >= limit) {
+                    hasMore = true
+                    break
+                }
+                val item = it.currentRow()
+                val memoryId = item.optString("memory_id").trim()
+                val updateTime = if (hasUpdateTime) item.optLong("update_time", 0L).coerceAtLeast(0L) else 0L
+                val createdTime = if (hasCreatedTime) item.optLong("created_time", 0L).coerceAtLeast(0L) else 0L
+                val updatedTs = maxOf(updateTime, createdTime)
+                item.put("sync_timestamp", updatedTs)
+                if (memoryId.isNotBlank()) {
+                    val details = relatedDetails(database, memoryId)
+                    if (details.length() > 0) item.put("details", details)
+                }
+                var serializedBytes = item.toString().toByteArray(StandardCharsets.UTF_8).size
+                if (resultBytes + serializedBytes > MAX_RESULT_BYTES && item.has("details")) {
+                    item.remove("details")
+                    item.put("details_truncated", true)
+                    serializedBytes = item.toString().toByteArray(StandardCharsets.UTF_8).size
+                }
+                if (resultBytes + serializedBytes > MAX_RESULT_BYTES) {
+                    hasMore = true
+                    break
+                }
+                items.put(item)
+                resultBytes += serializedBytes
+                if (updatedTs > nextSinceMs || (updatedTs == nextSinceMs && memoryId > nextLastMemoryId)) {
+                    nextSinceMs = updatedTs
+                    nextLastMemoryId = memoryId
+                }
+            }
+        }
+        return JSONObject()
+            .put("ok", true)
+            .put("tool", "sync_coloros_memories_incremental")
+            .put("items", items)
+            .put("count", items.length())
+            .put("has_more", hasMore)
+            .put("next_since_ms", nextSinceMs)
+            .put("next_last_memory_id", nextLastMemoryId)
+            .toString()
+    }
+
     private fun relatedDetails(database: ColorOsMemoryReadDatabase, memoryId: String): JSONObject =
         JSONObject().also { details ->
             DETAIL_SPECS.forEach { spec ->
@@ -304,6 +404,8 @@ internal object ColorOsMemoryDatabaseQuery {
     private const val MEMORIES_TABLE = "memories"
     private const val DEFAULT_LIMIT = 10
     private const val MAX_LIMIT = 30
+    private const val SYNC_DEFAULT_LIMIT = 25
+    private const val SYNC_MAX_LIMIT = 50
     private const val RELATED_LIMIT = 3
     private const val MAX_FIELD_CHARS = 4_000
     private const val MAX_RESULT_BYTES = 240 * 1024

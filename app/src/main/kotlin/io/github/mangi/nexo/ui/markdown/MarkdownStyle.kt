@@ -14,8 +14,10 @@ import io.github.mangi.nexo.ui.app.LocalAppearanceSettings
 import io.github.mangi.nexo.ui.components.NexoCleanSquareSans
 import io.github.mangi.nexo.ui.components.NexoDengXianSc
 import io.github.mangi.nexo.ui.components.NexoGeometricSans
+import io.github.mangi.nexo.ui.components.NexoHarmonySansSc
 import io.github.mangi.nexo.ui.components.NexoMonospace
 import io.github.mangi.nexo.ui.components.NexoNotoSansSc
+import io.github.mangi.nexo.ui.components.NexoOppoSans
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** 正文与思考共用同一套渲染器，只在字号、颜色与留白上区分层级。 */
@@ -55,47 +57,63 @@ internal class MarkdownStyle(
 ) {
     fun heading(level: Int): TextStyle = headings[(level - 1).coerceIn(0, headings.lastIndex)]
 
-    /** 引用块内的弱化样式：文字退到次要色，结构与字号不变。 */
-    fun muted(): MarkdownStyle = MarkdownStyle(
-        tone = tone,
-        body = body.copy(color = secondaryColor),
-        headings = headings.map { it.copy(color = secondaryColor) },
-        code = code,
-        table = table.copy(color = secondaryColor),
-        textColor = secondaryColor,
-        secondaryColor = secondaryColor,
-        markerColor = markerColor,
-        dividerColor = dividerColor,
-        codeBackground = codeBackground,
-        tableHeaderBackground = tableHeaderBackground,
-        inline = inline,
-        paragraphGapScale = paragraphGapScale,
-        codeWrap = codeWrap,
-        tableDensity = tableDensity,
-        headingGapScale = headingGapScale,
-        listIndentScale = listIndentScale,
-        quotePaddingScale = quotePaddingScale,
-        codePaddingScale = codePaddingScale,
-        tableColumnPaddingScale = tableColumnPaddingScale,
-        codeCornerRadiusDp = codeCornerRadiusDp,
-        quoteBarWidthDp = quoteBarWidthDp,
-        quoteBgAlpha = quoteBgAlpha,
-        listItemGapScale = listItemGapScale,
-        tableCornerRadiusDp = tableCornerRadiusDp,
-    )
+    /** 引用块内的弱化样式：文字退到次要色，结构与字号不变；按实例缓存避免重复分配。 */
+    private val cachedMuted: MarkdownStyle by lazy(LazyThreadSafetyMode.NONE) {
+        MarkdownStyle(
+            tone = tone,
+            body = body.copy(color = secondaryColor),
+            headings = headings.map { it.copy(color = secondaryColor) },
+            code = code,
+            table = table.copy(color = secondaryColor),
+            textColor = secondaryColor,
+            secondaryColor = secondaryColor,
+            markerColor = markerColor,
+            dividerColor = dividerColor,
+            codeBackground = codeBackground,
+            tableHeaderBackground = tableHeaderBackground,
+            inline = inline,
+            paragraphGapScale = paragraphGapScale,
+            codeWrap = codeWrap,
+            tableDensity = tableDensity,
+            headingGapScale = headingGapScale,
+            listIndentScale = listIndentScale,
+            quotePaddingScale = quotePaddingScale,
+            codePaddingScale = codePaddingScale,
+            tableColumnPaddingScale = tableColumnPaddingScale,
+            codeCornerRadiusDp = codeCornerRadiusDp,
+            quoteBarWidthDp = quoteBarWidthDp,
+            quoteBgAlpha = quoteBgAlpha,
+            listItemGapScale = listItemGapScale,
+            tableCornerRadiusDp = tableCornerRadiusDp,
+        )
+    }
+
+    fun muted(): MarkdownStyle = cachedMuted
 }
 
 @Composable
 internal fun rememberMarkdownStyle(tone: MarkdownTone): MarkdownStyle {
     val colors = MiuixTheme.colorScheme
     val textStyles = MiuixTheme.textStyles
-    val typography = LocalAppearanceSettings.current.messageTypography.normalized()
-    return remember(tone, colors, textStyles, typography) {
+    val rawAppearance = LocalAppearanceSettings.current
+    val appearance = remember(rawAppearance) { rawAppearance.normalized() }
+    val typography = remember(appearance.messageTypography) { appearance.messageTypography.normalized() }
+    val chatFontScale = appearance.chatFontScale
+    val chatLineHeightMul = appearance.chatLineHeightMultiplier
+    val chatCodeScale = appearance.chatCodeFontScale
+    val densityGapMul = when (appearance.chatDensity) {
+        "COMPACT" -> 0.78f
+        "AIRY" -> 1.28f
+        else -> 1.0f
+    }
+    return remember(tone, colors, textStyles, typography, chatFontScale, chatLineHeightMul, chatCodeScale, densityGapMul) {
         val answer = tone == MarkdownTone.Answer
         val textColor = if (answer) colors.onSurface else colors.onSurfaceVariantSummary
+        val effectiveBodySize = (if (answer) typography.bodySize * chatFontScale else typography.thinkingSize * chatFontScale)
+        val effectiveLineHeight = (if (answer) typography.lineHeight else typography.thinkingLineHeight) * chatFontScale * chatLineHeightMul
         val body = (if (answer) textStyles.body1 else textStyles.body2).copy(
-            fontSize = (if (answer) typography.bodySize else typography.thinkingSize).sp,
-            lineHeight = (if (answer) typography.lineHeight else typography.thinkingLineHeight).sp,
+            fontSize = effectiveBodySize.sp,
+            lineHeight = effectiveLineHeight.sp,
             fontFamily = messageFontFamily(typography.font) ?: textStyles.body1.fontFamily,
             fontWeight = if (answer && typography.bodyWeight != 0) FontWeight(typography.bodyWeight)
                 else (if (answer) textStyles.body1 else textStyles.body2).fontWeight,
@@ -115,24 +133,26 @@ internal fun rememberMarkdownStyle(tone: MarkdownTone): MarkdownStyle {
             listOf(body.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold))
         }
         val scaledHeadings = headings.map { heading ->
-            val bodyScale = if (answer) typography.bodySize / 16f else typography.thinkingSize / 14f
+            val bodyScale = if (answer) effectiveBodySize / 16f else (typography.thinkingSize * chatFontScale) / 14f
             heading.copy(
                 fontSize = (heading.fontSize.value * typography.headingScale * bodyScale).sp,
-                lineHeight = (heading.lineHeight.value * typography.headingScale * bodyScale).sp,
+                lineHeight = (heading.lineHeight.value * typography.headingScale * bodyScale * chatLineHeightMul).sp,
                 fontWeight = FontWeight(typography.headingWeight),
             )
         }
+        val effectiveCodeSize = (if (answer) typography.codeSize else (typography.codeSize - 1).coerceAtLeast(10f)) * chatCodeScale
+        val effectiveTableSize = typography.tableSize * chatFontScale
         MarkdownStyle(
             tone = tone,
             body = body,
             headings = scaledHeadings,
             code = TextStyle(
                 fontFamily = FontFamily.Monospace,
-                fontSize = (if (answer) typography.codeSize else (typography.codeSize - 1).coerceAtLeast(10f)).sp,
-                lineHeight = (typography.codeSize * typography.codeLineHeightScale).sp,
+                fontSize = effectiveCodeSize.sp,
+                lineHeight = (effectiveCodeSize * typography.codeLineHeightScale * chatLineHeightMul).sp,
                 color = textColor,
             ),
-            table = body.copy(fontSize = typography.tableSize.sp, lineHeight = (typography.tableSize * 1.5f).sp),
+            table = body.copy(fontSize = effectiveTableSize.sp, lineHeight = (effectiveTableSize * 1.5f * chatLineHeightMul).sp),
             textColor = textColor,
             secondaryColor = colors.onSurfaceVariantSummary,
             markerColor = if (answer) colors.onSurface.copy(alpha = 0.55f) else colors.onSurfaceVariantSummary,
@@ -142,11 +162,11 @@ internal fun rememberMarkdownStyle(tone: MarkdownTone): MarkdownStyle {
             inline = MarkdownInlineStyle(
                 linkColor = colors.primary,
                 codeBackground = colors.onSurface.copy(alpha = typography.inlineCodeBgAlpha.coerceIn(0.02f, 0.24f)),
-                codeFontScale = typography.inlineCodeScale.coerceIn(0.75f, 1.05f),
+                codeFontScale = (typography.inlineCodeScale * chatCodeScale).coerceIn(0.75f, 1.15f),
             ),
-            paragraphGapScale = typography.paragraphGapScale,
+            paragraphGapScale = typography.paragraphGapScale * densityGapMul,
             codeWrap = typography.codeWrap,
-            tableDensity = typography.tableDensity,
+            tableDensity = typography.tableDensity * densityGapMul,
             headingGapScale = typography.headingGapScale,
             listIndentScale = typography.listIndentScale,
             quotePaddingScale = typography.quotePaddingScale,
@@ -155,7 +175,7 @@ internal fun rememberMarkdownStyle(tone: MarkdownTone): MarkdownStyle {
             codeCornerRadiusDp = typography.codeCornerRadiusDp,
             quoteBarWidthDp = typography.quoteBarWidthDp,
             quoteBgAlpha = typography.quoteBgAlpha,
-            listItemGapScale = typography.listItemGapScale,
+            listItemGapScale = typography.listItemGapScale * densityGapMul,
             tableCornerRadiusDp = typography.tableCornerRadiusDp,
         )
     }
@@ -188,6 +208,8 @@ private const val THINKING_GAP_SCALE = 0.75f
 
 internal fun messageFontFamily(font: MessageFont): FontFamily? = when (font) {
     MessageFont.FOLLOW_INTERFACE -> null
+    MessageFont.OPPO_SANS -> NexoOppoSans
+    MessageFont.HARMONYOS_SANS -> NexoHarmonySansSc
     MessageFont.SYSTEM -> FontFamily.Default
     MessageFont.NOTO_SANS_SC -> NexoNotoSansSc
     MessageFont.NOTO_SERIF_SC -> NexoNotoSansSc
@@ -203,10 +225,14 @@ internal fun messageFontFamily(font: MessageFont): FontFamily? = when (font) {
 
 @Composable
 internal fun messageBodyTextStyle(): TextStyle {
-    val typography = LocalAppearanceSettings.current.messageTypography.normalized()
+    val rawAppearance = LocalAppearanceSettings.current
+    val appearance = remember(rawAppearance) { rawAppearance.normalized() }
+    val typography = remember(appearance.messageTypography) { appearance.messageTypography.normalized() }
     val base = MiuixTheme.textStyles.body1
-    return remember(typography, base) {
-        base.copy(fontSize = typography.bodySize.sp, lineHeight = typography.lineHeight.sp,
+    return remember(typography, appearance.chatFontScale, appearance.chatLineHeightMultiplier, base) {
+        val scaledSize = typography.bodySize * appearance.chatFontScale
+        val scaledLineHeight = typography.lineHeight * appearance.chatFontScale * appearance.chatLineHeightMultiplier
+        base.copy(fontSize = scaledSize.sp, lineHeight = scaledLineHeight.sp,
             fontFamily = messageFontFamily(typography.font) ?: base.fontFamily,
             fontWeight = if (typography.bodyWeight == 0) base.fontWeight else FontWeight(typography.bodyWeight),
             letterSpacing = typography.bodyLetterSpacing.takeUnless { it == 0f }?.sp ?: base.letterSpacing)

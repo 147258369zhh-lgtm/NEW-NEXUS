@@ -30,10 +30,28 @@ class StdioPresetsTest {
             assertSame(draft, McpPresetServerIds.installedStdio(listOf(draft), row.id))
             assertNull(McpPresetServerIds.installedStdio(listOf(stored.copy(transportType = "http")), row.id))
             if (row.id == "playwright") assertEquals("nexo-playwright-mcp", draft.stdioCommand)
-            else assertTrue(draft.stdioArguments.contains("--offline"))
+            else {
+                assertFalse("${row.id} must not hardcode --offline by default", draft.stdioArguments.contains("--offline"))
+                assertFalse("${row.id} must not hardcode --no by default", draft.stdioArguments.contains("--no"))
+                if (recipe.runner == "npx") assertEquals(listOf("-y", "--"), draft.stdioArguments.take(2))
+                val offlineDraft = recipe.draft(row, McpExecutionTarget.DEBIAN, "fixture-project", offlineOnly = true)
+                assertTrue("${row.id} offline toggle must re-add --offline", offlineDraft.stdioArguments.contains("--offline"))
+            }
             assertFalse(draft.enabled)
             assertEquals("proot", draft.linuxBackend)
+            val chrootDraft = recipe.draft(row, McpExecutionTarget.DEBIAN, "fixture-project", linuxBackend = "chroot")
+            assertEquals("chroot", chrootDraft.linuxBackend)
             assertTrue(draft.launchCommand.isEmpty() && draft.url.isEmpty())
+        }
+        val mongoEntry = entries.single { it.id == "mongodb" }
+        val mongoRecipe = local.getValue("mongodb")
+        assertTrue(mongoRecipe.needsConnectionString)
+        val customUri = "mongodb+srv://user:pass@cluster.example.net/mydb"
+        val mongoDraft = mongoRecipe.draft(mongoEntry, McpExecutionTarget.DEBIAN, "", linuxBackend = "chroot", connectionString = customUri)
+        assertTrue(mongoDraft.stdioArguments.contains(customUri))
+        assertFalse(mongoDraft.stdioArguments.contains("mongodb://127.0.0.1:27017"))
+        assertThrows(IllegalArgumentException::class.java) {
+            mongoRecipe.draft(mongoEntry, McpExecutionTarget.DEBIAN, "", connectionString = "http://not-mongo")
         }
     }
 }

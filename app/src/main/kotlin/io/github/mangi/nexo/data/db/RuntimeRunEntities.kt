@@ -8,7 +8,13 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.Relation
 
-@Entity(tableName = "runtime_results")
+@Entity(
+    tableName = "runtime_results",
+    indices = [
+        Index(value = ["handoff_source", "created_at", "run_id"]),
+        Index(value = ["created_at", "run_id"]),
+    ],
+)
 internal data class RuntimeResultEntity(
     @PrimaryKey @ColumnInfo(name = "run_id") val runId: String,
     @ColumnInfo(name = "handoff_id") val handoffId: String,
@@ -43,7 +49,10 @@ internal data class RuntimeResultHeader(
     @ColumnInfo(name = "created_at") val createdAt: Long,
 )
 
-@Entity(tableName = "runtime_archive_runs")
+@Entity(
+    tableName = "runtime_archive_runs",
+    indices = [Index(value = ["created_at"])],
+)
 internal data class RuntimeArchiveRunEntity(
     @PrimaryKey @ColumnInfo(name = "archive_run_id") val archiveRunId: String,
     @ColumnInfo(name = "run_id") val runId: String,
@@ -94,7 +103,13 @@ internal data class RuntimeArchiveRunWithEvents(
     val events: List<RuntimeArchiveEventEntity>,
 )
 
-@Entity(tableName = "runtime_inflight_runs")
+@Entity(
+    tableName = "runtime_inflight_runs",
+    indices = [
+        Index(value = ["owner_instance_id", "updated_at"]),
+        Index(value = ["created_at"]),
+    ],
+)
 internal data class RuntimeInFlightRunEntity(
     @ColumnInfo(name = "transcript_json", defaultValue = "'[]'") val transcriptJson: String = "[]",
     @PrimaryKey @ColumnInfo(name = "run_id") val runId: String,

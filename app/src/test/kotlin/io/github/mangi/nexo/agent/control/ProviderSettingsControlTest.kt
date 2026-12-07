@@ -25,7 +25,7 @@ class ProviderSettingsControlTest {
     private val context get() = RuntimeEnvironment.getApplication()
     private val plane get() = NexoSettingsControlPlane.get(context)
     private val service get() = ProviderSettingsService(context)
-    @Before fun setup() { NexoDatabase.closeForTests(); context.deleteDatabase("nexo.db"); SettingsDataStore.init(context); ProviderRepository.init(context, testProviderApiKeyCipher()) }
+    @Before fun setup() { NexoDatabase.closeForTests(); io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context); SettingsDataStore.init(context); ProviderRepository.init(context, testProviderApiKeyCipher()) }
     @After fun close() = NexoDatabase.closeForTests()
 
     private suspend fun approveUndo(id: String) = coroutineScope {

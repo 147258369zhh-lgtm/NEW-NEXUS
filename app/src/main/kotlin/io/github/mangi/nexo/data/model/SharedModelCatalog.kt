@@ -50,7 +50,7 @@ internal fun ProviderSetting.chatSelectionIssue(model: Model): String? = when {
     !model.isEnabled -> "模型已停用"
     authMode != ProviderAuthModes.API_KEY && !ProviderAuthModes.isOAuth(authMode) -> "不支持的连接方式"
     !hasUsableConnection() -> "连接未配置"
-    !isMagpieModelCompatible(model) -> "此模型的自定义请求头或请求体不受内置喜鹊支持"
+    !isMagpieModelCompatible(model) -> "此模型的自定义请求头或请求体不受内置网关支持"
     !model.catalogAcceptsChat() -> "此处需要支持文本对话的模型"
     else -> null
 }

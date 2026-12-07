@@ -3,6 +3,7 @@ package io.github.mangi.nexo.agent.voice
 import android.content.ComponentName
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.Messenger
 import android.os.SystemClock
 import android.service.voice.VoiceInteractionSession
 import io.github.mangi.nexo.agent.media.AgentImageCodec
@@ -18,16 +19,27 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Session 与浮窗同进程共享一次唤醒的快照，关闭或替换后不再接纳迟到结果。 */
+/**
+ * 一次助理唤醒的屏幕上下文采集器。
+ * 提供 [appContext] 时通过 [AssistantScreenContextBridge] 原子落盘并提供跨进程就绪通知，
+ * 即使主进程静态内存为空也可完整解析文本与 WebP 截图。
+ */
 internal class NexoAssistantScreenContext(
     showFlags: Int,
     private val foregroundApps: List<ComponentName>,
+    appContext: Context? = null,
 ) {
     val id: String = UUID.randomUUID().toString()
+    private val appContext: Context? = appContext?.applicationContext
+    private val producerChannel: AssistantScreenContextBridge.ProducerChannel? =
+        if (this.appContext != null) AssistantScreenContextBridge.ProducerChannel(id) else null
+    val readyMessenger: Messenger? get() = producerChannel?.messenger
+
     private val capturedAt = System.currentTimeMillis()
     private val startedAt = SystemClock.elapsedRealtime()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val ready = CompletableDeferred<Unit>()
+    private val persistLock = Any()
     private val activities = mutableMapOf<Int, Pair<Boolean, String>>()
     private val receivedActivities = mutableSetOf<Int>()
     private var expectedActivities = 1
@@ -37,8 +49,12 @@ internal class NexoAssistantScreenContext(
     private var screenshotReceived = false
     private var image: AgentModelClient.ModelImage? = null
     private var closed = false
+    private var persistRevision = 0L
+    private var lastPersistedRevision = 0L
 
-    init { completeIfReady() }
+    init {
+        persistCurrentState(webpBytes = null, webpWidth = null, webpHeight = null)
+    }
 
     fun acceptAssist(context: Context, state: VoiceInteractionSession.AssistState) {
         synchronized(this) {
@@ -55,13 +71,14 @@ internal class NexoAssistantScreenContext(
                 AndroidAgentLogger.warn("助理应用上下文解析失败: type=${exception.javaClass.simpleName}")
                 "应用内容读取失败"
             }
-            synchronized(this@NexoAssistantScreenContext) {
-                if (closed) return@synchronized
+            val update = synchronized(this@NexoAssistantScreenContext) {
+                if (closed) return@synchronized null
                 activities[state.index] = state.isFocused to text
                 pendingActivities--
                 assistComplete = pendingActivities == 0 && receivedActivities.size >= expectedActivities
-                completeIfReady()
+                capturePersistUpdateLocked()
             }
+            if (update != null) commitPersistUpdate(update, webpBytes = null, webpWidth = null, webpHeight = null)
         }
     }
 
@@ -74,18 +91,31 @@ internal class NexoAssistantScreenContext(
             screenshotReceived = true
         }
         val job = scope.launch {
+            val width = bitmap?.takeUnless(Bitmap::isRecycled)?.width
+            val height = bitmap?.takeUnless(Bitmap::isRecycled)?.height
+            val webpBytes = try {
+                if (appContext != null && bitmap != null) AssistantScreenContextBridge.encodeWebp(bitmap) else null
+            } catch (exception: Exception) {
+                AndroidAgentLogger.warn("助理截图 WebP 编码失败: type=${exception.javaClass.simpleName}")
+                null
+            }
             val capturedImage = try {
-                bitmap?.let { AgentImageCodec.fromScreenContextBitmap(it, source = "assistant_screen_context") }
+                when {
+                    webpBytes != null -> AssistantScreenContextBridge.modelImageFromWebp(webpBytes, width, height)
+                    bitmap != null -> AgentImageCodec.fromScreenContextBitmap(bitmap, source = "assistant_screen_context")
+                    else -> null
+                }
             } catch (exception: Exception) {
                 AndroidAgentLogger.warn("助理截图编码失败: type=${exception.javaClass.simpleName}")
                 null
             }
-            synchronized(this@NexoAssistantScreenContext) {
-                if (closed) return@synchronized
+            val update = synchronized(this@NexoAssistantScreenContext) {
+                if (closed) return@synchronized null
                 image = capturedImage
                 screenshotComplete = true
-                completeIfReady()
+                capturePersistUpdateLocked()
             }
+            if (update != null) commitPersistUpdate(update, webpBytes, width, height)
         }
         // 即使任务在执行前取消，也要释放系统回调交付的 Bitmap。
         job.invokeOnCompletion { if (bitmap != null && !bitmap.isRecycled) bitmap.recycle() }
@@ -96,18 +126,7 @@ internal class NexoAssistantScreenContext(
         if (remaining > 0) withTimeoutOrNull(remaining) { ready.await() }
         return synchronized(this) {
             if (closed) return@synchronized Snapshot()
-            val text = buildString {
-                appendLine("采集时间（Unix 毫秒）：$capturedAt；这是助理唤醒时的画面，不代表操作后的实时状态。")
-                if (foregroundApps.isNotEmpty()) {
-                    appendLine("前台应用：" + foregroundApps.take(MAX_ACTIVITIES)
-                        .joinToString { it.flattenToShortString().take(512) })
-                }
-                appendLine(if (image != null) "本次已附屏幕截图。" else "系统未提供可用截图。")
-                if (activities.isEmpty()) appendLine("系统尚未提供应用内容。")
-                activities.entries.sortedWith(compareByDescending<Map.Entry<Int, Pair<Boolean, String>>> { it.value.first }
-                    .thenBy { it.key }).take(MAX_ACTIVITIES).forEach { appendLine(it.value.second) }
-            }
-            Snapshot(AssistantScreenContextProjection.bound(text), image)
+            Snapshot(buildBoundedTextLocked(), image)
         }
     }
 
@@ -118,11 +137,68 @@ internal class NexoAssistantScreenContext(
             activities.clear()
             ready.complete(Unit)
         }
+        synchronized(persistLock) {
+            appContext?.let { AssistantScreenContextBridge.release(it, id) }
+        }
+        producerChannel?.notifyReleased()
         scope.cancel()
     }
 
-    private fun completeIfReady() {
-        if (assistComplete && screenshotComplete) ready.complete(Unit)
+    private data class PersistUpdate(val revision: Long, val text: String, val isReady: Boolean)
+
+    private fun capturePersistUpdateLocked(): PersistUpdate {
+        val rev = ++persistRevision
+        return PersistUpdate(rev, buildBoundedTextLocked(), assistComplete && screenshotComplete)
+    }
+
+    private fun persistCurrentState(webpBytes: ByteArray?, webpWidth: Int?, webpHeight: Int?) {
+        val update = synchronized(this) {
+            if (closed) return
+            capturePersistUpdateLocked()
+        }
+        commitPersistUpdate(update, webpBytes, webpWidth, webpHeight)
+    }
+
+    private fun commitPersistUpdate(update: PersistUpdate, webpBytes: ByteArray?, webpWidth: Int?, webpHeight: Int?) {
+        val ctx = appContext
+        if (ctx != null) {
+            synchronized(persistLock) {
+                if (closed || update.revision < lastPersistedRevision) return
+                runCatching {
+                    AssistantScreenContextBridge.write(
+                        context = ctx,
+                        id = id,
+                        text = update.text,
+                        screenshotWebpBytes = webpBytes,
+                        screenshotWidth = webpWidth,
+                        screenshotHeight = webpHeight,
+                        ready = update.isReady,
+                    )
+                }.onFailure { err ->
+                    AndroidAgentLogger.warn("助理屏幕上下文写入失败: type=${err.javaClass.simpleName}")
+                }
+                lastPersistedRevision = update.revision
+            }
+        }
+        if (update.isReady) {
+            ready.complete(Unit)
+            producerChannel?.notifyReady()
+        }
+    }
+
+    private fun buildBoundedTextLocked(): String {
+        val text = buildString {
+            appendLine("采集时间（Unix 毫秒）：$capturedAt；这是助理唤醒时的画面，不代表操作后的实时状态。")
+            if (foregroundApps.isNotEmpty()) {
+                appendLine("前台应用：" + foregroundApps.take(MAX_ACTIVITIES)
+                    .joinToString { it.flattenToShortString().take(512) })
+            }
+            appendLine(if (image != null) "本次已附屏幕截图。" else "系统未提供可用截图。")
+            if (activities.isEmpty()) appendLine("系统尚未提供应用内容。")
+            activities.entries.sortedWith(compareByDescending<Map.Entry<Int, Pair<Boolean, String>>> { it.value.first }
+                .thenBy { it.key }).take(MAX_ACTIVITIES).forEach { appendLine(it.value.second) }
+        }
+        return AssistantScreenContextProjection.bound(text)
     }
 
     data class Snapshot(val text: String = "", val image: AgentModelClient.ModelImage? = null)
@@ -133,23 +209,53 @@ internal class NexoAssistantScreenContext(
     }
 }
 
-/** 最多保留当前一次唤醒，Intent 只传 ID，不传图片或界面树。 */
+/**
+ * 兼容同进程内存缓存与跨进程 [AssistantScreenContextBridge] 文件 + IPC 传递：
+ * 即使消费进程静态内存为空，也可通过 [snapshot] 解析持久化上下文。
+ */
 internal object NexoAssistantScreenContexts {
     private var current: NexoAssistantScreenContext? = null
 
     @Synchronized
-    fun begin(flags: Int, foregroundApps: List<ComponentName>): NexoAssistantScreenContext {
+    fun begin(
+        flags: Int,
+        foregroundApps: List<ComponentName>,
+        context: Context? = null,
+    ): NexoAssistantScreenContext {
         current?.close()
-        return NexoAssistantScreenContext(flags, foregroundApps).also { current = it }
+        return NexoAssistantScreenContext(flags, foregroundApps, context).also { current = it }
     }
 
     @Synchronized
     fun find(id: String?): NexoAssistantScreenContext? = current?.takeIf { it.id == id }
+
+    suspend fun snapshot(
+        context: Context,
+        id: String?,
+        producerMessenger: Messenger? = null,
+    ): NexoAssistantScreenContext.Snapshot {
+        if (id.isNullOrBlank()) return NexoAssistantScreenContext.Snapshot()
+        find(id)?.let { inMemory ->
+            val result = inMemory.snapshot()
+            release(context, id)
+            return result
+        }
+        val bridged = AssistantScreenContextBridge.awaitAndConsume(context, id, producerMessenger)
+            ?: return NexoAssistantScreenContext.Snapshot()
+        return NexoAssistantScreenContext.Snapshot(bridged.text, bridged.image)
+    }
 
     @Synchronized
     fun release(id: String?) {
         if (current?.id != id) return
         current?.close()
         current = null
+    }
+
+    fun release(context: Context?, id: String?) {
+        release(id)
+        if (context != null && !id.isNullOrBlank()) {
+            AssistantScreenContextBridge.release(context.applicationContext, id)
+        }
     }
 }

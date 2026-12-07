@@ -3,7 +3,7 @@ package io.github.mangi.nexo.ui.pages.providers
 import android.widget.Toast
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -21,7 +21,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun ImageModelPreferences(generation: List<ModelSettingsOption>, editing: List<ModelSettingsOption>) {
-    val settings by remember { CloudToolsSettingsRepository.settingsFlow() }.collectAsState(initial = null)
+    val settings by remember { CloudToolsSettingsRepository.settingsFlow() }.collectAsStateWithLifecycle(initialValue = null)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var saving by remember { mutableStateOf(false) }
@@ -32,17 +32,14 @@ internal fun ImageModelPreferences(generation: List<ModelSettingsOption>, editin
             val disabledByPolicy = settings?.routes?.get(if (edit) "image_edit" else "image_generate")?.enabled == false
             val bindings = entries.map { ImageModelBinding(it.providerId, it.modelId) }
             val missing = selected != null && selected !in bindings
-            val labels = listOf("未指定默认") + entries.map { "${it.modelName} · ${it.providerName}" } +
+            val emptyLabel = if (entries.isEmpty() && !missing) "未配置" else "未指定默认"
+            val labels = listOf(emptyLabel) + entries.map { "${it.modelName} · ${it.providerName}" } +
                 if (missing) listOf("已选模型不可用") else emptyList()
             key(bindings, labels) {
                 NexoSettingsDropdownPreference(
                     items = labels, selectedIndex = if (missing) labels.lastIndex else bindings.indexOf(selected) + 1,
                     title = if (edit) "默认改图" else "默认生图",
-                    summary = when {
-                        disabledByPolicy -> "此能力已关闭；选择模型不会开启它"
-                        entries.isEmpty() -> "先到对应提供商启用支持此用途的图片模型"
-                        else -> "复用所选提供商的连接与 API Key"
-                    },
+                    summary = if (disabledByPolicy) "已关闭" else null,
                     modifier = Modifier.fillMaxWidth(), enabled = settings != null && !saving && (entries.isNotEmpty() || missing),
                     maxHeight = 320.dp,
                     onSelectedIndexChange = { index ->

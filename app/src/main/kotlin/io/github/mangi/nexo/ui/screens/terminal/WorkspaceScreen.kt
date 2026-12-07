@@ -45,7 +45,7 @@ import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -66,6 +66,7 @@ import io.github.mangi.nexo.ui.archiveRecordsContent
 import io.github.mangi.nexo.ui.archiveSettingsContent
 import io.github.mangi.nexo.agent.terminal.FileToolException
 import io.github.mangi.nexo.fork.files.WorkspaceSearchResult
+import io.github.mangi.nexo.ui.app.LocalNexoThemeTokens
 import io.github.mangi.nexo.ui.app.WorkspaceEntry
 import io.github.zhh_lgtm.nexo.application.api.ArtifactRecord
 import io.github.zhh_lgtm.nexo.application.api.ArtifactStatus
@@ -142,6 +143,7 @@ private fun WorkspaceScreenContent(
     projectId: String? = null,
     archiveNavigation: ArchiveWorkspaceNavigation? = null,
 ) {
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
     val context = LocalContext.current
     val resources = LocalResources.current
     val store = remember(context.applicationContext, initialPath) { WorkspaceFileStore(context, boundaryPath = initialPath) }
@@ -195,7 +197,7 @@ private fun WorkspaceScreenContent(
     }
     val archiveSettings by remember(context.applicationContext) {
         GeneratedFilesArchiveSettingsStore.observe(context.applicationContext)
-    }.collectAsState(initial = initialArchiveSettings)
+    }.collectAsStateWithLifecycle(initialValue = initialArchiveSettings)
     var artifacts by remember { mutableStateOf<List<ArtifactRecord>>(emptyList()) }
 
     fun reportError(error: Throwable) {
@@ -456,11 +458,7 @@ private fun WorkspaceScreenContent(
         }
         message?.let { current ->
             item(key = "message") {
-                Card(
-                    modifier = Modifier
-                        .padding(horizontal = 16.dp)
-                        .padding(bottom = 12.dp),
-                ) {
+                Card(Modifier.padding(horizontal = pageHorizontal).padding(bottom = 12.dp)) {
                     BasicComponent(
                         title = current.text,
                         titleColor = BasicComponentDefaults.titleColor(
@@ -515,7 +513,7 @@ private fun WorkspaceScreenContent(
         }
         if (showFileTabs) item(key = "location") {
             SmallTitle("当前位置")
-            Card(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
+            Card(Modifier.padding(horizontal = pageHorizontal).padding(bottom = 12.dp)) {
                 BasicComponent(
                     title = if (path.isBlank()) "工作区根目录" else path.substringAfterLast('/'),
                     summary = path.takeIf { '/' in it },
@@ -534,11 +532,7 @@ private fun WorkspaceScreenContent(
             }
         }
         item(key = "search") {
-            Card(
-                modifier = Modifier
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 12.dp),
-            ) {
+            Card(Modifier.padding(horizontal = pageHorizontal).padding(bottom = 12.dp)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -661,11 +655,7 @@ private fun WorkspaceScreenContent(
         }
         clipboard?.let { pending ->
             item(key = "clipboard") {
-                Card(
-                    modifier = Modifier
-                        .padding(horizontal = 16.dp)
-                        .padding(bottom = 12.dp),
-                ) {
+                Card(Modifier.padding(horizontal = pageHorizontal).padding(bottom = 12.dp)) {
                     ArrowPreference(
                         title = stringResource(
                             if (pending.move) R.string.capability_workspace_move_pending else R.string.capability_workspace_copy_pending,
@@ -828,11 +818,7 @@ private fun WorkspaceScreenContent(
         if (artifacts.isNotEmpty()) {
             item(key = "workspace-artifacts") {
                 SmallTitle("最近成果")
-                Card(
-                    modifier = Modifier
-                        .padding(horizontal = 16.dp)
-                        .padding(bottom = 12.dp),
-                ) {
+                Card(Modifier.padding(horizontal = pageHorizontal).padding(bottom = 12.dp)) {
                     artifacts.take(5).forEach { artifact ->
                         val status = when (artifact.status) {
                             ArtifactStatus.VERIFIED -> stringResource(R.string.capability_workspace_artifact_verified)
@@ -843,14 +829,23 @@ private fun WorkspaceScreenContent(
                             title = artifact.label,
                             summary = "${artifact.path} · $status",
                             onClick = {
-                                val parent = artifact.path.substringBeforeLast('/', "")
-                                path = parent
-                                searchText = ""
+                                previewTarget = WorkspaceEntry(
+                                    path = artifact.path,
+                                    name = artifact.label.ifBlank { artifact.path.substringAfterLast('/') },
+                                    directory = false,
+                                    size = 0L,
+                                )
                             },
                         )
                     }
                 }
             }
+        }
+        if (initialPath.isEmpty()) item(key = "artifact-bus") {
+            WorkspaceArtifactBusSection(
+                onOpenWorkspaceFolder = { folder -> path = folder; searchText = "" },
+                onFeedback = { text, isError -> message = WorkspaceMessage(text, isError) },
+            )
         }
     }
 
@@ -991,8 +986,9 @@ private fun UnifiedStorageRootSummaryCard(
     onSyncExisting: () -> Unit,
     onOpenSettings: (() -> Unit)?,
 ) {
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
     SmallTitle("Nexo 统一存储总目录")
-    Card(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
+    Card(Modifier.padding(horizontal = pageHorizontal).padding(bottom = 12.dp)) {
         val rootDisplay = settings.displayName.removePrefix("primary:").ifBlank { settings.tree }
         ArrowPreference(
             title = if (settings.configured) "已指定总目录：$rootDisplay" else "一键指定软件总目录",
@@ -1082,8 +1078,9 @@ private fun WorkspaceConfigurationCard(
     onUpdateCategory: ((GeneratedFilesArchiveSettings) -> GeneratedFilesArchiveSettings) -> Unit = {},
     onSyncExisting: () -> Unit = {},
 ) {
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
     SmallTitle("Nexo 统一存储总目录")
-    Card(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
+    Card(Modifier.padding(horizontal = pageHorizontal).padding(bottom = 12.dp)) {
         ArrowPreference(
             title = "软件统一总目录",
             summary = settings.displayName.removePrefix("primary:").takeIf(String::isNotBlank) ?: "尚未指定 · 点此一键选择外部文件夹",
@@ -1115,7 +1112,7 @@ private fun WorkspaceConfigurationCard(
         }
     }
     SmallTitle("子目录自动分类开关")
-    Card(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
+    Card(Modifier.padding(horizontal = pageHorizontal).padding(bottom = 12.dp)) {
         BasicComponent(
             title = "按业务来源自动建子文件夹",
             summary = "在总目录下自动创建：对话文件 / 会议室 / 定时任务 / 插件导出 / 自动备份 / 应用成果（单文件上限 256MB）",
@@ -1158,7 +1155,7 @@ private fun WorkspaceConfigurationCard(
         )
     }
     SmallTitle("设备存储")
-    Card(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
+    Card(Modifier.padding(horizontal = pageHorizontal).padding(bottom = 12.dp)) {
         ArrowPreference(
             title = stringResource(R.string.capability_workspace_public),
             summary = if (publicAccess) stringResource(R.string.capability_workspace_public_granted)
@@ -1179,7 +1176,8 @@ private fun LegacyWorkspaceConfigurationCard(
     onPublicAccess: () -> Unit,
     actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
 ) {
-    Card(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
+    Card(Modifier.padding(horizontal = pageHorizontal, vertical = 8.dp)) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("文件工作区", style = MiuixTheme.textStyles.body1)
@@ -1201,6 +1199,7 @@ private fun LegacyWorkspaceConfigurationCard(
 
 @Composable
 internal fun WorkspaceHomePanel(onOpenFiles: () -> Unit) {
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
     val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
@@ -1210,7 +1209,7 @@ internal fun WorkspaceHomePanel(onOpenFiles: () -> Unit) {
     }
     val archiveSettings by remember(context.applicationContext) {
         GeneratedFilesArchiveSettingsStore.observe(context.applicationContext)
-    }.collectAsState(initial = initialArchiveSettings)
+    }.collectAsStateWithLifecycle(initialValue = initialArchiveSettings)
     var publicAccess by remember { mutableStateOf(Environment.isExternalStorageManager()) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<WorkspaceMessage?>(null) }
@@ -1262,7 +1261,8 @@ internal fun WorkspaceHomePanel(onOpenFiles: () -> Unit) {
                     icon = Icons.Rounded.FolderOpen, modifier = Modifier.weight(1f))
             })
         message?.let { current ->
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
+            Row(Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(current.text, modifier = Modifier.weight(1f), style = MiuixTheme.textStyles.footnote1,
                     color = if (current.isError) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary)
@@ -1391,63 +1391,7 @@ private fun WorkspacePreviewDialog(
     entry: WorkspaceEntry,
     store: WorkspaceFileStore,
     onDismiss: () -> Unit,
-) {
-    var preview by remember(entry.path) { mutableStateOf<WorkspacePreview?>(null) }
-    var failed by remember(entry.path) { mutableStateOf(false) }
-    LaunchedEffect(entry.path) {
-        try {
-            preview = store.preview(entry.path)
-        } catch (_: Throwable) {
-            failed = true
-        }
-    }
-    WindowDialog(
-        show = true,
-        title = entry.name,
-        summary = Formatter.formatShortFileSize(androidx.compose.ui.platform.LocalContext.current, entry.size),
-        onDismissRequest = onDismiss,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 560.dp)
-                .verticalScroll(rememberScrollState()),
-        ) {
-            val current = preview
-            when {
-                failed -> Text(
-                    stringResource(R.string.capability_workspace_preview_failed),
-                    color = MiuixTheme.colorScheme.error,
-                    style = MiuixTheme.textStyles.body2,
-                )
-                current == null -> Box(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                    contentAlignment = Alignment.Center,
-                ) { InfiniteProgressIndicator(size = 24.dp) }
-                current.binary -> Text(
-                    stringResource(R.string.capability_workspace_preview_binary),
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    style = MiuixTheme.textStyles.body2,
-                )
-                else -> SelectionContainer {
-                    Text(
-                        text = current.text.ifEmpty { stringResource(R.string.capability_workspace_preview_empty) },
-                        style = MiuixTheme.textStyles.body2.copy(fontFamily = NexoMonospace),
-                        color = MiuixTheme.colorScheme.onBackground,
-                    )
-                }
-            }
-            if (current?.truncated == true) {
-                Text(
-                    text = stringResource(R.string.capability_workspace_preview_truncated),
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier.padding(top = 12.dp),
-                )
-            }
-        }
-    }
-}
+) = WorkspaceRichPreviewDialog(entry = entry, store = store, onDismiss = onDismiss)
 
 @Composable
 private fun WorkspaceSortDialog(

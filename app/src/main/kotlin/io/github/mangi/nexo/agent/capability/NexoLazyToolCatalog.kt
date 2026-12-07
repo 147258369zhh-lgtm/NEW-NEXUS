@@ -25,6 +25,7 @@ internal class NexoLazyToolCatalog(
     private val now: () -> Long = System::currentTimeMillis,
     private val validUntilProvider: (() -> Long)? = null,
     private val initialToolIds: Set<String> = emptySet(),
+    private val initialToolIdsProvider: (() -> Set<String>)? = null,
     private val registeredSchema: (String) -> JSONObject? = { null },
 ) {
     private val initialValidUntil = validUntil
@@ -107,7 +108,8 @@ internal class NexoLazyToolCatalog(
     fun localSchemas(fullCatalog: JSONArray): JSONArray {
         val ids = activeToolIds().toMutableSet()
         // Initial schemas are a convenience, not an activation or a grant. Recheck every turn.
-        if (now() < validUntil) initialToolIds.forEach { id ->
+        val currentInitialIds = initialToolIdsProvider?.invoke() ?: initialToolIds
+        if (now() < validUntil) currentInitialIds.forEach { id ->
             if (id !in ids && toolAllowed(id) && descriptor(id)?.let { authorize(it) == CapabilityAuthorization.Allowed } == true) {
                 ids.add(id)
             }
@@ -323,9 +325,9 @@ internal object NexoToolDiscoveryCatalog {
     fun schemas(): JSONArray = JSONArray()
         .put(function(
             name = SEARCH,
-            description = "Search Nexo capabilities without loading their full schemas. Use short task keywords. This does not execute or activate a tool.",
+            description = "Search Nexo capabilities without loading their full schemas. Use short task keywords (e.g. linux, ubuntu, terminal, browser, plugin, miniapp, nexo_control, mail, drive, automation, files, screen, calendar). This does not execute or activate a tool.",
             properties = JSONObject()
-                .put("query", string("Task keywords, for example: files, screen, calendar, terminal", minLength = 1))
+                .put("query", string("Task keywords, for example: linux, browser, plugin, miniapp, mail, drive, automation, files, screen, calendar, terminal", minLength = 1))
                 .put("limit", integer("Maximum results", 1, 20, default = 8)),
             required = arrayOf("query"),
         ))

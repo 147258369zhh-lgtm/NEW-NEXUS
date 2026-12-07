@@ -175,7 +175,7 @@ class BudgetSkillLifecycleTest {
     private fun JSONArray.objects() = (0 until length()).map { getJSONObject(it) }
 
     /** Isolated scripted transport only; the chat, tool dispatch, and tool receipts are production code. */
-    private fun chat(runtime: AgentRuntimeRunExecutor, runId: String, session: String, prompt: String, vararg calls: Call,
+    private suspend fun chat(runtime: AgentRuntimeRunExecutor, runId: String, session: String, prompt: String, vararg calls: Call,
         deniedRead: Boolean = false, inspectFirstRequest: (JSONObject) -> Unit = {}): List<JSONObject> {
         val script = calls.map { call("tool_activate", "tool_id", it.name) } + calls
         val rounds = AtomicInteger()

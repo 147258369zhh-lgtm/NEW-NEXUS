@@ -100,6 +100,8 @@ enum class MessageTypographyPreset { STANDARD, COMPACT, RELAXED, CUSTOM }
 @SerialName("io.github.mangi.nexo.data.model.MessageFont")
 enum class MessageFont {
     FOLLOW_INTERFACE,
+    OPPO_SANS,
+    HARMONYOS_SANS,
     SYSTEM,
     NOTO_SANS_SC,
     NOTO_SERIF_SC,

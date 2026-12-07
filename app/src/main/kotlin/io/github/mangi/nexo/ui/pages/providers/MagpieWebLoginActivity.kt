@@ -298,8 +298,8 @@ class MagpieWebLoginActivity : ComponentActivity() {
 
     private fun isLoopbackCallback(target: String): Boolean {
         val uri = runCatching { Uri.parse(target) }.getOrNull() ?: return false
-        val host = uri.host.orEmpty().lowercase()
-        return uri.scheme == "http" && (host == "127.0.0.1" || host == "localhost")
+        val host = uri.host.orEmpty().trim().removePrefix("[").removeSuffix("]").lowercase()
+        return uri.scheme == "http" && (host == "127.0.0.1" || host == "localhost" || host == "::1")
     }
 
     private fun submitLoopbackCallback(sessionId: String, rawUrl: String) {

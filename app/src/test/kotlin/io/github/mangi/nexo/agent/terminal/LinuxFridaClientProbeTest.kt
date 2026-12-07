@@ -9,7 +9,6 @@ class LinuxFridaClientProbeTest {
         assertTrue(LinuxFridaClientProbe.supports(LinuxDistribution.DEBIAN, listOf("arm64-v8a")))
         assertTrue(LinuxFridaClientProbe.supports(LinuxDistribution.DEBIAN, listOf("x86_64")))
         assertFalse(LinuxFridaClientProbe.supports(LinuxDistribution.DEBIAN, listOf("armeabi-v7a", "x86")))
-        assertFalse(LinuxFridaClientProbe.supports(LinuxDistribution.ALPINE, listOf("arm64-v8a", "x86_64")))
     }
 
     @Test fun chrootRunsTheVersionProbeAsAnUnprivilegedGuestUser() {

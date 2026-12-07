@@ -6,12 +6,17 @@ import io.github.mangi.nexo.agent.runtime.RuntimePhaseOutcome
 import io.github.zhh_lgtm.nexo.voice.SpeechAudioCapture
 import io.github.zhh_lgtm.nexo.voice.speechFrameChannel
 import android.content.Context
+import io.github.mangi.nexo.agent.model.LocalVoiceSlotMode
 import io.github.mangi.nexo.core.AndroidAgentLogger
 import io.github.mangi.nexo.data.model.AsrProvider
 import io.github.mangi.nexo.data.model.supportsLiveRecognition
 import io.github.mangi.nexo.data.model.SpeechCredentials
 import io.github.mangi.nexo.data.model.SpeechSettings
 import io.github.mangi.nexo.data.repository.SpeechSettingsRepository
+import io.github.zhh_lgtm.nexo.kernel.api.SttRequest
+import io.github.zhh_lgtm.nexo.kernel.api.VoiceSessionSurface
+import io.github.zhh_lgtm.nexo.kernel.api.VoiceTransportMode
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,7 +27,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
-import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.coroutineScope
 
 internal data class SpeechInputState(
@@ -49,11 +53,8 @@ internal class SpeechInputController(
     private val afterCapture: () -> Unit = {},
     private val refiner: SpeechTranscriptRefiner = SpeechTranscriptRefiner(context = context),
     private val createRecorder: () -> SpeechAudioCapture = ::SpeechRecorder,
-    private val captureSpeakerFeatures: Boolean = false,
-    private val onSpeakerFeatures: (ByteArray) -> Unit = {},
-    private val onSpeakerIdentity: (String) -> Unit = {},
     private val duplexAudioGroup: Any? = null,
-    private val recognizeStream: suspend (
+    private val recognizeStream: (suspend (
         SpeechSettings,
         SpeechCredentials,
         ReceiveChannel<ByteArray>,
@@ -61,11 +62,17 @@ internal class SpeechInputController(
         (String) -> Unit,
         () -> Unit,
         Int,
-    ) -> String = ::recognizeSpeechStream,
+    ) -> String)? = null,
     private val onPreview: (String) -> Unit = {},
     private val measurePhase: suspend (RuntimePhase, suspend () -> String) -> String = { phase, block ->
         RuntimePhaseMetrics.measure(context, phase, block)
     },
+    private val vendorRegistry: SpeechVendorRegistry = SpeechVendorRegistry.shared,
+    private val sessionEngine: VoiceSessionEngine? = null,
+    private val sessionSurface: VoiceSessionSurface = VoiceSessionSurface.CHAT_COMPOSER,
+    private val sessionOwnerId: String = "speech-input-${UUID.randomUUID()}",
+    private val localSlotMode: LocalVoiceSlotMode = LocalVoiceSlotMode.COOPERATIVE,
+    private val onSessionFinished: () -> Unit = {},
     private val onResult: (String) -> Unit,
 ) {
     private val mutableState = MutableStateFlow(SpeechInputState())
@@ -76,6 +83,7 @@ internal class SpeechInputController(
     private var recorder: SpeechAudioCapture? = null
     private var lease: SpeechAudioLease? = null
     private var capturing = false
+    private var sessionFinishedNotified = true
 
     /**
      * [holdToTalk] 表示用户按住说话：松手才结束，期间的停顿不会自动发送。
@@ -84,6 +92,7 @@ internal class SpeechInputController(
     fun start(settings: SpeechSettings? = null, credentials: SpeechCredentials? = null, holdToTalk: Boolean = false,
         capturedAudio: SpeechAudioCapture? = null) {
         cancel()
+        sessionFinishedNotified = false
         recorder = capturedAudio
         val session = generation
         mutableState.value = SpeechInputState(phase = NexoSpeechPhase.STARTING, progress = "正在连接")
@@ -91,8 +100,16 @@ internal class SpeechInputController(
             try {
                 val config = settings ?: SpeechSettingsRepository.settings()
                 if (!config.recognitionEnabled) return@launch
+                val vendorId = vendorRegistry.vendorIdFor(config.asr)
+                val transportMode = if (config.asr == AsrProvider.LOCAL) VoiceTransportMode.LOCAL_MODEL else VoiceTransportMode.ONLINE
+                sessionEngine?.publishStarting(sessionSurface, sessionOwnerId, transportMode, sttVendor = vendorId)
                 val secrets = loadSpeechRecognitionProfile(context, config, credentials).credentials
-                lease = SpeechAudioLease(context, duplexGroup = duplexAudioGroup) { cancel() }.also { it.acquire(playback = false) }
+                lease = SpeechAudioLease(
+                    context = context,
+                    duplexGroup = duplexAudioGroup,
+                    interruptOnBecomingNoisy = false,
+                    voiceCommunication = duplexAudioGroup != null && SpeechBargeInMonitor.isCommunicationCaptureActive,
+                ) { cancel() }.also { it.acquire(playback = false, requestFocus = true) }
                 val endpointSilenceMs = if (automaticEndpoint && !holdToTalk && config.asr.supportsLiveRecognition()) config.autoSendSilenceMs else 0
                 val audio = capturedAudio ?: createRecorder()
                 recorder = audio
@@ -106,7 +123,6 @@ internal class SpeechInputController(
                         }
                     }
                 }
-                val capturedPcm = ByteArrayOutputStream()
                 // The recorder already enforces the 60-second PCM limit. Keep the hand-off
                 // lossless while local inference is slower than real time so the capture loop
                 // never turns transient ASR latency into a BACKPRESSURE failure.
@@ -116,9 +132,6 @@ internal class SpeechInputController(
                         try {
                             for (frame in audio.frames) {
                                 if (generation != session) return@launch
-                                if (captureSpeakerFeatures && capturedPcm.size() + frame.size <= SpeechRecorder.MAX_BYTES) {
-                                    capturedPcm.write(frame)
-                                }
                                 recognitionFrames.send(frame)
                             }
                             recognitionFrames.close()
@@ -135,48 +148,61 @@ internal class SpeechInputController(
                             recording = launch {
                                 try {
                                     audio.record(
-                                        onReady = { update { it.copy(phase = NexoSpeechPhase.LISTENING, progress = "正在聆听，点击完成结束") } },
+                                        onReady = {
+                                            sessionEngine?.publishListening(sessionSurface, sessionOwnerId, sttVendor = vendorId, transportMode = transportMode)
+                                            update { it.copy(phase = NexoSpeechPhase.LISTENING, progress = "正在聆听，点击完成结束") }
+                                        },
                                         onLevel = { level -> update { it.copy(level = level) } },
                                         onWaveform = { waveform -> update { it.copy(waveform = waveform) } },
                                     )
                                 } finally {
                                     if (generation == session) releaseCapture()
                                 }
+                                sessionEngine?.publishTranscribing(sessionSurface, sessionOwnerId)
                                 update { it.copy(phase = NexoSpeechPhase.RECOGNIZING, level = 0f, waveform = FloatArray(SpeechInputState.WAVEFORM_SAMPLES), progress = "正在识别") }
                             }
                         }
                         Unit
                     }
                     try {
+                        val customStream = recognizeStream
+                        val sttProvider = vendorRegistry.createSttProvider(context, config, secrets, localSlotMode)
+                        val sttRequest = SttRequest(
+                            language = config.language,
+                            endpointSilenceMs = endpointSilenceMs,
+                            liveStreaming = config.asr.supportsLiveRecognition(),
+                        )
                         if (config.asr == AsrProvider.QWEN_REALTIME || config.asr == AsrProvider.DOUBAO || config.asr == AsrProvider.IFLYTEK) {
-                            recognizeStream(
-                                config,
-                                secrets,
-                                recognitionFrames,
-                                begin,
-                                { preview -> update { it.copy(preview = preview) } },
-                                { if (generation == session) audio.finish() },
-                                endpointSilenceMs,
-                            )
+                            if (customStream != null) {
+                                customStream(
+                                    config, secrets, recognitionFrames, begin,
+                                    { preview -> update { it.copy(preview = preview) } },
+                                    { if (generation == session) audio.finish() },
+                                    endpointSilenceMs,
+                                )
+                            } else {
+                                sttProvider.transcribeStream(
+                                    frames = recognitionFrames,
+                                    request = sttRequest,
+                                    onReady = begin,
+                                    onPreview = { preview -> update { it.copy(preview = preview) } },
+                                    onEndpoint = { if (generation == session) audio.finish() },
+                                ).text
+                            }
+                        } else if (config.asr == AsrProvider.LOCAL) {
+                            sttProvider.transcribeStream(
+                                frames = recognitionFrames,
+                                request = sttRequest,
+                                onReady = begin,
+                                onPreview = { preview -> update { it.copy(preview = preview) } },
+                                onEndpoint = { if (generation == session) audio.finish() },
+                            ).text
                         } else {
                             begin()
-                            if (config.asr == AsrProvider.LOCAL) {
-                                withTimeout(65_000) {
-                                    LocalSpeechRuntime.transcribeStream(
-                                        settings = config,
-                                        frames = recognitionFrames,
-                                        endpointSilenceMs = endpointSilenceMs,
-                                        onProgress = { preview ->
-                                            update { it.copy(preview = preview) }
-                                        },
-                                    )
-                                }
-                            } else {
-                                val wav = withTimeout(65_000) { collectSpeechAudio(recognitionFrames) }
-                                recognizeSpeechFile(context, config, secrets, wav) { progress ->
-                                    update { it.copy(phase = NexoSpeechPhase.RECOGNIZING, progress = progress) }
-                                }
-                            }
+                            val wav = withTimeout(65_000) { collectSpeechAudio(recognitionFrames) }
+                            sttProvider.transcribeFile(wav, sttRequest) { progress ->
+                                update { it.copy(phase = NexoSpeechPhase.RECOGNIZING, progress = progress) }
+                            }.text
                         }
                     } finally {
                         audio.cancel()
@@ -187,31 +213,32 @@ internal class SpeechInputController(
                 }.also { captured ->
                     if (captured.isBlank()) throw SpeechFailure(SpeechErrorCode.NO_SPEECH, "没有识别到语音，请重试")
                 } }
-                if (captureSpeakerFeatures && WakeWordStore(context).read().voiceprintEnabled) {
-                    LocalSpeakerModel.extract(context, capturedPcm.toByteArray())?.let { features ->
-                        onSpeakerIdentity(features.modelIdentity); onSpeakerFeatures(features.bytes)
-                    }
-                }
                 if (generation == session) onPreview(text)
                 val final = if (config.refineTranscript) measurePhase(RuntimePhase.VOICE_REFINEMENT) {
                     refined(session, true, text)
                 } else text
                 if (generation == session) {
-                    cancel()
-                    onResult(final)
+                    cancel(notifyFinished = false)
+                    try {
+                        onResult(final)
+                    } finally {
+                        notifySessionFinishedOnce()
+                    }
                 }
             } catch (error: Throwable) {
                 if (error is CancellationException && error !is kotlinx.coroutines.TimeoutCancellationException) throw error
                 if (generation == session) {
                     val failure = error.speechFailure()
                     AndroidAgentLogger.warn("Nexo speech recognition failed: code=${failure.code} type=${error.javaClass.simpleName}")
-                    cancel()
+                    cancel(notifyFinished = false)
                     mutableState.value = SpeechInputState(
                         error = failure.userMessage,
                         configureAvailable = failure.code == SpeechErrorCode.CONFIGURATION ||
                             failure.code == SpeechErrorCode.CREDENTIALS ||
                             failure.code == SpeechErrorCode.AUTHENTICATION,
                     )
+                    sessionEngine?.publishFailed(sessionSurface, sessionOwnerId, failure.code.name, failure.userMessage)
+                    notifySessionFinishedOnce()
                 }
             } finally {
                 if (generation == session) cancel()
@@ -233,10 +260,14 @@ internal class SpeechInputController(
         finishRequested = true
         if (mutableState.value.phase == NexoSpeechPhase.STARTING) { cancel(); return }
         recorder?.finish()
+        sessionEngine?.publishTranscribing(sessionSurface, sessionOwnerId)
         mutableState.value = mutableState.value.copy(phase = NexoSpeechPhase.RECOGNIZING, progress = "正在识别", level = 0f)
     }
 
-    fun cancel() {
+    fun cancel() = cancel(notifyFinished = true)
+
+    private fun cancel(notifyFinished: Boolean) {
+        val wasActive = mutableState.value.active || job != null || recorder != null || lease != null
         generation++
         finishRequested = false
         val oldRecorder = recorder; recorder = null
@@ -249,7 +280,15 @@ internal class SpeechInputController(
         } finally {
             runCatching { oldLease?.close() }
             mutableState.value = SpeechInputState()
+            if (wasActive) sessionEngine?.publishCompleted(sessionSurface, sessionOwnerId)
+            if (notifyFinished) notifySessionFinishedOnce()
         }
+    }
+
+    private fun notifySessionFinishedOnce() {
+        if (sessionFinishedNotified) return
+        sessionFinishedNotified = true
+        runCatching { onSessionFinished() }
     }
 
     private fun releaseCapture() {

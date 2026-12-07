@@ -3,7 +3,7 @@ package io.github.mangi.nexo.ui.voice.assistant
 import android.content.Context
 import android.view.View
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -40,7 +40,7 @@ internal object ComposeAssistantOverlayViewFactory : AssistantOverlayViewFactory
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 val appearance by AppearanceSettingsRepository.settingsFlow()
-                    .collectAsState(initial = AppearanceSettings())
+                    .collectAsStateWithLifecycle(initialValue = AppearanceSettings())
                 AgentAppTheme(appearance = appearance, applyInterfaceScale = false) {
                     val current = state()
                     // ColorOS 在 Overlay 窗口切换期间可能短暂使用软件画布；RuntimeShader
@@ -82,6 +82,7 @@ internal object ComposeAssistantOverlayViewFactory : AssistantOverlayViewFactory
                             handoffRunning = current.handoffRunning,
                             exitRequested = current.exitRequested,
                             onOpenConversation = callbacks.onOpenConversation,
+                            onToggleDuplexMute = callbacks.onToggleDuplexMute,
                         )
                     }
                 }

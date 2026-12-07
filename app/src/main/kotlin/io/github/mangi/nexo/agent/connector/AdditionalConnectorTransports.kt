@@ -23,6 +23,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import io.github.mangi.nexo.agent.capability.CapabilityHttpSession
+import io.github.mangi.nexo.storage.DatabaseRegistry
 
 private val ConnectorJsonMedia = "application/json; charset=utf-8".toMediaType()
 
@@ -44,6 +45,7 @@ internal class JsonRpcConnectorTransport(
     private val endpoint: String,
     private val bearerToken: String?,
     private val security: ConnectorSecurityManager,
+    private val extraHeadersProvider: () -> Map<String, String> = { emptyMap() },
 ) : ConnectorTransport {
     private val client = connectorHttpClient()
     private val http = CapabilityHttpSession(client)
@@ -83,6 +85,7 @@ internal class JsonRpcConnectorTransport(
             .put("params", params)
         val builder = Request.Builder().url(endpoint).post(body.toString().toRequestBody(ConnectorJsonMedia))
             .header("Accept", "application/json")
+        extraHeadersProvider().forEach { (k, v) -> builder.header(k, v) }
         bearerToken?.takeIf(String::isNotBlank)?.let { builder.header("Authorization", "Bearer $it") }
         return http.execute(builder.build()) rpc@ { response ->
             require(response.isSuccessful) { "JSON-RPC HTTP ${response.code}" }
@@ -105,6 +108,7 @@ internal class GraphQlConnectorTransport(
     private val endpoint: String,
     private val bearerToken: String?,
     private val security: ConnectorSecurityManager,
+    private val extraHeadersProvider: () -> Map<String, String> = { emptyMap() },
 ) : ConnectorTransport {
     private val client = connectorHttpClient()
     private val http = CapabilityHttpSession(client)
@@ -139,6 +143,7 @@ internal class GraphQlConnectorTransport(
         val payload = JSONObject().put("query", query).put("variables", variables)
         val builder = Request.Builder().url(endpoint).post(payload.toString().toRequestBody(ConnectorJsonMedia))
             .header("Accept", "application/json")
+        extraHeadersProvider().forEach { (k, v) -> builder.header(k, v) }
         bearerToken?.takeIf(String::isNotBlank)?.let { builder.header("Authorization", "Bearer $it") }
         return http.execute(builder.build()) { response ->
             require(response.isSuccessful) { "GraphQL HTTP ${response.code}" }
@@ -162,6 +167,7 @@ internal class SseConnectorTransport(
     private val endpoint: String,
     private val bearerToken: String?,
     private val security: ConnectorSecurityManager,
+    private val extraHeadersProvider: () -> Map<String, String> = { emptyMap() },
 ) : ConnectorTransport {
     private val client = connectorHttpClient()
     private val http = CapabilityHttpSession(client)
@@ -195,6 +201,7 @@ internal class SseConnectorTransport(
 
     private fun request(maxEvents: Int): Request {
         val builder = Request.Builder().url(endpoint).get().header("Accept", "text/event-stream")
+        extraHeadersProvider().forEach { (k, v) -> builder.header(k, v) }
         bearerToken?.takeIf(String::isNotBlank)?.let { builder.header("Authorization", "Bearer $it") }
         builder.header("X-Nexo-Max-Events", maxEvents.toString())
         return builder.build()
@@ -252,7 +259,7 @@ internal class UnixSocketConnectorTransport(
     )
 
     override suspend fun probe(): ConnectorHealth = runCatching {
-        withContext(Dispatchers.IO) { withSocket { socket -> socket.connect(LocalSocketAddress(socketPath)) } }
+        withContext(Dispatchers.IO) { withSocket { socket -> socket.connect(resolveSocketAddress(socketPath)) } }
         ConnectorHealth(true, "Unix Socket 可连接")
     }.getOrElse { ConnectorHealth(false, it.message ?: "Unix Socket 连接失败") }
 
@@ -261,7 +268,7 @@ internal class UnixSocketConnectorTransport(
         val payload = request.arguments.opt("payload") ?: JSONObject()
         return withContext(Dispatchers.IO) {
             withSocket { socket ->
-                socket.connect(LocalSocketAddress(socketPath))
+                socket.connect(resolveSocketAddress(socketPath))
                 socket.soTimeout = 15_000
                 val writer = socket.outputStream.bufferedWriter(Charsets.UTF_8)
                 writer.write(payload.toString()); writer.newLine(); writer.flush()
@@ -278,6 +285,17 @@ internal class UnixSocketConnectorTransport(
                     json = runCatching { JSONObject(text) }.getOrElse { JSONObject().put("response", text) },
                     text = text,
                 )
+            }
+        }
+    }
+
+    internal companion object {
+        internal fun resolveSocketAddress(path: String): LocalSocketAddress {
+            val trimmed = path.trim()
+            return if (trimmed.startsWith("/")) {
+                LocalSocketAddress(trimmed, LocalSocketAddress.Namespace.FILESYSTEM)
+            } else {
+                LocalSocketAddress(trimmed, LocalSocketAddress.Namespace.ABSTRACT)
             }
         }
     }
@@ -427,7 +445,7 @@ internal class SqliteConnectorTransport(
     context: Context,
     private val security: ConnectorSecurityManager,
 ) : ConnectorTransport {
-    private val databaseFile = context.getDatabasePath("nexo.db")
+    private val databaseFile = context.applicationContext.getDatabasePath(DatabaseRegistry.CORE_DB_NAME)
     override val descriptor = ConnectorDescriptor(
         id = "sqlite:nexo",
         name = "Nexo SQLite",
@@ -456,6 +474,6 @@ internal class SqliteConnectorTransport(
                 }
             }
         }
-        ConnectorResult(JSONObject().put("rows", rows))
+        ConnectorResult(JSONObject().put("rows", JSONArray(rows)))
     }
 }

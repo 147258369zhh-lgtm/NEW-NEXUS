@@ -7,6 +7,7 @@ import io.github.zhh_lgtm.nexo.memory.MemoryRetrievalResult
 import io.github.zhh_lgtm.nexo.memory.MemorySemanticScorer
 import io.github.zhh_lgtm.nexo.memory.SubjectMemory
 import androidx.room.withTransaction
+import io.github.zhh_lgtm.nexo.kernel.api.MemoryConflictResolution
 import io.github.zhh_lgtm.nexo.memory.AgentMemoryScope
 import io.github.zhh_lgtm.nexo.memory.AgentMemoryScopeType
 import io.github.zhh_lgtm.nexo.memory.MemoryEntityExtractor
@@ -37,7 +38,42 @@ internal class MemoryReviewRepository(
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     companion object {
-        fun open(context: android.content.Context) = MemoryReviewRepository(LearningDatabase.get(context))
+        @Volatile
+        private var hostContext: android.content.Context? = null
+
+        @Volatile
+        internal var onMemoryUpdatedForTests: ((MemoryEntry, String) -> Unit)? = null
+
+        fun bindContext(context: android.content.Context) {
+            hostContext = context.applicationContext ?: context
+        }
+
+        fun open(context: android.content.Context): MemoryReviewRepository {
+            bindContext(context)
+            return MemoryReviewRepository(LearningDatabase.get(context))
+        }
+    }
+
+    private fun emitMemoryUpdated(entry: MemoryEntry, reason: String) {
+        onMemoryUpdatedForTests?.let { hook ->
+            hook(entry, reason)
+            return
+        }
+        val ctx = hostContext ?: return
+        runCatching {
+            val payload = org.json.JSONObject()
+                .put("entryId", entry.id)
+                .put("scope", entry.scope)
+                .put("layer", entry.layer)
+                .put("topic", entry.topic)
+                .put("reason", reason)
+            io.github.mangi.nexo.fork.tasks.AutomationTriggers.signal(
+                ctx,
+                io.github.mangi.nexo.fork.tasks.AutomationTrigger.MEMORY_UPDATED,
+                "memory:${entry.id}:${entry.updatedAt}:$reason",
+                payload,
+            )
+        }
     }
     private val dao = db.memoryDao()
     private val graphRepository = MemoryGraphRepository(db, clock)
@@ -48,7 +84,8 @@ internal class MemoryReviewRepository(
         expectedVersion: String? = null, preserveExistingRetention: Boolean = false,
         explicitTier: String = "", explicitDomain: String = "", importance: Double? = null,
         sourceRef: String = "", extraTriples: List<MemoryGraphTriple> = emptyList(),
-    ): MemoryEntry? = db.withTransaction {
+    ): MemoryEntry? {
+        val saved = db.withTransaction {
         val combined = "$topic\n$content\n$evidence"
         if (!MemoryAutomationPolicy.allowed(combined) || MemoryAutomationPolicy.sensitive(combined) ||
             MemoryAutomationPolicy.attemptsContextOverride(combined) || layer !in LayeredMemoryRouting.storageLayers ||
@@ -104,8 +141,8 @@ internal class MemoryReviewRepository(
                 sourceRef = safeRef,
             )
             replaced.filterNot { it.id == matchingCandidate.id }.forEach {
-                dao.update(it.copy(status = "superseded", updatedAt = updatedAt))
-                dao.deleteEdgesForEntry(it.id)
+                dao.update(it.copy(status = "superseded", validTo = it.validTo ?: updatedAt, updatedAt = updatedAt))
+                dao.closeEdgesForEntry(it.id, updatedAt)
             }
             dao.update(promoted)
             syncGraphInTx(promoted, extraTriples)
@@ -155,12 +192,18 @@ internal class MemoryReviewRepository(
             sourceRef = safeRef,
         )
         replaced.forEach {
-            dao.update(it.copy(status = "superseded"))
-            dao.deleteEdgesForEntry(it.id)
+            dao.update(it.copy(status = "superseded", validTo = it.validTo ?: revisionTime, updatedAt = revisionTime))
+            dao.closeEdgesForEntry(it.id, revisionTime)
         }
         dao.insert(entry)
         syncGraphInTx(entry, extraTriples)
         entry
+        }
+        if (saved != null && saved.status == "active") {
+            MemoryEmbeddingIndexer.scheduleIndex(dao, saved)
+            emitMemoryUpdated(saved, "write_active")
+        }
+        return saved
     }
 
     suspend fun propose(scope: AgentMemoryScope, layer: String, topic: String, content: String,
@@ -170,7 +213,8 @@ internal class MemoryReviewRepository(
         userCuratedImport: Boolean = false, explicitTier: String = "", explicitDomain: String = "",
         importance: Double? = null, sourceRef: String = "", extraTriples: List<MemoryGraphTriple> = emptyList(),
         autoActivateWhenUnconflicted: Boolean = false,
-    ): MemoryEntry? = db.withTransaction {
+    ): MemoryEntry? {
+        val saved = db.withTransaction {
         val combined = "$topic\n$content\n$evidence"
         if (!MemoryAutomationPolicy.allowed(combined) || MemoryAutomationPolicy.sensitive(combined) ||
             MemoryAutomationPolicy.attemptsContextOverride(combined)) return@withTransaction null
@@ -225,8 +269,8 @@ internal class MemoryReviewRepository(
                 syncGraphInTx(promoted, extraTriples)
                 if (correction) collisions.forEach {
                     val supersededAt = now.coerceAtLeast(it.updatedAt + 1)
-                    dao.update(it.copy(status = "superseded", updatedAt = supersededAt))
-                    dao.deleteEdgesForEntry(it.id)
+                    dao.update(it.copy(status = "superseded", validTo = it.validTo ?: supersededAt, updatedAt = supersededAt))
+                    dao.closeEdgesForEntry(it.id, supersededAt)
                 }
                 return@withTransaction promoted
             }
@@ -243,7 +287,7 @@ internal class MemoryReviewRepository(
                     AgentMemoryScopeType.MEETING,
                     AgentMemoryScopeType.TASK,
                 ) && MemoryAutomationPolicy.normalize(duplicate.topic) == MemoryAutomationPolicy.normalize(safeTopic) &&
-                safeEvidence.length >= 6 && source.isNotBlank() &&
+                safeEvidence.length >= 4 && source.isNotBlank() &&
                 duplicate.source != sanitizeMemoryForStorage(source, 256)
             ) {
                 val humanProvenance = duplicate.supersedes.isNotBlank() || SubjectMemory.isCommand(duplicate.evidence)
@@ -254,8 +298,11 @@ internal class MemoryReviewRepository(
                 return@withTransaction renewed
             }
             // 用户纠正到已生效的原值：保留该条目，同时撤回同作用域内仍生效的旧冲突值。
-            if (correction) peers()
-                .forEach { dao.update(it.copy(status = "superseded", updatedAt = now.coerceAtLeast(it.updatedAt + 1))) }
+            if (correction) peers().forEach {
+                val supersededAt = now.coerceAtLeast(it.updatedAt + 1)
+                dao.update(it.copy(status = "superseded", validTo = it.validTo ?: supersededAt, updatedAt = supersededAt))
+                dao.closeEdgesForEntry(it.id, supersededAt)
+            }
             return@withTransaction duplicate
         }
         val conflicts = peers()
@@ -291,7 +338,11 @@ internal class MemoryReviewRepository(
             evidence = reviewedEvidence,
             source = safeSource,
             fingerprint = fingerprint,
-            status = if (activate) "active" else "butler_approved",
+            status = when {
+                activate -> "active"
+                autoActivateWhenUnconflicted && conflicts.isNotEmpty() -> "conflict"
+                else -> "butler_approved"
+            },
             confidence = review.score.coerceIn(0.0, 1.0),
             createdAt = now,
             updatedAt = now,
@@ -310,10 +361,16 @@ internal class MemoryReviewRepository(
         if (activate) syncGraphInTx(entry, extraTriples)
         if (appliedCorrection) conflicts.forEach {
             val supersededAt = now.coerceAtLeast(it.updatedAt + 1)
-            dao.update(it.copy(status = "superseded", updatedAt = supersededAt))
-            dao.deleteEdgesForEntry(it.id)
+            dao.update(it.copy(status = "superseded", validTo = it.validTo ?: supersededAt, updatedAt = supersededAt))
+            dao.closeEdgesForEntry(it.id, supersededAt)
         }
         entry
+        }
+        if (saved != null && saved.status == "active") {
+            MemoryEmbeddingIndexer.scheduleIndex(dao, saved)
+            emitMemoryUpdated(saved, "propose_active")
+        }
+        return saved
     }
 
     suspend fun forget(scope: AgentMemoryScope, target: String): Int = db.withTransaction {
@@ -357,40 +414,51 @@ internal class MemoryReviewRepository(
     }
 
     /** User edit creates an immutable predecessor; never overwrites a different active topic. */
-    suspend fun correct(id: String, expectedUpdatedAt: Long, content: String): String? = db.withTransaction {
-        val entry = dao.entry(id) ?: return@withTransaction "条目已不存在"
-        if (entry.updatedAt != expectedUpdatedAt || entry.status != "active") return@withTransaction "记忆已变化，请关闭后重新查看"
-        val now = clock().coerceAtLeast(entry.updatedAt + 1)
-        if (entry.expiresAt?.let { it <= now } == true) return@withTransaction "此记忆已过期，不能更正为生效版本"
-        if (content.trim().length !in 1..1200 || !MemoryAutomationPolicy.allowed(content) ||
-            MemoryAutomationPolicy.sensitive(content) || MemoryAutomationPolicy.attemptsContextOverride(content)) {
-            return@withTransaction "内容无效或含敏感信息、伪装指令"
+    suspend fun correct(id: String, expectedUpdatedAt: Long, content: String): String? {
+        var createdEntry: MemoryEntry? = null
+        val error = db.withTransaction {
+            val entry = dao.entry(id) ?: return@withTransaction "条目已不存在"
+            if (entry.updatedAt != expectedUpdatedAt || entry.status != "active") return@withTransaction "记忆已变化，请关闭后重新查看"
+            val now = clock().coerceAtLeast(entry.updatedAt + 1)
+            if (entry.expiresAt?.let { it <= now } == true) return@withTransaction "此记忆已过期，不能更正为生效版本"
+            if (content.trim().length !in 1..1200 || !MemoryAutomationPolicy.allowed(content) ||
+                MemoryAutomationPolicy.sensitive(content) || MemoryAutomationPolicy.attemptsContextOverride(content)) {
+                return@withTransaction "内容无效或含敏感信息、伪装指令"
+            }
+            val safe = sanitizeMemoryForStorage(content, 1200)
+            if (safe.isBlank()) return@withTransaction "记忆正文不能为空"
+            if (safe == entry.content) return@withTransaction "正文未变化"
+            dao.update(entry.copy(status = "superseded", validTo = entry.validTo ?: now, updatedAt = now))
+            dao.closeEdgesForEntry(entry.id, now)
+            val corrected = entry.copy(
+                id = UUID.randomUUID().toString(),
+                content = safe,
+                evidence = "",
+                source = "${entry.scope}/manual_edit",
+                createdAt = now,
+                updatedAt = now,
+                supersedes = entry.id,
+                confidence = 1.0,
+                conflictIds = "",
+                fingerprint = LearningPolicy.evidenceHash(entry.scope + MemoryAutomationPolicy.dedupKey(safe)),
+                tier = entry.resolvedTier().wire,
+                domain = entry.resolvedDomain().wire,
+                validFrom = now,
+                validTo = null,
+                sourceRef = "${entry.scope}/manual_edit",
+            )
+            dao.insert(corrected)
+            syncGraphInTx(corrected, emptyList())
+            createdEntry = corrected
+            null
         }
-        val safe = sanitizeMemoryForStorage(content, 1200)
-        if (safe.isBlank()) return@withTransaction "记忆正文不能为空"
-        if (safe == entry.content) return@withTransaction "正文未变化"
-        dao.update(entry.copy(status = "superseded"))
-        dao.deleteEdgesForEntry(entry.id)
-        val corrected = entry.copy(
-            id = UUID.randomUUID().toString(),
-            content = safe,
-            evidence = "",
-            source = "${entry.scope}/manual_edit",
-            createdAt = now,
-            updatedAt = now,
-            supersedes = entry.id,
-            confidence = 1.0,
-            conflictIds = "",
-            fingerprint = LearningPolicy.evidenceHash(entry.scope + MemoryAutomationPolicy.dedupKey(safe)),
-            tier = entry.resolvedTier().wire,
-            domain = entry.resolvedDomain().wire,
-            validFrom = now,
-            validTo = null,
-            sourceRef = "${entry.scope}/manual_edit",
-        )
-        dao.insert(corrected)
-        syncGraphInTx(corrected, emptyList())
-        null
+        if (error == null) {
+            createdEntry?.let {
+                MemoryEmbeddingIndexer.scheduleIndex(dao, it)
+                emitMemoryUpdated(it, "correct")
+            }
+        }
+        return error
     }
 
     /** Full-note editor applies changed sections and newly added `## Heading` sections; missing/stale sections never erase data. */
@@ -440,8 +508,161 @@ internal class MemoryReviewRepository(
         val now = clock()
         entries.filter { it.expiresAt == null || it.expiresAt > now }
     }
+    fun observeConflicts() = dao.observeConflictEntries().map { entries ->
+        val now = clock()
+        entries.filter { it.expiresAt == null || it.expiresAt > now }
+    }
+    suspend fun conflictInbox(): List<MemoryEntry> {
+        val now = clock()
+        return dao.conflictEntries().filter { it.expiresAt == null || it.expiresAt > now }
+    }
+    suspend fun findBySourceRef(sourceRef: String): MemoryEntry? = dao.entryBySourceRef(sourceRef)
     fun observeJobs() = dao.observeJobs()
     fun observeQueueSize() = dao.observeQueueSize()
+
+    suspend fun pin(id: String, pinned: Boolean): MemoryEntry? = db.withTransaction {
+        val entry = dao.entry(id) ?: return@withTransaction null
+        if (entry.status != "active") return@withTransaction null
+        val now = clock().coerceAtLeast(entry.updatedAt + 1)
+        val domain = entry.resolvedDomain()
+        val targetTier = if (pinned) {
+            MemoryTier.L0_CORE
+        } else if (entry.scope.startsWith("project:") || domain == io.github.zhh_lgtm.nexo.memory.MemoryDomain.EXPERIENCE) {
+            MemoryTier.L2_SPECIALIZED
+        } else {
+            MemoryTier.L1_LONG_TERM
+        }
+        val targetLayer = if (pinned) "core" else MemoryTaxonomy.toLegacyLayer(targetTier, domain)
+        val targetImportance = if (pinned) maxOf(entry.importance, 0.95) else entry.importance.coerceAtMost(0.85)
+        dao.updatePinTier(entry.id, targetTier.wire, targetLayer, targetImportance, now)
+        dao.entry(entry.id)
+    }
+
+    /**
+     * Resolves an item in the Layer 2 Conflict Inbox using one of the 4 canonical
+     * [MemoryConflictResolution] actions, enforcing conflict status/signature CAS and
+     * expiration checks before closing temporal edges rather than deleting history.
+     */
+    suspend fun resolveConflict(
+        candidateId: String,
+        resolution: MemoryConflictResolution,
+        mergedContent: String? = null,
+        mergedTopic: String? = null,
+        expectedUpdatedAt: Long? = null,
+        expectedConflictIds: String? = null,
+    ): String? {
+        var activatedForIndex: MemoryEntry? = null
+        val error = db.withTransaction {
+            val candidate = dao.entry(candidateId) ?: return@withTransaction "冲突条目已不存在"
+            if (candidate.status != "conflict") return@withTransaction "该冲突条目已处理或状态已变化，请刷新后重试"
+            if (expectedUpdatedAt != null && candidate.updatedAt != expectedUpdatedAt) {
+                return@withTransaction "冲突条目已更新，请刷新后重新选择"
+            }
+            if (expectedConflictIds != null && candidate.conflictIds != expectedConflictIds) {
+                return@withTransaction "关联冲突已变化，请刷新后重新选择"
+            }
+            val now = clock().coerceAtLeast(candidate.updatedAt + 1)
+            if (candidate.expiresAt != null && candidate.expiresAt <= now) {
+                return@withTransaction "冲突条目已过期，无法处理"
+            }
+            val peers = dao.entriesInScope(candidate.scope).filter { it.id != candidate.id }
+            val activeConflicts = conflicts(peers, candidate.topic, candidate.content, now)
+            val actualSignature = signature(activeConflicts)
+            if (candidate.conflictIds.isNotBlank() && actualSignature != candidate.conflictIds) {
+                dao.update(candidate.copy(conflictIds = actualSignature, updatedAt = now))
+                return@withTransaction "关联记忆已变化，请刷新对比后重新选择"
+            }
+            when (resolution) {
+                MemoryConflictResolution.KEEP_EXISTING -> {
+                    dao.update(candidate.copy(status = "rejected", conflictIds = "", validTo = now, updatedAt = now))
+                    dao.closeEdgesForEntry(candidate.id, now)
+                    null
+                }
+                MemoryConflictResolution.REPLACE_WITH_NEW -> {
+                    activeConflicts.forEach { old ->
+                        val supersededAt = now.coerceAtLeast(old.updatedAt + 1)
+                        dao.update(old.copy(status = "superseded", validTo = old.validTo ?: supersededAt, updatedAt = supersededAt))
+                        dao.closeEdgesForEntry(old.id, supersededAt)
+                    }
+                    val activated = candidate.copy(
+                        status = "active",
+                        conflictIds = "",
+                        supersedes = activeConflicts.sortedBy { it.id }.joinToString(",") { it.id },
+                        tier = candidate.resolvedTier().wire,
+                        domain = candidate.resolvedDomain().wire,
+                        validFrom = candidate.effectiveValidFrom(),
+                        validTo = null,
+                        updatedAt = now,
+                    )
+                    dao.update(activated)
+                    syncGraphInTx(activated, emptyList())
+                    activatedForIndex = activated
+                    null
+                }
+                MemoryConflictResolution.KEEP_BOTH -> {
+                    val activated = candidate.copy(
+                        status = "active",
+                        conflictIds = "",
+                        tier = candidate.resolvedTier().wire,
+                        domain = candidate.resolvedDomain().wire,
+                        validFrom = candidate.effectiveValidFrom(),
+                        validTo = null,
+                        updatedAt = now,
+                    )
+                    dao.update(activated)
+                    syncGraphInTx(activated, emptyList())
+                    activatedForIndex = activated
+                    null
+                }
+                MemoryConflictResolution.MERGE_EDIT -> {
+                    val rawContent = mergedContent?.trim().orEmpty()
+                    val rawTopic = (mergedTopic?.takeIf { it.isNotBlank() } ?: candidate.topic).trim()
+                    if (rawTopic.length !in 1..100 || rawContent.length !in 1..1200) {
+                        return@withTransaction "合并内容长度不符合要求"
+                    }
+                    val combined = "$rawTopic\n$rawContent"
+                    if (!MemoryAutomationPolicy.allowed(combined) || MemoryAutomationPolicy.sensitive(combined) ||
+                        MemoryAutomationPolicy.attemptsContextOverride(combined)
+                    ) {
+                        return@withTransaction "合并内容包含敏感信息或越权指令"
+                    }
+                    val safeTopic = sanitizeMemoryForStorage(rawTopic, 100)
+                    val safeContent = sanitizeMemoryForStorage(rawContent, 1200)
+                    if (safeTopic.isBlank() || safeContent.isBlank()) return@withTransaction "合并内容不能为空"
+                    activeConflicts.forEach { old ->
+                        val supersededAt = now.coerceAtLeast(old.updatedAt + 1)
+                        dao.update(old.copy(status = "superseded", validTo = old.validTo ?: supersededAt, updatedAt = supersededAt))
+                        dao.closeEdgesForEntry(old.id, supersededAt)
+                    }
+                    val merged = candidate.copy(
+                        topic = safeTopic,
+                        content = safeContent,
+                        fingerprint = LearningPolicy.evidenceHash(candidate.scope + MemoryAutomationPolicy.dedupKey(safeContent)),
+                        status = "active",
+                        confidence = 1.0,
+                        conflictIds = "",
+                        supersedes = activeConflicts.sortedBy { it.id }.joinToString(",") { it.id },
+                        tier = candidate.resolvedTier().wire,
+                        domain = candidate.resolvedDomain().wire,
+                        validFrom = candidate.effectiveValidFrom(),
+                        validTo = null,
+                        updatedAt = now,
+                    )
+                    dao.update(merged)
+                    syncGraphInTx(merged, emptyList())
+                    activatedForIndex = merged
+                    null
+                }
+            }
+        }
+        if (error == null) {
+            activatedForIndex?.let {
+                MemoryEmbeddingIndexer.scheduleIndex(dao, it)
+                emitMemoryUpdated(it, "resolve_conflict")
+            }
+        }
+        return error
+    }
 
     private suspend fun ensureIndex() {
         if (db.memoryIndexReady) return
@@ -489,65 +710,86 @@ internal class MemoryReviewRepository(
         }
     }
 
-    suspend fun decide(id: String, expectedUpdatedAt: Long, action: String, expectedConflicts: String = ""): String? = db.withTransaction {
-        var entry = dao.entry(id) ?: return@withTransaction "条目已不存在，请刷新"
-        if (entry.updatedAt != expectedUpdatedAt) return@withTransaction "条目已更新，请重新审阅"
-        val now = clock().coerceAtLeast(entry.updatedAt + 1)
-        if (entry.status in setOf("pending", "conflict", "butler_review")) {
-            val peers = dao.entriesInScope(entry.scope).filter { it.id != entry.id }
-            val currentConflicts = conflicts(peers, entry.topic, entry.content, now)
-            val review = SedimentReviewPolicy.reviewMemory(
-                topic = entry.topic,
-                content = entry.content,
-                evidence = entry.evidence,
-                source = entry.source,
-                confidence = entry.confidence,
-                hasConflict = currentConflicts.isNotEmpty(),
-            )
-            if (!review.approved) {
-                dao.update(entry.copy(status = "rejected", updatedAt = now))
-                return@withTransaction "软件管家审核未通过：${review.reasonCodes.joinToString("；")}"
+    suspend fun decide(id: String, expectedUpdatedAt: Long, action: String, expectedConflicts: String = ""): String? {
+        var activatedForIndex: MemoryEntry? = null
+        val error = db.withTransaction {
+            var entry = dao.entry(id) ?: return@withTransaction "条目已不存在，请刷新"
+            if (entry.updatedAt != expectedUpdatedAt) return@withTransaction "条目已更新，请重新审阅"
+            val now = clock().coerceAtLeast(entry.updatedAt + 1)
+            if (entry.status in setOf("pending", "conflict", "butler_review")) {
+                val peers = dao.entriesInScope(entry.scope).filter { it.id != entry.id }
+                val currentConflicts = conflicts(peers, entry.topic, entry.content, now)
+                val review = SedimentReviewPolicy.reviewMemory(
+                    topic = entry.topic,
+                    content = entry.content,
+                    evidence = entry.evidence,
+                    source = entry.source,
+                    confidence = entry.confidence,
+                    hasConflict = currentConflicts.isNotEmpty(),
+                )
+                if (!review.approved) {
+                    dao.update(entry.copy(status = "rejected", validTo = entry.validTo ?: now, updatedAt = now))
+                    dao.closeEdgesForEntry(entry.id, entry.validTo ?: now)
+                    return@withTransaction "软件管家审核未通过：${review.reasonCodes.joinToString("；")}"
+                }
+                entry = entry.copy(
+                    status = "butler_approved",
+                    confidence = review.score.coerceIn(0.0, 1.0),
+                    conflictIds = signature(currentConflicts),
+                    updatedAt = now,
+                )
+                dao.update(entry)
             }
-            entry = entry.copy(
-                status = "butler_approved",
-                confidence = review.score.coerceIn(0.0, 1.0),
-                conflictIds = signature(currentConflicts),
+            if (action == "archive" && entry.status == "active" ||
+                action == "reject" && entry.status in setOf("butler_approved", "pending", "conflict")
+            ) {
+                val closedAt = entry.validTo ?: now
+                dao.update(
+                    entry.copy(
+                        status = if (action == "archive") "archived" else "rejected",
+                        validTo = closedAt,
+                        conflictIds = "",
+                        updatedAt = now,
+                    ),
+                )
+                dao.closeEdgesForEntry(entry.id, closedAt)
+                return@withTransaction null
+            }
+            if (action !in setOf("confirm", "replace", "keep_both") || entry.status !in setOf("butler_approved", "pending", "conflict"))
+                return@withTransaction "该条目当前不能执行此操作"
+            if (entry.expiresAt != null && entry.expiresAt <= now) return@withTransaction "条目已过期，请重新提取"
+            val conflicts = conflicts(dao.entriesInScope(entry.scope).filter { it.id != entry.id }, entry.topic, entry.content, now)
+            val actual = signature(conflicts)
+            if (actual.isNotEmpty() && (action == "confirm" || expectedConflicts != actual)) {
+                dao.update(entry.copy(status = "conflict", conflictIds = actual, updatedAt = now))
+                return@withTransaction "发现新增或变化的冲突，请对照后重新选择"
+            }
+            if (action == "replace") conflicts.forEach {
+                dao.update(it.copy(status = "superseded", validTo = it.validTo ?: now, updatedAt = now))
+                dao.closeEdgesForEntry(it.id, now)
+            }
+            val activated = entry.copy(
+                status = "active",
                 updatedAt = now,
+                conflictIds = "",
+                supersedes = if (action == "replace") conflicts.joinToString(",") { it.id } else "",
+                tier = entry.resolvedTier().wire,
+                domain = entry.resolvedDomain().wire,
+                validFrom = entry.effectiveValidFrom(),
+                validTo = null,
             )
-            dao.update(entry)
+            dao.update(activated)
+            syncGraphInTx(activated, emptyList())
+            activatedForIndex = activated
+            null
         }
-        if (action == "archive" && entry.status == "active" ||
-            action == "reject" && entry.status in setOf("butler_approved", "pending", "conflict")
-        ) {
-            dao.update(entry.copy(status = if (action == "archive") "archived" else "rejected", updatedAt = now))
-            return@withTransaction null
+        if (error == null) {
+            activatedForIndex?.let {
+                MemoryEmbeddingIndexer.scheduleIndex(dao, it)
+                emitMemoryUpdated(it, "confirm")
+            }
         }
-        if (action !in setOf("confirm", "replace", "keep_both") || entry.status !in setOf("butler_approved", "pending", "conflict"))
-            return@withTransaction "该条目当前不能执行此操作"
-        if (entry.expiresAt != null && entry.expiresAt <= now) return@withTransaction "条目已过期，请重新提取"
-        val conflicts = conflicts(dao.entriesInScope(entry.scope).filter { it.id != entry.id }, entry.topic, entry.content, now)
-        val actual = signature(conflicts)
-        if (actual.isNotEmpty() && (action == "confirm" || expectedConflicts != actual)) {
-            dao.update(entry.copy(status = "conflict", conflictIds = actual, updatedAt = now))
-            return@withTransaction "发现新增或变化的冲突，请对照后重新选择"
-        }
-        if (action == "replace") conflicts.forEach {
-            dao.update(it.copy(status = "superseded", updatedAt = now))
-            dao.deleteEdgesForEntry(it.id)
-        }
-        val activated = entry.copy(
-            status = "active",
-            updatedAt = now,
-            conflictIds = "",
-            supersedes = if (action == "replace") conflicts.joinToString(",") { it.id } else "",
-            tier = entry.resolvedTier().wire,
-            domain = entry.resolvedDomain().wire,
-            validFrom = entry.effectiveValidFrom(),
-            validTo = null,
-        )
-        dao.update(activated)
-        syncGraphInTx(activated, emptyList())
-        null
+        return error
     }
 
     suspend fun review(id: String, expectedUpdatedAt: Long): String? = db.withTransaction {
@@ -609,6 +851,21 @@ internal class MemoryReviewRepository(
             else keys.chunked(500).flatMap { dao.activeEntries(it, now) }.sortedByDescending { it.updatedAt }
     }
 
+    suspend fun activeByIds(
+        ids: Collection<String>,
+        scopes: Set<String>,
+        atMs: Long = clock(),
+    ): List<MemoryEntry> {
+        val distinctIds = ids.asSequence().filter(String::isNotBlank).distinct().toList()
+        val scopeList = scopes.asSequence().filter(String::isNotBlank).distinct().toList()
+        if (distinctIds.isEmpty() || scopeList.isEmpty()) return emptyList()
+        return distinctIds.chunked(200).flatMap { idChunk ->
+            scopeList.chunked(200).flatMap { scopeChunk ->
+                dao.activeEntriesByIds(idChunk, scopeChunk, atMs)
+            }
+        }.distinctBy { it.id }
+    }
+
     suspend fun context(scopes: List<AgentMemoryScope>, maxChars: Int = 4000): String = active(scopes)
         .sortedBy { if (it.layer == "core") 0 else 1 }.joinToString("\n") { "[${it.scope}] ${it.topic}: ${it.content}" }.take(maxChars)
 
@@ -646,7 +903,7 @@ internal class MemoryReviewRepository(
             domain = current.resolvedDomain().wire,
         )
         dao.update(updated)
-        dao.deleteEdgesForEntry(updated.id)
+        dao.closeEdgesForEntry(updated.id, updated.validTo ?: now)
         updated
     }
 
@@ -662,18 +919,23 @@ internal class MemoryReviewRepository(
             val activeRows = dao.entries().filter { it.status == "active" }
             for (row in activeRows) {
                 if (row.expiresAt != null && row.expiresAt <= now || row.validTo != null && row.validTo <= now) {
-                    dao.update(row.copy(status = "archived", validTo = row.validTo ?: now, updatedAt = now.coerceAtLeast(row.updatedAt + 1)))
-                    dao.deleteEdgesForEntry(row.id)
+                    val closedAt = row.validTo ?: now
+                    dao.update(row.copy(status = "archived", validTo = closedAt, updatedAt = now.coerceAtLeast(row.updatedAt + 1)))
+                    dao.closeEdgesForEntry(row.id, closedAt)
                     archived++
                     continue
                 }
                 val tier = row.resolvedTier()
-                val nextTier = MemoryLifecycleScorer.shouldPromote(tier, row.accessCount, row.confidence, row.importance)
+                val domain = row.resolvedDomain()
+                val skipEventPromotion = domain == io.github.zhh_lgtm.nexo.memory.MemoryDomain.EVENT ||
+                    (row.scope == AgentMemoryScope.GLOBAL.key && row.layer == LayeredMemoryRouting.EPISODIC)
+                val nextTier = if (skipEventPromotion) null else MemoryLifecycleScorer.shouldPromote(tier, row.accessCount, row.confidence, row.importance)
                 if (nextTier != null) {
+                    val promotedLayer = io.github.zhh_lgtm.nexo.memory.MemoryTaxonomy.toLegacyLayer(nextTier, domain)
                     dao.update(
                         row.copy(
                             tier = nextTier.wire,
-                            layer = io.github.zhh_lgtm.nexo.memory.MemoryTaxonomy.toLegacyLayer(nextTier, row.resolvedDomain()),
+                            layer = promotedLayer,
                             stability = maxOf(row.stability, 0.78),
                             updatedAt = now.coerceAtLeast(row.updatedAt + 1),
                         ),
@@ -692,12 +954,13 @@ internal class MemoryReviewRepository(
                     )
                 ) {
                     dao.update(row.copy(status = "archived", validTo = now, updatedAt = now.coerceAtLeast(row.updatedAt + 1)))
-                    dao.deleteEdgesForEntry(row.id)
+                    dao.closeEdgesForEntry(row.id, now)
                     archived++
                 }
             }
         }
         val graphIndexed = graphRepository.backfillMissingGraphData(scopeNames)
+        SqliteEmbeddingSemanticScorer.backfillMissingEmbeddingsIfAvailable(dao)
         return LifecyclePassReport(promoted = promoted, archived = archived, graphIndexed = graphIndexed)
     }
 

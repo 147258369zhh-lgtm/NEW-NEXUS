@@ -14,6 +14,7 @@ import java.io.File
 import java.io.IOException
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.runBlocking
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -43,11 +44,11 @@ class AgentLocalSkillInstallIntegrationTest {
     @Before
     fun setUp() {
         NexoDatabase.closeForTests()
-        RuntimeEnvironment.getApplication().deleteDatabase("nexo.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(RuntimeEnvironment.getApplication())
     }
 
     @Test
-    fun explicitGitHubSelectionInstallsThroughCoreAndBecomesAvailableNextTurn() {
+    fun explicitGitHubSelectionInstallsThroughCoreAndBecomesAvailableNextTurn(): Unit = runBlocking {
         val context = RuntimeEnvironment.getApplication() as Context
         val skillsRoot = temporaryFolder.newFolder("skills")
         val indexService = SkillIndexService(context, skillsRoot)
@@ -187,7 +188,7 @@ class AgentLocalSkillInstallIntegrationTest {
     }
 
     @Test
-    fun sameRunConflictCanBePreciselyReplayedWithoutPromptConfirmation() {
+    fun sameRunConflictCanBePreciselyReplayedWithoutPromptConfirmation(): Unit = runBlocking {
         val context = RuntimeEnvironment.getApplication() as Context
         val skillsRoot = temporaryFolder.newFolder("replace-skills")
         val existingRoot = File(skillsRoot, "demo-skill").also { it.mkdirs() }
@@ -283,7 +284,7 @@ class AgentLocalSkillInstallIntegrationTest {
     }
 
     @Test
-    fun commitFailureMakesAllSkillReadsUnavailableForTheTurn() {
+    fun commitFailureMakesAllSkillReadsUnavailableForTheTurn(): Unit = runBlocking {
         val context = RuntimeEnvironment.getApplication() as Context
         val skillsRoot = temporaryFolder.newFolder("failed-skills")
         val baselineRoot = File(skillsRoot, "baseline").also { it.mkdirs() }
@@ -377,7 +378,7 @@ class AgentLocalSkillInstallIntegrationTest {
     }
 
     @Test
-    fun inspectRecognizesPluginAtPinnedBlobWithoutMakingItSkillInstallable() {
+    fun inspectRecognizesPluginAtPinnedBlobWithoutMakingItSkillInstallable(): Unit = runBlocking {
         val dir = temporaryFolder.newFolder("style")
         io.github.mangi.nexo.agent.plugin2.Plugin2Scaffold.create(dir, "demo.style", "Style", "style-mod")
         val manifest = java.io.File(dir, "plugin.json").readText()
@@ -386,7 +387,7 @@ class AgentLocalSkillInstallIntegrationTest {
         val context = RuntimeEnvironment.getApplication() as Context
         val source = PublicGitHubSkillSource(temporaryFolder.newFolder("plugin-cache"), client)
         AgentLocalTools(context = context, logger = NoOpLogger, githubSkillSource = source).use { tools ->
-            fun call(name: String, args: JSONObject) =
+            suspend fun call(name: String, args: JSONObject) =
                 JSONObject(tools.execute(AgentModelClient.ToolCall(name, name, args.toString())).content)
             val args = JSONObject().put("repository", "example/skills").put("ref", "main")
             val checked = call("skills_inspect_github", args)
@@ -405,7 +406,7 @@ class AgentLocalSkillInstallIntegrationTest {
     }
 
     @Test
-    fun unrelatedPluginJsonDoesNotIdentifyANexoPlugin() {
+    fun unrelatedPluginJsonDoesNotIdentifyANexoPlugin(): Unit = runBlocking {
         val calls = mutableListOf<String>()
         val client = githubClient(calls, """{"name":"foreign-plugin","version":"1.0.0"}""")
         val source = PublicGitHubSkillSource(temporaryFolder.newFolder("foreign-plugin-cache"), client)

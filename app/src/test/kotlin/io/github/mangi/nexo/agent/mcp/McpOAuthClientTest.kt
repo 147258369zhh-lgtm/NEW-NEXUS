@@ -129,9 +129,14 @@ class McpOAuthClientTest {
         expect(McpOAuthError.INVALID_CALLBACK) { client.complete(attempt, correct + "&%73tate=$state") }
         expect(McpOAuthError.INVALID_CALLBACK) { client.complete(attempt, correct + "#fragment") }
         expect(McpOAuthError.INVALID_CALLBACK) { client.complete(attempt, callback("other")) }
-        expect(McpOAuthError.ISSUER_MISMATCH) { client.complete(attempt, callback(state, null)) }
         expect(McpOAuthError.ISSUER_MISMATCH) { client.complete(attempt, callback(state, "$ISSUER/")) }
         assertTrue(wire.requests.none { it.method == "POST" })
+
+        // Pre-registered providers that omit RFC 9207 iss succeed when authorization_response_iss_parameter_supported is absent.
+        val withoutIssAttempt = client.begin(provider)
+        val withoutIssCredential = client.complete(withoutIssAttempt, callback(withoutIssAttempt.state, null))
+        assertEquals("Bearer current-access", withoutIssCredential.bearerAuthorization(RESOURCE, 20_001L))
+        wire.requests.removeAt(wire.requests.lastIndex)
 
         val credential = client.complete(attempt, correct)
         val tokenRequest = wire.requests.last()
@@ -172,7 +177,7 @@ class McpOAuthClientTest {
         assertTrue(wire.requests.none { it.method == "POST" })
     }
 
-    @Test fun refreshUsesBoundEndpointAndResourceAndRequiresRotation(): Unit = runBlocking {
+    @Test fun refreshUsesBoundEndpointAndResourceAndSupportsRfc6749NonRotatingProviders(): Unit = runBlocking {
         val wire = Fixture()
         val client = McpOAuthClient(wire)
         val provider = client.discover(RESOURCE, registration)
@@ -181,17 +186,83 @@ class McpOAuthClientTest {
         val changed = client.discover(RESOURCE, registration.copy(clientId = "different-nexo-registration"))
         expect(McpOAuthError.BINDING_MISMATCH) { client.refresh(changed, old) }
         assertEquals(1, wire.requests.count { it.method == "POST" })
-        expect(McpOAuthError.REAUTHORIZATION_REQUIRED) { client.refresh(provider, old) }
+
+        // Non-rotating provider echoing the same refresh_token succeeds per RFC 6749 §6.
+        val sameRefresh = client.refresh(provider, old)
+        assertTrue(sameRefresh.canRefresh)
+        assertEquals("initial-refresh", sameRefresh.refreshToken)
+
+        // Rotating provider issuing a new refresh_token replaces the stored refresh_token.
         wire.replies[TOKEN] = McpOAuthResponse(200, token("rotated-refresh"))
         val refreshed = client.refresh(provider, old)
         assertTrue(refreshed.canRefresh)
         assertEquals("rotated-refresh", refreshed.refreshToken)
         assertEquals(mapOf("grant_type" to "refresh_token", "refresh_token" to "initial-refresh", "resource" to RESOURCE,
             "client_id" to "nexo-public"), wire.requests.last().form())
-        wire.replies[TOKEN] = McpOAuthResponse(200, """{"access_token":"access-only","token_type":"Bearer"}""")
-        expect(McpOAuthError.REAUTHORIZATION_REQUIRED) { client.refresh(provider, refreshed) }
+
+        // Non-rotating provider omitting refresh_token preserves previously stored refresh_token.
+        wire.replies[TOKEN] = McpOAuthResponse(200, """{"access_token":"access-only","token_type":"Bearer","expires_in":120}""")
+        val omittedRefresh = client.refresh(provider, refreshed)
+        assertTrue(omittedRefresh.canRefresh)
+        assertEquals("rotated-refresh", omittedRefresh.refreshToken)
+        assertEquals("Bearer access-only", omittedRefresh.bearerAuthorization(RESOURCE))
+
+        // Blank or JSON-null refresh_token also preserves previously stored refresh_token.
+        wire.replies[TOKEN] = McpOAuthResponse(200, """{"access_token":"access-blank","token_type":"Bearer","refresh_token":"   "}""")
+        val blankRefresh = client.refresh(provider, omittedRefresh)
+        assertEquals("rotated-refresh", blankRefresh.refreshToken)
+        wire.replies[TOKEN] = McpOAuthResponse(200, """{"access_token":"access-null","token_type":"Bearer","refresh_token":null}""")
+        val nullRefresh = client.refresh(provider, blankRefresh)
+        assertEquals("rotated-refresh", nullRefresh.refreshToken)
+
+        // Actual invalid_grant still requires reauthorization so repository wipes stale tokens.
         wire.replies[TOKEN] = McpOAuthResponse(400, """{"error":"invalid_grant"}""")
         expect(McpOAuthError.REAUTHORIZATION_REQUIRED) { client.refresh(provider, refreshed) }
+
+        // Credential with no stored refresh_token cannot refresh.
+        val noRefresh = oauthCredential(provider.binding, "access-no-refresh", null, null, listOf("tools:read"))
+        expect(McpOAuthError.REAUTHORIZATION_REQUIRED) { client.refresh(provider, noRefresh) }
+    }
+
+    @Test fun nativeCallbackRequiresIssuerWhenServerAdvertisesRfc9207() = runBlocking {
+        val wire = Fixture()
+        wire.replies[ASM] = McpOAuthResponse(200, authMetadata().dropLast(1) + ""","authorization_response_iss_parameter_supported":true}""")
+        val client = McpOAuthClient(wire, clock = { 20_000L })
+        val provider = client.discover(RESOURCE, registration)
+        assertTrue(provider.requiresIssuerInCallback)
+        val attempt = client.begin(provider)
+        expect(McpOAuthError.ISSUER_MISMATCH) { client.complete(attempt, callback(attempt.state, null)) }
+        assertEquals("Bearer current-access", client.complete(attempt, callback(attempt.state, ISSUER)).bearerAuthorization(RESOURCE, 20_001L))
+    }
+
+    @Test fun preregisteredClientSecretIsSentInTokenExchangeWithoutLeakingInToString() = runBlocking {
+        val wire = Fixture()
+        wire.replies[ASM] = McpOAuthResponse(200, """{"issuer":"$ISSUER","authorization_endpoint":"https://as.example/authorize","token_endpoint":"$TOKEN","code_challenge_methods_supported":["S256"],"response_types_supported":["code"],"token_endpoint_auth_methods_supported":["client_secret_post"]}""")
+        val confidential = McpOAuthRegistration(ISSUER, "domestic-client", clientSecret = "top-secret-value")
+        assertFalse(confidential.toString().contains("top-secret-value"))
+        val client = McpOAuthClient(wire, clock = { 20_000L })
+        val provider = client.discover(RESOURCE, confidential)
+        assertFalse(provider.binding.toString().contains("top-secret-value"))
+        val attempt = client.begin(provider)
+        client.complete(attempt, callback(attempt.state, null))
+        val form = wire.requests.last().form()
+        assertEquals("top-secret-value", form["client_secret"])
+        assertEquals("domestic-client", form["client_id"])
+    }
+
+    @Test fun probeFallsBackToGetSseWhenPostReturns405() = runBlocking {
+        val methods = mutableListOf<String>()
+        val challenge = Challenge("Bearer", mapOf("resource_metadata" to PRM))
+        val client = McpOAuthClient(McpOAuthTransport { request ->
+            methods += request.method
+            when (request.method) {
+                "POST" -> McpOAuthResponse(405)
+                "GET" -> McpOAuthResponse(401, challenges = listOf(challenge))
+                else -> error("Unexpected method ${request.method}")
+            }
+        })
+        assertEquals(listOf(challenge), client.probe(RESOURCE))
+        assertEquals(listOf("POST", "POST", "GET"), methods)
     }
 
     @Test fun productionDestinationPolicyRejectsLocalAndSpecialUseAddresses() {

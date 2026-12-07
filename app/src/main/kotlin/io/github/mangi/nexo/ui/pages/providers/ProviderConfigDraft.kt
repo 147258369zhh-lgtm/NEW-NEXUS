@@ -66,6 +66,11 @@ internal data class ProviderConfigDraft(
     }
 }
 
+/**
+ * Retained for draft serialization unit tests; UI screens intentionally use `remember(initial.id)`
+ * instead of `rememberSaveable` so plaintext API keys, custom headers, and unbounded system prompts
+ * are never written to Android `savedInstanceState` Bundles.
+ */
 internal val ProviderConfigDraftSaver = mapSaver(
     save = { draft ->
         mapOf(
@@ -250,5 +255,12 @@ internal fun validateProviderDraft(context: android.content.Context, draft: Prov
 
 /** Local OpenAI-compatible services commonly expose model semantics that differ from cloud APIs. */
 internal fun isLocalModelServiceUrl(value: String): Boolean {
+    val host = runCatching { java.net.URI(value.trim()).host }
+        .getOrNull()
+        ?.removeSurrounding("[", "]")
+        ?.lowercase()
+    if (host == "magpie.local" || host?.endsWith(".magpie.local") == true) {
+        return false
+    }
     return ProviderEndpoint.isLocalOrPrivate(value)
 }

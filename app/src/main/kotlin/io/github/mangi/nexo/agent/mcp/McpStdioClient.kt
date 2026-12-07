@@ -8,14 +8,22 @@ import io.github.mangi.nexo.agent.runtime.AgentRunCancelledException
 import io.github.mangi.nexo.agent.runtime.AgentRunPauseException
 import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedReader
-import java.io.File
 import java.io.IOException
 import java.io.InputStreamReader
-import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -29,17 +37,46 @@ internal class McpStdioClient(
 ) : McpClient {
     private val requestIds = AtomicLong(1)
     private data class QueuedMessage(val json: JSONObject, val bytes: Long)
-    private val responses = LinkedBlockingQueue<QueuedMessage>(64)
+    private class PendingCall {
+        val wake = Channel<Unit>(Channel.CONFLATED)
+        @Volatile var response: QueuedMessage? = null
+        @Volatile var failure: Throwable? = null
+        val isDone: Boolean get() = response != null || failure != null
+        fun complete(message: QueuedMessage) {
+            response = message
+            wake.trySend(Unit)
+        }
+        fun fail(error: Throwable) {
+            if (response == null && failure == null) {
+                failure = error
+            }
+            wake.trySend(Unit)
+        }
+        fun notifyReverse() {
+            wake.trySend(Unit)
+        }
+    }
+    private val routingLock = ReentrantLock()
+    private val routingCondition = routingLock.newCondition()
+    private val pendingCalls = HashMap<String, PendingCall>()
+    private val unmatchedResponses = LinkedHashMap<String, QueuedMessage>()
+    private val cancelledIds = LinkedHashSet<String>()
+    private val reverseRequests = ArrayDeque<QueuedMessage>()
     private val queuedBytes = AtomicLong(0)
     @Volatile private var readerFailure: IOException? = null
     private val closed = AtomicBoolean(false)
     private val started = AtomicBoolean(false)
+    private val initLock = Any()
+    private val initMutex = Mutex()
     private val writeLock = Any()
     private val stderr = StringBuilder()
     @Volatile private var process: Process? = null
     @Volatile private var ownedProcess: McpExecutionProcess? = null
     @Volatile override var protocolVersion: String? = null
         private set
+
+    internal fun isReusable(): Boolean =
+        !closed.get() && readerFailure == null && (!started.get() || process?.isAlive == true)
 
     override fun discoverTools(): McpHttpClient.Discovery {
         ensureInitialized()
@@ -79,6 +116,25 @@ internal class McpStdioClient(
         return if (protocolVersion == McpProtocolMode.LATEST) McpInputRoundTrips.complete(initial, params, elicitation, recovery, "tools/call") { retry -> request("tools/call", retry) } else initial
     }
 
+    internal suspend fun callToolSuspend(
+        tool: McpToolDefinition,
+        arguments: JSONObject,
+        elicitationOverride: ((JSONObject) -> JSONObject)? = elicitation,
+        recoveryOverride: McpRecoveryContext? = recovery,
+    ): JSONObject {
+        ensureInitializedSuspend(elicitationOverride)
+        val params = JSONObject().put("name", tool.name).put("arguments", arguments)
+        val initial = requestSuspend("tools/call", params, elicitationOverride)
+        if (protocolVersion != McpProtocolMode.LATEST || initial.optString("resultType") != "input_required") {
+            return initial
+        }
+        return withContext(Dispatchers.IO) {
+            McpInputRoundTrips.complete(initial, params, elicitationOverride, recoveryOverride, "tools/call") { retry ->
+                request("tools/call", retry, elicitationOverride)
+            }
+        }
+    }
+
     override fun resumeRequest(method: String, params: JSONObject): JSONObject {
         require(server.protocolMode != McpProtocolMode.LEGACY && method in setOf("tools/call", "resources/read", "prompts/get"))
         require(params.optString("requestState").isNotEmpty()) { "MCP_OPAQUE_STATE_REQUIRED" }
@@ -116,6 +172,27 @@ internal class McpStdioClient(
         return result.optJSONArray("contents") ?: error("MCP 资源响应缺少 contents")
     }
 
+    internal suspend fun readResourceContentsSuspend(
+        uri: String,
+        elicitationOverride: ((JSONObject) -> JSONObject)? = elicitation,
+        recoveryOverride: McpRecoveryContext? = recovery,
+    ): JSONArray {
+        require(uri.isNotBlank() && uri.length <= 4096 && uri.none(Char::isISOControl)) { "MCP 资源地址无效" }
+        ensureInitializedSuspend(elicitationOverride)
+        val params = JSONObject().put("uri", uri)
+        val initial = requestSuspend("resources/read", params, elicitationOverride)
+        val result = if (protocolVersion == McpProtocolMode.LATEST && initial.optString("resultType") == "input_required") {
+            withContext(Dispatchers.IO) {
+                McpInputRoundTrips.complete(initial, params, elicitationOverride, recoveryOverride, "resources/read") { retry ->
+                    request("resources/read", retry, elicitationOverride)
+                }
+            }
+        } else {
+            initial
+        }
+        return result.optJSONArray("contents") ?: error("MCP 资源响应缺少 contents")
+    }
+
     override fun getPrompt(
         prompt: McpHttpClient.PromptSummary,
         arguments: Map<String, String>,
@@ -132,20 +209,56 @@ internal class McpStdioClient(
 
     private fun ensureInitialized() {
         if (protocolVersion != null) return
-        startProcess()
-        if (server.protocolMode == McpProtocolMode.LEGACY || server.lastProtocolVersion in LEGACY_VERSIONS) {
-            initializeLegacy(); return
-        }
-        protocolVersion = McpProtocolMode.LATEST
-        if (server.protocolMode == McpProtocolMode.AUTO) {
-            // Negotiate with a read before an effectful tool, never by replaying tools/call.
-            val probe = try { request("tools/list", JSONObject()) }
-            catch (failure: McpJsonRpcException) {
-                if (failure.code !in setOf(-32600, -32601, -32000, -32002)) throw failure
+        synchronized(initLock) {
+            if (protocolVersion != null) return
+            startProcess()
+            if (server.protocolMode == McpProtocolMode.LEGACY || server.lastProtocolVersion in LEGACY_VERSIONS) {
                 initializeLegacy(); return
             }
-            if (!probe.has("resultType")) initializeLegacy()
-            else require(probe.optString("resultType") == "complete") { "MCP_DISCOVERY_RESULT_INVALID" }
+            protocolVersion = McpProtocolMode.LATEST
+            if (server.protocolMode == McpProtocolMode.AUTO) {
+                // Negotiate with a read before an effectful tool, never by replaying tools/call.
+                val probe = try { request("tools/list", JSONObject()) }
+                catch (failure: McpJsonRpcException) {
+                    if (failure.code !in setOf(-32600, -32601, -32602, -32000, -32002)) {
+                        protocolVersion = null
+                        throw failure
+                    }
+                    initializeLegacy(); return
+                } catch (failure: Throwable) {
+                    protocolVersion = null
+                    throw failure
+                }
+                if (!probe.has("resultType")) initializeLegacy()
+                else require(probe.optString("resultType") == "complete") { "MCP_DISCOVERY_RESULT_INVALID" }
+            }
+        }
+    }
+
+    private suspend fun ensureInitializedSuspend(elicitationHandler: ((JSONObject) -> JSONObject)?) {
+        if (protocolVersion != null) return
+        initMutex.withLock {
+            if (protocolVersion != null) return@withLock
+            withContext(Dispatchers.IO) { startProcess() }
+            if (server.protocolMode == McpProtocolMode.LEGACY || server.lastProtocolVersion in LEGACY_VERSIONS) {
+                initializeLegacySuspend(elicitationHandler); return@withLock
+            }
+            protocolVersion = McpProtocolMode.LATEST
+            if (server.protocolMode == McpProtocolMode.AUTO) {
+                val probe = try { requestSuspend("tools/list", JSONObject(), elicitationHandler) }
+                catch (failure: McpJsonRpcException) {
+                    if (failure.code !in setOf(-32600, -32601, -32602, -32000, -32002)) {
+                        protocolVersion = null
+                        throw failure
+                    }
+                    initializeLegacySuspend(elicitationHandler); return@withLock
+                } catch (failure: Throwable) {
+                    protocolVersion = null
+                    throw failure
+                }
+                if (!probe.has("resultType")) initializeLegacySuspend(elicitationHandler)
+                else require(probe.optString("resultType") == "complete") { "MCP_DISCOVERY_RESULT_INVALID" }
+            }
         }
     }
 
@@ -162,63 +275,253 @@ internal class McpStdioClient(
         send(JSONObject().put("jsonrpc", "2.0").put("method", "notifications/initialized"))
     }
 
-    private fun request(
+    private suspend fun initializeLegacySuspend(elicitationHandler: ((JSONObject) -> JSONObject)?) {
+        withContext(Dispatchers.IO) { startProcess() }
+        protocolVersion = null
+        val params = JSONObject().put("protocolVersion", McpProtocolMode.LEGACY)
+            .put("capabilities", McpInputRoundTrips.capabilities(elicitationHandler != null))
+            .put("clientInfo", JSONObject().put("name", "Nexo").put("version", "1"))
+        val result = requestSuspend("initialize", params, elicitationHandler)
+        val selected = result.optString("protocolVersion")
+        require(selected in LEGACY_VERSIONS) { "MCP_PROTOCOL_VERSION_UNSUPPORTED" }
+        protocolVersion = selected
+        withContext(Dispatchers.IO) {
+            send(JSONObject().put("jsonrpc", "2.0").put("method", "notifications/initialized"))
+        }
+    }
+
+    private fun buildRequestMessage(
+        id: Long,
         method: String,
         params: JSONObject,
+        elicitationEnabled: Boolean,
     ): JSONObject {
-        val id = requestIds.getAndIncrement()
         val decorated = JSONObject(params.toString())
         if (protocolVersion == McpProtocolMode.LATEST) decorated.put("_meta", (decorated.optJSONObject("_meta") ?: JSONObject())
             .put("io.modelcontextprotocol/protocolVersion", McpProtocolMode.LATEST)
             .put("io.modelcontextprotocol/clientInfo", JSONObject().put("name", "Nexo").put("version", "1"))
-            .put("io.modelcontextprotocol/clientCapabilities", McpInputRoundTrips.capabilities(elicitation != null)))
-        val message = JSONObject()
+            .put("io.modelcontextprotocol/clientCapabilities", McpInputRoundTrips.capabilities(elicitationEnabled)))
+        return JSONObject()
             .put("jsonrpc", "2.0")
             .put("id", id)
             .put("method", method)
             .put("params", decorated)
-        var writeStarted = false
-        try {
-            send(message) { writeStarted = true }
-            return awaitResponse(id, method)
-        } catch (failure: Exception) {
-            if (failure is AgentRunCancelledException || failure is AgentRunPauseException ||
-                failure is CancellationException || failure is McpJsonRpcException) throw failure
-            RuntimeInvocationScope.controller?.throwIfStopped()
-            if (failure is InterruptedException) Thread.currentThread().interrupt()
-            if (method == "tools/call" && writeStarted) throw McpToolCallUnconfirmed(failure)
-            throw failure
+    }
+
+    private fun registerPending(id: Long): PendingCall {
+        val idKey = id.toString()
+        val pending = PendingCall()
+        routingLock.withLock {
+            val early = unmatchedResponses.remove(idKey)
+            if (early != null) {
+                queuedBytes.addAndGet(-early.bytes)
+                pending.complete(early)
+            } else {
+                readerFailure?.let { failure ->
+                    pending.fail(failure)
+                } ?: run {
+                    pendingCalls[idKey] = pending
+                }
+            }
+        }
+        return pending
+    }
+
+    private fun unregisterPending(id: Long, markCancelled: Boolean) {
+        val idKey = id.toString()
+        routingLock.withLock {
+            pendingCalls.remove(idKey)
+            if (markCancelled) {
+                if (cancelledIds.size >= MAX_CANCELLED_IDS) {
+                    val oldest = cancelledIds.iterator()
+                    if (oldest.hasNext()) {
+                        oldest.next()
+                        oldest.remove()
+                    }
+                }
+                cancelledIds.add(idKey)
+            }
         }
     }
 
-    private fun awaitResponse(id: Long, method: String): JSONObject {
+    private fun pollReverseRequest(): QueuedMessage? = routingLock.withLock {
+        val next = reverseRequests.removeFirstOrNull() ?: return@withLock null
+        queuedBytes.addAndGet(-next.bytes)
+        next
+    }
+
+    private fun decodeResponse(response: JSONObject, method: String): JSONObject {
+        response.optJSONObject("error")?.let { error ->
+            throw McpJsonRpcException(
+                error.optInt("code"),
+                error.optString("message").take(200),
+            )
+        }
+        return response.optJSONObject("result")
+            ?: if (method == "tools/call") throw IOException("MCP stdio 工具响应缺少结果") else JSONObject()
+    }
+
+    private fun sendCancellationNotification(requestId: Long, reason: String = "cancelled") {
+        val notification = JSONObject()
+            .put("jsonrpc", "2.0")
+            .put("method", "notifications/cancelled")
+            .put(
+                "params",
+                JSONObject()
+                    .put("requestId", requestId)
+                    .put("reason", reason),
+            )
+        runCatching { sendRaw(notification) }
+    }
+
+    private fun request(
+        method: String,
+        params: JSONObject,
+        elicitationHandler: ((JSONObject) -> JSONObject)? = elicitation,
+    ): JSONObject {
+        val id = requestIds.getAndIncrement()
+        val message = buildRequestMessage(id, method, params, elicitationHandler != null)
+        val pending = registerPending(id)
+        var writeStarted = false
+        var completed = false
+        try {
+            send(message) { writeStarted = true }
+            val result = awaitResponse(pending, method, elicitationHandler)
+            completed = true
+            return result
+        } catch (failure: Exception) {
+            if (failure is AgentRunCancelledException || failure is AgentRunPauseException ||
+                failure is CancellationException) {
+                if (writeStarted) sendCancellationNotification(id, "cancelled")
+                throw failure
+            }
+            if (failure is McpJsonRpcException) throw failure
+            RuntimeInvocationScope.controller?.let { controller ->
+                try {
+                    controller.throwIfStopped()
+                } catch (stopped: Exception) {
+                    if (writeStarted) sendCancellationNotification(id, "cancelled")
+                    throw stopped
+                }
+            }
+            if (failure is InterruptedException) {
+                Thread.currentThread().interrupt()
+                if (writeStarted) sendCancellationNotification(id, "cancelled")
+            }
+            if (method == "tools/call" && writeStarted) throw McpToolCallUnconfirmed(failure)
+            throw failure
+        } finally {
+            if (!completed) unregisterPending(id, markCancelled = writeStarted)
+        }
+    }
+
+    private suspend fun requestSuspend(
+        method: String,
+        params: JSONObject,
+        elicitationHandler: ((JSONObject) -> JSONObject)? = elicitation,
+    ): JSONObject {
+        currentCoroutineContext().ensureActive()
+        val id = requestIds.getAndIncrement()
+        val message = buildRequestMessage(id, method, params, elicitationHandler != null)
+        val pending = registerPending(id)
+        var writeStarted = false
+        var completed = false
+        try {
+            withContext(Dispatchers.IO) {
+                send(message) { writeStarted = true }
+            }
+            val result = awaitResponseSuspend(pending, method, elicitationHandler)
+            completed = true
+            return result
+        } catch (cancelled: CancellationException) {
+            if (writeStarted) sendCancellationNotification(id, "cancelled")
+            throw cancelled
+        } catch (failure: Exception) {
+            if (failure is AgentRunCancelledException || failure is AgentRunPauseException) {
+                if (writeStarted) sendCancellationNotification(id, "cancelled")
+                throw failure
+            }
+            if (failure is McpJsonRpcException) throw failure
+            RuntimeInvocationScope.controller?.let { controller ->
+                try {
+                    controller.throwIfStopped()
+                } catch (stopped: Exception) {
+                    if (writeStarted) sendCancellationNotification(id, "cancelled")
+                    throw stopped
+                }
+            }
+            if (failure is InterruptedException) {
+                Thread.currentThread().interrupt()
+                if (writeStarted) sendCancellationNotification(id, "cancelled")
+            }
+            if (method == "tools/call" && writeStarted) throw McpToolCallUnconfirmed(failure)
+            throw failure
+        } finally {
+            if (!completed) unregisterPending(id, markCancelled = writeStarted)
+        }
+    }
+
+    private fun awaitResponse(
+        pending: PendingCall,
+        method: String,
+        elicitationHandler: ((JSONObject) -> JSONObject)?,
+    ): JSONObject {
         var deadline = System.nanoTime() + REQUEST_TIMEOUT_MS * 1_000_000L
         var reverseCount = 0
         while (System.nanoTime() < deadline) {
             if (closed.get()) throw IOException("MCP stdio client is closed")
+            if (Thread.currentThread().isInterrupted) throw InterruptedException("MCP stdio request interrupted")
             RuntimeInvocationScope.controller?.throwIfStopped()
-            if (responses.isEmpty()) readerFailure?.let { throw it }
-            val incoming = responses.poll(250, TimeUnit.MILLISECONDS) ?: continue
-            queuedBytes.addAndGet(-incoming.bytes)
-            val response = incoming.json
-            if (response.has("method")) {
-                if (response.has("id")) {
-                    require(++reverseCount <= 8) { "MCP_REVERSE_REQUEST_LIMIT" }
-                    val started = System.nanoTime()
-                    send(McpInputRoundTrips.reverseReply(response, elicitation, protocolVersion))
-                    deadline += System.nanoTime() - started // User think time is not a transport timeout.
-                }
+            pending.response?.let { return decodeResponse(it.json, method) }
+            pending.failure?.let { throw it }
+            val reverse = pollReverseRequest()
+            if (reverse != null) {
+                require(++reverseCount <= 8) { "MCP_REVERSE_REQUEST_LIMIT" }
+                val started = System.nanoTime()
+                send(McpInputRoundTrips.reverseReply(reverse.json, elicitationHandler, protocolVersion))
+                deadline += System.nanoTime() - started // User think time is not a transport timeout.
                 continue
             }
-            if (response.opt("id")?.toString() != id.toString()) continue
-            response.optJSONObject("error")?.let { error ->
-                throw McpJsonRpcException(
-                    error.optInt("code"),
-                    error.optString("message").take(200),
-                )
+            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()).coerceAtLeast(1L)
+            routingLock.withLock {
+                if (!pending.isDone && reverseRequests.isEmpty() && !closed.get()) {
+                    routingCondition.await(minOf(100L, remainingMs), TimeUnit.MILLISECONDS)
+                }
             }
-            return response.optJSONObject("result")
-                ?: if (method == "tools/call") throw IOException("MCP stdio 工具响应缺少结果") else JSONObject()
+        }
+        throw IOException(
+            "MCP stdio 请求超时：$method",
+        )
+    }
+
+    private suspend fun awaitResponseSuspend(
+        pending: PendingCall,
+        method: String,
+        elicitationHandler: ((JSONObject) -> JSONObject)?,
+    ): JSONObject {
+        var deadline = System.nanoTime() + REQUEST_TIMEOUT_MS * 1_000_000L
+        var reverseCount = 0
+        while (System.nanoTime() < deadline) {
+            currentCoroutineContext().ensureActive()
+            if (closed.get()) throw IOException("MCP stdio client is closed")
+            RuntimeInvocationScope.controller?.throwIfStopped()
+            pending.response?.let { return decodeResponse(it.json, method) }
+            pending.failure?.let { throw it }
+            val reverse = pollReverseRequest()
+            if (reverse != null) {
+                require(++reverseCount <= 8) { "MCP_REVERSE_REQUEST_LIMIT" }
+                val started = System.nanoTime()
+                val reply = withContext(Dispatchers.IO) {
+                    McpInputRoundTrips.reverseReply(reverse.json, elicitationHandler, protocolVersion)
+                }
+                withContext(Dispatchers.IO) { send(reply) }
+                deadline += System.nanoTime() - started // User think time is not a transport timeout.
+                continue
+            }
+            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()).coerceAtLeast(1L)
+            withTimeoutOrNull(minOf(100L, remainingMs)) {
+                pending.wake.receive()
+            }
         }
         throw IOException(
             "MCP stdio 请求超时：$method",
@@ -226,16 +529,24 @@ internal class McpStdioClient(
     }
 
     private fun send(message: JSONObject, beforeWrite: () -> Unit = {}) {
-        val payload = message.toString()
         synchronized(writeLock) {
             RuntimeInvocationScope.controller?.throwIfStopped()
-            val current = process?.takeIf { !closed.get() && it.isAlive } ?: error("MCP stdio 进程未运行")
-            val writer = current.outputStream.bufferedWriter(Charsets.UTF_8)
-            beforeWrite()
-            writer.write(payload)
-            writer.newLine()
-            writer.flush()
+            writeLineLocked(message, beforeWrite)
         }
+    }
+
+    private fun sendRaw(message: JSONObject) {
+        synchronized(writeLock) {
+            writeLineLocked(message)
+        }
+    }
+
+    private fun writeLineLocked(message: JSONObject, beforeWrite: () -> Unit = {}) {
+        val current = process?.takeIf { !closed.get() && it.isAlive } ?: error("MCP stdio 进程未运行")
+        val bytes = (message.toString() + "\n").toByteArray(Charsets.UTF_8)
+        beforeWrite()
+        current.outputStream.write(bytes)
+        current.outputStream.flush()
     }
 
     private fun readBoundedWireLine(reader: BufferedReader): String? {
@@ -288,15 +599,16 @@ internal class McpStdioClient(
                         if (line.isBlank()) continue
                         runCatching { JSONObject(line) }.getOrNull()?.let { json ->
                             val bytes = line.toByteArray(Charsets.UTF_8).size.toLong()
-                            if (queuedBytes.addAndGet(bytes) > 16L * 1024 * 1024 || !responses.offer(QueuedMessage(json, bytes))) {
-                                queuedBytes.addAndGet(-bytes)
-                                throw IOException("MCP stdio 待读响应超过预算")
-                            }
+                            routeIncomingMessage(json, bytes)
                         }
                     }
                 }
-                if (!closed.get()) readerFailure = IOException("MCP stdio 响应流已结束")
-            }.onFailure { failure -> if (!closed.get()) readerFailure = IOException("MCP stdio 响应流不可读取", failure) }
+                if (!closed.get()) failAllPending(IOException("MCP stdio 响应流已结束"))
+            }.onFailure { failure ->
+                if (!closed.get()) failAllPending(
+                    if (failure is IOException) failure else IOException("MCP stdio 响应流不可读取", failure),
+                )
+            }
         }, "nexo-mcp-stdio-reader").apply { isDaemon = true; start() }
         Thread({
             runCatching {
@@ -390,9 +702,66 @@ internal class McpStdioClient(
         )
     }
 
+    private fun routeIncomingMessage(json: JSONObject, bytes: Long) {
+        if (json.has("method")) {
+            if (!json.has("id") || json.isNull("id")) {
+                // Server notification (e.g., notifications/progress, notifications/message): ignore without dropping responses.
+                return
+            }
+            routingLock.withLock {
+                if (queuedBytes.addAndGet(bytes) > MAX_QUEUED_BYTES || reverseRequests.size >= MAX_QUEUED_MESSAGES) {
+                    queuedBytes.addAndGet(-bytes)
+                    throw IOException("MCP stdio 待读响应超过预算")
+                }
+                reverseRequests.addLast(QueuedMessage(json, bytes))
+                pendingCalls.values.forEach(PendingCall::notifyReverse)
+                routingCondition.signalAll()
+            }
+            return
+        }
+        val idKey = json.opt("id")?.takeUnless { it == JSONObject.NULL }?.toString() ?: return
+        routingLock.withLock {
+            if (idKey in cancelledIds) return
+            val waiter = pendingCalls.remove(idKey)
+            if (waiter != null) {
+                waiter.complete(QueuedMessage(json, 0L))
+                routingCondition.signalAll()
+                return
+            }
+            val replacedBytes = unmatchedResponses[idKey]?.bytes ?: 0L
+            val delta = bytes - replacedBytes
+            if (queuedBytes.addAndGet(delta) > MAX_QUEUED_BYTES ||
+                (unmatchedResponses[idKey] == null && unmatchedResponses.size >= MAX_QUEUED_MESSAGES)
+            ) {
+                queuedBytes.addAndGet(-delta)
+                throw IOException("MCP stdio 待读响应超过预算")
+            }
+            unmatchedResponses[idKey] = QueuedMessage(json, bytes)
+            routingCondition.signalAll()
+        }
+    }
+
+    private fun failAllPending(error: IOException) {
+        routingLock.withLock {
+            if (readerFailure == null) readerFailure = error
+            pendingCalls.values.forEach { it.fail(error) }
+            pendingCalls.clear()
+            routingCondition.signalAll()
+        }
+    }
+
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        responses.clear()
+        val closedError = IOException("MCP stdio client is closed")
+        routingLock.withLock {
+            pendingCalls.values.forEach { it.fail(closedError) }
+            pendingCalls.clear()
+            unmatchedResponses.clear()
+            reverseRequests.clear()
+            cancelledIds.clear()
+            queuedBytes.set(0)
+            routingCondition.signalAll()
+        }
         ownedProcess?.close()
         ownedProcess = null
         process = null
@@ -416,6 +785,9 @@ internal class McpStdioClient(
         const val MAX_PROMPTS = 128
         const val MAX_CONTENT_BYTES = 128 * 1024
         const val MAX_STDERR_CHARS = 4_000
+        const val MAX_QUEUED_MESSAGES = 64
+        const val MAX_QUEUED_BYTES = 16L * 1024 * 1024
+        const val MAX_CANCELLED_IDS = 256
         val TOOL_NAME = Regex("[A-Za-z0-9_.-]{1,128}")
     }
 }

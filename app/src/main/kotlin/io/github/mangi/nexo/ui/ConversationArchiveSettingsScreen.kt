@@ -8,26 +8,30 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.mangi.nexo.R
 import io.github.mangi.nexo.data.repository.ArchiveEntry
 import io.github.mangi.nexo.data.repository.ArchiveEntryType
 import io.github.mangi.nexo.data.repository.UnifiedConversationArchiveRepository
-import io.github.mangi.nexo.ui.components.NexoCompactAction
-import io.github.mangi.nexo.ui.components.NexoSegmentedTabs
 import io.github.mangi.nexo.fork.conversations.ConversationArchiveScheduler
 import io.github.mangi.nexo.fork.conversations.ConversationArchiveSettings
 import io.github.mangi.nexo.fork.conversations.ConversationExtensionRepository
@@ -36,27 +40,28 @@ import io.github.mangi.nexo.fork.conversations.SemanticArchiveSettings
 import io.github.mangi.nexo.fork.conversations.SemanticArchiveSettingsStore
 import io.github.mangi.nexo.fork.conversations.ShortConversationArchiveSettings
 import io.github.mangi.nexo.fork.conversations.ShortConversationArchiveSettingsStore
-import io.github.mangi.nexo.fork.conversations.SuggestedArchiveEntry
-import io.github.mangi.nexo.ui.screens.terminal.FilesAndArchiveScreen
+import io.github.mangi.nexo.ui.app.LocalNexoThemeTokens
+import io.github.mangi.nexo.ui.components.MiuixScaffoldPage
+import io.github.mangi.nexo.ui.components.NexoCompactAction
 import io.github.mangi.nexo.ui.components.NexoIconTile
 import io.github.mangi.nexo.ui.components.NexoIconTone
+import io.github.mangi.nexo.ui.components.NexoSegmentedTabs
+import io.github.mangi.nexo.ui.components.NexoSettingsCard as Card
+import io.github.mangi.nexo.ui.components.NexoSettingsDropdownPreference as OverlayDropdownPreference
+import io.github.mangi.nexo.ui.components.NexoSettingsSmallTitle as SmallTitle
+import io.github.mangi.nexo.ui.components.NexoSettingsSwitchPreference as SwitchPreference
 import io.github.mangi.nexo.ui.components.NexoStatusPill
 import io.github.mangi.nexo.ui.components.NexoStatusTone
-import io.github.mangi.nexo.ui.components.nexoCardSurface
-import kotlinx.coroutines.Dispatchers
+import io.github.mangi.nexo.ui.components.NexoTextField as TextField
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
-import io.github.mangi.nexo.ui.components.NexoSettingsCard as Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
-import io.github.mangi.nexo.ui.components.NexoSettingsSmallTitle as SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
-import io.github.mangi.nexo.ui.components.NexoTextField as TextField
-import io.github.mangi.nexo.ui.components.NexoSettingsDropdownPreference as OverlayDropdownPreference
-import io.github.mangi.nexo.ui.components.NexoSettingsSwitchPreference as SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private val archiveIdleDayPresets = listOf(7, 14, 30, 60, 90)
@@ -65,17 +70,50 @@ private val shortArchiveIdleDayPresets = listOf(1, 2, 3, 7)
 private val semanticEphemeralDayPresets = listOf(1, 3, 5, 7, 14)
 private val semanticCompletedDayPresets = listOf(7, 14, 30, 60)
 
+/**
+ * Navigating from Settings `"会话归档与清理"` lands directly on Archive Settings (Tab 0)
+ * with a one-tap button and tab to inspect archived conversations and meeting rooms (Tab 1).
+ */
 @Composable
 internal fun ConversationArchiveSettingsScreen(
     onBack: () -> Unit,
     onOpenConversation: (String) -> Unit,
     onOpenMeeting: (String) -> Unit,
-) = FilesAndArchiveScreen(
-    onBack = onBack,
-    onOpenConversation = onOpenConversation,
-    onOpenMeeting = onOpenMeeting,
-    startInArchive = true,
-)
+) {
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
+    var activeTab by rememberSaveable { mutableIntStateOf(0) }
+    val settingsListState = rememberLazyListState()
+    val recordsListState = rememberLazyListState()
+    val settingsContent = archiveSettingsContent(onViewArchived = { activeTab = 1 })
+    val recordsContent = if (activeTab == 1) {
+        archiveRecordsContent(
+            onOpenConversation = onOpenConversation,
+            onOpenMeeting = onOpenMeeting,
+        )
+    } else {
+        null
+    }
+
+    MiuixScaffoldPage(
+        title = "会话归档与清理",
+        onBack = onBack,
+        listState = if (activeTab == 0) settingsListState else recordsListState,
+        aboveContent = {
+            NexoSegmentedTabs(
+                tabs = listOf("归档规则与清理", "已归档记录"),
+                selectedTabIndex = activeTab,
+                onTabSelected = { activeTab = it },
+                modifier = Modifier.padding(horizontal = pageHorizontal, vertical = 6.dp),
+            )
+        },
+    ) {
+        if (activeTab == 0) {
+            settingsContent()
+        } else {
+            recordsContent?.invoke(this)
+        }
+    }
+}
 
 @Composable
 internal fun archiveRecordsContent(
@@ -84,6 +122,7 @@ internal fun archiveRecordsContent(
 ): LazyListScope.() -> Unit {
     val context = LocalContext.current
     val applicationContext = context.applicationContext
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
     var selectedType by remember { mutableStateOf(0) }
@@ -103,8 +142,16 @@ internal fun archiveRecordsContent(
         loadError = null
         try {
             if (cursor == null) delay(300)
-            val page = UnifiedConversationArchiveRepository.page(applicationContext, query,
-                when (selectedType) { 1 -> ArchiveEntryType.Conversation; 2 -> ArchiveEntryType.Meeting; else -> null }, cursor)
+            val page = UnifiedConversationArchiveRepository.page(
+                applicationContext,
+                query,
+                when (selectedType) {
+                    1 -> ArchiveEntryType.Conversation
+                    2 -> ArchiveEntryType.Meeting
+                    else -> null
+                },
+                cursor,
+            )
             entries = if (cursor == null) page.entries else (entries + page.entries).distinctBy { it.key }
             hasMore = page.hasMore
         } catch (cancelled: CancellationException) {
@@ -125,32 +172,56 @@ internal fun archiveRecordsContent(
 
     return {
         item(key = "archive_center_search") {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("普通会话与会议室统一保存；打开查看会保留归档状态。",
-                    style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                TextField(value = query, onValueChange = { value ->
-                    val next = value.take(256)
-                    if (next != query) { query = next; resetResults() }
-                },
-                    label = "搜索标题或消息内容", singleLine = true, modifier = Modifier.fillMaxWidth())
-                NexoSegmentedTabs(listOf("全部", "普通会话", "会议室"), selectedType,
-                    onTabSelected = { selectedType = it; resetResults() })
-                Text(if (query.isBlank()) "按归档时间排列" else "搜索全部归档的标题和真实消息内容",
-                    style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                TextField(
+                    value = query,
+                    onValueChange = { value ->
+                        val next = value.take(256)
+                        if (next != query) {
+                            query = next
+                            resetResults()
+                        }
+                    },
+                    label = "搜索标题或消息内容",
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                NexoSegmentedTabs(
+                    listOf("全部", "普通会话", "会议室"),
+                    selectedType,
+                    onTabSelected = {
+                        selectedType = it
+                        resetResults()
+                    },
+                )
             }
         }
         if (entries.isEmpty()) item(key = "archive_empty") {
-            Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Card(Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 8.dp)) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Text(when { loading -> "正在读取归档…"; loadError != null -> "暂时无法读取归档";
-                        query.isNotBlank() -> "没有匹配的归档"; else -> "暂无归档" }, style = MiuixTheme.textStyles.title3)
-                    Text(loadError ?: when { loading -> "搜索会检查保存的消息内容。";
-                        query.isNotBlank() -> "试试其他关键词或类型筛选。";
-                        selectedType == 1 -> "归档后的普通会话会出现在这里。";
-                        selectedType == 2 -> "归档后的会议室会出现在这里。";
-                        else -> "归档后的会话和会议室会按日期显示在这里。" },
-                        style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    Text(
+                        when {
+                            loading -> "正在读取归档…"
+                            loadError != null -> "暂时无法读取归档"
+                            query.isNotBlank() -> "没有匹配的归档"
+                            else -> "暂无归档"
+                        },
+                        style = MiuixTheme.textStyles.title3,
+                    )
+                    Text(
+                        loadError ?: when {
+                            loading -> "搜索会检查保存的消息内容。"
+                            query.isNotBlank() -> "试试其他关键词或类型筛选。"
+                            selectedType == 1 -> "归档后的普通会话会出现在这里。"
+                            selectedType == 2 -> "归档后的会议室会出现在这里。"
+                            else -> "归档后的会话和会议室会按日期显示在这里。"
+                        },
+                        style = MiuixTheme.textStyles.footnote1,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
                     if (loadError != null) NexoCompactAction("重试", onClick = { refresh++ })
                 }
             }
@@ -159,25 +230,51 @@ internal fun archiveRecordsContent(
             item(key = "archive_day:$day") { SmallTitle(day) }
             group.forEach { entry ->
                 item(key = "archive_entry:${entry.key}") {
-                    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp)) {
+                    Card(Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 5.dp)) {
                         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                                Text(entry.title.ifBlank { if (entry.type == ArchiveEntryType.Meeting) "未命名会议室" else "未命名会话" },
-                                    modifier = Modifier.weight(1f), style = MiuixTheme.textStyles.title3,
-                                    maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                                NexoStatusPill(if (entry.type == ArchiveEntryType.Meeting) "会议室" else "普通会话", tone = NexoStatusTone.Neutral)
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    entry.title.ifBlank { if (entry.type == ArchiveEntryType.Meeting) "未命名会议室" else "未命名会话" },
+                                    modifier = Modifier.weight(1f),
+                                    style = MiuixTheme.textStyles.title3,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                NexoStatusPill(
+                                    if (entry.type == ArchiveEntryType.Meeting) "会议室" else "普通会话",
+                                    tone = NexoStatusTone.Neutral,
+                                )
                             }
-                            Text("${timeFormat.format(java.util.Date(entry.archivedAt))} 归档 · ${entry.detail}",
-                                style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                            Text(entry.preview.ifBlank { "暂无文本消息" }, style = MiuixTheme.textStyles.footnote1,
-                                maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                            Text(
+                                "${timeFormat.format(java.util.Date(entry.archivedAt))} 归档 · ${entry.detail}",
+                                style = MiuixTheme.textStyles.footnote1,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                entry.preview.ifBlank { "暂无文本消息" },
+                                style = MiuixTheme.textStyles.footnote1,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                NexoCompactAction("打开查看", onClick = {
-                                    if (entry.type == ArchiveEntryType.Meeting) onOpenMeeting(entry.id) else onOpenConversation(entry.id)
-                                }, enabled = restoringKey == null)
-                                NexoCompactAction(if (restoringKey == entry.key) "正在恢复…" else "恢复", enabled = restoringKey == null,
+                                NexoCompactAction(
+                                    "打开查看",
+                                    onClick = {
+                                        if (entry.type == ArchiveEntryType.Meeting) onOpenMeeting(entry.id)
+                                        else onOpenConversation(entry.id)
+                                    },
+                                    enabled = restoringKey == null,
+                                )
+                                NexoCompactAction(
+                                    if (restoringKey == entry.key) "正在恢复…" else "恢复",
+                                    enabled = restoringKey == null,
                                     onClick = {
                                         restoringKey = entry.key
                                         scope.launch {
@@ -186,12 +283,16 @@ internal fun archiveRecordsContent(
                                                 resetResults()
                                                 refresh++
                                                 Toast.makeText(context, "已恢复到原会话列表", Toast.LENGTH_SHORT).show()
-                                            } catch (cancelled: CancellationException) { throw cancelled
+                                            } catch (cancelled: CancellationException) {
+                                                throw cancelled
                                             } catch (_: Exception) {
                                                 Toast.makeText(context, "恢复失败，请重试", Toast.LENGTH_SHORT).show()
-                                            } finally { restoringKey = null }
+                                            } finally {
+                                                restoringKey = null
+                                            }
                                         }
-                                    })
+                                    },
+                                )
                             }
                         }
                     }
@@ -199,25 +300,31 @@ internal fun archiveRecordsContent(
             }
         }
         if (entries.isNotEmpty() && (hasMore || loadError != null)) item(key = "archive_more") {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.padding(horizontal = pageHorizontal, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (loadError != null) Text(checkNotNull(loadError), color = MiuixTheme.colorScheme.error)
-                NexoCompactAction(if (loading) "正在读取…" else if (loadError != null) "重试" else "加载更多", enabled = !loading,
-                    onClick = { if (loadError != null) refresh++ else cursor = entries.lastOrNull() })
+                NexoCompactAction(
+                    if (loading) "正在读取…" else if (loadError != null) "重试" else "加载更多",
+                    enabled = !loading,
+                    onClick = { if (loadError != null) refresh++ else cursor = entries.lastOrNull() },
+                )
             }
         }
     }
 }
 
 @Composable
-internal fun archiveSettingsContent(): LazyListScope.() -> Unit {
+internal fun archiveSettingsContent(
+    onViewArchived: (() -> Unit)? = null,
+): LazyListScope.() -> Unit {
     val context = LocalContext.current
     val applicationContext = context.applicationContext
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
     val scope = rememberCoroutineScope()
     val checkStartedMessage = stringResource(R.string.conversation_archive_check_started)
     val settingsFlow = remember(applicationContext) {
         ConversationExtensionRepository.observeArchiveSettings(applicationContext)
     }
-    val settings by settingsFlow.collectAsState(initial = ConversationArchiveSettings())
+    val settings by settingsFlow.collectAsStateWithLifecycle(initialValue = ConversationArchiveSettings())
     var shortSettings by remember(applicationContext) {
         mutableStateOf(ShortConversationArchiveSettingsStore.read(applicationContext))
     }
@@ -285,56 +392,68 @@ internal fun archiveSettingsContent(): LazyListScope.() -> Unit {
     return {
         item(key = "archive_overview") {
             Card(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-                    ,
+                Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 8.dp),
                 colors = CardDefaults.defaultColors(MiuixTheme.colorScheme.surfaceContainer, MiuixTheme.colorScheme.onSurface),
             ) {
-                Row(
+                Column(
                     Modifier.fillMaxWidth().padding(16.dp),
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    NexoIconTile(Icons.Rounded.Archive, tone = NexoIconTone.DATA, size = 42.dp, glyphSize = 22.dp)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("自动归档", style = MiuixTheme.textStyles.title3, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
-                        Text(
-                            buildString {
-                                append(if (settings.enabled) "常规空闲 ${settings.idleDays} 天" else "常规自动归档已关闭")
-                                if (shortSettings.enabled) {
-                                    append(" · 短对话(≤${shortSettings.maxMessages}条) ${shortSettings.idleDays} 天")
-                                }
-                            },
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        NexoIconTile(Icons.Rounded.Archive, tone = NexoIconTone.DATA, size = 42.dp, glyphSize = 22.dp)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                "自动归档",
+                                style = MiuixTheme.textStyles.title3,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                buildString {
+                                    append(if (settings.enabled) "常规空闲 ${settings.idleDays} 天" else "常规自动归档已关闭")
+                                    if (shortSettings.enabled) {
+                                        append(" · 短对话(≤${shortSettings.maxMessages}条) ${shortSettings.idleDays} 天")
+                                    }
+                                },
+                                style = MiuixTheme.textStyles.footnote1,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        NexoStatusPill(
+                            if (anyArchiveEnabled) "已启用" else "关闭",
+                            tone = if (anyArchiveEnabled) NexoStatusTone.Positive else NexoStatusTone.Neutral,
                         )
                     }
-                    NexoStatusPill(
-                        if (anyArchiveEnabled) "已启用" else "关闭",
-                        tone = if (anyArchiveEnabled) NexoStatusTone.Positive else NexoStatusTone.Neutral,
-                    )
+                    if (onViewArchived != null) {
+                        NexoCompactAction(
+                            text = stringResource(R.string.conversation_archive_open_action),
+                            onClick = onViewArchived,
+                        )
+                    }
                 }
             }
         }
         item(key = "archive_behavior") {
             SmallTitle(stringResource(R.string.conversation_archive_group_behavior))
             Card(
-                modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)
-                    ,
+                modifier = Modifier.padding(horizontal = pageHorizontal).padding(bottom = 12.dp),
                 colors = CardDefaults.defaultColors(MiuixTheme.colorScheme.surfaceContainer, MiuixTheme.colorScheme.onSurface),
             ) {
                 SwitchPreference(
                     title = stringResource(R.string.conversation_archive_enabled),
-                    summary = stringResource(R.string.conversation_archive_enabled_summary),
                     checked = settings.enabled,
-                    onCheckedChange = { enabled ->
-                        updateSettings { it.copy(enabled = enabled) }
-                    },
+                    onCheckedChange = { enabled -> updateSettings { it.copy(enabled = enabled) } },
                 )
                 OverlayDropdownPreference(
                     title = stringResource(R.string.conversation_archive_idle_days),
-                    items = archiveIdleDayPresets.map { days ->
-                        stringResource(R.string.conversation_archive_days_value, days)
-                    },
+                    items = archiveIdleDayPresets.map { days -> stringResource(R.string.conversation_archive_days_value, days) },
                     selectedIndex = archiveIdleDayPresets.indexOf(settings.idleDays)
                         .takeIf { it >= 0 }
                         ?: archiveIdleDayPresets.indexOf(30),
@@ -350,16 +469,13 @@ internal fun archiveSettingsContent(): LazyListScope.() -> Unit {
         item(key = "archive_short_conversation") {
             SmallTitle("智能短对话归档")
             Card(
-                modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp),
+                modifier = Modifier.padding(horizontal = pageHorizontal).padding(bottom = 12.dp),
                 colors = CardDefaults.defaultColors(MiuixTheme.colorScheme.surfaceContainer, MiuixTheme.colorScheme.onSurface),
             ) {
                 SwitchPreference(
                     title = "快速归档短对话",
-                    summary = "消息数较少且已闲置的临时问答自动提前归档",
                     checked = shortSettings.enabled,
-                    onCheckedChange = { enabled ->
-                        updateShortSettings { it.copy(enabled = enabled) }
-                    },
+                    onCheckedChange = { enabled -> updateShortSettings { it.copy(enabled = enabled) } },
                 )
                 OverlayDropdownPreference(
                     title = "短对话消息上限",
@@ -393,19 +509,13 @@ internal fun archiveSettingsContent(): LazyListScope.() -> Unit {
         item(key = "archive_semantic_settings") {
             SmallTitle("语义智能归档")
             Card(
-                modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp),
+                modifier = Modifier.padding(horizontal = pageHorizontal).padding(bottom = 12.dp),
                 colors = CardDefaults.defaultColors(MiuixTheme.colorScheme.surfaceContainer, MiuixTheme.colorScheme.onSurface),
             ) {
                 val modes = SemanticArchiveMode.entries
                 Column(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        "AI 语义理解对话内容，区分临时问答、已完成任务与长期参考资料",
-                        style = MiuixTheme.textStyles.footnote1,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
                     NexoSegmentedTabs(
                         tabs = modes.map { it.displayLabel },
                         selectedTabIndex = modes.indexOf(semanticSettings.mode).coerceAtLeast(0),
@@ -441,23 +551,17 @@ internal fun archiveSettingsContent(): LazyListScope.() -> Unit {
                     )
                     SwitchPreference(
                         title = "保护持续推进中对话",
-                        summary = "识别为仍在推进的任务默认不自动归档",
                         checked = semanticSettings.protectOngoing,
-                        onCheckedChange = { checked ->
-                            updateSemanticSettings { it.copy(protectOngoing = checked) }
-                        },
+                        onCheckedChange = { checked -> updateSemanticSettings { it.copy(protectOngoing = checked) } },
                     )
                     SwitchPreference(
                         title = "保护长期参考与知识沉淀",
-                        summary = "总结、配置手册、方案文档等永久保留在列表",
                         checked = semanticSettings.protectReference,
-                        onCheckedChange = { checked ->
-                            updateSemanticSettings { it.copy(protectReference = checked) }
-                        },
+                        onCheckedChange = { checked -> updateSemanticSettings { it.copy(protectReference = checked) } },
                     )
                     BasicComponent(
-                        title = if (semanticScanning) "正在进行语义分析…" else "立即智能扫描",
-                        summary = scanSummary.ifBlank { "按当前策略扫描活跃会话并更新归档/建议" },
+                        title = if (semanticScanning) "正在分析…" else "立即智能扫描",
+                        summary = scanSummary.takeIf(String::isNotBlank),
                         enabled = !semanticScanning,
                         onClick = ::triggerSemanticScan,
                     )
@@ -469,7 +573,7 @@ internal fun archiveSettingsContent(): LazyListScope.() -> Unit {
             item(key = "archive_semantic_suggestions") {
                 SmallTitle("待处理智能归档建议（${suggestions.size}）")
                 Card(
-                    modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp),
+                    modifier = Modifier.padding(horizontal = pageHorizontal).padding(bottom = 12.dp),
                     colors = CardDefaults.defaultColors(MiuixTheme.colorScheme.surfaceContainer, MiuixTheme.colorScheme.onSurface),
                 ) {
                     suggestions.forEach { entry ->
@@ -484,6 +588,8 @@ internal fun archiveSettingsContent(): LazyListScope.() -> Unit {
                                 Text(
                                     entry.title.ifBlank { "未命名对话" },
                                     style = MiuixTheme.textStyles.body1,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f).padding(end = 8.dp),
                                 )
                                 NexoStatusPill(entry.category.displayLabel, tone = NexoStatusTone.Neutral)
@@ -538,30 +644,23 @@ internal fun archiveSettingsContent(): LazyListScope.() -> Unit {
         item(key = "archive_exemptions") {
             SmallTitle(stringResource(R.string.conversation_archive_group_exemptions))
             Card(
-                modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)
-                    ,
+                modifier = Modifier.padding(horizontal = pageHorizontal).padding(bottom = 12.dp),
                 colors = CardDefaults.defaultColors(MiuixTheme.colorScheme.surfaceContainer, MiuixTheme.colorScheme.onSurface),
             ) {
                 SwitchPreference(
                     title = stringResource(R.string.conversation_archive_exempt_pinned),
                     checked = settings.exemptPinned,
-                    onCheckedChange = { exempt ->
-                        updateSettings { it.copy(exemptPinned = exempt) }
-                    },
+                    onCheckedChange = { exempt -> updateSettings { it.copy(exemptPinned = exempt) } },
                 )
                 SwitchPreference(
                     title = stringResource(R.string.conversation_archive_exempt_meetings),
                     checked = settings.exemptMeetings,
-                    onCheckedChange = { exempt ->
-                        updateSettings { it.copy(exemptMeetings = exempt) }
-                    },
+                    onCheckedChange = { exempt -> updateSettings { it.copy(exemptMeetings = exempt) } },
                 )
                 SwitchPreference(
                     title = stringResource(R.string.conversation_archive_exempt_running),
                     checked = settings.exemptRunning,
-                    onCheckedChange = { exempt ->
-                        updateSettings { it.copy(exemptRunning = exempt) }
-                    },
+                    onCheckedChange = { exempt -> updateSettings { it.copy(exemptRunning = exempt) } },
                 )
             }
         }
@@ -569,8 +668,7 @@ internal fun archiveSettingsContent(): LazyListScope.() -> Unit {
         item(key = "archive_check") {
             SmallTitle(stringResource(R.string.conversation_archive_group_check))
             Card(
-                modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)
-                    ,
+                modifier = Modifier.padding(horizontal = pageHorizontal).padding(bottom = 12.dp),
                 colors = CardDefaults.defaultColors(MiuixTheme.colorScheme.surfaceContainer, MiuixTheme.colorScheme.onSurface),
             ) {
                 BasicComponent(
@@ -590,18 +688,12 @@ internal fun archiveSettingsContent(): LazyListScope.() -> Unit {
                     summaryColor = if (settings.lastError != null) {
                         BasicComponentDefaults.summaryColor(color = MiuixTheme.colorScheme.error)
                     } else {
-                        BasicComponentDefaults.summaryColor(
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
+                        BasicComponentDefaults.summaryColor(color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                     },
                     enabled = anyArchiveEnabled,
                     onClick = {
                         ConversationArchiveScheduler.checkNow(applicationContext)
-                        Toast.makeText(
-                            context,
-                            checkStartedMessage,
-                            Toast.LENGTH_SHORT,
-                        ).show()
+                        Toast.makeText(context, checkStartedMessage, Toast.LENGTH_SHORT).show()
                     },
                 )
             }

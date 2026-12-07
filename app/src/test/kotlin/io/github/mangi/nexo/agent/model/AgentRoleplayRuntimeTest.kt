@@ -213,6 +213,61 @@ class AgentRoleplayRuntimeTest {
     }
 
     @Test
+    fun midConversationSystemDepthEmitsFramedUserContextWithoutHoistingToTopLevelSystem() {
+        val card = CharacterCardCodec.decodeJson("""{
+            "name":"林舟","extensions":{"depth_prompt":{"prompt":"雨夜钟声响起","depth":1,"role":"system"}}
+        }""")
+        val context = RoleplayRunContext("fixture", card, "用户", "", contextWindow = 128_000)
+        val source = JSONArray().put(context.personaMessage())
+            .put(AgentConversationCodec.userTextMessage("第一句"))
+            .put(JSONObject().put("role", "assistant").put("content", "第二句"))
+        val projected = context.projectMessages(source)
+
+        val inserted = (0 until projected.length()).map { projected.getJSONObject(it) }
+            .single { it.optString("content").contains("雨夜钟声响起") }
+        assertEquals("user", inserted.optString("role"))
+        assertTrue(inserted.optBoolean(io.github.mangi.nexo.agent.prompt.PROMPT_INJECTION_MARKER))
+
+        val anthropic = AnthropicMessagesRequest.build(
+            AnthropicMessagesRequestOptions(model = "claude-sonnet-4-5"),
+            projected,
+            JSONArray(),
+        )
+        assertFalse(
+            "Mid-conversation system depth prompt must NOT be hoisted to top-level Anthropic system prompt",
+            anthropic.optJSONArray("system")?.toString().orEmpty().contains("雨夜钟声响起"),
+        )
+        val anthropicMessagesStr = anthropic.getJSONArray("messages").toString()
+        assertTrue(anthropicMessagesStr.indexOf("第一句") < anthropicMessagesStr.indexOf("雨夜钟声响起"))
+        assertTrue(anthropicMessagesStr.indexOf("雨夜钟声响起") < anthropicMessagesStr.indexOf("第二句"))
+    }
+
+    @Test
+    fun depthZeroAssistantWithoutPostHistoryDoesNotEmitTrailingAssistantPrefill() {
+        val card = CharacterCardCodec.decodeJson("""{
+            "name":"林舟","post_history_instructions":"",
+            "extensions":{"depth_prompt":{"prompt":"以温和沉稳的口吻回应","depth":0,"role":"assistant"}}
+        }""")
+        val context = RoleplayRunContext("fixture", card, "用户", "", contextWindow = 128_000)
+        val source = JSONArray().put(context.personaMessage())
+            .put(AgentConversationCodec.userTextMessage("请继续讲述"))
+        val projected = context.projectMessages(source)
+
+        val lastMessage = projected.getJSONObject(projected.length() - 1)
+        assertEquals("user", lastMessage.optString("role"))
+        assertTrue(lastMessage.optBoolean(io.github.mangi.nexo.agent.prompt.PROMPT_INJECTION_MARKER))
+        assertTrue(lastMessage.optString("content").contains("以温和沉稳的口吻回应"))
+
+        val anthropic = AnthropicMessagesRequest.build(
+            AnthropicMessagesRequestOptions(model = "claude-sonnet-4-5"),
+            projected,
+            JSONArray(),
+        )
+        val anthropicMessages = anthropic.getJSONArray("messages")
+        assertEquals("user", anthropicMessages.getJSONObject(anthropicMessages.length() - 1).getString("role"))
+    }
+
+    @Test
     fun roleplaySummarySeparatesStoryFromRealExecution() {
         val provider = provider { request ->
             assertEquals(ProviderRequestPurpose.COMPACTION, request.purpose)
@@ -224,8 +279,10 @@ class AgentRoleplayRuntimeTest {
             messages.put(AgentConversationCodec.userTextMessage("第$index 幕".repeat(300)))
             messages.put(JSONObject().put("role", "assistant").put("content", "剧情内容".repeat(300)))
         }
-        val result = AgentContextCompactor(config(), provider, AgentRunController(), roleplay = true)
-            .compact(messages, 1, emptySet())
+        val result = kotlinx.coroutines.runBlocking {
+            AgentContextCompactor(config(), provider, AgentRunController(), roleplay = true)
+                .compact(messages, 1, emptySet())
+        }
         assertTrue(result.toString().contains("剧情：二人在塔下相识"))
     }
 

@@ -24,8 +24,8 @@ import org.robolectric.annotation.GraphicsMode
 @org.robolectric.annotation.SQLiteMode(org.robolectric.annotation.SQLiteMode.Mode.NATIVE)
 class MeetingAccessibilityWaitTest {
     private lateinit var context: Context
-    @Before fun setup() { context = RuntimeEnvironment.getApplication(); MeetingDatabase.closeForTests(); context.deleteDatabase("nexo_meeting.db") }
-    @After fun cleanup() { MeetingDatabase.closeForTests(); context.deleteDatabase("nexo_meeting.db") }
+    @Before fun setup() { context = RuntimeEnvironment.getApplication(); MeetingDatabase.closeForTests(); io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context) }
+    @After fun cleanup() { MeetingDatabase.closeForTests(); io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context) }
 
     private suspend fun room(): String = MeetingRepository.createRoom(context, "Meeting", MeetingParticipantDraft("lead", "Lead", "host"), emptyList()).also {
         MeetingRepository.setRoomStatus(context, it, MeetingRoomStatus.RUNNING)

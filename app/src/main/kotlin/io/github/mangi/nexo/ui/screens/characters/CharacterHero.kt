@@ -1,7 +1,9 @@
 package io.github.mangi.nexo.ui.screens.characters
 
+import android.graphics.Bitmap
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,35 +31,42 @@ import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.agent.roleplay.CharacterMacros
 import io.github.mangi.nexo.agent.roleplay.CharacterProfile
+import io.github.mangi.nexo.agent.roleplay.CharacterWorldbook
 import io.github.mangi.nexo.ui.components.CharacterAvatar
 import io.github.mangi.nexo.ui.components.NexoGlassIconButton
 import io.github.mangi.nexo.ui.components.NexoSculptedIcon
 import io.github.mangi.nexo.ui.components.nexoControlSurface
 import io.github.mangi.nexo.ui.components.nexoGlassSurface
 import io.github.mangi.nexo.ui.components.rememberCharacterImage
+import io.github.mangi.nexo.ui.components.smoothShape
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalNexoThemeTokens
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import io.github.mangi.nexo.ui.components.NexoIconButton as IconButton
 import top.yukonga.miuix.kmp.basic.Text
 import io.github.mangi.nexo.ui.components.NexoTextButton as TextButton
-import top.yukonga.miuix.kmp.squircle.squircleBorder
-import top.yukonga.miuix.kmp.squircle.squircleClip
-import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private val HeroAvatarWidth = 132.dp
@@ -77,22 +86,36 @@ internal fun CharacterHero(
     onStart: () -> Unit,
     onReadDescription: () -> Unit,
     userName: String,
+    userDescription: String = "",
 ) {
     val card = profile.card
-    val description = remember(card, userName) { CharacterMacros.expand(card.description, card, userName) }
+    val description = remember(card, userName, userDescription) {
+        CharacterMacros.expand(card.description, card, userName, userDescription)
+    }
+    val estimatedTokens = remember(card) { CharacterWorldbook.estimateCardTokens(card) }
+    val visibleTags = remember(card.tags) { card.tags.map(String::trim).filter(String::isNotBlank) }
     val colors = MiuixTheme.colorScheme
+    val themeTokens = LocalNexoThemeTokens.current
+    val avatarShape = smoothShape(themeTokens.radius.lg)
+    val descriptionShape = smoothShape(themeTokens.radius.sm)
     val image = rememberCharacterImage(profile.avatarPath, HeroAvatarHeight)
+    val blurredBackdrop by produceState<ImageBitmap?>(initialValue = null, profile.avatarPath, image) {
+        value = if (image == null) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                preblurCharacterBackdrop(image)
+            }
+        }
+    }
     Box(modifier = Modifier.fillMaxWidth()) {
-        if (image != null) {
-            CharacterAvatar(
-                name = card.name,
-                avatarPath = profile.avatarPath,
-                size = HeroAvatarHeight,
-                shape = RectangleShape,
-                image = image,
+        if (blurredBackdrop != null) {
+            Image(
+                bitmap = blurredBackdrop!!,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .matchParentSize()
-                    .blur(56.dp)
                     .alpha(0.4f),
             )
         }
@@ -126,7 +149,7 @@ internal fun CharacterHero(
                     modifier = Modifier
                         .width(HeroAvatarWidth)
                         .height(HeroAvatarHeight)
-                        .squircleClip(CharacterPortraitCorner),
+                        .clip(avatarShape),
                 )
                 NexoGlassIconButton(
                     onClick = onChangeAvatar,
@@ -169,6 +192,7 @@ internal fun CharacterHero(
             val byline = listOfNotNull(
                 card.creator.takeIf(String::isNotBlank)?.let { "作者 $it" },
                 card.version.takeIf(String::isNotBlank)?.let { "v$it" },
+                estimatedTokens.takeIf { it > 0 }?.let { "约 $it tokens" },
             ).joinToString(" · ")
             if (byline.isNotEmpty()) {
                 Text(
@@ -179,14 +203,14 @@ internal fun CharacterHero(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (card.tags.isNotEmpty()) {
+            if (visibleTags.isNotEmpty()) {
                 Spacer(Modifier.height(12.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     maxLines = 2,
                 ) {
-                    card.tags.forEach { tag ->
+                    visibleTags.forEach { tag ->
                         Text(
                             text = tag,
                             style = MiuixTheme.textStyles.footnote2,
@@ -209,7 +233,7 @@ internal fun CharacterHero(
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
                     modifier = Modifier
-                        .squircleClip(12.dp)
+                        .clip(descriptionShape)
                         .clickable(onClick = onReadDescription)
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                 )
@@ -338,3 +362,77 @@ private fun PagerDots(count: Int, current: Int) {
 
 private val GreetingCardHeight = 200.dp
 private const val MaxDots = 9
+
+internal fun preblurCharacterBackdrop(source: ImageBitmap, maxSide: Int = 40, radius: Int = 4): ImageBitmap? =
+    runCatching {
+        val androidBitmap = source.asAndroidBitmap()
+        if (androidBitmap.isRecycled || androidBitmap.width <= 0 || androidBitmap.height <= 0) return null
+        val scale = maxSide.toFloat() / maxOf(androidBitmap.width, androidBitmap.height).coerceAtLeast(1)
+        val targetW = (androidBitmap.width * scale).toInt().coerceIn(8, maxSide)
+        val targetH = (androidBitmap.height * scale).toInt().coerceIn(8, maxSide)
+        val safeSource = if (androidBitmap.config == Bitmap.Config.HARDWARE) {
+            androidBitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return null
+        } else {
+            androidBitmap
+        }
+        val scaled = Bitmap.createScaledBitmap(safeSource, targetW, targetH, true)
+        val work = if (scaled.config == Bitmap.Config.ARGB_8888 && scaled.isMutable) {
+            scaled
+        } else {
+            scaled.copy(Bitmap.Config.ARGB_8888, true).also {
+                if (scaled !== safeSource) scaled.recycle()
+            }
+        }
+        if (safeSource !== androidBitmap) safeSource.recycle()
+        val pixels = IntArray(targetW * targetH)
+        work.getPixels(pixels, 0, targetW, 0, 0, targetW, targetH)
+        val temp = IntArray(pixels.size)
+        repeat(2) {
+            boxBlurHorizontal(pixels, temp, targetW, targetH, radius)
+            boxBlurVertical(temp, pixels, targetW, targetH, radius)
+        }
+        work.setPixels(pixels, 0, targetW, 0, 0, targetW, targetH)
+        work.asImageBitmap()
+    }.getOrNull()
+
+private fun boxBlurHorizontal(src: IntArray, dst: IntArray, width: Int, height: Int, radius: Int) {
+    val span = radius * 2 + 1
+    for (y in 0 until height) {
+        val row = y * width
+        for (x in 0 until width) {
+            var a = 0
+            var r = 0
+            var g = 0
+            var b = 0
+            for (k in -radius..radius) {
+                val px = src[row + (x + k).coerceIn(0, width - 1)]
+                a += (px ushr 24) and 0xFF
+                r += (px ushr 16) and 0xFF
+                g += (px ushr 8) and 0xFF
+                b += px and 0xFF
+            }
+            dst[row + x] = ((a / span) shl 24) or ((r / span) shl 16) or ((g / span) shl 8) or (b / span)
+        }
+    }
+}
+
+private fun boxBlurVertical(src: IntArray, dst: IntArray, width: Int, height: Int, radius: Int) {
+    val span = radius * 2 + 1
+    for (x in 0 until width) {
+        for (y in 0 until height) {
+            var a = 0
+            var r = 0
+            var g = 0
+            var b = 0
+            for (k in -radius..radius) {
+                val py = (y + k).coerceIn(0, height - 1)
+                val px = src[py * width + x]
+                a += (px ushr 24) and 0xFF
+                r += (px ushr 16) and 0xFF
+                g += (px ushr 8) and 0xFF
+                b += px and 0xFF
+            }
+            dst[y * width + x] = ((a / span) shl 24) or ((r / span) shl 16) or ((g / span) shl 8) or (b / span)
+        }
+    }
+}

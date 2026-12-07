@@ -147,26 +147,29 @@ class AccessibilityRebindTransactionTest {
     }
 
     @Test
-    fun lastEnabledServiceIsNeverTemporarilyRemoved() {
+    fun lastEnabledServiceRebindsCleanlyAndReassertsMasterSwitch() {
         for (services in listOf(target, "nexo.app/.AccessibilityService:$target")) {
             val settings = FakeSettings(services)
             var journaled = false
-            assertEquals(AccessibilityRebindOutcome.MANUAL_REQUIRED,
+            assertEquals(AccessibilityRebindOutcome.REQUESTED,
                 transaction(settings, begin = { journaled = true; true }).execute())
-            assertFalse(journaled)
-            assertTrue(settings.writes.isEmpty())
+            assertTrue(journaled)
+            assertTrue(settings.enabled)
+            assertEquals(target, settings.services)
+            assertEquals(listOf("", target), settings.writes)
         }
     }
 
     @Test
-    fun lastOtherServiceRemovedDuringPreflightAlsoPreventsMutation() {
+    fun lastOtherServiceRemovedDuringPreflightStillRebindsSingleServiceCleanly() {
         val settings = FakeSettings("other/.Reader:$target")
         var completed = false
         val result = transaction(settings, begin = { settings.services = target; true },
             complete = { completed = true }).execute()
-        assertEquals(AccessibilityRebindOutcome.MANUAL_REQUIRED, result)
+        assertEquals(AccessibilityRebindOutcome.REQUESTED, result)
         assertTrue(completed)
-        assertTrue(settings.writes.isEmpty())
+        assertTrue(settings.enabled)
+        assertEquals(target, settings.services)
     }
 
     @Test
@@ -199,7 +202,12 @@ class AccessibilityRebindTransactionTest {
             check(!blockWrites)
             services = value
             writes += value
+            if (value.isBlank()) enabled = false
             if (failWriteOnce) { failWriteOnce = false; error("write response lost") }
+        }
+        override fun writeMasterEnabled(enabled: Boolean) {
+            check(!blockWrites)
+            this.enabled = enabled
         }
     }
 }

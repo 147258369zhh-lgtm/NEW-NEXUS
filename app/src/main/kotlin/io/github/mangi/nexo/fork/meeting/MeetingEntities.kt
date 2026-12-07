@@ -27,7 +27,10 @@ internal object MeetingAuthorType {
     const val SYSTEM = "system"
 }
 
-@Entity(tableName = "meeting_rooms")
+@Entity(
+    tableName = "meeting_rooms",
+    indices = [Index(value = ["archived_at", "pinned_at", "updated_at"])],
+)
 internal data class MeetingRoomEntity(
     @PrimaryKey val id: String,
     val title: String,
@@ -83,7 +86,10 @@ internal data class MeetingMessageEntity(
 
 @Entity(
     tableName = "meeting_tasks",
-    indices = [Index("room_id")],
+    indices = [
+        Index("room_id"),
+        Index(value = ["room_id", "status", "updated_at"]),
+    ],
 )
 internal data class MeetingTaskEntity(
     @PrimaryKey val id: String,
@@ -99,7 +105,10 @@ internal data class MeetingTaskEntity(
 
 @Entity(
     tableName = "meeting_events",
-    indices = [Index("room_id")],
+    indices = [
+        Index("room_id"),
+        Index(value = ["room_id", "created_at"]),
+    ],
 )
 internal data class MeetingEventEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,

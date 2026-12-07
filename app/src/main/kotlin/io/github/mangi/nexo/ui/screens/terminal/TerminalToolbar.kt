@@ -1,6 +1,5 @@
 package io.github.mangi.nexo.ui.screens.terminal
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -20,32 +19,32 @@ import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.R
 import io.github.mangi.nexo.agent.terminal.TerminalEnvironment
+import io.github.mangi.nexo.ui.app.LocalNexoThemeTokens
 import io.github.mangi.nexo.ui.app.displayName
+import io.github.mangi.nexo.ui.components.NexoIconButton as IconButton
 import io.github.mangi.nexo.ui.components.StatusSuccess
-import io.github.mangi.nexo.ui.components.nexoPressScale
 import io.github.mangi.nexo.ui.components.nexoControlSurface
 import io.github.mangi.nexo.ui.components.nexoGlassSurface
 import io.github.mangi.nexo.ui.components.smoothShape
 import top.yukonga.miuix.kmp.basic.Icon
-import io.github.mangi.nexo.ui.components.NexoIconButton as IconButton
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.squircle.squircleBackground
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import androidx.compose.ui.semantics.role
 
 /** 终端两种视图互相切换的目标；工具栏只显示目标模式的图标，避免文字按钮挤占空间。 */
 internal enum class TerminalModeTarget { CONSOLE, BLOCKS }
@@ -67,11 +66,12 @@ internal fun TerminalToolbar(
     onSwitchMode: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
     Row(
         modifier = modifier
             .fillMaxWidth()
             .height(52.dp)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = pageHorizontal),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         EnvironmentSegments(
@@ -115,10 +115,17 @@ private fun EnvironmentSegments(
     selected: TerminalEnvironment,
     onSelect: (TerminalEnvironment) -> Unit,
 ) {
-    val colors = MiuixTheme.colorScheme
+    val tokens = LocalNexoThemeTokens.current
+    val outerRadius = tokens.radius.sm
+    val innerRadius = tokens.radius.innerFor(outerRadius, 3.dp)
     Row(
         modifier = Modifier
-            .nexoGlassSurface(cornerRadius = 14.dp, elevated = false, shadowElevation = 2.dp)
+            .nexoGlassSurface(
+                cornerRadius = outerRadius,
+                elevated = false,
+                shadowElevation = tokens.elevation.cardShadow,
+                scaleCorner = false,
+            )
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
@@ -129,10 +136,12 @@ private fun EnvironmentSegments(
                     .then(
                         if (isSelected) {
                             Modifier.nexoControlSurface(
-                                cornerRadius = 11.dp,
+                                cornerRadius = innerRadius,
+                                accent = tokens.accent,
                                 elevated = true,
                                 selected = true,
-                                shadowElevation = 1.5.dp,
+                                shadowElevation = tokens.elevation.cardShadow,
+                                scaleCorner = false,
                             )
                         } else {
                             Modifier
@@ -147,14 +156,16 @@ private fun EnvironmentSegments(
                         indication = null,
                         onClick = { onSelect(option) },
                     )
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                    .padding(horizontal = tokens.spacing.chipHorizontal, vertical = tokens.spacing.chipVertical),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = option.displayName,
                     style = MiuixTheme.textStyles.footnote1,
                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (isSelected) colors.onSurface else colors.onSurfaceVariantSummary,
+                    color = if (isSelected) tokens.onSurface else tokens.onSurfaceMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -169,6 +180,7 @@ private fun ToolbarIcon(
     badge: String? = null,
     dot: Boolean = false,
 ) {
+    val tokens = LocalNexoThemeTokens.current
     IconButton(onClick = onClick, minWidth = 40.dp, minHeight = 40.dp) {
         Box {
             Icon(
@@ -182,7 +194,8 @@ private fun ToolbarIcon(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .offset(x = 6.dp, y = (-4).dp)
-                        .squircleBackground(MiuixTheme.colorScheme.primary, 6.dp)
+                        .clip(smoothShape(tokens.radius.xs))
+                        .background(tokens.accent)
                         .padding(horizontal = 4.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -190,7 +203,9 @@ private fun ToolbarIcon(
                         text = badge,
                         style = MiuixTheme.textStyles.footnote2,
                         fontWeight = FontWeight.SemiBold,
-                        color = MiuixTheme.colorScheme.onPrimary,
+                        color = tokens.onAccent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Clip,
                     )
                 }
                 dot -> Box(
@@ -232,4 +247,3 @@ internal fun RowIconAction(
         )
     }
 }
-

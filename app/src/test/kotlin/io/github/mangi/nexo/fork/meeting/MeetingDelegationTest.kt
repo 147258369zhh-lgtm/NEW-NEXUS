@@ -21,6 +21,7 @@ import io.github.mangi.nexo.data.repository.SubagentConfigSource
 import io.github.mangi.nexo.fork.a2a.A2AAgentEntity
 import io.github.mangi.nexo.fork.a2a.A2ADatabase
 import io.github.mangi.nexo.fork.a2a.A2A_PROTOCOL_VERSION
+import io.github.mangi.nexo.storage.DatabaseRegistry
 import io.github.mangi.nexo.fork.tasks.*
 import io.github.mangi.nexo.ui.model.PendingFileReferenceUi
 import io.github.mangi.nexo.ui.model.PendingImageUi
@@ -136,16 +137,13 @@ class MeetingDelegationTest {
 
     @Before fun setup() {
         Prefs.initLocal(context)
-        NexoDatabase.closeForTests()
-        context.deleteDatabase("nexo.db")
+        DatabaseRegistry.deleteAllForTests(context)
         SettingsDataStore.init(context)
         ProviderRepository.init(context, testProviderApiKeyCipher())
-        MeetingDatabase.closeForTests()
-        context.deleteDatabase("nexo_meeting.db")
         MeetingSettingsStore.get(context).update { MeetingSettings() }
     }
 
-    @After fun close() { MeetingDatabase.closeForTests(); NexoDatabase.closeForTests() }
+    @After fun close() { DatabaseRegistry.closeAllForTests(context) }
 
     private suspend fun room(withWorkers: Boolean = true, hostOverride: MeetingHostOverride? = null): String = MeetingRepository.createRoom(context,
         "Delegation", MeetingParticipantDraft("general", "主持人", "负责分工和汇总"),
@@ -394,8 +392,12 @@ class MeetingDelegationTest {
             assertEquals("general", it.promptScope.meetingParticipant)
             assertTrue(it.config.systemPrompt.contains("本会议按独立证据比较分歧"))
             assertTrue(it.config.systemPrompt.contains("meeting_stage_contract"))
-            assertFalse(it.toolPolicy.isAllowed("read_file"))
+            assertTrue(it.config.supportsTools)
+            assertTrue(it.toolPolicy.isAllowed("read_file"))
+            assertTrue(it.toolPolicy.isAllowed("web_search"))
+            assertFalse(it.toolPolicy.isAllowed("write_file"))
             assertFalse(it.toolPolicy.isAllowed("subagent"))
+            assertFalse(it.config.terminalTools)
         }
         assertEquals(setOf(io.github.mangi.nexo.agent.prompt.PromptStage.MEETING_PLANNING,
             io.github.mangi.nexo.agent.prompt.PromptStage.MEETING_SUMMARY), hostRequests.map { it.promptScope.stage }.toSet())
@@ -439,10 +441,15 @@ class MeetingDelegationTest {
         val hostCalls = backend.requests.filter { it.promptScope.meetingHost }
         assertEquals(2, hostCalls.size)
         hostCalls.forEach {
-            assertFalse(it.config.supportsTools)
-            assertFalse(it.config.hostedWebSearchEnabled)
-            assertFalse(it.toolPolicy.isAllowed("read_file"))
+            assertTrue(it.config.supportsTools)
+            assertTrue(it.config.hostedWebSearchEnabled)
+            assertTrue(it.toolPolicy.isAllowed("read_file"))
+            assertFalse(it.toolPolicy.isAllowed("web_search"))
+            assertFalse(it.toolPolicy.isAllowed("write_file"))
             assertFalse(it.toolPolicy.isAllowed("subagent"))
+            assertFalse(it.config.terminalTools)
+            assertFalse(it.config.browserTools)
+            assertFalse(it.config.deviceDirectTools)
             assertEquals("", it.config.extraBodyJson)
             assertEquals(io.github.zhh_lgtm.nexo.kernel.api.RunSource.MEETING_HOST, NexoRunMapper.source(it))
             assertEquals("general", it.promptScope.meetingParticipant)
@@ -503,7 +510,7 @@ class MeetingDelegationTest {
             assertFalse(it.contains("PRIVATE_PROMPT"))
             assertFalse(it.contains("fixture.invalid"))
         }
-        assertTrue(backend.requests.all { !it.config.supportsTools && !it.toolPolicy.isAllowed("read_file") })
+        assertTrue(backend.requests.all { !it.config.terminalTools && !it.toolPolicy.isAllowed("write_file") && !it.toolPolicy.isAllowed("subagent") })
     }
 
     @Test fun hostConfigurationAndRuntimeExceptionsAreFailuresInsteadOfEmptyPlans() = runBlocking(Dispatchers.IO) {
@@ -582,7 +589,7 @@ class MeetingDelegationTest {
         assertTrue(snapshot.tasks.isEmpty())
         assertFalse(snapshot.participants.single { it.profileName == "file-expert" }.enabled)
         assertTrue(snapshot.messages.last().content.contains("名称与已有成员冲突"))
-        assertTrue(backend.requests.all { !it.config.supportsTools })
+        assertTrue(backend.requests.all { !it.config.terminalTools && !it.toolPolicy.isAllowed("write_file") && !it.toolPolicy.isAllowed("subagent") })
     }
 
     @Test fun summaryReceivesExplicitFailureWhenAnotherParticipantSucceeds() = runBlocking(Dispatchers.IO) {
@@ -626,8 +633,6 @@ class MeetingDelegationTest {
                 return super.configuration(participant, candidateRoutingEnabled, requiresTools, requiresVision, estimatedInputTokens)
             }
         }
-        AgentTaskDatabase.closeForTests()
-        context.deleteDatabase("nexo_task.db")
         val taskDao = AgentTaskDatabase.get(context).agentTaskDao()
         val now = System.currentTimeMillis()
         taskDao.insertDefinition(AgentTaskDefinitionEntity("scheduled-meeting", "Meeting", AgentTaskRunKind.MEETING,
@@ -656,7 +661,7 @@ class MeetingDelegationTest {
         val backend = Backend(planning = { """{"tasks":[{"participant":"general","instruction":"自己完成全部任务"}]}""" })
         assertTrue(MeetingRuntime.runTurn(context, room, "处理文件", runtime = backend))
         assertEquals(2, backend.plans.get())
-        assertTrue(backend.requests.all { !it.config.supportsTools })
+        assertTrue(backend.requests.all { !it.config.terminalTools && !it.toolPolicy.isAllowed("write_file") && !it.toolPolicy.isAllowed("subagent") })
         val snapshot = MeetingRepository.snapshot(context, room).first()!!
         assertTrue(snapshot.tasks.isEmpty())
         assertEquals(MeetingRoomStatus.WAITING_FOR_USER, snapshot.room.status)
@@ -687,7 +692,7 @@ class MeetingDelegationTest {
         val direct = Backend(planning = { """{"tasks":[{"participant":"file-expert","instruction":"回答这个具体问题，输出检查结果"}]}""" })
         assertTrue(MeetingRuntime.runTurn(context, room, "@general 回答这个具体问题", runtime = direct))
         assertEquals(1, direct.plans.get())
-        assertTrue(direct.requests.filter { it.promptScope.meetingHost }.all { !it.config.supportsTools })
+        assertTrue(direct.requests.filter { it.promptScope.meetingHost }.all { !it.config.terminalTools && !it.toolPolicy.isAllowed("write_file") && !it.toolPolicy.isAllowed("subagent") })
         assertTrue(direct.requests.any { it.promptScope.meetingParticipant == "file-expert" && it.config.supportsTools })
     }
 
@@ -701,7 +706,7 @@ class MeetingDelegationTest {
         assertTrue(snapshot.tasks.isEmpty())
         assertFalse(snapshot.participants.any { it.profileName == "file-expert" })
         assertTrue(snapshot.messages.last().content.contains("没有可用模型"))
-        assertTrue(backend.requests.all { it.promptScope.meetingHost && !it.config.supportsTools })
+        assertTrue(backend.requests.all { it.promptScope.meetingHost && !it.config.terminalTools && !it.toolPolicy.isAllowed("write_file") })
     }
 }
 

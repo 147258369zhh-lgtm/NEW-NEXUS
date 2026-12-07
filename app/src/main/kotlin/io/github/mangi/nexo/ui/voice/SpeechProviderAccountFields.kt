@@ -2,7 +2,7 @@ package io.github.mangi.nexo.ui.voice
 
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -50,7 +50,7 @@ internal fun SpeechProviderAccountFields(
     }
     if (source != SpeechConnectionSource.DEFAULT) return SpeechProviderAccountSelection(hidesDedicatedKey = true)
     if (!SpeechCredentialPolicy.supportsProviderAccount(settings, synthesis)) return SpeechProviderAccountSelection()
-    val providers by remember { ProviderRepository.providersFlow() }.collectAsState(initial = emptyList())
+    val providers by remember { ProviderRepository.providersFlow() }.collectAsStateWithLifecycle(initialValue = emptyList())
     val choices = remember(providers, settings, synthesis) { SpeechCredentialPolicy.accounts(settings, synthesis, providers) }
     val bound = if (synthesis) settings.ttsAccountId else settings.asrAccountId
     val dedicated = SpeechCredentialPolicy.hasDedicatedKey(settings, store.credentials, synthesis)

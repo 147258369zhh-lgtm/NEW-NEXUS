@@ -11,7 +11,9 @@ import android.os.SystemClock
 import com.ai.assistance.operit.core.tools.javascript.QuickJsNativeRuntime
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -20,14 +22,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Runs in `android:isolatedProcess="true"` so third-party JS never runs inside the UI process.
  */
 open class Plugin2SandboxService : Service() {
-    private val busy = AtomicBoolean(false)
+    private val slots = Semaphore(MAX_CONCURRENT_INVOCATIONS)
     private val scheduler = Executors.newSingleThreadScheduledExecutor {
         Thread(it, "plugin2-qjs-deadline").apply { isDaemon = true }
     }
-    @Volatile
-    private var interruptActive: (() -> Unit)? = null
-    private val invocationLock = Any()
-    private var activeHost: IBinder? = null
+    private val activeInterrupts = ConcurrentHashMap<IBinder, () -> Unit>()
 
     private val binder = object : Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
@@ -45,26 +44,30 @@ open class Plugin2SandboxService : Service() {
                 }
                 CANCEL -> {
                     val target = if (data.dataAvail() > 0) data.readStrongBinder() else null
-                    synchronized(invocationLock) {
-                        if (target == null || target == activeHost) interruptActive?.invoke()
+                    if (target != null) {
+                        runCatching { activeInterrupts[target]?.invoke() }
+                    } else {
+                        activeInterrupts.values.toList().forEach { runCatching { it() } }
                     }
                     return true
                 }
                 INVOKE -> {
                     val descriptor = requireNotNull(data.readTypedObject(ParcelFileDescriptor.CREATOR))
                     val hostBinder = requireNotNull(data.readStrongBinder())
-                    val timeoutMs = data.readLong().coerceIn(1_000L, 60_000L)
-                    val memoryBytes = data.readLong().coerceIn(8L * 1024L * 1024L, 128L * 1024L * 1024L)
-                    if (!busy.compareAndSet(false, true)) {
+                    val timeoutMs = data.readLong().coerceIn(1_000L, 300_000L)
+                    val memoryBytes = data.readLong().coerceIn(8L * 1024L * 1024L, 256L * 1024L * 1024L)
+                    if (!slots.tryAcquire()) {
                         descriptor.close()
                         reply?.writeNoException()
                         reply?.writeString(JSONObject().put("ok", false).put("error", "PLUGIN2_SANDBOX_BUSY").toString())
                         return true
                     }
                     val finished = AtomicBoolean(false)
+                    val cancelled = AtomicBoolean(false)
+                    activeInterrupts[hostBinder] = { cancelled.set(true) }
                     val started = SystemClock.elapsedRealtime()
                     val deadlineTask = scheduler.schedule({
-                        interruptActive?.invoke()
+                        runCatching { activeInterrupts[hostBinder]?.invoke() }
                         scheduler.schedule({ if (!finished.get()) Process.killProcess(Process.myPid()) }, 400, TimeUnit.MILLISECONDS)
                     }, timeoutMs, TimeUnit.MILLISECONDS)
 
@@ -83,14 +86,16 @@ open class Plugin2SandboxService : Service() {
                             hostBinder = hostBinder,
                             memoryBytes = memoryBytes,
                             deadlineMs = started + timeoutMs,
+                            cancelled = cancelled,
                         )
                     } catch (t: Throwable) {
                         JSONObject().put("ok", false).put("error", t.message ?: t.javaClass.simpleName)
                     } finally {
                         finished.set(true)
+                        cancelled.set(true)
                         deadlineTask.cancel(false)
-                        synchronized(invocationLock) { interruptActive = null; activeHost = null }
-                        busy.set(false)
+                        activeInterrupts.remove(hostBinder)
+                        slots.release()
                         runCatching { descriptor.close() }
                     }
                     reply?.writeNoException()
@@ -105,7 +110,8 @@ open class Plugin2SandboxService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
-        interruptActive?.invoke()
+        activeInterrupts.values.toList().forEach { runCatching { it() } }
+        activeInterrupts.clear()
         scheduler.shutdownNow()
         super.onDestroy()
         Process.killProcess(Process.myPid())
@@ -120,15 +126,15 @@ open class Plugin2SandboxService : Service() {
         hostBinder: IBinder,
         memoryBytes: Long,
         deadlineMs: Long,
+        cancelled: AtomicBoolean = AtomicBoolean(false),
     ): JSONObject {
-        val cancelled = AtomicBoolean(false)
         val timers = linkedMapOf<Int, Pair<Long, Long>>() // id -> (fireAt, period)
         var hostCalls = 0
         val runtime = QuickJsNativeRuntime.create(
             object : QuickJsNativeRuntime.HostBridge {
-                override fun onCall(method: String, rawArgs: String?): String? {
+                override fun onCall(method: String, argsJson: String?): String? {
                     check(!cancelled.get()) { "PLUGIN2_CANCELLED" }
-                    val arr = JSONArray(rawArgs ?: "[]")
+                    val arr = JSONArray(argsJson ?: "[]")
                     return when {
                         method.startsWith("console.") -> {
                             val msg = arr.optString(0)
@@ -161,10 +167,8 @@ open class Plugin2SandboxService : Service() {
             },
             memoryBytes,
         )
-        synchronized(invocationLock) {
-            activeHost = hostBinder
-            interruptActive = { cancelled.set(true); runtime.interrupt() }
-        }
+        activeInterrupts[hostBinder] = { cancelled.set(true); runtime.interrupt() }
+        if (cancelled.get()) runtime.interrupt()
         return try {
             if (checkAccess) check(callHost(hostBinder, CHECK_ACCESS, JSONObject()).optBoolean("ok")) { "PLUGIN2_ON_DEVICE_ONLY" }
             runtime.installCompatLayerOrThrow()
@@ -182,6 +186,86 @@ open class Plugin2SandboxService : Service() {
                 };
                 globalThis.__nexoP2CreateHost = function() {
                   return {
+                    app: {
+                      info: async function() { return __nexoP2HostCall('app.info', {}); }
+                    },
+                    log: async function(level, message) {
+                      var msg = arguments.length === 1 ? String(level == null ? '' : level) : String(message == null ? '' : message);
+                      var lvl = arguments.length === 1 ? 'INFO' : String(level || 'INFO').toUpperCase();
+                      return __nexoP2HostCall('log', { level: lvl, message: msg });
+                    },
+                    storage: {
+                      get: async function(key) { var r = __nexoP2HostCall('storage.get', { key: String(key || '') }); return r && typeof r === 'object' ? r.value : null; },
+                      set: async function(key, value) { return __nexoP2HostCall('storage.set', { key: String(key || ''), value: value == null ? '' : String(value) }); },
+                      remove: async function(key) { var r = __nexoP2HostCall('storage.remove', { key: String(key || '') }); return !!(r && r.removed); },
+                      keys: async function(prefix) { var r = __nexoP2HostCall('storage.keys', { prefix: String(prefix || '') }); return (r && r.keys) || []; },
+                      clear: async function() { return __nexoP2HostCall('storage.clear', {}); }
+                    },
+                    db: {
+                      query: async function(sql, args) { var r = __nexoP2HostCall('db.query', { sql: String(sql || ''), args: Array.isArray(args) ? args : [] }); return (r && r.rows) || []; },
+                      execute: async function(sql, args) { return __nexoP2HostCall('db.execute', { sql: String(sql || ''), args: Array.isArray(args) ? args : [] }); },
+                      transaction: async function(statements) { return __nexoP2HostCall('db.transaction', { statements: Array.isArray(statements) ? statements : [] }); },
+                      schemaVersion: async function() { var r = __nexoP2HostCall('db.schemaVersion', {}); return r ? Number(r.version || 0) : 0; },
+                      migrate: async function(targetVersion, statements) { return __nexoP2HostCall('db.migrate', { targetVersion: Number(targetVersion || 1), statements: Array.isArray(statements) ? statements : [] }); }
+                    },
+                    files: {
+                      readBase64: async function(path) { return __nexoP2HostCall('files.readBase64', { path: String(path || '') }); },
+                      writeBase64: async function(path, base64) { return __nexoP2HostCall('files.writeBase64', { path: String(path || ''), base64: String(base64 || '') }); }
+                    },
+                    models: {
+                      list: async function() { return __nexoP2HostCall('models.list', {}); },
+                      generate: async function(opts) { return __nexoP2HostCall('models.generate', typeof opts === 'string' ? { prompt: opts } : (opts || {})); },
+                      embed: async function(opts) { return __nexoP2HostCall('models.embed', typeof opts === 'string' ? { text: opts } : (opts || {})); }
+                    },
+                    speech: {
+                      asr: async function(opts) { return __nexoP2HostCall('speech.asr', (opts && typeof opts === 'object') ? opts : {}); },
+                      tts: async function(opts) { return __nexoP2HostCall('speech.tts', typeof opts === 'string' ? { text: opts } : (opts || {})); }
+                    },
+                    workspace: {
+                      list: async function(path, opts) { return __nexoP2HostCall('workspace.list', Object.assign({ path: String(path || '') }, (opts && typeof opts === 'object') ? opts : {})); },
+                      readText: async function(path, opts) { return __nexoP2HostCall('workspace.readText', Object.assign({ path: String(path || '') }, (opts && typeof opts === 'object') ? opts : {})); },
+                      readBinary: async function(path, opts) { return __nexoP2HostCall('workspace.readBinary', Object.assign({ path: String(path || '') }, (opts && typeof opts === 'object') ? opts : {})); },
+                      writeText: async function(path, content, opts) { return __nexoP2HostCall('workspace.writeText', Object.assign({ path: String(path || ''), content: String(content == null ? '' : content) }, (opts && typeof opts === 'object') ? opts : {})); }
+                    },
+                    artifact: {
+                      list: async function(opts) { return __nexoP2HostCall('artifact.list', (opts && typeof opts === 'object') ? opts : {}); },
+                      resolve: async function(handleId, opts) {
+                        var payload = (handleId && typeof handleId === 'object') ? Object.assign({}, handleId) : Object.assign({ handleId: String(handleId || '') }, (opts && typeof opts === 'object') ? opts : {});
+                        return __nexoP2HostCall('artifact.resolve', payload);
+                      }
+                    },
+                    location: {
+                      get: async function(opts) { return __nexoP2HostCall('location.get', (opts && typeof opts === 'object') ? opts : {}); }
+                    },
+                    maps: {
+                      open: async function(opts) { return __nexoP2HostCall('maps.open', (opts && typeof opts === 'object') ? opts : {}); }
+                    },
+                    media: {
+                      readLatestScreenshot: async function(opts) { return __nexoP2HostCall('media.readLatestScreenshot', (opts && typeof opts === 'object') ? opts : {}); }
+                    },
+                    clipboard: {
+                      read: async function() { return __nexoP2HostCall('clipboard.read', {}); },
+                      write: async function(text) { return __nexoP2HostCall('clipboard.write', typeof text === 'object' && text ? text : { text: String(text == null ? '' : text) }); }
+                    },
+                    notifications: {
+                      notify: async function(opts) { return __nexoP2HostCall('notifications.notify', typeof opts === 'string' ? { body: opts } : (opts || {})); }
+                    },
+                    tools: {
+                      list: async function() { var r = __nexoP2HostCall('tools.list', {}); return (r && r.tools) || []; },
+                      invoke: async function(name, args, contract) {
+                        var payload = { name: String(name || ''), args: args || {} };
+                        if (contract && typeof contract === 'object') {
+                          if (contract.providerId) payload.providerId = contract.providerId;
+                          if (contract.providerVersion) payload.providerVersion = contract.providerVersion;
+                          if (contract.contractVersion) payload.contractVersion = contract.contractVersion;
+                        }
+                        return __nexoP2HostCall('tools.invoke', payload);
+                      }
+                    },
+                    permissions: {
+                      list: async function() { var r = __nexoP2HostCall('permissions.list', {}); return (r && r.permissions) || []; },
+                      check: async function(capability, opts) { return __nexoP2HostCall('permissions.check', Object.assign({ capability: String(capability || '') }, (opts && typeof opts === 'object') ? opts : {})); }
+                    },
                     fs: {
                       read: async function(uri) { var r = __nexoP2HostCall('fs.read', { uri: String(uri || '') }); return r && typeof r === 'object' ? (r.content || '') : String(r || ''); },
                       write: async function(uri, content) { return __nexoP2HostCall('fs.write', { uri: String(uri || ''), content: String(content == null ? '' : content) }); },
@@ -199,6 +283,23 @@ open class Plugin2SandboxService : Service() {
                       all: async function() { return $prefsJson; }
                     },
                     toast: async function(msg) { return __nexoP2HostCall('ui.toast', { message: String(msg || '') }); },
+                    network: {
+                      fetch: async function(url, opts) {
+                        var payload = Object.assign({ url: String(url || '') }, (opts && typeof opts === 'object') ? opts : {});
+                        return __nexoP2HostCall('network.fetch', payload);
+                      }
+                    },
+                    bus: {
+                      call: async function(target, args, contract) {
+                        var payload = { target: String(target || ''), args: args || {} };
+                        if (contract && typeof contract === 'object') {
+                          if (contract.providerId) payload.providerId = contract.providerId;
+                          if (contract.providerVersion) payload.providerVersion = contract.providerVersion;
+                          if (contract.contractVersion) payload.contractVersion = contract.contractVersion;
+                        }
+                        return __nexoP2HostCall('bus.call', payload);
+                      }
+                    },
                     agent: {
                       tools: async function() { return __nexoP2HostCall('agent.tools', {}); },
                       chat: async function(opts) { return __nexoP2HostCall('agent.chat', typeof opts === 'string' ? { message: opts } : (opts || {})); }
@@ -285,5 +386,6 @@ open class Plugin2SandboxService : Service() {
         const val CANCEL = Binder.FIRST_CALL_TRANSACTION + 2
         const val HOST_INVOKE = Binder.FIRST_CALL_TRANSACTION
         internal const val CHECK_ACCESS = "__nexo_check_invocation"
+        internal const val MAX_CONCURRENT_INVOCATIONS = 8
     }
 }

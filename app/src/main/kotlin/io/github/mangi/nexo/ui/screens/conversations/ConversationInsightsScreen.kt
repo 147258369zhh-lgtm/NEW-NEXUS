@@ -13,10 +13,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,19 +54,18 @@ import io.github.mangi.nexo.ui.navigation.AppRoute
 import io.github.mangi.nexo.ui.plugins.MiniAppLauncherTile
 import io.github.mangi.nexo.ui.plugins.MiniAppQuickLaunchGrid
 import io.github.mangi.nexo.ui.plugins.orderMiniAppTiles
-import io.github.mangi.nexo.ui.screens.capability.DshSessionActionsEntry
 import io.github.mangi.nexo.ui.screens.metrics.AgentAdaptiveTrendCard
-import io.github.mangi.nexo.ui.screens.metrics.AgentMetricDistributionCard
-import io.github.mangi.nexo.ui.screens.metrics.AgentMetricsHeatmap
-import io.github.mangi.nexo.ui.screens.metrics.AgentRequestTimingCard
 import io.github.mangi.nexo.ui.screens.metrics.AgentRunMetricsCard
-import io.github.mangi.nexo.ui.screens.metrics.AgentUnifiedOverviewDeck
+import io.github.mangi.nexo.ui.screens.metrics.CnyMetricCostText
 import io.github.mangi.nexo.ui.screens.metrics.LocalModelHardwareMetricsCard
-import io.github.mangi.nexo.ui.screens.metrics.MetricDistribution
+import io.github.mangi.nexo.ui.screens.metrics.MetricStat
+import io.github.mangi.nexo.ui.screens.metrics.MetricStatGrid
 import io.github.mangi.nexo.ui.screens.metrics.adaptiveMetricTimeline
+import io.github.mangi.nexo.ui.screens.metrics.compactMetric
+import io.github.mangi.nexo.ui.screens.metrics.metricCacheHitRate
 import io.github.mangi.nexo.ui.screens.metrics.metricKnownSum
+import io.github.mangi.nexo.ui.screens.metrics.metricReportedInput
 import io.github.mangi.nexo.ui.screens.metrics.metricScopedModels
-import io.github.mangi.nexo.ui.screens.metrics.metricSourceLabel
 import io.github.mangi.nexo.ui.screens.plugin2.LocalPlugin2Navigator
 import io.github.zhh_lgtm.nexo.metrics.AgentMetricStatus
 import io.github.zhh_lgtm.nexo.metrics.AgentRequestTimingSummary
@@ -94,7 +97,6 @@ internal fun ConversationInsightsScreen(
     conversationId: String,
     meetingRoomId: String,
     onBack: () -> Unit,
-    onDshCommand: (String, String) -> Boolean = { _, _ -> false },
     onRunClick: (String) -> Unit = {},
     onArtifactClick: (String) -> Unit = {},
 ) {
@@ -103,7 +105,7 @@ internal fun ConversationInsightsScreen(
     val scope = rememberCoroutineScope()
     val plugin2Nav = LocalPlugin2Navigator.current
     val miniAppFacade = remember(context) { MiniAppCenterFacade.get(context) }
-    val pluginRevision by miniAppFacade.revisionFlow().collectAsState()
+    val pluginRevision by miniAppFacade.revisionFlow().collectAsStateWithLifecycle()
     var pinnedIds by remember(context) { mutableStateOf(readPinnedMiniAppIds(context)) }
 
     val type = if (meetingRoomId.isNotBlank()) "meeting" else "conversation"
@@ -121,6 +123,7 @@ internal fun ConversationInsightsScreen(
     var error by remember(subjectId, type) { mutableStateOf<String?>(null) }
     var busy by remember(subjectId, type) { mutableStateOf(false) }
     var selectedWindow by remember(subjectId, type) { mutableStateOf<Pair<Long, Long>?>(null) }
+    var showAllRuns by remember(subjectId, type) { mutableStateOf(false) }
     var exportTarget by remember { mutableStateOf<SubjectInsightFile?>(null) }
     var importTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     val access = remember(context) { NexoArtifactAccess(context) }
@@ -321,7 +324,6 @@ internal fun ConversationInsightsScreen(
     MiuixScaffoldPage(
         title = if (type == "meeting") "会议室详情" else "会话工作台",
         onBack = onBack,
-        staticTopBarBackdrop = true,
         aboveContent = {
             NexoSegmentedTabs(
                 tabs = listOf("运行概览", "工作台", "会话文件"),
@@ -347,7 +349,7 @@ internal fun ConversationInsightsScreen(
             }
         }
 
-        // Tab 0 (default): 运行概览 — Unified Stats + Monitoring
+        // Tab 0 (default): 运行概览 — 面向单会话 / 会议室的一眼清晰预览（完整细项见「运行统计与费用」）
         if (!loading && tab == 0) {
             if (activeRun != null) item("live_run_banner") {
                 Card(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
@@ -358,44 +360,77 @@ internal fun ConversationInsightsScreen(
                     ) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text("正在运行 · ${activeRun.operation}", style = MiuixTheme.textStyles.body2, fontWeight = FontWeight.SemiBold)
-                            Text("已执行 ${activeRun.metrics.rounds} 轮 · ${activeRun.metrics.toolCalls} 次工具调用",
-                                style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                            Text(
+                                "已执行 ${activeRun.metrics.rounds} 轮 · ${activeRun.metrics.toolCalls} 次工具调用",
+                                style = MiuixTheme.textStyles.footnote2,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
                         }
                         NexoStatusPill("运行中", tone = NexoStatusTone.Positive)
                     }
                 }
             }
 
-            item("unified_kpi_summary") {
-                SmallTitle(if (type == "meeting") "会议室运行概览" else "会话运行概览")
-                UnifiedKpiSummaryCard(
-                    summary = kpiSummary,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            item("conversation_glance_kpis") {
+                val totalTokens = metricKnownSum(usages) { it.reportedTotalTokens() }
+                val inputTokens = metricKnownSum(usages, ::metricReportedInput)
+                val outputTokens = metricKnownSum(usages) { it.billableOutputTokens ?: it.outputTokens }
+                val cacheRate = metricCacheHitRate(usages)?.let { "%.0f%%".format(it) } ?: "—"
+                val timedOutputs = records.mapNotNull { run ->
+                    if (run.durationMs <= 0L) null
+                    else metricKnownSum(metricsByRun[run.recordId] ?: listOf(run.metrics)) {
+                        it.billableOutputTokens ?: it.outputTokens
+                    }?.let { it to run.durationMs }
+                }
+                val speedText = if (timedOutputs.isEmpty()) "—" else "%.1f tok/s".format(
+                    timedOutputs.sumOf { it.first } * 1000.0 / timedOutputs.sumOf { it.second },
+                )
+                val latestContext = records.firstOrNull { it.metrics.contextTokens != null }
+                    ?.metrics?.contextTokens?.toLong()?.let(::compactMetric) ?: "—"
+                val toolCalls = usages.sumOf { it.toolCalls }
+                val distinctModelCount = models.map { it.providerId to it.modelId }.distinct().size
+                val costText = CnyMetricCostText(models) ?: "—"
+                val successRate = kpiSummary.successRatePercent?.let { "%.0f%% 成功".format(it) } ?: "暂无"
+
+                SmallTitle(if (type == "meeting") "当前会议室概览" else "当前会话概览")
+                MetricStatGrid(
+                    listOf(
+                        MetricStat(
+                            label = "预估费用",
+                            value = costText,
+                            detail = if (distinctModelCount > 0) "$distinctModelCount 个模型 · ${usages.sumOf { it.requestAttempts }} 请求" else "暂无计费模型",
+                            icon = Icons.Rounded.Payments,
+                        ),
+                        MetricStat(
+                            label = "Token 用量",
+                            value = totalTokens?.let(::compactMetric) ?: "—",
+                            detail = "入 ${inputTokens?.let(::compactMetric) ?: "—"} · 出 ${outputTokens?.let(::compactMetric) ?: "—"} · 缓存 $cacheRate",
+                            icon = Icons.Rounded.DataUsage,
+                        ),
+                        MetricStat(
+                            label = "运行与速率",
+                            value = "${records.size} 次",
+                            detail = "$successRate · $speedText",
+                            icon = Icons.Rounded.Speed,
+                        ),
+                        MetricStat(
+                            label = "上下文与工具",
+                            value = latestContext,
+                            detail = "工具调用 $toolCalls 次 · ${files.size} 个文件",
+                            icon = Icons.Rounded.Timer,
+                        ),
+                    ),
                 )
             }
 
-            item("conversation_unified_deck") {
-                AgentUnifiedOverviewDeck(
-                    records = records,
-                    models = models,
-                    metrics = usages,
-                    approvalMetrics = records.map { it.metrics } + runs.flatMap { it.children.map { child -> child.metrics } },
-                    costAvailable = true,
-                )
-            }
-
+            // 仅当本会话/会议室使用了本地离线模型时，展示本地模型硬件与速度栏；纯云端会话不占版面。
             if (localSamples.isNotEmpty()) item("conversation_local_model_metrics") {
                 LocalModelHardwareMetricsCard(
                     samples = localSamples,
                     liveRuntime = null,
-                    title = "本地大模型硬件与速度明细",
-                    showSampleList = true,
+                    title = "本地模型推理性能",
+                    showSampleList = false,
                 )
-            }
-
-            item("conversation_request_timing") {
-                val ids = records.map { it.recordId }.toSet()
-                AgentRequestTimingCard(requestTimings.filter { it.recordId in ids })
             }
 
             item("conversation_switchable_trend") {
@@ -411,57 +446,30 @@ internal fun ConversationInsightsScreen(
                     tokenMode = trendTokenMode,
                     onSelectWindow = { start, end -> selectedWindow = start to end },
                 )
-                AgentMetricsHeatmap(timeline, tokenMode = trendTokenMode) { start, end ->
-                    selectedWindow = start to end
-                }
-            }
-
-            item("conversation_distributions") {
-                SmallTitle("使用分布")
-                Column(
-                    Modifier.padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    AgentMetricDistributionCard(
-                        "模型 Token 分布",
-                        models.groupBy { Triple(it.providerId, it.modelId, it.name) }.map { (key, values) ->
-                            MetricDistribution(
-                                key.third.ifBlank { key.second },
-                                metricKnownSum(values.map { it.metrics }) { it.reportedTotalTokens() },
-                                "${values.sumOf { it.metrics.requestAttempts }} 请求 · ${key.first}",
-                                incomplete = values.any { it.metrics.reportedTotalTokens() == null || !it.metrics.usageComplete },
-                            )
-                        },
-                    )
-                    AgentMetricDistributionCard(
-                        "来源 Token 分布",
-                        records.groupBy { it.source }.map { (source, grouped) ->
-                            val samples = grouped.flatMap { metricsByRun[it.recordId].orEmpty().ifEmpty { listOf(it.metrics) } }
-                            MetricDistribution(
-                                metricSourceLabel(source),
-                                metricKnownSum(samples) { it.reportedTotalTokens() },
-                                "${grouped.size} 次运行 · ${samples.sumOf { it.requestAttempts }} 请求",
-                                incomplete = samples.any { it.reportedTotalTokens() == null || !it.usageComplete },
-                            )
-                        },
-                    )
-                }
             }
 
             item("conversation_runs") {
-                SmallTitle("运行记录 · ${visibleRecords.size}")
-                if (selectedWindow != null) {
-                    NexoCompactAction(
-                        "显示全部记录",
-                        onClick = { selectedWindow = null },
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    SmallTitle("最近运行 · ${visibleRecords.size}")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (selectedWindow != null) {
+                            NexoCompactAction("全部时段", onClick = { selectedWindow = null })
+                        }
+                        if (plugin2Nav != null) {
+                            NexoCompactAction("完整统计 →", onClick = { plugin2Nav.invoke(AppRoute.AgentMetrics) })
+                        }
+                    }
                 }
             }
             if (visibleRecords.isEmpty()) item("conversation_runs_empty") {
-                InsightFileEmpty("暂无运行记录", "当前会话的运行统计会在执行后自动更新")
+                InsightFileEmpty("暂无运行记录", "当前会话产生对话或任务后会自动显示预览")
             }
-            visibleRecords.forEach { record ->
+            val displayedRuns = if (showAllRuns) visibleRecords else visibleRecords.take(5)
+            displayedRuns.forEach { record ->
                 item("conversation_run_${record.recordId}") {
                     AgentRunMetricsCard(
                         record = record,
@@ -471,6 +479,19 @@ internal fun ConversationInsightsScreen(
                         onClick = { onRunClick(record.recordId) },
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     )
+                }
+            }
+            if (visibleRecords.size > 5) {
+                item("conversation_runs_toggle") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        NexoCompactAction(
+                            text = if (showAllRuns) "仅看最近 5 条" else "展开全部 ${visibleRecords.size} 条记录",
+                            onClick = { showAllRuns = !showAllRuns },
+                        )
+                    }
                 }
             }
         }
@@ -510,15 +531,6 @@ internal fun ConversationInsightsScreen(
                     onOpenPluginCenter = {
                         plugin2Nav?.invoke(AppRoute.Plugin2Center)
                     },
-                )
-            }
-
-            item("workbench_session_actions") {
-                SmallTitle("会话快捷指令与工具")
-                DshSessionActionsEntry(
-                    subject = if (type == "meeting") ConversationSubject.meeting(subjectId)
-                    else ConversationSubject.chat(subjectId.takeIf(String::isNotBlank)),
-                    onCommand = onDshCommand,
                 )
             }
 

@@ -22,7 +22,7 @@ import (
 	"github.com/yetone/magpie/internal/provider"
 )
 
-const revision = "v0.1.4745"
+const revision = "v0.1.5803"
 
 type startup struct {
 	Capability string   `json:"capability"`

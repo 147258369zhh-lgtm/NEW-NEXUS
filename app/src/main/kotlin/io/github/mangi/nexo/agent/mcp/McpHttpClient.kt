@@ -1,6 +1,8 @@
 package io.github.mangi.nexo.agent.mcp
 
 import io.github.mangi.nexo.agent.model.AgentHttpClient
+import io.github.mangi.nexo.agent.network.NexoNetworkProxyProvider
+import io.github.mangi.nexo.agent.network.TailscaleTrafficScope
 import io.github.mangi.nexo.agent.capability.guardSingleHttpDispatch
 import io.github.mangi.nexo.agent.capability.SingleHttpDispatch
 import io.github.mangi.nexo.agent.capability.withSingleHttpDispatch
@@ -94,10 +96,15 @@ internal class McpHttpClient(
     private var negotiatedVersion: String? = null
     @Volatile
     private var legacySessionId: String? = null
+    @Volatile
+    private var legacySseTransport: McpLegacySseTransport? = null
     private var serverCapabilities: JSONObject? = null
     override val protocolVersion: String? get() = negotiatedVersion
 
     override fun discoverTools(): Discovery {
+        if (McpLegacySseTransport.isExplicitSseEndpoint(authorization.endpointUrl)) {
+            return discoverLegacy()
+        }
         val requestedMode = server.protocolMode
         if (requestedMode == McpProtocolMode.LEGACY) return discoverLegacy()
         if (requestedMode == McpProtocolMode.LATEST) return discoverLatest()
@@ -206,6 +213,7 @@ internal class McpHttpClient(
         val sessionId: String?
         val protocolVersion: String?
         val nested: List<Call>
+        val sse: McpLegacySseTransport?
         synchronized(lifecycleLock) {
             if (closed) return
             closed = true
@@ -215,11 +223,14 @@ internal class McpHttpClient(
             reverseCalls.clear()
             sessionId = legacySessionId
             legacySessionId = null
+            sse = legacySseTransport
+            legacySseTransport = null
             protocolVersion = negotiatedVersion
         }
         call?.cancel()
         nested.forEach(Call::cancel)
-        if (sessionId != null && protocolVersion in SUPPORTED_LEGACY_PROTOCOL_VERSIONS) {
+        sse?.close()
+        if (sse == null && sessionId != null && protocolVersion in SUPPORTED_LEGACY_PROTOCOL_VERSIONS) {
             releaseLegacySession(sessionId, requireNotNull(protocolVersion))
         }
     }
@@ -231,14 +242,14 @@ internal class McpHttpClient(
             Discovery(McpProtocolMode.LATEST, listed.tools, listed.cacheTtlMs)
         } catch (failure: McpHttpStatusException) {
             if (
-                failure.code in setOf(400, 404, 405) &&
+                failure.code in LEGACY_FALLBACK_HTTP_STATUSES &&
                 failure.jsonRpcCode !in MODERN_JSON_RPC_ERRORS
             ) {
                 throw McpProtocolCompatibilityException(failure)
             }
             throw failure
         } catch (failure: McpJsonRpcException) {
-            if (failure.code == -32600) {
+            if (failure.code in LEGACY_FALLBACK_JSON_RPC_ERRORS) {
                 throw McpProtocolCompatibilityException(failure)
             }
             throw failure
@@ -254,6 +265,9 @@ internal class McpHttpClient(
 
     private fun initializeForCatalog(): String {
         negotiatedVersion?.let { return it }
+        if (McpLegacySseTransport.isExplicitSseEndpoint(authorization.endpointUrl)) {
+            return initializeLegacy()
+        }
         return when (server.protocolMode) {
             McpProtocolMode.LEGACY -> initializeLegacy()
             McpProtocolMode.LATEST -> McpProtocolMode.LATEST.also { negotiatedVersion = it }
@@ -298,9 +312,9 @@ internal class McpHttpClient(
         } catch (failure: Exception) {
             val compatible = when (failure) {
                 is McpProtocolCompatibilityException -> true
-                is McpHttpStatusException -> failure.code in setOf(400, 404, 405) &&
+                is McpHttpStatusException -> failure.code in LEGACY_FALLBACK_HTTP_STATUSES &&
                     failure.jsonRpcCode !in MODERN_JSON_RPC_ERRORS
-                is McpJsonRpcException -> failure.code == -32600
+                is McpJsonRpcException -> failure.code in LEGACY_CATALOG_FALLBACK_JSON_RPC_ERRORS
                 else -> false
             }
             if (server.protocolMode != McpProtocolMode.AUTO || !compatible) throw failure
@@ -399,18 +413,80 @@ internal class McpHttpClient(
         if (currentVersion in SUPPORTED_LEGACY_PROTOCOL_VERSIONS) {
             return requireNotNull(currentVersion)
         }
-        val initialized = request(
-            method = "initialize",
-            params = JSONObject()
-                .put("protocolVersion", McpProtocolMode.LEGACY)
-                .put("capabilities", McpInputRoundTrips.capabilities(elicitation != null))
-                .put(
-                    "clientInfo",
-                    JSONObject().put("name", "Nexo").put("version", CLIENT_VERSION),
-                ),
-            protocolVersion = McpProtocolMode.LEGACY,
-            sessionId = null,
+        if (McpLegacySseTransport.isExplicitSseEndpoint(authorization.endpointUrl)) {
+            return initializeLegacySse()
+        }
+        val initialized = try {
+            request(
+                method = "initialize",
+                params = JSONObject()
+                    .put("protocolVersion", McpProtocolMode.LEGACY)
+                    .put("capabilities", McpInputRoundTrips.capabilities(elicitation != null))
+                    .put(
+                        "clientInfo",
+                        JSONObject().put("name", "Nexo").put("version", CLIENT_VERSION),
+                    ),
+                protocolVersion = McpProtocolMode.LEGACY,
+                sessionId = null,
+            )
+        } catch (failure: McpHttpStatusException) {
+            val trySse = failure.code in setOf(404, 405) ||
+                (failure.code == 400 && McpLegacySseTransport.isMessageEndpoint(authorization.endpointUrl))
+            if (!trySse) throw failure
+            return try {
+                initializeLegacySse()
+            } catch (_: Exception) {
+                throw failure
+            }
+        }
+        return finishLegacyInitialization(initialized)
+    }
+
+    private fun initializeLegacySse(): String {
+        val transport = McpLegacySseTransport(
+            httpClient = httpClient,
+            authorization = authorization,
+            protectedEndpoint = protected,
+            elicitation = elicitation,
         )
+        try {
+            transport.connect()
+            val accepted = synchronized(lifecycleLock) {
+                if (closed) {
+                    false
+                } else {
+                    legacySseTransport?.close()
+                    legacySseTransport = transport
+                    true
+                }
+            }
+            if (!accepted) {
+                transport.close()
+                error("MCP 客户端已关闭")
+            }
+            val initialized = request(
+                method = "initialize",
+                params = JSONObject()
+                    .put("protocolVersion", McpLegacySseTransport.SSE_PROTOCOL_VERSION)
+                    .put("capabilities", McpInputRoundTrips.capabilities(elicitation != null))
+                    .put(
+                        "clientInfo",
+                        JSONObject().put("name", "Nexo").put("version", CLIENT_VERSION),
+                    ),
+                protocolVersion = McpLegacySseTransport.SSE_PROTOCOL_VERSION,
+                sessionId = null,
+            )
+            return finishLegacyInitialization(initialized)
+        } catch (failure: Exception) {
+            synchronized(lifecycleLock) {
+                if (legacySseTransport === transport) legacySseTransport = null
+            }
+            transport.close()
+            throw failure
+        }
+    }
+
+    private fun finishLegacyInitialization(initialized: WireResponse): String {
         val initializeResult = unwrapResult(
             requireNotNull(initialized.json) { "MCP initialize 返回为空" }
         )
@@ -532,6 +608,15 @@ internal class McpHttpClient(
             .put("id", id)
             .put("method", method)
             .put("params", decoratedParams)
+        legacySseTransport?.let { sse ->
+            val maxBytes = if (method in setOf("tools/call", "resources/read")) MAX_MEDIA_RESPONSE_BYTES else MAX_RESPONSE_BYTES
+            val json = try {
+                sse.request(id, body, protocolVersion, singleDispatch = method == "tools/call", maxResponseBytes = maxBytes)
+            } catch (failure: Exception) {
+                throw safeTransportFailure(failure)
+            }
+            return WireResponse(json, sessionId = null)
+        }
         val httpRequest = Request.Builder()
             .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
             .header("Accept", "application/json, text/event-stream")
@@ -571,6 +656,14 @@ internal class McpHttpClient(
             .put("jsonrpc", "2.0")
             .put("method", method)
             .put("params", JSONObject())
+        legacySseTransport?.let { sse ->
+            try {
+                sse.notification(body, protocolVersion)
+            } catch (failure: Exception) {
+                throw safeTransportFailure(failure)
+            }
+            return
+        }
         val httpRequest = Request.Builder()
             .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
             .header("Accept", "application/json, text/event-stream")
@@ -588,55 +681,81 @@ internal class McpHttpClient(
         expectedId: Long?,
         maxResponseBytes: Long = MAX_RESPONSE_BYTES,
     ): WireResponse {
-        val call = httpClient.newCall(request)
-        synchronized(lifecycleLock) {
-            check(!closed) { "MCP 客户端已关闭" }
-            check(activeCall == null) { "MCP 客户端正在执行其他请求" }
-            activeCall = call
-        }
-        try {
-            call.execute().use { response ->
-                val sessionId = response.header(HEADER_SESSION_ID)
-                if (response.isSuccessful && !expectsBody) return WireResponse(null, sessionId)
-                val json = if (response.isSuccessful) {
-                    response.readWireJson(expectedId, maxResponseBytes)
-                } else {
-                    runCatching { response.readWireJson(expectedId, MAX_RESPONSE_BYTES) }.getOrNull()
-                }
-                if (!response.isSuccessful) {
-                    throw McpHttpStatusException(
-                        code = response.code,
-                        safeMessage = if (protected) "" else response.safeErrorSummary(),
-                        jsonRpcCode = json?.optJSONObject("error")?.optInt("code"),
-                    )
-                }
-                if (json == null) throw IOException("MCP 响应正文为空")
-                if (expectedId != null && json.opt("id")?.toString() != expectedId.toString()) {
-                    throw IOException("MCP 响应 id 不匹配")
-                }
-                json.optJSONObject("error")?.let { error ->
-                    throw McpJsonRpcException(
-                        code = error.optInt("code"),
-                        safeMessage = if (protected) "" else error.optString("message").take(MAX_ERROR_CHARS),
-                    )
-                }
-                return WireResponse(json, sessionId)
-            }
-        } catch (failure: Exception) {
-            val safe = safeTransportFailure(failure)
-            val dispatch = request.tag(SingleHttpDispatch::class.java)
-            val uncertain = when (failure) {
-                is McpHttpStatusException -> failure.code in 500..599 || failure.code == 408
-                is McpJsonRpcException -> false
-                else -> failure is IOException
-            }
-            if (dispatch?.mayHaveBeenSent == true && uncertain) throw McpToolCallUnconfirmed(safe)
-            throw safe
-        } finally {
+        var currentRequest = request
+        for (hop in 0..MAX_REDIRECTS) {
+            val call = httpClient.newCall(currentRequest)
             synchronized(lifecycleLock) {
-                if (activeCall === call) activeCall = null
+                check(!closed) { "MCP 客户端已关闭" }
+                check(activeCall == null) { "MCP 客户端正在执行其他请求" }
+                activeCall = call
+            }
+            try {
+                var redirectLocation: String? = null
+                call.execute().use { response ->
+                    if (response.code in REDIRECT_STATUS_CODES && hop < MAX_REDIRECTS) {
+                        redirectLocation = response.header("Location")
+                        if (!redirectLocation.isNullOrBlank()) {
+                            return@use
+                        }
+                    }
+                    val sessionId = response.header(HEADER_SESSION_ID)
+                    if (response.isSuccessful && !expectsBody) return WireResponse(null, sessionId)
+                    val json = if (response.isSuccessful) {
+                        response.readWireJson(expectedId, maxResponseBytes)
+                    } else {
+                        runCatching { response.readWireJson(expectedId, MAX_RESPONSE_BYTES) }.getOrNull()
+                    }
+                    if (!response.isSuccessful) {
+                        throw McpHttpStatusException(
+                            code = response.code,
+                            safeMessage = if (protected) "" else response.safeErrorSummary(),
+                            jsonRpcCode = json?.optJSONObject("error")?.optInt("code"),
+                        )
+                    }
+                    if (json == null) throw IOException("MCP 响应正文为空")
+                    if (expectedId != null && json.opt("id")?.toString() != expectedId.toString()) {
+                        throw IOException("MCP 响应 id 不匹配")
+                    }
+                    json.optJSONObject("error")?.let { error ->
+                        throw McpJsonRpcException(
+                            code = error.optInt("code"),
+                            safeMessage = if (protected) "" else error.optString("message").take(MAX_ERROR_CHARS),
+                        )
+                    }
+                    return WireResponse(json, sessionId)
+                }
+                val location = redirectLocation
+                if (location != null) {
+                    val nextUrl = currentRequest.url.resolve(location.trim())
+                        ?: throw McpHttpStatusException(302, if (protected) "" else "Invalid redirect")
+                    val sameHost = nextUrl.host.equals(currentRequest.url.host, ignoreCase = true) &&
+                        nextUrl.port == currentRequest.url.port
+                    if (!sameHost || (protected && !nextUrl.isHttps)) {
+                        throw McpHttpStatusException(302, if (protected) "" else "Cross-host redirect blocked")
+                    }
+                    val rebuilt = currentRequest.newBuilder().url(nextUrl).build()
+                    currentRequest = if (currentRequest.tag(SingleHttpDispatch::class.java) != null) {
+                        rebuilt.withSingleHttpDispatch()
+                    } else rebuilt
+                    continue
+                }
+            } catch (failure: Exception) {
+                val safe = safeTransportFailure(failure)
+                val dispatch = currentRequest.tag(SingleHttpDispatch::class.java)
+                val uncertain = when (failure) {
+                    is McpHttpStatusException -> failure.code in 500..599 || failure.code == 408
+                    is McpJsonRpcException -> false
+                    else -> failure is IOException
+                }
+                if (dispatch?.mayHaveBeenSent == true && uncertain) throw McpToolCallUnconfirmed(safe)
+                throw safe
+            } finally {
+                synchronized(lifecycleLock) {
+                    if (activeCall === call) activeCall = null
+                }
             }
         }
+        throw IOException("MCP 重定向次数超限")
     }
 
     private fun releaseLegacySession(sessionId: String, protocolVersion: String) {
@@ -768,23 +887,34 @@ internal class McpHttpClient(
     private companion object {
         val toolHttpClient by lazy {
             AgentHttpClient.client.newBuilder().retryOnConnectionFailure(false)
+                .proxySelector(NexoNetworkProxyProvider.proxySelector(TailscaleTrafficScope.CONNECTORS))
                 .guardSingleHttpDispatch()
                 .followRedirects(false).followSslRedirects(false)
                 .callTimeout(10, java.util.concurrent.TimeUnit.MINUTES).readTimeout(120, java.util.concurrent.TimeUnit.SECONDS).build()
         }
         val publicCredentialHttpClient by lazy {
-            toolHttpClient.newBuilder().proxy(Proxy.NO_PROXY)
-                .dns(Dns { host -> Dns.SYSTEM.lookup(host).also { addresses ->
-                    if (addresses.isEmpty() || addresses.any { !isPublicOAuthAddress(it) }) {
-                        throw UnknownHostException("MCP OAuth destination is not public")
+            toolHttpClient.newBuilder()
+                .proxySelector(NexoNetworkProxyProvider.proxySelector(TailscaleTrafficScope.CONNECTORS))
+                .dns(Dns { host ->
+                    if (NexoNetworkProxyProvider.shouldBypassLocalDns(host, TailscaleTrafficScope.CONNECTORS)) {
+                        return@Dns NexoNetworkProxyProvider.tailnetDeferredAddresses(host)
                     }
-                } })
+                    Dns.SYSTEM.lookup(host).also { addresses ->
+                        if (addresses.isEmpty() || addresses.any { !isPublicOAuthAddress(it) }) {
+                            throw UnknownHostException("MCP OAuth destination is not public")
+                        }
+                    }
+                })
                 .addNetworkInterceptor { chain ->
-                    val address = chain.connection()?.route()?.socketAddress?.address
-                    if (!chain.request().url.isHttps || address == null || !isPublicOAuthAddress(address)) {
+                    val req = chain.request()
+                    val route = chain.connection()?.route()
+                    val address = route?.socketAddress?.address
+                    val direct = route?.proxy?.type() == Proxy.Type.DIRECT
+                    val viaTailnetProxy = !direct && NexoNetworkProxyProvider.shouldBypassLocalDns(req.url.host, TailscaleTrafficScope.CONNECTORS)
+                    if (!req.url.isHttps || address == null || (!viaTailnetProxy && direct && !isPublicOAuthAddress(address))) {
                         throw UnknownHostException("MCP OAuth destination is not public")
                     }
-                    chain.proceed(chain.request())
+                    chain.proceed(req)
                 }.build()
         }
         val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
@@ -808,13 +938,18 @@ internal class McpHttpClient(
         const val MAX_MIME_CHARS = 128
         const val MAX_RESOURCE_READ_BYTES = 128 * 1024
         const val MAX_LIST_PAGES = 8
+        const val MAX_REDIRECTS = 3
+        val REDIRECT_STATUS_CODES = setOf(301, 302, 307, 308)
         val SUPPORTED_LEGACY_PROTOCOL_VERSIONS = setOf(
             "2024-11-05",
             "2025-03-26",
             "2025-06-18",
             McpProtocolMode.LEGACY,
         )
-        val MODERN_JSON_RPC_ERRORS = setOf(-32601, -32020, -32021, -32022)
+        val MODERN_JSON_RPC_ERRORS = setOf(-32020, -32021, -32022)
+        val LEGACY_FALLBACK_HTTP_STATUSES = setOf(400, 404, 405, 415, 422, 500)
+        val LEGACY_FALLBACK_JSON_RPC_ERRORS = setOf(-32600, -32601, -32602, -32000, -32002)
+        val LEGACY_CATALOG_FALLBACK_JSON_RPC_ERRORS = setOf(-32600, -32602, -32000, -32002)
     }
 }
 

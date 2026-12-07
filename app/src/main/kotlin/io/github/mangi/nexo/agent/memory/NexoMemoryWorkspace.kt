@@ -12,6 +12,7 @@ import io.github.zhh_lgtm.nexo.memory.AgentMemoryScope
 import io.github.zhh_lgtm.nexo.memory.AgentMemoryScopeType
 import io.github.zhh_lgtm.nexo.memory.LayeredMemoryRouting
 import io.github.zhh_lgtm.nexo.memory.MemoryAutomationPolicy
+import io.github.zhh_lgtm.nexo.memory.PersonaMarkdownDocument
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -48,6 +49,7 @@ internal data class PersonaProfile(
     val emojiPolicy: PersonaEmojiPolicy = PersonaEmojiPolicy.Default,
     val proactiveFollowUp: Boolean = false,
     val customNotes: String = "",
+    val extraRules: List<String> = emptyList(),
 )
 
 /** Real data for the memory workspace. The UI never owns persistence or model projection. */
@@ -70,37 +72,18 @@ internal object NexoMemoryWorkspace {
         PersonaPresetItem("geek", "技术极客", "直奔技术本质，关注性能、边界条件与工程可维护性，少客套。"),
     )
 
-    private fun preferences(context: Context) = context.applicationContext.getSharedPreferences("nexo_memory_persona", Context.MODE_PRIVATE)
-    fun persona(context: Context): String = preferences(context).getString("default_style", "").orEmpty()
+    fun persona(context: Context): String = compilePersona(personaProfile(context))
 
-    fun personaProfile(context: Context): PersonaProfile {
-        val prefs = preferences(context)
-        val rawJson = prefs.getString("profile_json", "").orEmpty()
-        if (rawJson.isNotBlank()) {
-            runCatching {
-                val j = JSONObject(rawJson)
-                return PersonaProfile(
-                    presetId = j.optString("presetId", "default").ifBlank { "default" },
-                    styleText = j.optString("styleText", ""),
-                    userCallName = j.optString("userCallName", ""),
-                    assistantIdentity = j.optString("assistantIdentity", ""),
-                    verbosity = PersonaVerbosity.entries.firstOrNull { it.id == j.optString("verbosity") } ?: PersonaVerbosity.Default,
-                    tone = PersonaTone.entries.firstOrNull { it.id == j.optString("tone") } ?: PersonaTone.Default,
-                    structurePreference = j.optString("structurePreference", ""),
-                    emojiPolicy = PersonaEmojiPolicy.entries.firstOrNull { it.id == j.optString("emojiPolicy") } ?: PersonaEmojiPolicy.Default,
-                    proactiveFollowUp = j.optBoolean("proactiveFollowUp", false),
-                    customNotes = j.optString("customNotes", ""),
-                )
-            }
+    fun personaProfile(context: Context): PersonaProfile =
+        PersonaMarkdownStore.readDocument(context).toPersonaProfile()
+
+    fun personaMarkdownSnapshot(context: Context): PersonaMarkdownSnapshot =
+        PersonaMarkdownStore.readSnapshot(context)
+
+    fun savePersonaMarkdown(context: Context, markdown: String): Result<PersonaMarkdownSnapshot> =
+        PersonaMarkdownStore.writeRawMarkdown(context, markdown) { doc ->
+            compilePersona(doc.toPersonaProfile())
         }
-        val legacy = persona(context)
-        if (legacy.isBlank()) return PersonaProfile()
-        val matchingPreset = PERSONA_PRESETS.firstOrNull { it.style == legacy }
-        return PersonaProfile(
-            presetId = matchingPreset?.id ?: "custom",
-            styleText = legacy,
-        )
-    }
 
     fun compilePersona(profile: PersonaProfile): String {
         val parts = buildList {
@@ -118,6 +101,7 @@ internal object NexoMemoryWorkspace {
             profile.emojiPolicy.instruction.takeIf(String::isNotEmpty)?.let(::add)
             if (profile.proactiveFollowUp) add("回答末尾按需附带 1–2 条可执行的下一步建议。")
             profile.customNotes.trim().takeIf(String::isNotEmpty)?.let(::add)
+            profile.extraRules.map(String::trim).filter(String::isNotEmpty).forEach { add("- $it") }
         }
         return parts.joinToString("\n").trim()
     }
@@ -139,22 +123,38 @@ internal object NexoMemoryWorkspace {
         ) return false
         val compiled = compilePersona(profile)
         if (!isSafePersonaField(compiled, MAX_COMPILED_PERSONA_CHARS)) return false
-        val json = JSONObject()
-            .put("presetId", profile.presetId.trim().ifBlank { "default" })
-            .put("styleText", sanitizeMemoryForStorage(profile.styleText.trim(), MAX_LEGACY_PERSONA_CHARS))
-            .put("userCallName", sanitizeMemoryForStorage(profile.userCallName.trim(), MAX_USER_CALL_NAME_CHARS))
-            .put("assistantIdentity", sanitizeMemoryForStorage(profile.assistantIdentity.trim(), MAX_IDENTITY_CHARS))
-            .put("verbosity", profile.verbosity.id)
-            .put("tone", profile.tone.id)
-            .put("structurePreference", sanitizeMemoryForStorage(profile.structurePreference.trim(), MAX_STRUCTURE_CHARS))
-            .put("emojiPolicy", profile.emojiPolicy.id)
-            .put("proactiveFollowUp", profile.proactiveFollowUp)
-            .put("customNotes", sanitizeMemoryForStorage(profile.customNotes.trim(), MAX_CUSTOM_NOTES_CHARS))
-        return preferences(context).edit()
-            .putString("profile_json", json.toString())
-            .putString("default_style", sanitizeMemoryForStorage(compiled, MAX_COMPILED_PERSONA_CHARS))
-            .commit()
+        val document = profile.toMarkdownDocument()
+        return PersonaMarkdownStore.writeDocument(context, document, compiled)
     }
+
+    private fun PersonaProfile.toMarkdownDocument(): PersonaMarkdownDocument = PersonaMarkdownDocument(
+        presetId = presetId.trim().ifBlank { "default" },
+        styleText = sanitizeMemoryForStorage(styleText.trim(), MAX_LEGACY_PERSONA_CHARS),
+        userCallName = sanitizeMemoryForStorage(userCallName.trim(), MAX_USER_CALL_NAME_CHARS),
+        assistantIdentity = sanitizeMemoryForStorage(assistantIdentity.trim(), MAX_IDENTITY_CHARS),
+        verbosityId = verbosity.id,
+        toneId = tone.id,
+        structurePreference = sanitizeMemoryForStorage(structurePreference.trim(), MAX_STRUCTURE_CHARS),
+        emojiPolicyId = emojiPolicy.id,
+        proactiveFollowUp = proactiveFollowUp,
+        customNotes = sanitizeMemoryForStorage(customNotes.trim(), MAX_CUSTOM_NOTES_CHARS),
+        extraRules = extraRules.map { sanitizeMemoryForStorage(it.trim(), PersonaMarkdownDocument.MAX_EXTRA_RULE_CHARS) }
+            .filter(String::isNotEmpty),
+    )
+
+    private fun PersonaMarkdownDocument.toPersonaProfile(): PersonaProfile = PersonaProfile(
+        presetId = presetId.ifBlank { "default" },
+        styleText = styleText,
+        userCallName = userCallName,
+        assistantIdentity = assistantIdentity,
+        verbosity = PersonaVerbosity.entries.firstOrNull { it.id == verbosityId } ?: PersonaVerbosity.Default,
+        tone = PersonaTone.entries.firstOrNull { it.id == toneId } ?: PersonaTone.Default,
+        structurePreference = structurePreference,
+        emojiPolicy = PersonaEmojiPolicy.entries.firstOrNull { it.id == emojiPolicyId } ?: PersonaEmojiPolicy.Default,
+        proactiveFollowUp = proactiveFollowUp,
+        customNotes = customNotes,
+        extraRules = extraRules,
+    )
 
     fun savePersona(context: Context, text: String): Boolean {
         val clean = text.trim()

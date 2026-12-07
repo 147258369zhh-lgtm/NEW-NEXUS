@@ -12,47 +12,6 @@
       ]
     },
     {
-      "id": "stored-package-version",
-      "kind": "dex",
-      "entry": "classes*.dex",
-      "source": "app/src/main/kotlin/io/github/mangi/nexo/agent/packages/CapabilityPackageStore.kt",
-      "reason": "Recognize only the previous version-record filename in packages already installed in Nexo.",
-      "values": [
-        ".nexus-package-version.json"
-      ]
-    },
-    {
-      "id": "reject-retired-package-entry-points",
-      "kind": "dex",
-      "entry": "classes*.dex",
-      "source": "app/src/main/kotlin/io/github/mangi/nexo/agent/packages/PackageJsSession.kt",
-      "reason": "Reject retired JavaScript bridge method names; neither name invokes a method.",
-      "values": [
-        "nexusInvoke",
-        "nexusWasm"
-      ]
-    },
-    {
-      "id": "reject-retired-package-callback",
-      "kind": "dex",
-      "entry": "classes*.dex",
-      "source": "app/src/main/kotlin/io/github/mangi/nexo/agent/packages/CapabilityPackageStore.kt",
-      "reason": "Reject the retired callback registration field before storing a package.",
-      "values": [
-        "nexus_callback"
-      ]
-    },
-    {
-      "id": "sdk-reject-retired-package-callback",
-      "kind": "plain-text",
-      "entry": "assets/packages/nexo-package-sdk.js",
-      "source": "app/src/main/assets/packages/nexo-package-sdk.js",
-      "reason": "Require the exact line that rejects the retired registration field.",
-      "values": [
-        "                    if ([\"__proto__\", \"prototype\", \"constructor\", \"nexo_callback\", \"nexus_callback\"].includes(field)) throw new Error(\"PACKAGE_REGISTRATION_FIELD_INVALID\");"
-      ]
-    },
-    {
       "id": "stored-voice-manifest",
       "kind": "dex",
       "entry": "classes*.dex",
@@ -413,6 +372,54 @@
       "json_pointer": "/lucidquery/models/lucidquery-nexus-coder/name",
       "values": [
         "LucidQuery Nexus Coder"
+      ]
+    },
+    {
+      "id": "official-github-repo-links",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "app/src/main/kotlin/io/github/mangi/nexo/{data/update/AppUpdateChecker,agent/plugin2/MiniAppShowcaseCatalog}.kt",
+      "reason": "Repository URL slug for the maintainer's official GitHub Releases updater and built-in showcase manifest template.",
+      "values": [
+        "NEW-NEXUS"
+      ],
+      "value_sha256s": [
+        "c434a7f43ea76254929f4e61574682abf33faf2de6979dc9c03b5053867eaf2b",
+        "849045380d0eb7a161f55b0926af4f14f5a3d854f2fc5467ec581bdbb74e88ae"
+      ]
+    },
+    {
+      "id": "switch-phone-portable-secrets-filter",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "app/src/main/kotlin/io/github/mangi/nexo/application/backup/SwitchPhoneModuleLayout.kt",
+      "reason": "Exclude portable secrets metadata alongside nexo-portable-secrets when staging switch-phone archives.",
+      "values": [
+        "eta-portable-secrets"
+      ]
+    },
+    {
+      "id": "saf-legacy-eta-migration-ui",
+      "kind": "dex",
+      "entry": "classes*.dex",
+      "source": "app/src/main/kotlin/io/github/mangi/nexo/ui/{SettingsSearchCatalog,screens/backup/BackupCenterComponents,screens/backup/BackupCenterScreen}.kt",
+      "reason": "Explicit SAF-encrypted legacy Eta migration entry labels and settings search keywords shown to migrating users.",
+      "values": [
+        "从 Eta 迁移",
+        "支持 Nexo / Eta 加密包",
+        "支持导入旧版 Eta 加密迁移包",
+        "备份 恢复 换机 迁移 加密 自动备份 eta saf backup restore migration"
+      ]
+    },
+    {
+      "id": "mermaid-katex-greek-letter-symbols",
+      "kind": "plain-text",
+      "entry": "assets/mermaid/mermaid-11.17.2.min.js",
+      "source": "app/src/main/assets/mermaid/mermaid-11.17.2.min.js / app/src/main/assets/mermaid/LICENSE",
+      "reason": "Two minified lines in the upstream Mermaid bundle containing embedded KaTeX Greek-letter command definitions (\\eta / \\Eta).",
+      "value_sha256s": [
+        "3c2c1d39d7a13ebcc44061fdf49e9b4b1640797c7baf800af209ee94d4a6e89e",
+        "3f4f95a91c93b9120c407f9902793738e3622a46a766859fdd55c2d0ded71203"
       ]
     }
   ]

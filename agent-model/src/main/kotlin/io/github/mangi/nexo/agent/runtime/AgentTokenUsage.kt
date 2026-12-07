@@ -11,13 +11,16 @@ data class AgentTokenUsage(
     val cacheWriteTokens: Int? = null,
     val toolUseTokens: Int? = null,
     val localRuntime: LocalRuntimeMetrics? = null,
+    val upstreamCost: Double? = null,
+    val upstreamCurrency: String? = null,
 ) {
     val isEmpty: Boolean
         get() = contextTokens == null &&
             inputTokens == null &&
             outputTokens == null &&
             reasoningTokens == null &&
-            cachedTokens == null && cacheWriteTokens == null && toolUseTokens == null && localRuntime == null
+            cachedTokens == null && cacheWriteTokens == null && toolUseTokens == null &&
+            localRuntime == null && upstreamCost == null
 }
 
 /** Merge sparse cumulative receipts before deriving protocol-specific billing counters. */
@@ -25,6 +28,12 @@ fun AgentTokenUsage.mergeCumulative(later: AgentTokenUsage): AgentTokenUsage {
     fun valid(value: Int?, prior: Int?) = value?.takeIf { it >= 0 } ?: prior
     val invalid = listOf(later.inputTokens, later.outputTokens, later.reasoningTokens,
         later.cachedTokens, later.cacheWriteTokens, later.toolUseTokens).any { it != null && it < 0 }
+    val nextCost = later.upstreamCost?.takeIf { it.isFinite() && it >= 0.0 } ?: upstreamCost
+    val nextCurrency = if (later.upstreamCost?.let { it.isFinite() && it >= 0.0 } == true) {
+        later.upstreamCurrency?.takeIf { it.isNotBlank() } ?: upstreamCurrency ?: "USD"
+    } else {
+        upstreamCurrency
+    }
     return AgentTokenUsage(
         contextTokens = valid(later.contextTokens, contextTokens),
         inputTokens = valid(later.inputTokens, inputTokens),
@@ -36,5 +45,7 @@ fun AgentTokenUsage.mergeCumulative(later: AgentTokenUsage): AgentTokenUsage {
         cacheWriteTokens = valid(later.cacheWriteTokens, cacheWriteTokens),
         toolUseTokens = valid(later.toolUseTokens, toolUseTokens),
         localRuntime = later.localRuntime ?: localRuntime,
+        upstreamCost = nextCost,
+        upstreamCurrency = nextCurrency,
     )
 }

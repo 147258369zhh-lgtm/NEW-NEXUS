@@ -34,13 +34,21 @@ internal abstract class MemoryAutomationDao {
         GROUP BY m.id ORDER BY count(*) DESC, m.updatedAt DESC, m.id LIMIT 100""")
     abstract suspend fun searchLibrary(terms: List<String>, scope: String, layer: String, filter: Int, now: Long): List<MemoryEntry>
 
-    @Query("SELECT * FROM memory_entries WHERE scope = :scope AND status = 'active' AND (layer IN ('core','working','project') OR (scope = 'global' AND layer = 'long_term')) AND (expiresAt IS NULL OR expiresAt > :now) ORDER BY updatedAt DESC, id LIMIT :limit")
+    @Query("SELECT * FROM memory_entries WHERE scope = :scope AND status = 'active' AND ((scope != 'global' AND layer IN ('core','working','project')) OR (scope = 'global' AND layer IN ('core','long_term') AND domain != 'project')) AND (expiresAt IS NULL OR expiresAt > :now) ORDER BY updatedAt DESC, id LIMIT :limit")
     abstract suspend fun activeResident(scope: String, now: Long, limit: Int): List<MemoryEntry>
 
     @Query("SELECT * FROM memory_entries WHERE status <> 'forgotten' ORDER BY updatedAt DESC LIMIT 1000")
     abstract fun observeEntries(): Flow<List<MemoryEntry>>
     @Query("SELECT * FROM memory_entries WHERE status = 'active' ORDER BY updatedAt DESC, id")
     abstract fun observeActiveEntries(): Flow<List<MemoryEntry>>
+    @Query("SELECT * FROM memory_entries WHERE status = 'conflict' OR (conflictIds <> '' AND status IN ('butler_approved', 'pending', 'butler_review', 'conflict')) ORDER BY updatedAt DESC, id")
+    abstract fun observeConflictEntries(): Flow<List<MemoryEntry>>
+    @Query("SELECT * FROM memory_entries WHERE status = 'conflict' OR (conflictIds <> '' AND status IN ('butler_approved', 'pending', 'butler_review', 'conflict')) ORDER BY updatedAt DESC, id")
+    abstract suspend fun conflictEntries(): List<MemoryEntry>
+    @Query("SELECT * FROM memory_entries WHERE sourceRef = :sourceRef AND status <> 'forgotten' LIMIT 1")
+    abstract suspend fun entryBySourceRef(sourceRef: String): MemoryEntry?
+    @Query("UPDATE memory_entries SET tier = :tier, layer = :layer, importance = :importance, updatedAt = :updatedAt WHERE id = :id")
+    abstract suspend fun updatePinTier(id: String, tier: String, layer: String, importance: Double, updatedAt: Long)
     @Query("SELECT * FROM memory_entries ORDER BY updatedAt DESC")
     abstract suspend fun entries(): List<MemoryEntry>
     @Query("SELECT * FROM memory_entries WHERE scope = :scope ORDER BY updatedAt DESC")
@@ -49,6 +57,8 @@ internal abstract class MemoryAutomationDao {
     abstract suspend fun entryScopes(): List<String>
     @Query("SELECT * FROM memory_entries WHERE scope IN (:scopes) AND status = 'active' AND (expiresAt IS NULL OR expiresAt > :now) ORDER BY updatedAt DESC")
     abstract suspend fun activeEntries(scopes: List<String>, now: Long): List<MemoryEntry>
+    @Query("SELECT * FROM memory_entries WHERE id IN (:ids) AND scope IN (:scopes) AND status = 'active' AND (expiresAt IS NULL OR expiresAt > :now) AND (validTo IS NULL OR validTo > :now)")
+    abstract suspend fun activeEntriesByIds(ids: List<String>, scopes: List<String>, now: Long): List<MemoryEntry>
     @Query("SELECT * FROM memory_entries WHERE id = :id")
     abstract suspend fun entry(id: String): MemoryEntry?
     @Insert(onConflict = OnConflictStrategy.ABORT)
@@ -77,6 +87,8 @@ internal abstract class MemoryAutomationDao {
     abstract fun observeJobs(): Flow<List<MemoryJob>>
     @Query("SELECT * FROM memory_jobs WHERE status = 'queued' ORDER BY createdAt LIMIT 1")
     abstract suspend fun nextJob(): MemoryJob?
+    @Query("SELECT * FROM memory_jobs WHERE status = 'queued' AND scopes = :scopes ORDER BY createdAt DESC LIMIT 1")
+    abstract suspend fun queuedJobForScopes(scopes: String): MemoryJob?
     @Query("SELECT COALESCE(SUM(attempts), 0) FROM memory_jobs WHERE attempts > 0 AND updatedAt >= :since")
     abstract suspend fun attemptsSince(since: Long): Int
     @Insert(onConflict = OnConflictStrategy.IGNORE)
@@ -103,6 +115,9 @@ internal abstract class MemoryAutomationDao {
     @Query("UPDATE memory_entries SET accessCount = accessCount + 1, lastAccessedAt = :accessedAt WHERE id IN (:ids)")
     abstract suspend fun incrementAccess(ids: List<String>, accessedAt: Long)
 
+    @Query("UPDATE memory_entries SET accessCount = accessCount + 1, lastAccessedAt = :accessedAt WHERE id IN (:ids)")
+    abstract fun incrementAccessNow(ids: List<String>, accessedAt: Long)
+
     @Query("UPDATE memory_entries SET status = :status, validTo = :validTo, updatedAt = :updatedAt WHERE id = :id")
     abstract suspend fun markInvalidated(id: String, validTo: Long, updatedAt: Long, status: String = "archived")
 
@@ -121,8 +136,17 @@ internal abstract class MemoryAutomationDao {
     @Query("DELETE FROM memory_edges WHERE entryId = :entryId")
     abstract suspend fun deleteEdgesForEntry(entryId: String)
 
+    @Query("UPDATE memory_edges SET validTo = :validTo WHERE entryId = :entryId AND validTo IS NULL")
+    abstract suspend fun closeEdgesForEntry(entryId: String, validTo: Long): Int
+
     @Query("SELECT * FROM memory_edges WHERE validTo IS NULL")
     abstract suspend fun allActiveEdges(): List<MemoryEntityEdge>
+
+    @Query("SELECT * FROM memory_edges")
+    abstract suspend fun allEdges(): List<MemoryEntityEdge>
+
+    @Query("SELECT * FROM memory_edges WHERE validFrom <= :atMs AND (validTo IS NULL OR validTo > :atMs)")
+    abstract suspend fun edgesValidAt(atMs: Long): List<MemoryEntityEdge>
 
     @Query("SELECT * FROM memory_edges WHERE entryId = :entryId")
     abstract suspend fun edgesForEntry(entryId: String): List<MemoryEntityEdge>
@@ -138,6 +162,9 @@ internal abstract class MemoryAutomationDao {
 
     @Query("SELECT * FROM memory_embeddings WHERE entryId IN (:entryIds)")
     abstract suspend fun embeddingsForEntries(entryIds: List<String>): List<MemoryEmbeddingRow>
+
+    @Query("SELECT id FROM memory_entries WHERE status = 'active' AND id NOT IN (SELECT entryId FROM memory_embeddings WHERE modelId = :modelId) ORDER BY updatedAt DESC LIMIT :limit")
+    abstract suspend fun entryIdsWithoutEmbeddings(modelId: String, limit: Int = 64): List<String>
 
     @Query("DELETE FROM memory_embeddings WHERE entryId = :entryId")
     abstract suspend fun deleteEmbedding(entryId: String)

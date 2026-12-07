@@ -3,6 +3,7 @@ package io.github.mangi.nexo.config
 import android.content.Context
 import android.content.SharedPreferences
 import io.github.libxposed.service.XposedService
+import io.github.zhh_lgtm.nexo.kernel.api.HookModuleId
 
 /**
  * 模块配置中枢。
@@ -129,6 +130,64 @@ internal object Prefs {
         preferences.registerOnSharedPreferenceChangeListener(listener)
         return true
     }
+
+    fun unregisterRemoteListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
+        runCatching { remote?.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
+    /** <1ms 内存直读官方 Hook 模块热开关，零磁盘 I/O，无需重启设备。 */
+    fun isHookModuleEnabled(moduleId: HookModuleId): Boolean = isHookModuleEnabled(remote, moduleId)
+
+    fun isHookModuleEnabled(preferences: SharedPreferences?, moduleId: HookModuleId): Boolean =
+        runCatching {
+            preferences?.getBoolean(moduleId.enabledPrefKey, moduleId.defaultEnabled)
+        }.getOrNull() ?: moduleId.defaultEnabled
+
+    /** 读取官方 Hook 模块熔断重置代数，供 2-strike 自动熔断器无重启恢复。 */
+    fun hookResetGeneration(moduleId: HookModuleId): Long = hookResetGeneration(remote, moduleId)
+
+    fun hookResetGeneration(preferences: SharedPreferences?, moduleId: HookModuleId): Long =
+        runCatching {
+            preferences?.getLong(moduleId.resetGenerationPrefKey, 0L)
+        }.getOrNull() ?: 0L
+
+    /** UI 进程同步写入官方 Hook 模块热开关（同步 commit 到 LSPosed RemotePreferences）。 */
+    fun setHookModuleEnabled(preferences: SharedPreferences?, moduleId: HookModuleId, enabled: Boolean): Boolean {
+        val prefs = preferences ?: return false
+        return runCatching {
+            prefs.edit().putBoolean(moduleId.enabledPrefKey, enabled).commit()
+        }.getOrDefault(false)
+    }
+
+    /** UI 进程递增熔断重置代数，唤醒被 2-strike 自动熔断停用的官方模块。 */
+    fun incrementHookResetGeneration(preferences: SharedPreferences?, moduleId: HookModuleId): Long? {
+        val prefs = preferences ?: return null
+        val next = hookResetGeneration(prefs, moduleId) + 1L
+        val committed = runCatching {
+            prefs.edit().putLong(moduleId.resetGenerationPrefKey, next).commit()
+        }.getOrDefault(false)
+        return next.takeIf { committed }
+    }
+
+    /** 读取辅助/手势 Hook 子系统熔断重置代数（零磁盘 I/O，无重启恢复）。 */
+    fun auxiliaryHookResetGeneration(wireId: String): Long = auxiliaryHookResetGeneration(remote, wireId)
+
+    fun auxiliaryHookResetGeneration(preferences: SharedPreferences?, wireId: String): Long =
+        runCatching {
+            preferences?.getLong(auxiliaryHookResetKey(wireId), 0L)
+        }.getOrNull() ?: 0L
+
+    /** UI 进程递增辅助/手势 Hook 子系统熔断重置代数，唤醒已熔断的隔离守卫。 */
+    fun incrementAuxiliaryHookResetGeneration(preferences: SharedPreferences?, wireId: String): Long? {
+        val prefs = preferences ?: return null
+        val next = auxiliaryHookResetGeneration(prefs, wireId) + 1L
+        val committed = runCatching {
+            prefs.edit().putLong(auxiliaryHookResetKey(wireId), next).commit()
+        }.getOrDefault(false)
+        return next.takeIf { committed }
+    }
+
+    private fun auxiliaryHookResetKey(wireId: String): String = "hook_aux_${wireId}_reset_gen"
 
     /**
      * 读取布尔开关。remote 不可用（框架未注入或调用失败）时回退各功能自己的默认值；

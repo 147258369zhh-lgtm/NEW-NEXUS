@@ -12,6 +12,7 @@ internal data class TerminalExecutionContext(
     val workspaceBinding: io.github.zhh_lgtm.nexo.application.api.WorkspaceBinding? = null,
     val limits: LinuxExecutionLimits? = null,
     val attachedAndroidPaths: Set<String> = emptySet(),
+    val linuxBackendOverride: LinuxExecutionBackend? = null,
 ) {
     init {
         require(linuxEnvironment.isLinux)
@@ -21,7 +22,7 @@ internal data class TerminalExecutionContext(
         get() = userWorkspacePath
 
     val linuxBackend: LinuxExecutionBackend
-        get() = LinuxEnvironmentPaths.backendOf(linuxRootfsPath)
+        get() = linuxBackendOverride ?: LinuxEnvironmentPaths.backendOf(linuxRootfsPath)
 
     val linuxIdentity: String
         get() = if (linuxBackend == LinuxExecutionBackend.PROOT) "user" else "root"
@@ -37,7 +38,7 @@ internal data class TerminalExecutionContext(
         get() = LinuxEnvironmentPaths.rootfsReady(linuxRootfsPath)
 
     val linuxCommonToolsReady: Boolean
-        get() = linuxEnvironment.linuxDistribution?.let { AlpineEnvironmentPaths.commonToolsReady(linuxRootfsPath, it) } == true
+        get() = linuxEnvironment.linuxDistribution?.let { LinuxEnvironmentPaths.commonToolsReady(linuxRootfsPath, it) } == true
 
     val linuxInstalledProfiles: List<String>
         get() {
@@ -116,7 +117,13 @@ internal data class TerminalExecutionContext(
             append("PRoot 下若已授予所有文件访问权限，宿主 \"/storage/emulated/0\" 也会默认挂载至 Linux 同路径；不支持真实内核挂载、systemd 与 Docker 守护进程，且避免在 PRoot 下使用 strace。")
         }
         if (linuxCommonToolsReady) {
-            append(" Linux 基础 CLI 已就绪：rg/fd/jq/yq/tree/7z/aria2c/curl/git/sqlite3/rsync/patchelf/binutils。")
+            append(" Linux 基础 CLI 已就绪：rg/fd/jq/tree/7z/aria2c/curl/git/sqlite3/rsync/uv/node/nexo。")
+        }
+        if (linuxReady) {
+            val cliLine = LinuxCliInventoryProbe.compactPromptLineForRootfs(linuxRootfsPath)
+            if (cliLine.isNotEmpty()) {
+                append(' ').append(cliLine).append('。')
+            }
         }
         if (APK_ANALYSIS_PROFILE_ID in profiles) {
             append(" 该实例有 APK 分析工具的安装记录，已探测 apktool、aapt2、jadx、smali 和 baksmali 的版本。")

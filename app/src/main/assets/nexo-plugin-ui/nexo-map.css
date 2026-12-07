@@ -1,0 +1,69 @@
+/* Nexo Plugin 2.0 Self-Hosted Map SDK Styles (Zero CDN) */
+.nexo-map {
+  position: relative; overflow: hidden; width: 100%; height: 100%; min-height: 220px;
+  touch-action: none; user-select: none; -webkit-user-select: none;
+  background: var(--nexo-surface2, #e8eef5); color: var(--nexo-text, #0f172a);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+.nexo-map-grid-bg {
+  background-image: linear-gradient(to right, rgba(100,116,139,.16) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(100,116,139,.16) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+.nexo-map-pane { position: absolute; inset: 0; pointer-events: none; transform-origin: 0 0; }
+.nexo-map-tiles img.nexo-map-tile {
+  position: absolute; width: 256px; height: 256px; display: block;
+  pointer-events: none; transition: opacity .14s ease-out;
+}
+.nexo-map-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.nexo-map-marker {
+  position: absolute; transform: translate(-50%, -100%); pointer-events: auto; cursor: pointer;
+  display: flex; flex-direction: column; align-items: center;
+}
+.nexo-map-pin {
+  width: 22px; height: 22px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg);
+  background: var(--nexo-primary, #2563eb); border: 2px solid #fff;
+  box-shadow: 0 2px 6px rgba(15,23,42,.32);
+}
+.nexo-map-pin::after {
+  content: ""; display: block; width: 8px; height: 8px; margin: 5px;
+  border-radius: 50%; background: #fff;
+}
+.nexo-map-marker-label {
+  margin-top: 3px; padding: 2px 6px; border-radius: 6px;
+  background: rgba(15,23,42,.82); color: #fff; font-size: 11px; line-height: 1.25; white-space: nowrap;
+}
+.nexo-map-popup {
+  position: absolute; transform: translate(-50%, calc(-100% - 30px));
+  min-width: 120px; max-width: 240px; padding: 8px 26px 8px 10px; border-radius: 10px;
+  background: var(--nexo-surface, #fff); color: var(--nexo-text, #0f172a);
+  border: 1px solid var(--nexo-border, rgba(15,23,42,.12));
+  box-shadow: 0 6px 20px rgba(15,23,42,.22); font-size: 12px; line-height: 1.4;
+  pointer-events: auto; z-index: 20;
+}
+.nexo-map-popup-close {
+  position: absolute; top: 4px; right: 6px; border: none; background: transparent;
+  color: var(--nexo-muted, #64748b); font-size: 16px; line-height: 1; cursor: pointer;
+}
+.nexo-map-controls {
+  position: absolute; right: 10px; bottom: 34px; display: flex; flex-direction: column; gap: 6px; z-index: 30;
+}
+.nexo-map-btn {
+  width: 34px; height: 34px; border-radius: 10px; cursor: pointer;
+  border: 1px solid var(--nexo-border, rgba(15,23,42,.14));
+  background: var(--nexo-surface, rgba(255,255,255,.94)); color: var(--nexo-text, #0f172a);
+  font-size: 17px; font-weight: 600; box-shadow: 0 2px 8px rgba(15,23,42,.15);
+}
+.nexo-map-scale {
+  position: absolute; left: 10px; bottom: 10px; padding: 2px 6px;
+  border: 1.5px solid var(--nexo-text, #0f172a); border-top: none;
+  background: rgba(255,255,255,.72); color: #0f172a; font-size: 10px; z-index: 30;
+}
+.nexo-map-status {
+  position: absolute; left: 10px; top: 10px; padding: 4px 8px; border-radius: 999px;
+  background: rgba(15,23,42,.74); color: #f8fafc; font-size: 11px; z-index: 30; pointer-events: none;
+}
+.nexo-map-attr {
+  position: absolute; right: 8px; bottom: 8px; padding: 2px 6px; border-radius: 6px;
+  background: rgba(255,255,255,.76); color: #334155; font-size: 10px; z-index: 30; pointer-events: none;
+}

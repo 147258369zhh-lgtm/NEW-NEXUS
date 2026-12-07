@@ -29,7 +29,7 @@ class MeetingRemoteCancellationTest {
         Prefs.initLocal(context)
         shadowOf(context).declareComponentUnbindable(ComponentName(context, "androidx.room.MultiInstanceInvalidationService"))
         MeetingDatabase.closeForTests(); A2ADatabase.closeForTests()
-        context.deleteDatabase("nexo_meeting.db"); context.deleteDatabase("nexo_a2a.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
     }
     @After fun close() { MeetingDatabase.closeForTests(); A2ADatabase.closeForTests() }
 

@@ -13,9 +13,13 @@ object ChatRunStartupPolicy {
         internal var requested = false
             private set
 
-        fun <T> toRuntime(checkRunning: () -> Unit, dispatch: () -> T): T {
-            checkRunning()
+        @PublishedApi internal fun markRequested() {
             requested = true
+        }
+
+        inline fun <T> toRuntime(checkRunning: () -> Unit, dispatch: () -> T): T {
+            checkRunning()
+            markRequested()
             return dispatch()
         }
     }

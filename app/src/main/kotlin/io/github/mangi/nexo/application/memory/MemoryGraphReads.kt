@@ -4,6 +4,7 @@ import android.content.Context
 import io.github.mangi.nexo.agent.memory.MemoryGraphRepository
 import io.github.mangi.nexo.agent.memory.MemoryReviewRepository
 import io.github.mangi.nexo.agent.memory.MemorySkillBridge
+import io.github.mangi.nexo.agent.memory.kb.KnowledgeDocumentGraph
 import io.github.mangi.nexo.fork.learning.LearningDatabase
 import io.github.zhh_lgtm.nexo.memory.MemoryGraphSnapshot
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +21,9 @@ internal data class MemorySkillSuggestion(
 
 /** Application-layer facade isolating UI screens from direct Memory/Learning database access. */
 internal object MemoryGraphReads {
+    fun observeKnowledgeGraph(context: Context) =
+        KnowledgeDocumentGraph.observe(LearningDatabase.get(context).knowledgeBaseDao())
+
     suspend fun loadGraph(
         context: Context,
         scopeNames: Map<String, String>,

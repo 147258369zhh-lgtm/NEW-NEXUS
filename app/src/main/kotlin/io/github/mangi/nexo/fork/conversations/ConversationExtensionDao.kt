@@ -17,8 +17,11 @@ internal interface ConversationExtensionDao {
     @Query("UPDATE conversation_extensions SET last_message_at = MAX(last_message_at, :now) WHERE conversation_id = :id")
     suspend fun touchMessageActivity(id: String, now: Long)
 
-    @Query("SELECT EXISTS(SELECT 1 FROM branch_setup_receipts WHERE setup_id = :id)")
-    suspend fun hasBranchSetupReceipt(id: String): Boolean
+    @Query("SELECT EXISTS(SELECT 1 FROM branch_setup_receipts WHERE setup_id = :id AND scope = :scope)")
+    suspend fun hasBranchSetupReceipt(
+        id: String,
+        scope: String = io.github.mangi.nexo.data.db.BranchSetupReceiptEntity.SCOPE_EXTENSION,
+    ): Boolean
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertBranchSetupReceipt(receipt: io.github.mangi.nexo.data.db.BranchSetupReceiptEntity)

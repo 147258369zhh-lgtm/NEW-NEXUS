@@ -7,6 +7,7 @@ import io.github.mangi.nexo.agent.skill.SkillIndexService
 import io.github.mangi.nexo.agent.skill.SkillResourceReader
 import io.github.mangi.nexo.core.AgentLogger
 import java.io.File
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,11 +30,11 @@ class AgentLocalSkillResourceToolTest {
     @Before
     fun setUp() {
         NexoDatabase.closeForTests()
-        RuntimeEnvironment.getApplication().deleteDatabase("nexo.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(RuntimeEnvironment.getApplication())
     }
 
     @Test
-    fun enabledSkillResourceIsReadAndTruncatedWithoutTerminalPermission() {
+    fun enabledSkillResourceIsReadAndTruncatedWithoutTerminalPermission(): Unit = runBlocking {
         val fixture = fixture()
         val fullText = "guide-" + "x".repeat(700)
         File(fixture.skillRoot, "references/guide.md").apply {
@@ -55,7 +56,7 @@ class AgentLocalSkillResourceToolTest {
     }
 
     @Test
-    fun traversalIsRejectedByCoreResourceReader() {
+    fun traversalIsRejectedByCoreResourceReader(): Unit = runBlocking {
         val fixture = fixture()
 
         val json = execute(fixture, relativePath = "../outside.txt", maxChars = 512)
@@ -65,11 +66,11 @@ class AgentLocalSkillResourceToolTest {
     }
 
     @Test
-    fun longResourcesSupportUnicodeSafeContinuationAndRejectOutOfRangeOffsets() {
+    fun longResourcesSupportUnicodeSafeContinuationAndRejectOutOfRangeOffsets(): Unit = runBlocking {
         val fixture = fixture()
         val text = "a".repeat(511) + "😀" + "中".repeat(70_000) + "tail"
         File(fixture.skillRoot, "references/guide.md").apply { parentFile?.mkdirs(); writeText(text) }
-        fun read(offset: Int): JSONObject = JSONObject(fixture.tools.execute(AgentModelClient.ToolCall(
+        suspend fun read(offset: Int): JSONObject = JSONObject(fixture.tools.execute(AgentModelClient.ToolCall(
             id = "page-$offset", name = "skills_read_resource", argumentsJson = JSONObject()
                 .put("skillId", "resource-demo").put("relativePath", "references/guide.md")
                 .put("maxChars", 512).put("offset", offset).toString(),
@@ -86,10 +87,10 @@ class AgentLocalSkillResourceToolTest {
     }
 
     @Test
-    fun runtimePreparationHonorsTheLiveTerminalPermissionAndSkillDeclaredWriteBoundary() {
+    fun runtimePreparationHonorsTheLiveTerminalPermissionAndSkillDeclaredWriteBoundary(): Unit = runBlocking {
         val disabled = fixture()
         val arguments = JSONObject().put("skillId", "resource-demo").toString()
-        fun prepare(fixture: Fixture): JSONObject = fixture.tools.use {
+        suspend fun prepare(fixture: Fixture): JSONObject = fixture.tools.use {
             JSONObject(it.execute(AgentModelClient.ToolCall(id = "prepare", name = "skills_prepare_runtime", argumentsJson = arguments)).content)
         }
         assertEquals("TERMINAL_TOOLS_DISABLED", prepare(disabled).getString("code"))
@@ -129,7 +130,7 @@ class AgentLocalSkillResourceToolTest {
         )
     }
 
-    private fun execute(fixture: Fixture, relativePath: String, maxChars: Int): JSONObject {
+    private suspend fun execute(fixture: Fixture, relativePath: String, maxChars: Int): JSONObject {
         val result = fixture.tools.execute(
             AgentModelClient.ToolCall(
                 id = "resource-1",

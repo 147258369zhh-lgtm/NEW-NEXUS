@@ -1,79 +1,79 @@
 package io.github.mangi.nexo.agent.runtime
 
+import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.zhh_lgtm.nexo.run.RunResourceScope
-import kotlinx.coroutines.asContextElement
 import kotlin.coroutines.CoroutineContext
 
-/** Trusted synchronous tool boundary; never derived from model parameters. */
+/** Trusted run-scoped invocation boundary backed by [RunInvocationContext] (zero ThreadLocals here). */
 internal object RuntimeInvocationScope {
-    private val owner=ThreadLocal<AgentRunController?>()
-    private val resources = ThreadLocal<RunResourceScope?>()
-    private val invoker = ThreadLocal<io.github.mangi.nexo.agent.model.AgentModelClient.ToolExecutor?>()
-    private val publisher = ThreadLocal<((io.github.mangi.nexo.agent.packages.CapabilityPackage) -> String)?>()
-    data class ToolInvocation(val callId: String, val toolName: String, val providerId: String, val model: String,
-        val messagesJson: String, val hasLazyDiscovery: Boolean = false, val embeddedModel: Boolean = false,
-        val operationId: String = "")
-    private val invocation = ThreadLocal<ToolInvocation?>()
-    private val deviceTrace = ThreadLocal<DeviceExecutionTrace?>()
-    private val egressRecipientCheck = ThreadLocal<(() -> Boolean)?>()
-    val toolInvocation: ToolInvocation? get() = invocation.get()
-    val workshopPublisher get() = publisher.get()
-    val controller: AgentRunController? get()=owner.get()
-    val resourceScope: RunResourceScope? get() = resources.get()
-    val nestedToolExecutor: io.github.mangi.nexo.agent.model.AgentModelClient.ToolExecutor? get() = invoker.get()
+    data class ToolInvocation(
+        val callId: String,
+        val toolName: String,
+        val providerId: String,
+        val model: String,
+        val messagesJson: String,
+        val hasLazyDiscovery: Boolean = false,
+        val embeddedModel: Boolean = false,
+        val operationId: String = "",
+    )
 
-    /** Capture at the synchronous entry, then restore on every coroutine dispatcher hop. */
-    fun coroutineContext(controller: AgentRunController? = this.controller): CoroutineContext =
-        owner.asContextElement(controller) + resources.asContextElement(resourceScope) +
-            invoker.asContextElement(nestedToolExecutor) + invocation.asContextElement(toolInvocation) +
-            publisher.asContextElement(workshopPublisher) + deviceTrace.asContextElement(deviceTrace.get()) +
-            egressRecipientCheck.asContextElement(egressRecipientCheck.get())
+    val toolInvocation: ToolInvocation? get() = RunInvocationContext.current()?.toolInvocation
+    val controller: AgentRunController? get() = RunInvocationContext.current()?.controller
+    val resourceScope: RunResourceScope? get() = RunInvocationContext.current()?.resourceScope
+    val nestedToolExecutor: AgentModelClient.ToolExecutor? get() = RunInvocationContext.current()?.nestedToolExecutor
 
-    fun isEgressRecipientCurrent(): Boolean = egressRecipientCheck.get()?.invoke() ?: true
-
-    fun <T> withEgressRecipientCheck(check: (() -> Boolean)?, action: () -> T): T {
-        val before = egressRecipientCheck.get()
-        egressRecipientCheck.set(check)
-        return try { action() } finally {
-            if (before == null) egressRecipientCheck.remove() else egressRecipientCheck.set(before)
-        }
+    /** Captures the active [RunInvocationContext] element for propagation across coroutine dispatchers. */
+    fun coroutineContext(controller: AgentRunController? = this.controller): CoroutineContext {
+        val current = RunInvocationContext.currentOrEmpty()
+        return if (current.controller === controller) current else current.copy(controller = controller)
     }
+
+    fun isEgressRecipientCurrent(): Boolean =
+        RunInvocationContext.current()?.egressRecipientCheck?.invoke() ?: true
+
+    fun <T> withEgressRecipientCheck(check: (() -> Boolean)?, action: () -> T): T =
+        RunInvocationContext.withSyncUpdate({ it.copy(egressRecipientCheck = check) }, action)
+
+    suspend fun <T> withEgressRecipientCheckSuspend(check: (() -> Boolean)?, action: suspend () -> T): T =
+        RunInvocationContext.withSuspendUpdate({ it.copy(egressRecipientCheck = check) }, action)
 
     fun recordDeviceExecution(channel: DeviceExecutionChannel, stage: DeviceExecutionStage) {
-        deviceTrace.get()?.record(channel, stage)
+        RunInvocationContext.current()?.deviceTrace?.record(channel, stage)
     }
 
-    fun <T> withDeviceExecutionTrace(trace: DeviceExecutionTrace?, action: () -> T): T {
-        val before = deviceTrace.get()
-        deviceTrace.set(trace)
-        return try { action() } finally { if (before == null) deviceTrace.remove() else deviceTrace.set(before) }
-    }
+    fun <T> withDeviceExecutionTrace(trace: DeviceExecutionTrace?, action: () -> T): T =
+        RunInvocationContext.withSyncUpdate({ it.copy(deviceTrace = trace) }, action)
 
-    fun <T> withWorkshopPublisher(register: (io.github.mangi.nexo.agent.packages.CapabilityPackage) -> String, action: () -> T): T {
-        val before = publisher.get(); publisher.set(register)
-        return try { action() } finally { if (before == null) publisher.remove() else publisher.set(before) }
-    }
+    suspend fun <T> withDeviceExecutionTraceSuspend(trace: DeviceExecutionTrace?, action: suspend () -> T): T =
+        RunInvocationContext.withSuspendUpdate({ it.copy(deviceTrace = trace) }, action)
 
-    fun <T> withToolInvocation(value: ToolInvocation, action: () -> T): T {
-        val before = invocation.get(); invocation.set(value)
-        return try { action() } finally { if (before == null) invocation.remove() else invocation.set(before) }
-    }
+    fun <T> withToolInvocation(value: ToolInvocation, action: () -> T): T =
+        RunInvocationContext.withSyncUpdate({ it.copy(toolInvocation = value) }, action)
 
-    fun <T> withResources(scope: RunResourceScope, action: () -> T): T {
-        val before = resources.get(); resources.set(scope)
-        return try { scope.checkActive(); action() } finally { if (before == null) resources.remove() else resources.set(before) }
-    }
+    suspend fun <T> withToolInvocationSuspend(value: ToolInvocation, action: suspend () -> T): T =
+        RunInvocationContext.withSuspendUpdate({ it.copy(toolInvocation = value) }, action)
 
-    fun <T> withNestedTools(executor: io.github.mangi.nexo.agent.model.AgentModelClient.ToolExecutor, action: () -> T): T {
-        val before = invoker.get(); invoker.set(executor)
-        return try { action() } finally { if (before == null) invoker.remove() else invoker.set(before) }
-    }
-
-    fun <T> withController(controller: AgentRunController, action: () -> T): T {
-        val before=owner.get()
-        owner.set(controller)
-        return try { action() } finally {
-            if(before == null) owner.remove() else owner.set(before)
+    fun <T> withResources(scope: RunResourceScope, action: () -> T): T =
+        RunInvocationContext.withSyncUpdate({ it.copy(resourceScope = scope) }) {
+            scope.checkActive()
+            action()
         }
-    }
+
+    suspend fun <T> withResourcesSuspend(scope: RunResourceScope, action: suspend () -> T): T =
+        RunInvocationContext.withSuspendUpdate({ it.copy(resourceScope = scope) }) {
+            scope.checkActive()
+            action()
+        }
+
+    fun <T> withNestedTools(executor: AgentModelClient.ToolExecutor, action: () -> T): T =
+        RunInvocationContext.withSyncUpdate({ it.copy(nestedToolExecutor = executor) }, action)
+
+    suspend fun <T> withNestedToolsSuspend(executor: AgentModelClient.ToolExecutor, action: suspend () -> T): T =
+        RunInvocationContext.withSuspendUpdate({ it.copy(nestedToolExecutor = executor) }, action)
+
+    fun <T> withController(controller: AgentRunController, action: () -> T): T =
+        RunInvocationContext.withSyncUpdate({ it.copy(controller = controller) }, action)
+
+    suspend fun <T> withControllerSuspend(controller: AgentRunController, action: suspend () -> T): T =
+        RunInvocationContext.withSuspendUpdate({ it.copy(controller = controller) }, action)
 }

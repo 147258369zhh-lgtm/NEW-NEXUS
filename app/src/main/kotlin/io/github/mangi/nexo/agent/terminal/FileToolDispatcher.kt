@@ -57,7 +57,7 @@ internal object FileToolDispatcher {
             } else operations.readFile(
                 path = args.requiredText("path"),
                 offsetBytes = args.optLong("offset_bytes", 0),
-                maxBytes = args.optInt("max_bytes", 16_000),
+                maxBytes = args.optInt("max_bytes", FileToolTextReader.maxReadLimitBytes()),
                 startLine = if (args.has("start_line")) args.getInt("start_line") else null,
                 maxLines = args.optInt("max_lines", 200),
                 expectedRevision = revision,

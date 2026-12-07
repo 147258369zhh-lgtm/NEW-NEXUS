@@ -1,13 +1,16 @@
 package io.github.mangi.nexo.hook.system
 
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import io.github.mangi.nexo.core.HookInstallation
 import io.github.mangi.nexo.core.HookRegistrar
 import io.github.mangi.nexo.core.HookSupport
 import io.github.mangi.nexo.core.ModuleConfig
 import io.github.mangi.nexo.core.ModuleLogger
+import io.github.mangi.nexo.hook.HookCircuitGuards
 import io.github.libxposed.api.XposedModule
+import io.github.zhh_lgtm.nexo.kernel.api.HookModuleId
 
 /**
  * 在 SystemServer 完成其他系统服务启动后接入无障碍保护。
@@ -26,7 +29,7 @@ internal object AccessibilityProtectionHooks {
     ): HookInstallation {
         val hooks = HookRegistrar(module, rootLogger, "AccessibilityProtection")
         val logger = hooks.logger
-        return hooks.install {
+        val installation = hooks.install {
             val systemServerClass = HookSupport.findClassOrNull(
                 classLoader,
                 ModuleConfig.SYSTEM_SERVER_CLASS,
@@ -49,10 +52,12 @@ internal object AccessibilityProtectionHooks {
                 return@install
             }
 
-            hooks.intercept(
+            hooks.interceptGuarded(
+                moduleId = HookModuleId.ACCESSIBILITY_KEEP_ALIVE,
                 id = "system.accessibility-protection",
                 executable = startOtherServices,
                 description = "SystemServer.startOtherServices",
+                guard = HookCircuitGuards.accessibilityBootstrap,
             ) { chain ->
                 val result = chain.proceed()
                 startEnforcer(
@@ -63,6 +68,16 @@ internal object AccessibilityProtectionHooks {
                 result
             }
         }
+        hooks.reportTelemetry(
+            moduleId = HookModuleId.ACCESSIBILITY_KEEP_ALIVE,
+            installIncompatible = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
+            incompatibleDetail = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                "无障碍防杀保活需要 Android 14+ (API 34+)"
+            } else {
+                ""
+            },
+        )
+        return installation
     }
 
     @Synchronized

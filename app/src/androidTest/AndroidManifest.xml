@@ -3,9 +3,6 @@
         android:name="io.github.mangi.nexo.agent.plugin2.QuickJsInstallProbe"
         android:targetPackage="io.github.zhh_lgtm.nexo" />
     <instrumentation
-        android:name="io.github.mangi.nexo.agent.terminal.AlpineBaseProbe"
-        android:targetPackage="io.github.zhh_lgtm.nexo" />
-    <instrumentation
         android:name="io.github.mangi.nexo.agent.model.LocalStreamTimingProbe"
         android:targetPackage="io.github.zhh_lgtm.nexo" />
     <instrumentation

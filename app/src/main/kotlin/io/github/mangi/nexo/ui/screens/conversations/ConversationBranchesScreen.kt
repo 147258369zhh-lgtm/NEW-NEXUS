@@ -22,6 +22,7 @@ import io.github.mangi.nexo.ui.components.MiuixDialogActions
 import io.github.mangi.nexo.ui.components.MiuixScaffoldPage
 import io.github.mangi.nexo.ui.model.ConversationBranchTree
 import io.github.mangi.nexo.ui.screens.metrics.metricStatusLabel
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalNexoThemeTokens
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.onEach
@@ -45,6 +46,7 @@ internal fun ConversationBranchesScreen(
     onDelete: (String) -> Unit, isBusy: (String) -> Boolean, onOpenRun: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
     var loading by remember { mutableStateOf(true) }
     var failed by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
@@ -120,7 +122,7 @@ internal fun ConversationBranchesScreen(
     }
     MiuixScaffoldPage(title = stringResource(R.string.branch_graph_title), onBack = onBack) {
         item(key = "intro") {
-            Card(Modifier.padding(12.dp)) {
+            Card(Modifier.padding(horizontal = pageHorizontal, vertical = 12.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.branch_graph_note), style = MiuixTheme.textStyles.body2)
                     TextField(value = search, onValueChange = { search = it.take(128) }, singleLine = true,
@@ -154,7 +156,7 @@ internal fun ConversationBranchesScreen(
             val busy = isBusy(node.conversationId) || node.conversationId in setupBusy
             val setup = setups[node.conversationId]
             val lineColor = MiuixTheme.colorScheme.primary.copy(alpha = .45f)
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 8.dp).height(IntrinsicSize.Min)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = pageHorizontal).padding(bottom = 8.dp).height(IntrinsicSize.Min)) {
                 if (row.depth > 0) Canvas(Modifier.width((minOf(row.depth, 4) * 12 + 8).dp).fillMaxHeight()) {
                     val x = size.width - 8.dp.toPx()
                     drawLine(lineColor, Offset(x, 0f), Offset(x, size.height / 2), strokeWidth = 1.dp.toPx())
@@ -184,19 +186,19 @@ internal fun ConversationBranchesScreen(
                             }), style = MiuixTheme.textStyles.footnote1, color = if (node.conversationId !in setupBusy &&
                                 (setup.errorCode != null || node.conversationId in setupFailed)) MiuixTheme.colorScheme.error
                                 else MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                            Row(Modifier.fillMaxWidth()) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 TextButton(stringResource(R.string.branch_setup_retry), modifier = Modifier.weight(1f), enabled = !busy,
                                     onClick = { initialize(node.conversationId, false) })
                                 TextButton(stringResource(R.string.branch_setup_use_current), modifier = Modifier.weight(1f), enabled = !busy,
                                     onClick = { useCurrentId = node.conversationId })
                             }
                         }
-                        Row(Modifier.fillMaxWidth()) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             TextButton(stringResource(if (node.conversationId == conversationId) R.string.branch_open_current else R.string.branch_open),
                                 onClick = { onOpenConversation(node.conversationId) }, enabled = identity != null, modifier = Modifier.weight(1f))
                             if (node.sourceMessageId != null) TextButton(stringResource(R.string.branch_view_source), onClick = { sourceNode = node }, modifier = Modifier.weight(1f))
                         }
-                        Row(Modifier.fillMaxWidth()) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             if (row.hasChildren && !tree.invalid && search.isBlank()) TextButton(stringResource(
                                 if (node.conversationId in collapsed) R.string.branch_expand else R.string.branch_collapse),
                                 onClick = { collapsed = if (node.conversationId in collapsed) collapsed - node.conversationId else collapsed + node.conversationId }, modifier = Modifier.weight(1f))

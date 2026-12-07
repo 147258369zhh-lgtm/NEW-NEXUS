@@ -2,11 +2,14 @@ package io.github.mangi.nexo.agent.workflow
 
 import android.content.Context
 import android.net.Uri
+import android.util.AtomicFile
+import android.util.JsonReader
 import android.util.Log
 import androidx.room.withTransaction
 import io.github.mangi.nexo.data.repository.NexoBackupOperations
 import io.github.mangi.nexo.fork.meeting.MeetingRepository
 import java.io.File
+import java.io.InputStream
 import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -43,11 +46,7 @@ internal class NotebookRepository(
             val legacy = files.read()
             val original = File(app.filesDir, "independent-notepad/entries.json")
             if (original.isFile) {
-                val bytes = original.readBytes()
-                val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-                val backup = File(original.parentFile, "entries-before-notebook-$hash.json")
-                if (!backup.exists()) backup.outputStream().use { output -> output.write(bytes); output.fd.sync() }
-                check(backup.readBytes().contentEquals(bytes)) { "旧笔记备份校验失败，原文件未修改" }
+                backUpLegacyNotes(original)
             }
             database.withTransaction {
                 check(legacy.entries.distinctBy { it.id }.size == legacy.entries.size) { "旧笔记有重复编号，已保留原文件" }
@@ -60,6 +59,33 @@ internal class NotebookRepository(
         }
         recoverRecordingsUnlocked()
         purgeExpiredUnlocked()
+    }
+
+    private fun backUpLegacyNotes(original: File) {
+        val hash = original.inputStream().use(::sha256)
+        val backup = AtomicFile(File(original.parentFile, "entries-before-notebook-$hash.json"))
+        if (backup.baseFile.isFile && backup.openRead().use(::sha256) == hash) return
+        val output = backup.startWrite()
+        try {
+            original.inputStream().use { it.copyTo(output) }
+            output.fd.sync()
+            backup.finishWrite(output)
+        } catch (error: Throwable) {
+            backup.failWrite(output)
+            throw error
+        }
+        check(backup.openRead().use(::sha256) == hash) { "旧笔记备份校验失败，原文件未修改" }
+    }
+
+    private fun sha256(input: InputStream): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            digest.update(buffer, 0, count)
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     fun summaries(folder: String, query: String, limit: Int): Flow<List<NotebookSummary>> =
@@ -277,9 +303,9 @@ internal class NotebookRepository(
         dao.version(NotebookVersion(UUID.randomUUID().toString(), note.id, clock(), reason, note.notebookJson()))
     }
     private suspend fun purgeExpiredUnlocked() {
-        val expired = dao.expired(clock() - 30L * 86_400_000)
+        val expired = dao.expiredIds(clock() - 30L * 86_400_000)
         if (expired.isEmpty()) return
-        database.withTransaction { expired.forEach { removeUnlocked(it.id) } }
+        database.withTransaction { expired.forEach { removeUnlocked(it) } }
         cleanupUnreferencedUnlocked()
     }
     private suspend fun removeUnlocked(id: String) {
@@ -288,16 +314,43 @@ internal class NotebookRepository(
         dao.delete(id)
     }
     private suspend fun cleanupUnreferencedUnlocked() {
-        val references = dao.allNotes().flatMap { it.entry().attachments }.toSet() +
-            dao.allVersions().flatMap { notebookEntry(it.snapshot).attachments }.toSet() +
-            files.read().entries.flatMap { it.attachments }.toSet() + NotebookRecordingFiles(app).protectedAudioNames()
-        File(app.filesDir, "independent-notepad").listFiles().orEmpty().filter {
-            it.name.matches(Regex("[0-9a-f-]{36}\\.[a-z0-9]{1,10}")) && it.name !in references &&
-                it.lastModified() < clock() - 86_400_000 // protect a newly copied attachment awaiting autosave
-        }.forEach { files.attachment(it.name).delete() }
+        val cutoff = clock() - 86_400_000 // A newly copied attachment may still be awaiting autosave.
+        val candidates = File(app.filesDir, "independent-notepad").listFiles().orEmpty()
+            .filter { attachmentName.matches(it.name) && it.isFile && it.lastModified() < cutoff }
+            .mapTo(mutableSetOf()) { it.name }
+        if (candidates.isEmpty()) return
+        candidates.removeAll(NotebookRecordingFiles(app).protectedAudioNames())
+        if (candidates.isEmpty()) return
+
+        var position = Long.MIN_VALUE
+        while (candidates.isNotEmpty()) {
+            val rows = dao.noteAttachmentRows(position, 128)
+            if (rows.isEmpty()) break
+            rows.forEach { row ->
+                JsonReader(row.json.reader()).use { it.readNotebookAttachmentNames(candidates::remove) }
+            }
+            position = rows.last().position
+        }
+        if (candidates.isEmpty()) return
+        files.forEachLegacyAttachment(candidates::remove)
+
+        position = Long.MIN_VALUE
+        while (candidates.isNotEmpty()) {
+            // Historical revisions keep attachments inside the full JSON snapshot.
+            val rows = dao.versionAttachmentRows(position, 4)
+            if (rows.isEmpty()) break
+            rows.forEach { row ->
+                JsonReader(row.json.reader()).use { it.readNotebookEntryAttachments(candidates::remove) }
+            }
+            position = rows.last().position
+        }
+        candidates.forEach { files.attachment(it).delete() }
     }
     private suspend fun <T> write(block: suspend () -> T): T = withContext(Dispatchers.IO) {
         gate.withLock { NexoBackupOperations.exclusive { block() } }
     }
-    companion object { private val gate = Mutex() }
+    companion object {
+        private val gate = Mutex()
+        private val attachmentName = Regex("[0-9a-f-]{36}\\.[a-z0-9]{1,10}")
+    }
 }

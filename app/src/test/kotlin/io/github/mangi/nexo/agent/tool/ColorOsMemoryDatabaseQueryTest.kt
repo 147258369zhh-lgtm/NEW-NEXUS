@@ -173,6 +173,45 @@ class ColorOsMemoryDatabaseQueryTest {
         assertSame(failure, thrown)
     }
 
+    @Test
+    fun syncIncrementalPaginatesNeverUpdatedRowsWithZeroOrNullUpdateTimeAcrossPages() {
+        database.execSQL(
+            "CREATE TABLE memories (memory_id TEXT, data_text TEXT, created_time INTEGER, " +
+                "update_time INTEGER, deleted INTEGER, recycle_time INTEGER)",
+        )
+        database.execSQL("INSERT INTO memories VALUES ('m-01', '从未更新第一条', 1000, 0, 0, 0)")
+        database.execSQL("INSERT INTO memories VALUES ('m-02', '从未更新第二条', 1500, 0, 0, 0)")
+        database.execSQL("INSERT INTO memories VALUES ('m-03', '更新时间为NULL', 1500, NULL, 0, 0)")
+        database.execSQL("INSERT INTO memories VALUES ('m-04', '正常更新记录', 1200, 2000, 0, 0)")
+
+        val collected = mutableListOf<String>()
+        var sinceMs = 0L
+        var lastId = ""
+        var pages = 0
+        while (pages < 5) {
+            val res = JSONObject(
+                ColorOsMemoryDatabaseQuery.execute(
+                    database,
+                    ColorOsMemoryBridgeProtocol.OPERATION_SYNC_INCREMENTAL,
+                    JSONObject().put("since_ms", sinceMs).put("last_memory_id", lastId).put("limit", 2),
+                ),
+            )
+            assertTrue(res.getBoolean("ok"))
+            val items = res.getJSONArray("items")
+            for (i in 0 until items.length()) {
+                collected += items.getJSONObject(i).getString("memory_id")
+            }
+            sinceMs = res.getLong("next_since_ms")
+            lastId = res.getString("next_last_memory_id")
+            pages++
+            if (!res.getBoolean("has_more")) break
+        }
+
+        assertEquals(listOf("m-01", "m-02", "m-03", "m-04"), collected)
+        assertEquals(2000L, sinceMs)
+        assertEquals("m-04", lastId)
+    }
+
     private fun createMemories() {
         database.execSQL(
             "CREATE TABLE memories (memory_id TEXT, data_text TEXT, created_time INTEGER, " +

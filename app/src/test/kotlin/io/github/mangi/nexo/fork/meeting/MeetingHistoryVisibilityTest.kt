@@ -26,7 +26,7 @@ class MeetingHistoryVisibilityTest {
 
     @Before fun setup() {
         MeetingDatabase.closeForTests()
-        context.deleteDatabase("nexo_meeting.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         room = runBlocking { MeetingRepository.createRoom(context, "Fixture", MeetingParticipantDraft("host", "Host", "host"), emptyList()) }
     }
 

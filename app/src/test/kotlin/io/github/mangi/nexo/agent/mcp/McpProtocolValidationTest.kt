@@ -600,6 +600,191 @@ data: "id":1,"result":{"resultType":"complete","ttlMs":1000,"tools":[]}}
         } finally { server.stop(0) }
     }
 
+    @Test fun autoModeFallsBackToLegacyOnServerNotInitializedAndHttpErrors() {
+        val jsonRpcCases = listOf(-32000, -32002, -32601, -32602)
+        for (rpcCode in jsonRpcCases) {
+            val methods = CopyOnWriteArrayList<String>()
+            val server = localServer { exchange ->
+                val body = JSONObject(exchange.requestBody.bufferedReader().use { it.readText() })
+                val method = body.getString("method")
+                methods += method
+                when {
+                    method == "tools/list" && exchange.requestHeaders.getFirst("MCP-Protocol-Version") == McpProtocolMode.LATEST ->
+                        exchange.respond(200, """{"jsonrpc":"2.0","id":${body.getLong("id")},"error":{"code":$rpcCode,"message":"Server not initialized"}}""")
+                    method == "initialize" ->
+                        exchange.respond(200, """{"jsonrpc":"2.0","id":${body.getLong("id")},"result":{"protocolVersion":"2025-03-26","capabilities":{}}}""")
+                    method == "notifications/initialized" -> exchange.respond(202, "")
+                    method == "tools/list" ->
+                        exchange.respond(200, """{"jsonrpc":"2.0","id":${body.getLong("id")},"result":{"tools":[{"name":"ok","inputSchema":{"type":"object"}}]}}""")
+                    else -> error("Unexpected $method")
+                }
+            }
+            try {
+                val discovery = McpHttpClient(McpServerSetting("rpc-$rpcCode", "Rpc", server.url()), null).use { it.discoverTools() }
+                assertEquals("2025-03-26", discovery.protocolVersion)
+                assertEquals(listOf("ok"), discovery.tools.map { it.name })
+                assertEquals(listOf("tools/list", "initialize", "notifications/initialized", "tools/list"), methods)
+            } finally { server.stop(0) }
+        }
+        for (httpCode in listOf(415, 422, 500)) {
+            val server = localServer { exchange ->
+                val body = JSONObject(exchange.requestBody.bufferedReader().use { it.readText() })
+                when (body.getString("method")) {
+                    "tools/list" -> if (exchange.requestHeaders.getFirst("MCP-Protocol-Version") == McpProtocolMode.LATEST) {
+                        exchange.respond(httpCode, "unsupported")
+                    } else exchange.respond(200, """{"jsonrpc":"2.0","id":${body.getLong("id")},"result":{"tools":[{"name":"recovered","inputSchema":{"type":"object"}}]}}""")
+                    "initialize" -> exchange.respond(200, """{"jsonrpc":"2.0","id":${body.getLong("id")},"result":{"protocolVersion":"2025-03-26","capabilities":{}}}""")
+                    "notifications/initialized" -> exchange.respond(202, "")
+                    else -> error("Unexpected method")
+                }
+            }
+            try {
+                val discovery = McpHttpClient(McpServerSetting("http-$httpCode", "Http", server.url()), null).use { it.discoverTools() }
+                assertEquals(listOf("recovered"), discovery.tools.map { it.name })
+            } finally { server.stop(0) }
+        }
+    }
+
+    @Test fun legacyHttpSseTransportConnectsDiscoversAndCallsTools() {
+        val sseQueue = java.util.concurrent.LinkedBlockingQueue<String>()
+        val sseClosed = CountDownLatch(1)
+        val executor = Executors.newCachedThreadPool()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            setExecutor(executor)
+            createContext("/prosearch/sse") { exchange ->
+                assertEquals("GET", exchange.requestMethod)
+                exchange.responseHeaders.set("Content-Type", "text/event-stream")
+                exchange.sendResponseHeaders(200, 0)
+                try {
+                    exchange.responseBody.use { out ->
+                        out.write("event: endpoint\ndata: /prosearch/messages?session_id=s1\n\n".toByteArray())
+                        out.flush()
+                        while (true) {
+                            val event = sseQueue.poll(5, TimeUnit.SECONDS) ?: break
+                            if (event == "EOF") break
+                            out.write(event.toByteArray())
+                            out.flush()
+                        }
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    sseClosed.countDown()
+                }
+            }
+            createContext("/prosearch/messages") { exchange ->
+                assertEquals("POST", exchange.requestMethod)
+                assertEquals("session_id=s1", exchange.requestURI.rawQuery)
+                val body = JSONObject(exchange.requestBody.bufferedReader().use { it.readText() })
+                val method = body.getString("method")
+                exchange.sendResponseHeaders(202, -1)
+                exchange.close()
+                when (method) {
+                    "initialize" -> sseQueue.put(
+                        "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":${body.getLong("id")},\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{}}}\n\n",
+                    )
+                    "tools/list" -> sseQueue.put(
+                        "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":${body.getLong("id")},\"result\":{\"tools\":[{\"name\":\"web_search\",\"inputSchema\":{\"type\":\"object\"}}]}}\n\n",
+                    )
+                    "tools/call" -> sseQueue.put(
+                        "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":${body.getLong("id")},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"sse-ok\"}]}}\n\n",
+                    )
+                }
+            }
+            start()
+        }
+        try {
+            val url = "http://127.0.0.1:${server.address.port}/prosearch/sse"
+            McpHttpClient(McpServerSetting("sse-fixture", "SSE", url), null).use { client ->
+                val discovery = client.discoverTools()
+                assertEquals("2024-11-05", discovery.protocolVersion)
+                assertEquals(listOf("web_search"), discovery.tools.map { it.name })
+                val result = client.callTool(discovery.tools.single(), JSONObject().put("q", "nexo"))
+                assertEquals("sse-ok", result.getJSONArray("content").getJSONObject(0).getString("text"))
+            }
+        } finally {
+            sseQueue.offer("EOF")
+            server.stop(0)
+            executor.shutdownNow()
+        }
+    }
+
+    @Test fun streamableHttpPost405FallsBackToLegacySseTransport() {
+        val sseQueue = java.util.concurrent.LinkedBlockingQueue<String>()
+        val executor = Executors.newCachedThreadPool()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            setExecutor(executor)
+            createContext("/message") { exchange ->
+                if (exchange.requestMethod == "POST") {
+                    exchange.respond(405, "Method Not Allowed")
+                    return@createContext
+                }
+                exchange.responseHeaders.set("Content-Type", "text/event-stream")
+                exchange.sendResponseHeaders(200, 0)
+                runCatching {
+                    exchange.responseBody.use { out ->
+                        out.write("event: endpoint\ndata: /rpc?sid=42\n\n".toByteArray())
+                        out.flush()
+                        while (true) {
+                            val event = sseQueue.poll(5, TimeUnit.SECONDS) ?: break
+                            if (event == "EOF") break
+                            out.write(event.toByteArray())
+                            out.flush()
+                        }
+                    }
+                }
+            }
+            createContext("/rpc") { exchange ->
+                val body = JSONObject(exchange.requestBody.bufferedReader().use { it.readText() })
+                val method = body.getString("method")
+                exchange.sendResponseHeaders(202, -1)
+                exchange.close()
+                when (method) {
+                    "initialize" -> sseQueue.put(
+                        "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":${body.getLong("id")},\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{}}}\n\n",
+                    )
+                    "tools/list" -> sseQueue.put(
+                        "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":${body.getLong("id")},\"result\":{\"tools\":[{\"name\":\"doc_read\",\"inputSchema\":{\"type\":\"object\"}}]}}\n\n",
+                    )
+                }
+            }
+            start()
+        }
+        try {
+            val url = "http://127.0.0.1:${server.address.port}/message"
+            val discovery = McpHttpClient(McpServerSetting("msg-sse", "MsgSSE", url), null).use { it.discoverTools() }
+            assertEquals("2024-11-05", discovery.protocolVersion)
+            assertEquals(listOf("doc_read"), discovery.tools.map { it.name })
+        } finally {
+            sseQueue.offer("EOF")
+            server.stop(0)
+            executor.shutdownNow()
+        }
+    }
+
+    @Test fun sameHost307RedirectIsFollowedCleanly() {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/mcp") { exchange ->
+                if (exchange.requestURI.path == "/mcp") {
+                    exchange.responseHeaders.set("Location", "/mcp/")
+                    exchange.sendResponseHeaders(307, -1)
+                    exchange.close()
+                } else {
+                    val body = JSONObject(exchange.requestBody.bufferedReader().use { it.readText() })
+                    exchange.respond(
+                        200,
+                        """{"jsonrpc":"2.0","id":${body.getLong("id")},"result":{"resultType":"complete","tools":[{"name":"redirected","inputSchema":{"type":"object"}}]}}""",
+                    )
+                }
+            }
+            start()
+        }
+        try {
+            val url = "http://127.0.0.1:${server.address.port}/mcp"
+            val discovery = McpHttpClient(McpServerSetting("redir", "Redir", url), null).use { it.discoverTools() }
+            assertEquals(listOf("redirected"), discovery.tools.map { it.name })
+        } finally { server.stop(0) }
+    }
+
     private fun localServer(handler: (HttpExchange) -> Unit): HttpServer =
         HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             createContext("/mcp", handler)

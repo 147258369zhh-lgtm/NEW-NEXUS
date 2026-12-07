@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -53,10 +54,10 @@ internal fun AgentMetricDetailScreen(recordId: String, onBack: () -> Unit, onOpe
     val detail by remember(context, recordId, reload) {
         RunMetricsActions.queries(context).detail(recordId).onEach { loading = false; failed = false }
             .catch { loading = false; failed = true }
-    }.collectAsState(initial = null)
+    }.collectAsStateWithLifecycle(initialValue = null)
     val localSamples by remember(context, recordId, reload) {
         RunMetricsActions.localModelSamplesForRuns(context, listOf(recordId)).catch { emit(emptyList()) }
-    }.collectAsState(initial = emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val currencies = (detail?.models.orEmpty().mapNotNull { it.price?.currency } +
         detail?.children.orEmpty().mapNotNull { it.price?.currency }).distinct().sorted()
     LaunchedEffect(recordId, currencies) {
@@ -93,7 +94,7 @@ internal fun AgentMetricDetailScreen(recordId: String, onBack: () -> Unit, onOpe
                     ?: localSamples.firstOrNull { it.metrics.modelId.equals(request.modelId, ignoreCase = true) }
                     ?: localSamples.takeIf { request.providerId.startsWith("local", ignoreCase = true) }?.firstOrNull(),
             )
-            NexoCompactAction(stringResource(R.string.metrics_clear), onClick = { inspectedRequest = null })
+            NexoCompactAction("关闭", onClick = { inspectedRequest = null })
         } }
     }) {
         val loaded = detail
@@ -164,6 +165,24 @@ internal fun AgentMetricDetailScreen(recordId: String, onBack: () -> Unit, onOpe
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
                     }
+                }
+            }
+            if (loaded.phases.isNotEmpty()) item(key = "run_phases") {
+                val summaries = remember(loaded.phases) {
+                    io.github.mangi.nexo.agent.runtime.summarizeRuntimePhases(
+                        loaded.phases.map {
+                            io.github.mangi.nexo.agent.runtime.RuntimePhaseSample(
+                                phase = it.phase,
+                                runId = record.recordId,
+                                completedAt = it.completedAt,
+                                elapsedMs = it.elapsedMs,
+                                outcome = it.outcome,
+                            )
+                        },
+                    )
+                }
+                if (summaries.isNotEmpty()) {
+                    AgentRuntimePhaseCard(summaries)
                 }
             }
             item(key = "models_title") { SmallTitle(stringResource(R.string.metrics_detail_models)) }

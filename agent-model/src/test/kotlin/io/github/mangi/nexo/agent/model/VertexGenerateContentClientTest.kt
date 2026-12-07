@@ -8,7 +8,9 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -53,5 +55,36 @@ class VertexGenerateContentClientTest {
         assertTrue(activeCall.isCanceled())
         assertEquals(1, releases)
         assertEquals(listOf(ProviderEvent.RequestStarted, ProviderEvent.ResponseHeaders(200)), events)
+    }
+
+    @Test
+    fun developerMapsToSystemInstructionAndTrailingPrefillEmitsModelRoleContent() {
+        val messages = JSONArray()
+            .put(JSONObject().put("role", "system").put("content", "System rule"))
+            .put(JSONObject().put("role", "developer").put("content", "Developer rule"))
+            .put(JSONObject().put("role", "user").put("content", "Question"))
+            .put(JSONObject().put("role", "assistant").put("content", "Prefill text").put("_nexo_prompt_injection", true))
+        val body = VertexGenerateContentRequest.build(
+            config = VertexCallConfig(
+                GeminiEndpointMode.VERTEX_EXPRESS,
+                VertexEndpoint.EXPRESS_BASE,
+                "fixture",
+                "gemini-3-flash-preview",
+                false,
+                null,
+                false,
+            ),
+            messages = messages,
+            tools = JSONArray(),
+        )
+        val systemText = body.getJSONObject("systemInstruction").getJSONArray("parts").getJSONObject(0).getString("text")
+        assertTrue(systemText.contains("Developer rule"))
+        val contents = body.getJSONArray("contents")
+        assertEquals(2, contents.length())
+        assertEquals("user", contents.getJSONObject(0).getString("role"))
+        val prefill = contents.getJSONObject(1)
+        assertEquals("model", prefill.getString("role"))
+        assertEquals("Prefill text", prefill.getJSONArray("parts").getJSONObject(0).getString("text"))
+        assertFalse(contents.toString().contains("历史对话文本记录"))
     }
 }

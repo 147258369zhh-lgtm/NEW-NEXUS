@@ -52,6 +52,7 @@ internal interface AssistantOverlayViewFactory {
         val onStop: () -> Unit,
         val onClose: () -> Unit,
         val onOpenConversation: () -> Unit,
+        val onToggleDuplexMute: (Boolean) -> Unit = {},
     )
 
     companion object {

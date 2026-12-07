@@ -3,6 +3,7 @@ package io.github.mangi.nexo.agent.model
 import io.github.mangi.nexo.agent.runtime.AgentEvent
 import io.github.mangi.nexo.agent.runtime.AgentRunController
 import io.github.mangi.nexo.agent.runtime.AgentTokenUsage
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -93,7 +94,7 @@ class AgentContextRecoveryTest {
     }
 
     @Test
-    fun compactionDoesNotRepeatUntilNewUsageArrives() {
+    fun compactionDoesNotRepeatUntilNewUsageArrives() = runBlocking {
         val messages = messages()
         var summaries = 0
         val session = AgentContextSession(config, messages, 1, "operation", provider { _, _ ->
@@ -117,7 +118,7 @@ class AgentContextRecoveryTest {
                 requests++
                 throw AgentModelFailure(code, true, "fixture")
             }, AgentRunController(), { emptySet() }, {}, { fail("失败摘要不能提交") })
-            val failure = assertThrows(AgentModelFailure::class.java) { session.compact(force = true) }
+            val failure = assertThrows(AgentModelFailure::class.java) { runBlocking { session.compact(force = true) } }
             assertEquals(code, failure.code)
             assertEquals(1, requests)
             assertEquals(original, messages.toString())
@@ -135,7 +136,7 @@ class AgentContextRecoveryTest {
                 requests++
                 response(content, stop)
             }, AgentRunController(), { emptySet() }, {}, { fail("不应提交无效摘要") })
-            val failure = assertThrows(AgentModelFailure::class.java) { session.compact(force = true) }
+            val failure = assertThrows(AgentModelFailure::class.java) { runBlocking { session.compact(force = true) } }
             assertEquals("CONTEXT_SUMMARY_INVALID", failure.code)
             assertEquals(1, requests)
             assertEquals(original, messages.toString())
@@ -171,7 +172,7 @@ class AgentContextRecoveryTest {
     }
 
     @Test
-    fun failedChatAttemptUsageCannotTriggerCompactionAfterRetry() {
+    fun failedChatAttemptUsageCannotTriggerCompactionAfterRetry() = runBlocking {
         var requests = 0
         val loop = AgentLoop(
             config, messages(), JSONArray(), provider { request, emit ->
@@ -198,7 +199,7 @@ class AgentContextRecoveryTest {
             controller.cancel()
             response("不应提交")
         }, controller, { emptySet() }, {}, { fail("取消时不能提交") })
-        assertThrows(Exception::class.java) { session.compact(force = true) }
+        assertThrows(Exception::class.java) { runBlocking { session.compact(force = true) } }
         assertEquals(original, messages.toString())
         assertNull(session.snapshot())
     }

@@ -29,6 +29,10 @@ class ConnectorSettingsLifecycleTest {
     private fun config(id: String = "", endpoint: String = "https://example.com/rpc") = SavedConnectorConfig(id, "Fixture", "jsonrpc", endpoint)
     private fun legacy(id: String) = "connector_${id.lowercase().replace(Regex("[^a-z0-9._-]"), "_")}".take(64)
 
+    @org.junit.Before fun setup() {
+        io.github.mangi.nexo.data.datastore.SettingsDataStore.init(context)
+    }
+
     @Test fun corruptConfigurationIsNeverTreatedAsAnEmptyListOrOverwritten() {
         val prefs = context.getSharedPreferences("nexo_connector_configs", 0)
         prefs.edit().putString("connections", "corrupt fixture").commit()

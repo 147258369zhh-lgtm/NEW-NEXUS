@@ -33,7 +33,7 @@ class McpSnapshotLifecycleTest {
     private val tool = McpToolDefinition("read", inputSchemaJson = """{"type":"object"}""")
     @Before fun setup() {
         NexoDatabase.closeForTests()
-        context.deleteDatabase("nexo.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         McpServerRepository.init(context)
     }
     @After fun close() { NexoDatabase.closeForTests() }
@@ -154,8 +154,8 @@ class McpSnapshotLifecycleTest {
         McpServerRepository.update(configured, configured.copy(protocolMode = McpProtocolMode.LATEST))
         assertFalse(binding.available(name))
         val controller = AgentRunController().apply { cancel() }
-        val failure = RuntimeInvocationScope.withController(controller) {
-            runCatching { runBlocking(RuntimeInvocationScope.coroutineContext()) { McpRunSnapshot.load() } }.exceptionOrNull()
+        val failure = RuntimeInvocationScope.withControllerSuspend(controller) {
+            runCatching { McpRunSnapshot.load() }.exceptionOrNull()
         }
         assertTrue(failure is AgentRunCancelledException)
         binding.executor.close()

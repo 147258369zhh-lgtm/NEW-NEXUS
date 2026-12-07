@@ -6,128 +6,178 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.data.model.AppearanceGlassStyle
-import io.github.mangi.nexo.data.model.AppearanceTopBarBlurStyle
-import io.github.mangi.nexo.ui.app.LocalBlurEnabled
 import io.github.mangi.nexo.ui.app.LocalNexoDesignTokens
-import io.github.mangi.nexo.ui.app.LocalTopBarBlurStyle
-import top.yukonga.miuix.kmp.blur.BlendColorEntry
-import top.yukonga.miuix.kmp.blur.BlurColors
+import io.github.mangi.nexo.ui.app.LocalNexoThemeTokens
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
-import top.yukonga.miuix.kmp.blur.ProgressiveBlur
-import top.yukonga.miuix.kmp.blur.isRuntimeShaderSupported
-import top.yukonga.miuix.kmp.blur.progressiveTextureBlur
-import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
-import top.yukonga.miuix.kmp.blur.textureBlur
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * 为顶栏与上方悬浮控件分配实时采样画布；在禁用模糊、低内存或软件画布环境自动安全关闭，
- * 避免软渲染快照崩溃并保持零冗余图层录制。
+ * 为玻璃皮肤下的顶栏分配实时采样画布；经典皮肤直接走零 FBO 纯色表层，
+ * 禁用模糊、低内存或软件画布环境自动安全关闭，消除全屏离屏拷屏开销。
  */
 @Composable
 internal fun rememberTopBarBackdrop(skipCapture: Boolean = false): LayerBackdrop? {
     if (skipCapture) return null
     val tokens = LocalNexoDesignTokens.current
+    if (!tokens.skin.isGlass) return null
     val glassPolicy = rememberGlassRenderPolicy()
-    val shouldSample = if (tokens.skin.isGlass) {
-        glassPolicy.sampleBackdrop
-    } else {
-        LocalBlurEnabled.current && isRuntimeShaderSupported() && LocalView.current.isHardwareAccelerated
-    }
-    return if (shouldSample) rememberLayerBackdrop() else null
+    return if (glassPolicy.sampleBackdrop) rememberLayerBackdrop() else null
 }
 
 @Composable
 internal fun TopBarBackdrop(
     backdrop: LayerBackdrop?,
+    scrolled: Boolean = true,
+    transparentWallpaperMode: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    TopBarBackdrop(
+        backdrop = backdrop,
+        scrolledProvider = { scrolled },
+        transparentWallpaperMode = transparentWallpaperMode,
+        content = content,
+    )
+}
+
+/**
+ * 延迟在绘制阶段读取滚动状态：经典皮肤下列表跨越顶部边界时仅重绘 0.5dp 底线，零重组开销。
+ */
+@Composable
+internal fun TopBarBackdrop(
+    backdrop: LayerBackdrop?,
+    scrolledProvider: () -> Boolean,
+    transparentWallpaperMode: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val tokens = LocalNexoDesignTokens.current
+    val themeTokens = LocalNexoThemeTokens.current
+    if (transparentWallpaperMode) {
+        val dark = themeTokens.isDark
+        val isGlass = tokens.skin.isGlass
+        if (isGlass) {
+            val clear = tokens.glassStyle == AppearanceGlassStyle.CLEAR
+            val divider = if (dark) {
+                Color.White.copy(alpha = if (clear) 0.12f else 0.08f)
+            } else {
+                Color(0xFF94A3B8).copy(alpha = if (clear) 0.16f else 0.12f)
+            }
+            Box {
+                NexoGlassBackdrop(
+                    modifier = Modifier.matchParentSize(),
+                    backdrop = backdrop,
+                    cornerRadius = 0.dp,
+                    refract = false,
+                    progressive = false,
+                    intensity = 0.92f,
+                    scaleCorner = false,
+                )
+                CompositionLocalProvider(LocalNexoBackdrop provides backdrop) { content() }
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(themeTokens.border.hairlineWidth)
+                        .background(divider),
+                )
+            }
+            return
+        }
+        // Classic skin over wallpaper: pure crisp solid header bar (zero fake hybrid transparency).
+        val surfaceColor = MiuixTheme.colorScheme.surface
+        val dividerColor = themeTokens.border.dividerColor
+        val hairlineWidth = themeTokens.border.hairlineWidth
+        Box(
+            modifier = Modifier.drawBehind {
+                drawRect(surfaceColor)
+                if (dividerColor.alpha > 0.002f) {
+                    val h = hairlineWidth.toPx()
+                    drawRect(
+                        color = dividerColor,
+                        topLeft = Offset(0f, (size.height - h).coerceAtLeast(0f)),
+                        size = Size(size.width, h),
+                    )
+                }
+            },
+        ) {
+            content()
+        }
+        return
+    }
     if (tokens.skin.isGlass) {
-        val dark = MiuixTheme.colorScheme.surface.luminance() < 0.42f
+        val scrolled by remember(scrolledProvider) { derivedStateOf(scrolledProvider) }
+        val dark = themeTokens.isDark
         val clear = tokens.glassStyle == AppearanceGlassStyle.CLEAR
         val divider = when {
+            !scrolled && backdrop == null -> Color.Transparent
             dark -> Color.White.copy(alpha = if (clear) 0.12f else 0.08f)
             else -> Color(0xFF94A3B8).copy(alpha = if (clear) 0.16f else 0.12f)
         }
         Box {
-            NexoGlassBackdrop(
-                modifier = Modifier.matchParentSize(),
-                backdrop = backdrop,
-                cornerRadius = 0.dp,
-                refract = false,
-                progressive = false,
-                intensity = 1.0f,
-            )
+            if (backdrop == null && scrolled) {
+                // Live blur unavailable while content is scrolled beneath the header: use an opaque canvas scrim to prevent text bleed-through.
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .background(themeTokens.surface.canvas.copy(alpha = 0.97f)),
+                )
+            } else {
+                NexoGlassBackdrop(
+                    modifier = Modifier.matchParentSize(),
+                    backdrop = backdrop,
+                    cornerRadius = 0.dp,
+                    refract = false,
+                    progressive = false,
+                    intensity = 1.0f,
+                    scaleCorner = false,
+                )
+            }
             CompositionLocalProvider(LocalNexoBackdrop provides backdrop) { content() }
-            Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(0.5.dp)
-                    .background(divider),
-            )
+            if (divider.alpha > 0.002f) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(themeTokens.border.hairlineWidth)
+                        .background(divider),
+                )
+            }
         }
         return
     }
-    val surfaceColor = MiuixTheme.colorScheme.surface
-    val blurModifier = when {
-        backdrop == null -> Modifier.background(surfaceColor)
-        LocalTopBarBlurStyle.current == AppearanceTopBarBlurStyle.PROGRESSIVE -> {
-            Modifier
-                .drawWithContent {
-                    if (drawContext.canvas.nativeCanvas.isHardwareAccelerated) {
-                        drawContent()
-                    } else {
-                        drawRect(surfaceColor)
-                    }
-                }
-                .progressiveTextureBlur(
-                    backdrop = backdrop,
-                    shape = RectangleShape,
-                    gradient = ProgressiveBlur.Top.copy(curve = 2.2f),
-                    blurRadius = ProgressiveTopBarBlurRadius,
-                    colors = BlurColors(
-                        blendColors = listOf(
-                            BlendColorEntry(surfaceColor.copy(alpha = ProgressiveTopBarSurfaceAlpha)),
-                        ),
-                    ),
-                )
-        }
-        else -> {
-            Modifier
-                .drawWithContent {
-                    if (drawContext.canvas.nativeCanvas.isHardwareAccelerated) {
-                        drawContent()
-                    } else {
-                        drawRect(surfaceColor)
-                    }
-                }
-                .textureBlur(
-                    backdrop = backdrop,
-                    shape = RectangleShape,
-                    blurRadius = TopBarBlurRadius,
-                    colors = BlurColors(
-                        blendColors = listOf(
-                            BlendColorEntry(surfaceColor.copy(alpha = TopBarSurfaceAlpha)),
-                        ),
-                    ),
-                )
-        }
+    val surfaceColor = if (LocalNexoSettingsVisuals.current) {
+        themeTokens.surface.canvas
+    } else {
+        MiuixTheme.colorScheme.surface
     }
-    Box {
-        Box(Modifier.matchParentSize().then(blurModifier))
+    val dividerColor = themeTokens.border.dividerColor
+    val hairlineWidth = themeTokens.border.hairlineWidth
+    Box(
+        modifier = Modifier.drawBehind {
+            drawRect(surfaceColor)
+            if (dividerColor.alpha > 0.002f && scrolledProvider()) {
+                val h = hairlineWidth.toPx()
+                drawRect(
+                    color = dividerColor,
+                    topLeft = Offset(0f, (size.height - h).coerceAtLeast(0f)),
+                    size = Size(size.width, h),
+                )
+            }
+        },
+    ) {
         content()
     }
 }
@@ -136,11 +186,13 @@ internal fun Modifier.captureForTopBar(backdrop: LayerBackdrop?): Modifier =
     if (backdrop == null) this else layerBackdrop(backdrop)
 
 @Composable
-internal fun topBarContainerColor(backdrop: LayerBackdrop?): Color =
-    if (LocalNexoSettingsVisuals.current && !LocalNexoDesignTokens.current.skin.isGlass) MiuixTheme.colorScheme.background
-    else if (backdrop == null && !LocalNexoDesignTokens.current.skin.isGlass) MiuixTheme.colorScheme.surface else Color.Transparent
-
-private const val TopBarBlurRadius = 25f
-private const val TopBarSurfaceAlpha = 0.8f
-private const val ProgressiveTopBarBlurRadius = 10f
-private const val ProgressiveTopBarSurfaceAlpha = 0.3f
+internal fun topBarContainerColor(
+    backdrop: LayerBackdrop?,
+    transparentWallpaperMode: Boolean = false,
+): Color = when {
+    transparentWallpaperMode -> Color.Transparent
+    LocalNexoDesignTokens.current.skin.isGlass -> Color.Transparent
+    LocalNexoSettingsVisuals.current -> LocalNexoThemeTokens.current.surface.canvas
+    backdrop == null -> MiuixTheme.colorScheme.surface
+    else -> Color.Transparent
+}

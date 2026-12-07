@@ -7,7 +7,6 @@ import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.agent.model.AgentPromptBuilder
 import io.github.mangi.nexo.agent.model.AgentTraceFormatter
 import io.github.mangi.nexo.agent.model.ProviderRequest
-import io.github.mangi.nexo.agent.packages.CapabilityPackageStore
 import io.github.mangi.nexo.agent.skill.SkillContext
 import io.github.zhh_lgtm.nexo.application.api.CapabilitySummary
 import io.github.zhh_lgtm.nexo.application.api.InMemoryCapabilityDirectory
@@ -59,30 +58,17 @@ class VirtualDisplayEngineV2Test {
     }
 
     @Test
-    fun conflictingBuiltinOperitUiPackagesAreDisabledByDefault() {
-        val store = CapabilityPackageStore(context)
-        store.ensureBuiltinPackages()
-        val all = store.list()
-        val uiBase = all.firstOrNull { it.source.endsWith("automatic_ui_base.js") }
-        val uiSub = all.firstOrNull { it.source.endsWith("automatic_ui_subagent.js") }
-        assertNotNull(uiBase)
-        assertFalse(uiBase!!.enabled)
-        assertNotNull(uiSub)
-        assertFalse(uiSub!!.enabled)
-    }
-
-    @Test
-    fun nativeGuiToolsOutrankLegacyPkgToolsAndActivateCompanions() {
+    fun nativeGuiToolsOutrankPluginToolsAndActivateCompanions() {
         val results = CapabilitySearch.rank(
             query = "微信 虚拟屏 打开应用 输入文本",
             rows = listOf(
-                CapabilitySummary("pkg_deadbeefdeadbeef", "legacy", "点击 虚拟屏 微信", available = true, effectClass = EffectClass.HIGH_RISK, active = false),
+                CapabilitySummary("plugin__third_party__ui", "plugin", "点击 虚拟屏 微信", available = true, effectClass = EffectClass.HIGH_RISK, active = false),
                 CapabilitySummary("launch_app", "device", "打开应用", available = true, effectClass = EffectClass.GUI_ACTION, active = false),
                 CapabilitySummary("type_text", "device", "输入文本", available = true, effectClass = EffectClass.GUI_ACTION, active = false),
             ),
         )
         assertTrue(results.isNotEmpty())
-        assertFalse(results.first().id.startsWith("pkg_"))
+        assertFalse(results.first().id.startsWith("plugin__"))
 
         val guiNames = listOf("launch_app", "observe_screen", "tap_element", "tap", "type_text", "press_key", "scroll", "present_to_user", "release_gui")
         val descriptors = guiNames.map {
@@ -144,7 +130,7 @@ class VirtualDisplayEngineV2Test {
 
         val formatter = AgentTraceFormatter()
         val summary = formatter.summarizeResult(
-            "pkg_7a12425ece139189e8851a3baebc09fba4bd",
+            "plugin__fixture__tap",
             AgentModelClient.ToolResult("""{"done":true,"ok":false,"value":{"success":false,"message":"节点无响应"}}"""),
         )
         assertTrue(summary.contains("节点无响应"))

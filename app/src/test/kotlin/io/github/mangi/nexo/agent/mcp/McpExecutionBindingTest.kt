@@ -33,7 +33,7 @@ class McpExecutionBindingTest {
     @Test fun invalidBindingsNeverFallBackToAndroid() {
         assertThrows(IllegalArgumentException::class.java) { validateMcpExecutionBinding(server.copy(executionTarget = "unknown")) }
         assertThrows(IllegalArgumentException::class.java) { validateMcpExecutionBinding(server.copy(executionTarget = "debian", linuxBackend = "auto")) }
-        assertThrows(IllegalArgumentException::class.java) { validateMcpExecutionBinding(server.copy(executionTarget = "alpine", workingDirectory = "relative")) }
+        assertThrows(IllegalArgumentException::class.java) { validateMcpExecutionBinding(server.copy(executionTarget = "debian", workingDirectory = "relative")) }
         assertThrows(McpPortableConfigException::class.java) {
             McpPortableCodec.decode("""{"schema":"${McpPortableCodec.SCHEMA}","connections":[{"name":"bad","transportType":"stdio","stdioCommand":"node","executionTarget":"unknown"}]}""")
         }

@@ -281,7 +281,7 @@ class AgentTaskDatabaseTest {
     }
 
     @Test
-    fun retryableFailuresBackOffAndPauseTheScheduleAfterMaxAttempts() = runBlocking {
+    fun retryableFailuresBackOffAndRecordAttentionWithoutPausingRecurringSchedule() = runBlocking {
         insertTask("retrying", now = 1_000, scheduledFor = 1_000)
         dao.setSchedulePausedRow(
             scheduleId = "retrying-schedule",
@@ -319,9 +319,116 @@ class AgentTaskDatabaseTest {
         assertTrue(runs.all { it.state == AgentTaskState.FAILED })
         assertEquals(2, runs.count { run -> dao.events(run.id).any { it.eventType == "RETRY_QUEUED" } })
         assertTrue(runs.last().let { run ->
-            dao.events(run.id).any { it.eventType == "SCHEDULE_PAUSED_AFTER_RETRIES" }
+            dao.events(run.id).any { it.eventType == "RETRY_EXHAUSTED_ATTENTION" }
         })
-        assertTrue(requireNotNull(dao.schedule("retrying-schedule")).paused)
+        assertFalse(requireNotNull(dao.schedule("retrying-schedule")).paused)
+        val attention = dao.openAttention().single { it.runId == runs.last().id }
+        assertEquals(AgentTaskAttentionKind.RETRY_REQUIRED, attention.kind)
+    }
+
+    @Test
+    fun eventTriggeredRunsRetryWithExponentialBackoffWithoutSchedule() = runBlocking {
+        dao.insertDefinition(
+            AgentTaskDefinitionEntity(
+                id = "event-def",
+                title = "Event task",
+                runKind = AgentTaskRunKind.CHAT,
+                targetId = "default",
+                promptTemplate = "Run on charge",
+                createdAt = 1_000,
+                updatedAt = 1_000,
+            ),
+        )
+        dao.insertRunIfAbsent(
+            AgentTaskRunEntity(
+                id = "event-run-1",
+                definitionId = "event-def",
+                scheduleId = null,
+                scheduledFor = 1_000,
+                attempt = 1,
+                idempotencyKey = "event:charging:1",
+                state = AgentTaskState.QUEUED,
+                createdAt = 1_000,
+                updatedAt = 1_000,
+            ),
+        )
+        var now = 1_000L
+        var ids = 0
+        var calls = 0
+        val coordinator = AgentTaskCoordinator(
+            dao = dao,
+            runner = AgentTaskRunner {
+                calls++
+                if (calls < 3) {
+                    AgentTaskExecutionResult.Failed("TRANSIENT_NETWORK", "offline", retryable = true)
+                } else {
+                    AgentTaskExecutionResult.Succeeded("ok-on-3rd")
+                }
+            },
+            ownerId = "coordinator",
+            clock = { now },
+            idFactory = { "ev-gen-${ids++}" },
+            maxAttempts = 3,
+            initialRetryDelayMillis = 10_000,
+        )
+
+        coordinator.tick()
+        now = 11_000
+        coordinator.tick()
+        now = 31_000
+        coordinator.tick()
+
+        val runs = dao.runsForDefinition("event-def").sortedBy { it.attempt }
+        assertEquals(listOf(1, 2, 3), runs.map { it.attempt })
+        assertEquals(AgentTaskState.SUCCEEDED, runs.last().state)
+        assertTrue(dao.openAttention().isEmpty())
+    }
+
+    @Test
+    fun manualRunSucceedsWhenDefinitionIsPausedOrPriorRunWaitsForInput() = runBlocking {
+        dao.insertDefinition(
+            AgentTaskDefinitionEntity(
+                id = "paused-def",
+                title = "Paused task",
+                runKind = AgentTaskRunKind.CHAT,
+                targetId = "default",
+                promptTemplate = "Manual test",
+                enabled = false,
+                createdAt = 1_000,
+                updatedAt = 1_000,
+            ),
+        )
+        dao.insertRunIfAbsent(
+            AgentTaskRunEntity(
+                id = "waiting-prior",
+                definitionId = "paused-def",
+                scheduleId = null,
+                scheduledFor = 1_000,
+                attempt = 1,
+                idempotencyKey = "schedule:prior:1",
+                state = AgentTaskState.WAITING_INPUT,
+                createdAt = 1_000,
+                updatedAt = 1_000,
+            ),
+        )
+        val manualRunId = AgentTaskRepository(dao, clock = { 2_000 }).runNow("paused-def")
+        assertNotNull(manualRunId)
+        assertEquals(manualRunId, dao.nextClaimableRunId(2_000))
+    }
+
+    @Test
+    fun defaultConcurrencyIsThreeAndMissedRunFormatsHumanReadableTime() = runBlocking {
+        assertEquals(3, AgentTaskSchedulerSettings.DEFAULT_MAX_CONCURRENT_RUNS)
+        val epoch = Instant.parse("2026-12-06T08:30:00Z").toEpochMilli()
+        insertTask("missed-fmt", now = epoch, scheduledFor = epoch, policy = MissedRunPolicy.ASK_USER)
+        dao.materializeDueSchedules(
+            now = epoch + 180_000L,
+            runIdFactory = { "missed-fmt-run" },
+            attentionIdFactory = { "missed-fmt-att" },
+        )
+        val attention = dao.openAttention().single { it.id == "missed-fmt-att" }
+        assertTrue("Expected formatted timestamp in body: ${attention.body}", attention.body.contains("2026-12-06 08:30"))
+        assertFalse("Must not contain raw epoch millis: ${attention.body}", attention.body.contains(epoch.toString()))
     }
 
     @Test
@@ -1168,7 +1275,7 @@ class AgentTaskDatabaseTest {
                 updatedAt = now,
             ),
         )
-        if (id != "run-once" && id != "skip" && id != "ask") {
+        if (id != "run-once" && id != "skip" && id != "ask" && id != "missed-fmt") {
             dao.insertRunIfAbsent(
                 AgentTaskRunEntity(
                     id = "$id-run",

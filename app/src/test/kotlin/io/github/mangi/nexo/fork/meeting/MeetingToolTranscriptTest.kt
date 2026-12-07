@@ -31,8 +31,8 @@ import org.robolectric.annotation.GraphicsMode
 @org.robolectric.annotation.SQLiteMode(org.robolectric.annotation.SQLiteMode.Mode.NATIVE)
 class MeetingToolTranscriptTest {
     private lateinit var context: Context
-    @Before fun setup() { context = RuntimeEnvironment.getApplication(); MeetingDatabase.closeForTests(); context.deleteDatabase("nexo_meeting.db") }
-    @After fun cleanup() { MeetingDatabase.closeForTests(); context.deleteDatabase("nexo_meeting.db") }
+    @Before fun setup() { context = RuntimeEnvironment.getApplication(); MeetingDatabase.closeForTests(); io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context) }
+    @After fun cleanup() { MeetingDatabase.closeForTests(); io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context) }
     private suspend fun room(): String = MeetingRepository.createRoom(context, "Room", MeetingParticipantDraft("lead", "Lead", "host"),
         listOf(MeetingParticipantDraft("coder", "Coder", "code"))).also { MeetingRepository.setRoomStatus(context, it, MeetingRoomStatus.RUNNING) }
     private fun tool(run: String = "run", phase: MeetingToolPhase = MeetingToolPhase.RUNNING) =
@@ -154,7 +154,7 @@ class MeetingToolTranscriptTest {
 
     @Test fun sensitiveDetailsAreAbsentFromActualMessagesJournalAndMarkdown() = runBlocking(Dispatchers.IO) {
         val room = room()
-        val sensitive = tool(phase = MeetingToolPhase.SUCCESS).copy(name = "mcp_remote_search",
+        val sensitive = tool(phase = MeetingToolPhase.SUCCESS).copy(name = "read_sms_code",
             arguments = "secret-arguments", command = "secret-command", result = "secret-result")
         record(room, sensitive)
         val snapshot = snapshot(room)

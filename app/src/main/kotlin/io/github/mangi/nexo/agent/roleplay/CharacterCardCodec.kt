@@ -2,6 +2,7 @@ package io.github.mangi.nexo.agent.roleplay
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -47,17 +48,20 @@ internal object CharacterCardCodec {
             ?: throw IllegalArgumentException("角色卡缺少 data 对象")
         require(originalData.text("name").isNotBlank()) { "角色卡缺少名称" }
         textFields.forEach { field ->
-            val value = originalData[field]
+            val value = originalData[field]?.takeUnless { it is JsonNull }
             require(value == null || value is JsonPrimitive && value.isString) { "角色卡字段 $field 必须是文本" }
         }
+        originalData["nickname"]?.takeUnless { it is JsonNull }?.let { value ->
+            require(value is JsonPrimitive && value.isString) { "角色卡字段 nickname 必须是文本" }
+        }
         listOf("tags", "alternate_greetings", "group_only_greetings").forEach { field ->
-            val value = originalData[field]
+            val value = originalData[field]?.takeUnless { it is JsonNull }
             require(value == null || value is JsonArray && value.all { it is JsonPrimitive && it.isString }) {
                 "角色卡字段 $field 必须是文本数组"
             }
         }
-        require(originalData["extensions"] == null || originalData["extensions"] is JsonObject) { "角色扩展格式无效" }
-        require(originalData["character_book"] == null || originalData["character_book"] is JsonObject) { "角色世界书格式无效" }
+        require(originalData["extensions"].let { it == null || it is JsonNull || it is JsonObject }) { "角色扩展格式无效" }
+        require(originalData["character_book"].let { it == null || it is JsonNull || it is JsonObject }) { "角色世界书格式无效" }
         (originalData["character_book"] as? JsonObject)?.let(::validateBook)
         if (spec.isNotEmpty()) return CharacterCard(root)
         val data = originalData.toMutableMap().apply {
@@ -77,6 +81,18 @@ internal object CharacterCardCodec {
     }
 
     fun encodeJson(card: CharacterCard): String = json.encodeToString(JsonObject.serializer(), card.raw)
+
+    fun isCharxZip(bytes: ByteArray): Boolean = CharacterCardCharx.isZip(bytes)
+
+    fun decodeCharxBytes(bytes: ByteArray): Pair<CharacterCard, ByteArray?> {
+        val result = CharacterCardCharx.read(bytes)
+        return result.card to result.avatarBytes
+    }
+
+    fun mergeLorebookBytes(card: CharacterCard, bytes: ByteArray): Pair<CharacterCard, Int> {
+        val imported = CharacterWorldbookDraftCodec.decodeLorebookBytes(bytes)
+        return card.withMergedWorldbook(imported) to imported.entries.size
+    }
 
     fun exportView(card: CharacterCard, version: Int): String {
         require(version == 2 || version == 3)
@@ -98,31 +114,42 @@ internal object CharacterCardCodec {
 
     private fun validateBook(book: JsonObject) {
         listOf("scan_depth", "token_budget").forEach { field ->
-            book[field]?.let { value ->
+            book[field]?.takeUnless { it is JsonNull }?.let { value ->
                 require(value is JsonPrimitive && !value.isString && value.intOrNull?.let { it >= 0 } == true) { "世界书 $field 必须为非负整数" }
             }
         }
-        book["recursive_scanning"]?.let { value ->
+        book["recursive_scanning"]?.takeUnless { it is JsonNull }?.let { value ->
             require(value is JsonPrimitive && !value.isString && value.booleanOrNull != null) { "世界书递归设置无效" }
         }
-        require(book["extensions"] == null || book["extensions"] is JsonObject) { "世界书扩展格式无效" }
-        val entries = book["entries"] ?: return
-        require(entries is JsonArray) { "世界书条目必须为数组" }
-        entries.forEachIndexed { index, value ->
+        require(book["extensions"].let { it == null || it is JsonNull || it is JsonObject }) { "世界书扩展格式无效" }
+        val entriesElement = book["entries"]?.takeUnless { it is JsonNull } ?: return
+        require(entriesElement is JsonArray || entriesElement is JsonObject) { "世界书条目必须为数组或对象映射" }
+        val entryList = when (entriesElement) {
+            is JsonArray -> entriesElement.toList()
+            is JsonObject -> entriesElement.values.toList()
+            else -> emptyList()
+        }
+        entryList.forEachIndexed { index, value ->
             require(value is JsonObject) { "世界书第 ${index + 1} 项不是对象" }
-            listOf("keys", "secondary_keys").forEach { field ->
-                value[field]?.let { keys ->
+            listOf("keys", "secondary_keys", "key", "keysecondary").forEach { field ->
+                value[field]?.takeUnless { it is JsonNull }?.let { keys ->
                     require(keys is JsonArray && keys.all { it is JsonPrimitive && it.isString }) { "世界书第 ${index + 1} 项关键字格式无效" }
                 }
             }
-            value["content"]?.let { require(it is JsonPrimitive && it.isString) { "世界书正文必须为文本" } }
-            listOf("enabled", "constant", "selective", "case_sensitive", "use_regex").forEach { field ->
-                value[field]?.let { flag -> require(flag is JsonPrimitive && !flag.isString && flag.booleanOrNull != null) { "世界书第 ${index + 1} 项开关格式无效" } }
+            value["content"]?.takeUnless { it is JsonNull }?.let {
+                require(it is JsonPrimitive && it.isString) { "世界书正文必须为文本" }
             }
-            listOf("insertion_order", "priority").forEach { field ->
-                value[field]?.let { number -> require(number is JsonPrimitive && !number.isString && number.doubleOrNull?.isFinite() == true) { "世界书第 ${index + 1} 项顺序或优先级无效" } }
+            listOf("enabled", "disable", "constant", "selective", "case_sensitive", "caseSensitive", "use_regex", "match_whole_words", "matchWholeWords").forEach { field ->
+                value[field]?.takeUnless { it is JsonNull }?.let { flag ->
+                    require(flag is JsonPrimitive && !flag.isString && flag.booleanOrNull != null) { "世界书第 ${index + 1} 项开关格式无效" }
+                }
             }
-            require(value["extensions"] == null || value["extensions"] is JsonObject) { "世界书条目扩展格式无效" }
+            listOf("insertion_order", "order", "priority").forEach { field ->
+                value[field]?.takeUnless { it is JsonNull }?.let { number ->
+                    require(number is JsonPrimitive && !number.isString && number.doubleOrNull?.isFinite() == true) { "世界书第 ${index + 1} 项顺序或优先级无效" }
+                }
+            }
+            require(value["extensions"].let { it == null || it is JsonNull || it is JsonObject }) { "世界书条目扩展格式无效" }
         }
     }
 }

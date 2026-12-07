@@ -27,7 +27,7 @@ class CharacterRepositoryTest {
     @Before
     fun setUp() {
         NexoDatabase.closeForTests()
-        context.deleteDatabase("nexo.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         context.getSharedPreferences("nexo_roleplay", 0).edit().clear().commit()
         CharacterRepository.initialize(context)
     }

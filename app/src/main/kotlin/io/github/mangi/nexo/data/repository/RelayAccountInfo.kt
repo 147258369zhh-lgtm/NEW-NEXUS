@@ -16,6 +16,7 @@ import okhttp3.Response
 import org.json.JSONObject
 import java.io.IOException
 import java.math.BigDecimal
+import java.math.RoundingMode
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
@@ -67,19 +68,31 @@ internal object RelayAccountInfo {
         })
     }
 
+    /** Formats balance/money numbers with at most 2 decimal places (HALF_UP, no trailing zeros). */
+    internal fun formatBalanceMaxTwoDecimals(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed.length > 48) return null
+        val dec = trimmed.toBigDecimalOrNull() ?: return null
+        if (dec.abs() > BigDecimal("1e24") || dec.scale() !in -24..24) return null
+        val rounded = dec.setScale(2, RoundingMode.HALF_UP).stripTrailingZeros()
+        return if (rounded.signum() == 0) "0" else rounded.toPlainString()
+    }
+
     internal fun parse(root: JSONObject, sub2: Boolean): Result? {
         fun JSONObject.amount(key: String): String? = (opt(key) as? Number)?.toString()
             ?.takeIf { it.length <= 48 }?.toBigDecimalOrNull()
             ?.takeIf { it.abs() <= BigDecimal("1e24") && it.scale() in -24..24 }?.stripTrailingZeros()?.toPlainString()
+        fun JSONObject.moneyAmount(key: String): String? = (opt(key) as? Number)?.toString()
+            ?.let(::formatBalanceMaxTwoDecimals)
         if (!sub2) {
             val data = root.optJSONObject("data") ?: return null
             if (!(root.optBoolean("code") || root.optBoolean("success")) || data.optString("object") != "token_usage") return null
             val balances = buildList {
                 if (data.optBoolean("unlimited_quota")) add(Field("Key 额度", "不限"))
-                else data.amount("total_available")?.let { add(Field("Key 剩余", "$it 额度单位")) }
-                data.optJSONObject("user_quota")?.amount("total_available")?.let { add(Field("账户剩余", "$it 额度单位")) }
+                else data.moneyAmount("total_available")?.let { add(Field("Key 剩余", "$it 额度单位")) }
+                data.optJSONObject("user_quota")?.moneyAmount("total_available")?.let { add(Field("账户剩余", "$it 额度单位")) }
             }
-            val usage = listOfNotNull(data.amount("total_used")?.let { Field("Key 已用", "$it 额度单位") })
+            val usage = listOfNotNull(data.moneyAmount("total_used")?.let { Field("Key 已用", "$it 额度单位") })
             return Result("New API · 站方返回", balances, usage,
                 note = "未返回额度值".takeIf { balances.isEmpty() && usage.isEmpty() })
         }
@@ -88,12 +101,12 @@ internal object RelayAccountInfo {
         val quota = root.optJSONObject("quota")
         fun JSONObject.unit(): String = optString("unit").takeIf { it in setOf("USD", "CNY", "EUR") } ?: "站方单位"
         val balances = buildList {
-            quota?.amount("remaining")?.let { add(Field("Key 剩余", "$it ${quota.unit()}")) }
-            if (mode == "unrestricted") root.amount("balance")?.let { add(Field("钱包余额", "$it ${root.unit()}")) }
-            if (isEmpty()) root.amount("remaining")?.let { add(Field("站方剩余", "$it ${root.unit()}")) }
+            quota?.moneyAmount("remaining")?.let { add(Field("Key 剩余", "$it ${quota.unit()}")) }
+            if (mode == "unrestricted") root.moneyAmount("balance")?.let { add(Field("钱包余额", "$it ${root.unit()}")) }
+            if (isEmpty()) root.moneyAmount("remaining")?.let { add(Field("站方剩余", "$it ${root.unit()}")) }
         }
         val usage = buildList {
-            quota?.amount("used")?.let { add(Field("Key 已用", "$it ${quota.unit()}")) }
+            quota?.moneyAmount("used")?.let { add(Field("Key 已用", "$it ${quota.unit()}")) }
             val reportedUsage = root.optJSONObject("usage")
             reportedUsage?.optJSONObject("today")?.let { today ->
                 today.amount("requests")?.let { add(Field("今日请求", it)) }
@@ -102,7 +115,7 @@ internal object RelayAccountInfo {
             reportedUsage?.optJSONObject("total")?.let { total ->
                 total.amount("requests")?.let { add(Field("累计请求", it)) }
                 total.amount("total_tokens")?.let { add(Field("累计 Token", it)) }
-                total.amount("actual_cost")?.let { add(Field(ACTUAL_COST_LABEL, "$it ${root.unit()}")) }
+                total.moneyAmount("actual_cost")?.let { add(Field(ACTUAL_COST_LABEL, "$it ${root.unit()}")) }
             }
             root.optJSONArray("model_stats")?.length()?.let { add(Field("有用量记录的模型", it.toString())) }
         }

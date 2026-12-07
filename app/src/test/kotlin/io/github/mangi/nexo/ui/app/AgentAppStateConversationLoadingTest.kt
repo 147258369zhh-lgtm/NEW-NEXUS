@@ -65,7 +65,7 @@ class AgentAppStateConversationLoadingTest {
             ComponentName(context, "androidx.room.MultiInstanceInvalidationService"),
         )
         NexoDatabase.closeForTests()
-        context.deleteDatabase("nexo.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         // Keep startup migration/scheduler/metrics workers out of this local state fixture.
         Prefs.initLocal(context)
         SettingsDataStore.init(context)
@@ -582,7 +582,7 @@ class AgentAppStateConversationLoadingTest {
             emptyList(), AgentRuntimeWire.RunResult(runId, true, "answer"), createdAt = 2L,
         )
         fun importAndOpen() {
-            AgentRunArchiveStore.add(context, archived)
+            runBlocking { AgentRunArchiveStore.add(context, archived) }
             val opened = scope.async { state.openAssistantConversation(key) }
             awaitCondition { opened.isCompleted }
             assertTrue(runBlocking { opened.await() })
@@ -594,7 +594,7 @@ class AgentAppStateConversationLoadingTest {
         assertTrue("user-$runId" in firstImport)
         importAndOpen()
         assertEquals(firstImport, state.homeState.messages.map { it.id })
-        assertTrue(AgentRunArchiveStore.list(context).isEmpty())
+        assertTrue(runBlocking { AgentRunArchiveStore.list(context) }.isEmpty())
         assertFalse(state.conversationPaneState.conversations.any { it.id == current })
     }
 

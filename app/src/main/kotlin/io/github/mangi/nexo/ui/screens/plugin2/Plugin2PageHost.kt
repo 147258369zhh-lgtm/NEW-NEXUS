@@ -4,50 +4,32 @@ import io.github.mangi.nexo.agent.plugin2.Plugin2PageBridgePolicy
 import io.github.mangi.nexo.agent.plugin2.Plugin2PageRequest
 import io.github.mangi.nexo.agent.plugin2.Plugin2PageRequestSequence
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
-import android.webkit.PermissionRequest
-import android.webkit.RenderProcessGoneDetail
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
+import android.webkit.CookieManager
+import android.webkit.ValueCallback
 import android.webkit.WebSettings
 import android.webkit.WebView
-import android.webkit.WebViewClient
-import androidx.core.content.ContextCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
@@ -58,34 +40,29 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import io.github.mangi.nexo.agent.plugin2.Plugin2PageAssetServer
+import io.github.mangi.nexo.agent.artifact.ArtifactBusEndpointBridges
+import io.github.mangi.nexo.agent.artifact.NexoArtifactBus
+import io.github.mangi.nexo.agent.plugin2.BlockedExternalResourceNotice
+import io.github.mangi.nexo.agent.plugin2.MiniAppLocationProvider
+import io.github.mangi.nexo.agent.plugin2.MiniAppMediaCapabilities
 import io.github.mangi.nexo.agent.plugin2.Plugin2InvocationDenied
 import io.github.mangi.nexo.agent.approval.PluginChatAudit
 import io.github.mangi.nexo.agent.plugin2.Plugin2DocumentTransfer
 import io.github.mangi.nexo.agent.plugin2.MiniAppPermissions
-import io.github.mangi.nexo.agent.plugin2.MiniAppToolApprovalRequest
-import io.github.mangi.nexo.agent.plugin2.Plugin2PageMediaCapability
 import io.github.mangi.nexo.agent.plugin2.NexusAppPackager
 import io.github.mangi.nexo.agent.plugin2.Plugin2LoginPolicy
 import io.github.mangi.nexo.agent.plugin2.Plugin2Record
+import io.github.mangi.nexo.agent.plugin2.Plugin2RuntimeFenceEnforcer
 import io.github.mangi.nexo.agent.plugin2.Plugin2RuntimeManager
 import io.github.mangi.nexo.ui.components.MiuixBackButton
-import io.github.mangi.nexo.ui.components.MiuixDialogActions
 import io.github.mangi.nexo.ui.components.NexoCompactAction
-import io.github.mangi.nexo.ui.components.NexoWindowDialog as WindowDialog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -93,50 +70,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.IconButton
+import io.github.mangi.nexo.ui.components.NexoIconButton as IconButton
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SmallTopAppBar
-import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import java.io.ByteArrayInputStream
-import java.io.File
-import java.io.FileInputStream
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.UUID
 
 private const val BRIDGE_NAME = "__NexoAndroidBridge"
-
-private data class PendingWebPermission(
-    val request: PermissionRequest,
-    val record: Plugin2Record,
-    val document: Plugin2LoginDocument,
-    val versions: Map<String, Long>,
-    val androidPermissions: List<String>,
-)
-
-private data class Plugin2LoginDocument(val view: WebView, val generation: Long)
-
-private data class PendingToolApproval(
-    val request: MiniAppToolApprovalRequest,
-    val document: Plugin2LoginDocument,
-    val result: CompletableDeferred<Boolean> = CompletableDeferred(),
-)
-
-private data class Plugin2PendingLogin(
-    val sessionId: String,
-    val record: Plugin2Record,
-    val document: Plugin2LoginDocument,
-    val policy: Plugin2LoginPolicy,
-    val result: CompletableDeferred<JSONObject> = CompletableDeferred(),
-)
-
-private fun cancelledPluginLogin(): JSONObject = JSONObject().put("cancelled", true)
 
 @OptIn(ExperimentalLayoutApi::class)
 @SuppressLint("SetJavaScriptEnabled")
@@ -156,8 +99,8 @@ internal fun Plugin2PageHost(
     val scope = rememberCoroutineScope()
     val manager = remember(appContext) { Plugin2RuntimeManager.get(appContext) }
     val store = manager.store
-    val rev by store.revisionFlow().collectAsState()
-    val permRev by manager.permissionStore.revisionFlow.collectAsState()
+    val rev by store.revisionFlow().collectAsStateWithLifecycle()
+    val permRev by manager.permissionStore.revisionFlow.collectAsStateWithLifecycle()
 
     val record = remember(pluginId, rev) { store.findRecord(pluginId) }
     val pageBlock = if (approvalReviewActive) Plugin2PageBlock.APPROVAL else
@@ -174,32 +117,23 @@ internal fun Plugin2PageHost(
     val isImmersive = record?.manifest?.miniApp?.displayMode == "immersive"
 
     val colorScheme = MiuixTheme.colorScheme
-    val isDark = colorScheme.background.luminance() < 0.5f
+    val liveTheme = rememberLivePluginThemeState(
+        isImmersive = isImmersive,
+        accentHex = record?.manifest?.miniApp?.accentColor,
+    )
+    val pluginThemeTokens = liveTheme.tokens
     val immersiveBgColor = remember(record, colorScheme) {
         parseHexColorOrNull(record?.manifest?.miniApp?.themeColor) ?: colorScheme.background
-    }
-    val dynamicCssVars = remember(colorScheme, isDark) {
-        fun hex(c: Color): String {
-            val argb = c.toArgb()
-            return String.format(Locale.US, "#%06X", argb and 0xFFFFFF)
-        }
-        """
-        :root {
-          color-scheme: ${if (isDark) "dark" else "light"};
-          --nexo-bg: ${hex(colorScheme.background)};
-          --nexo-surface: ${hex(colorScheme.surface)};
-          --nexo-surface-2: ${hex(colorScheme.surfaceContainerHigh)};
-          --nexo-text: ${hex(colorScheme.onSurface)};
-          --nexo-muted: ${hex(colorScheme.onSurfaceVariantSummary)};
-          --nexo-primary: ${hex(colorScheme.primary)};
-          --nexo-primary-fg: ${hex(colorScheme.onPrimary)};
-        }
-        """.trimIndent()
     }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var loading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var blockedExternalNotice by remember(pluginId) { mutableStateOf<BlockedExternalResourceNotice?>(null) }
+    var pendingBridgeLocationPerm by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
+    var pendingBridgeMediaReadPerm by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
+    var pendingFileChooser by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+    var pendingImagePick by remember { mutableStateOf<CompletableDeferred<Uri?>?>(null) }
     var showMenuSheet by remember { mutableStateOf(false) }
     var showLogsDialog by remember { mutableStateOf(false) }
     var pendingLogin by remember { mutableStateOf<Plugin2PendingLogin?>(null) }
@@ -223,6 +157,21 @@ internal fun Plugin2PageHost(
         }
     }
 
+    LaunchedEffect(webViewRef, pluginThemeTokens, liveTheme.safeTopPx, liveTheme.safeBottomPx, liveTheme.accentHex) {
+        webViewRef?.evaluateJavascript(liveTheme.liveUpdateScript(), null)
+    }
+
+    LaunchedEffect(record?.id, targetPageUrl) {
+        val current = record ?: return@LaunchedEffect
+        val resolvedPage = pagePath.ifBlank { current.manifest.primaryEntryPage() ?: "pages/index.html" }
+        ArtifactBusEndpointBridges.registerPluginPage(
+            bus = NexoArtifactBus.shared,
+            pluginId = current.id,
+            pageRoute = resolvedPage,
+            title = title.ifBlank { current.manifest.name.resolve() },
+        )
+    }
+
     fun isCurrentLoginDocument(document: Plugin2LoginDocument): Boolean =
         webViewRef === document.view && documentGeneration == document.generation &&
             document.view.url?.let(pagePolicy::pluginFile) != null
@@ -240,33 +189,31 @@ internal fun Plugin2PageHost(
         pendingWebPermission = null
         webPermissionAwaitingConsent = false
         if (deny && pending != null) {
-            runCatching { pending.request.deny() }
+            runCatching { pending.target.deny() }
         }
     }
 
     fun isCurrentMediaRequest(pending: PendingWebPermission): Boolean =
         pendingWebPermission === pending && isCurrentLoginRecord(pending.record) &&
             isCurrentLoginDocument(pending.document) &&
-            pending.request.origin?.toString()?.trimEnd('/') == pagePolicy.origin
+            pending.target.originUrl == pagePolicy.origin
 
     fun finalizePendingWebPermission(pending: PendingWebPermission) {
         if (pendingWebPermission !== pending) return
-        if (!isCurrentMediaRequest(pending) || pending.androidPermissions.any {
-                ContextCompat.checkSelfPermission(appContext, it) != PackageManager.PERMISSION_GRANTED
-            }) {
+        if (!isCurrentMediaRequest(pending) || !pending.allAndroidPermissionsGranted(appContext)) {
             dismissPendingWebPermission(deny = true)
             return
         }
         val granted = manager.permissionStore.useCurrentGrants(pending.record, pending.versions) {
             pendingWebPermission = null
             webPermissionAwaitingConsent = false
-            runCatching { pending.request.grant(pending.request.resources) }
+            runCatching { pending.target.grant() }
                 .onSuccess {
                     // Keep the first grant for this WebView, even if a revoked permission is granted again.
                     issuedMediaGrants = pending.versions + issuedMediaGrants
                 }
                 .onFailure {
-                    manager.appendLog(pluginId, "WEBVIEW_ERR", "媒体权限授权失败：${it.message ?: it.javaClass.simpleName}")
+                    manager.appendLog(pluginId, "WEBVIEW_ERR", "权限授权失败：${it.message ?: it.javaClass.simpleName}")
                 }
         }
         if (!granted) dismissPendingWebPermission(deny = true)
@@ -279,12 +226,49 @@ internal fun Plugin2PageHost(
         launchedMediaRequest = null
         mediaLauncherBusy = false
         if (launched != null) finalizePendingWebPermission(launched)
+        pendingBridgeLocationPerm?.let { deferred ->
+            pendingBridgeLocationPerm = null
+            deferred.complete(MiniAppLocationProvider.hasForegroundLocationPermission(appContext))
+        }
+        pendingBridgeMediaReadPerm?.let { deferred ->
+            pendingBridgeMediaReadPerm = null
+            deferred.complete(MiniAppMediaCapabilities.hasMediaReadPermission(appContext))
+        }
+    }
+
+    fun cancelPendingFileChooser() {
+        val cb = pendingFileChooser
+        pendingFileChooser = null
+        if (cb != null) runCatching { cb.onReceiveValue(null) }
+    }
+
+    val fileChooserSingleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        val cb = pendingFileChooser ?: return@rememberLauncherForActivityResult
+        pendingFileChooser = null
+        runCatching { cb.onReceiveValue(if (uri != null) arrayOf(uri) else null) }
+    }
+
+    val fileChooserMultiLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        val cb = pendingFileChooser ?: return@rememberLauncherForActivityResult
+        pendingFileChooser = null
+        val selected = uris.takeIf { it.isNotEmpty() }?.toTypedArray()
+        runCatching { cb.onReceiveValue(selected) }
+    }
+
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        val deferred = pendingImagePick ?: return@rememberLauncherForActivityResult
+        pendingImagePick = null
+        deferred.complete(uri)
     }
 
     fun requestAndroidMediaPermissions(pending: PendingWebPermission) {
-        val missing = pending.androidPermissions.filter {
-            ContextCompat.checkSelfPermission(appContext, it) != PackageManager.PERMISSION_GRANTED
-        }
+        val missing = pending.missingAndroidPermissions(appContext)
         if (missing.isEmpty()) {
             finalizePendingWebPermission(pending)
         } else {
@@ -392,30 +376,95 @@ internal fun Plugin2PageHost(
                             }
                             "ui.openUrl" -> {
                                 val targetUrl = params.optString("url").trim()
-                                require(targetUrl.startsWith("https://") || targetUrl.startsWith("http://")) {
-                                    "只允许打开 http/https 链接"
-                                }
+                                val verifiedUri = Plugin2RuntimeFenceEnforcer.enforceExternalOpenUrl(
+                                    record = record,
+                                    rawUrl = targetUrl,
+                                    permissions = manager.permissionStore,
+                                )
                                 withContext(Dispatchers.Main) {
-                                    runCatching {
-                                        context.startActivity(
-                                            Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl))
-                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                        )
+                                    openExternalUriSafely(context, verifiedUri)
+                                }
+                            }
+                            "location.get" -> {
+                                if (manager.permissionStore.isGranted(record, MiniAppPermissions.LOCATION) &&
+                                    !MiniAppLocationProvider.hasForegroundLocationPermission(appContext)
+                                ) {
+                                    withContext(Dispatchers.Main) {
+                                        if (!mediaLauncherBusy && pendingBridgeLocationPerm == null) {
+                                            val waitPerm = CompletableDeferred<Boolean>()
+                                            pendingBridgeLocationPerm = waitPerm
+                                            mediaLauncherBusy = true
+                                            try {
+                                                mediaPermissionLauncher.launch(
+                                                    arrayOf(
+                                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                                                    ),
+                                                )
+                                                waitPerm.await()
+                                            } catch (_: Throwable) {
+                                                if (pendingBridgeLocationPerm === waitPerm) pendingBridgeLocationPerm = null
+                                                mediaLauncherBusy = false
+                                            }
+                                        }
                                     }
                                 }
-                                JSONObject().put("opened", true)
+                                val hostOut = manager.invokeHostBridge(
+                                    pluginId = pluginId,
+                                    method = method,
+                                    params = params,
+                                    expectedRecord = record,
+                                    fromPage = true,
+                                )
+                                if (!hostOut.optBoolean("ok", false)) error(hostOut.optString("error", "BRIDGE_ERROR"))
+                                hostOut.opt("result") ?: JSONObject.NULL
+                            }
+                            "media.readLatestScreenshot" -> {
+                                if (manager.permissionStore.isGranted(record, MiniAppPermissions.MEDIA_READ) &&
+                                    !MiniAppMediaCapabilities.hasMediaReadPermission(appContext)
+                                ) {
+                                    withContext(Dispatchers.Main) {
+                                        if (!mediaLauncherBusy && pendingBridgeMediaReadPerm == null) {
+                                            val waitPerm = CompletableDeferred<Boolean>()
+                                            pendingBridgeMediaReadPerm = waitPerm
+                                            mediaLauncherBusy = true
+                                            try {
+                                                mediaPermissionLauncher.launch(
+                                                    MiniAppMediaCapabilities.requiredMediaReadPermissions(),
+                                                )
+                                                waitPerm.await()
+                                            } catch (_: Throwable) {
+                                                if (pendingBridgeMediaReadPerm === waitPerm) pendingBridgeMediaReadPerm = null
+                                                mediaLauncherBusy = false
+                                            }
+                                        }
+                                    }
+                                }
+                                val hostOut = manager.invokeHostBridge(
+                                    pluginId = pluginId,
+                                    method = method,
+                                    params = params,
+                                    expectedRecord = record,
+                                    fromPage = true,
+                                )
+                                if (!hostOut.optBoolean("ok", false)) error(hostOut.optString("error", "BRIDGE_ERROR"))
+                                hostOut.opt("result") ?: JSONObject.NULL
                             }
                             "ui.openPreferences" -> {
                                 withContext(Dispatchers.Main) { onOpenPreferences?.invoke(pluginId) }
                                 JSONObject().put("opened", onOpenPreferences != null)
                             }
                             "ui.getContext" -> {
+                                val currentTheme = liveTheme.tokens
                                 JSONObject()
                                     .put("pluginId", pluginId)
                                     .put("version", record.version)
                                     .put("name", record.manifest.name.resolve())
-                                    .put("dark", isDark)
+                                    .put("dark", currentTheme.isDark)
+                                    .put("skin", currentTheme.skin.wireValue)
                                     .put("displayMode", record.manifest.miniApp?.displayMode ?: "standard")
+                                    .put("safeTop", liveTheme.safeTopPx)
+                                    .put("safeBottom", liveTheme.safeBottomPx)
                                     .put("origin", pagePolicy.origin)
                             }
                             "ui.openLogin" -> {
@@ -536,6 +585,36 @@ internal fun Plugin2PageHost(
                                             }
                                         }
                                     },
+                                    pickImage = { pickOpts ->
+                                        requireCurrentFileDocument()
+                                        val pickedUri = withContext(Dispatchers.Main.immediate) {
+                                            check(pendingImagePick == null) { "已有图片选择操作正在进行中" }
+                                            val waitUri = CompletableDeferred<Uri?>()
+                                            pendingImagePick = waitUri
+                                            try {
+                                                imagePickerLauncher.launch(arrayOf("image/*"))
+                                                waitUri.await()
+                                            } finally {
+                                                if (pendingImagePick === waitUri) pendingImagePick = null
+                                            }
+                                        }
+                                        requireCurrentFileDocument()
+                                        if (pickedUri == null) {
+                                            JSONObject().put("ok", false).put("cancelled", true)
+                                        } else {
+                                            withContext(Dispatchers.IO) {
+                                                MiniAppMediaCapabilities.encodeImageUri(appContext, pickedUri, pickOpts)
+                                            }
+                                        }
+                                    },
+                                    captureWindow = { capOpts ->
+                                        capturePluginWindowBounded(context, webViewRef, capOpts)
+                                    },
+                                    launchShare = { shareIntent, chooserTitle ->
+                                        withContext(Dispatchers.Main) {
+                                            runCatching { context.startActivity(Intent.createChooser(shareIntent, chooserTitle)); true }.getOrDefault(false)
+                                        }
+                                    },
                                     onStreamChunk = { chunk ->
                                         runCatching {
                                             proxy.postMessage(
@@ -584,7 +663,7 @@ internal fun Plugin2PageHost(
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(pluginId) {
         onDispose {
             pendingLogin?.result?.cancel()
             pendingLogin = null
@@ -592,7 +671,15 @@ internal fun Plugin2PageHost(
             pendingSafExport = null
             pendingSafImport?.cancel()
             pendingSafImport = null
+            pendingImagePick?.cancel()
+            pendingImagePick = null
+            cancelPendingFileChooser()
+            pendingBridgeLocationPerm?.complete(false)
+            pendingBridgeLocationPerm = null
+            pendingBridgeMediaReadPerm?.complete(false)
+            pendingBridgeMediaReadPerm = null
             dismissPendingWebPermission(deny = true)
+            manager.capabilityBroker.clearPluginSessionState(pluginId)
         }
     }
 
@@ -645,6 +732,8 @@ internal fun Plugin2PageHost(
                             // The launcher must drain its previous result before admitting a new document request.
                             pendingSafExport?.cancel()
                             pendingSafImport?.cancel()
+                            pendingImagePick?.cancel()
+                            cancelPendingFileChooser()
                             webViewRef = null
                             lastStartedPage = null
                         }
@@ -655,15 +744,23 @@ internal fun Plugin2PageHost(
                         WebView(ctx).apply {
                             loading = true
                             errorMessage = null
+                            setBackgroundColor(
+                                runCatching { android.graphics.Color.parseColor(liveTheme.tokens.bgHex) }
+                                    .getOrDefault(android.graphics.Color.TRANSPARENT),
+                            )
                             settings.apply {
                                 javaScriptEnabled = true
                                 domStorageEnabled = true
+                                setGeolocationEnabled(true)
                                 allowFileAccess = false
                                 allowContentAccess = false
                                 javaScriptCanOpenWindowsAutomatically = false
                                 setSupportMultipleWindows(false)
                                 mediaPlaybackRequiresUserGesture = false
                                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                            }
+                            runCatching {
+                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
                             }
                             if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
                                 WebViewCompat.addWebMessageListener(
@@ -681,103 +778,66 @@ internal fun Plugin2PageHost(
                                     bridge.call(request, Plugin2LoginDocument(view, documentGeneration), proxy)
                                 }
                             }
-                            webChromeClient = object : Plugin2LoggingWebChromeClient(
+                            webChromeClient = Plugin2PagePermissionChromeClient(
+                                webView = this@apply,
+                                record = record,
                                 pagePolicy = pagePolicy,
-                                isCurrent = { this@apply === webViewRef },
-                                appendLog = { level, message -> manager.appendLog(pluginId, level, message) },
-                            ) {
-                                override fun onPermissionRequest(request: PermissionRequest?) {
-                                    if (request == null) return
-                                    val current = store.findRecord(pluginId)
-                                    val origin = request.origin?.toString()?.trimEnd('/')
-                                    val activeUrl = this@apply.url
-                                    if (this@apply !== webViewRef || current == null ||
-                                        !isCurrentLoginRecord(record) ||
-                                        origin != pagePolicy.origin ||
-                                        activeUrl?.let(pagePolicy::pluginFile) == null ||
-                                        pendingWebPermission != null || mediaLauncherBusy
-                                    ) {
-                                        runCatching { request.deny() }
-                                        return
-                                    }
-                                    val resources = request.resources.orEmpty().toSet()
-                                    val media = Plugin2PageMediaCapability.entries.filter { it.resource in resources }
-                                    if (resources.isEmpty() || media.size != resources.size) {
-                                        manager.appendLog(pluginId, "WEBVIEW_ERR", "拒绝未受支持的 WebView 权限请求：${resources.joinToString()}")
-                                        runCatching { request.deny() }
-                                        return
-                                    }
-                                    val requiredCaps = media.map { it.capability }
-                                    val undeclared = requiredCaps.filterNot { manager.permissionStore.isDeclared(current, it) }
-                                    if (undeclared.isNotEmpty()) {
-                                        manager.appendLog(
-                                            pluginId,
-                                            "WEBVIEW_ERR",
-                                            "插件清单未声明所需权限（请添加 ${undeclared.joinToString()}）：${resources.joinToString()}",
-                                        )
-                                        runCatching { request.deny() }
-                                        return
-                                    }
-                                    val androidPerms = media.map { it.androidPermission }
-                                    val pending = PendingWebPermission(request, record,
-                                        Plugin2LoginDocument(this@apply, documentGeneration),
-                                        manager.permissionStore.grantVersions(record.id, requiredCaps), androidPerms)
-                                    val allAppGranted = requiredCaps.all { manager.permissionStore.isGranted(current, it) }
+                                permissions = manager.permissionStore,
+                                currentRecord = { store.findRecord(pluginId) },
+                                isCurrentView = { this@apply === webViewRef },
+                                isCurrentLogin = { isCurrentLoginRecord(record) },
+                                canAdmitPermission = { pendingWebPermission == null && !mediaLauncherBusy },
+                                documentGeneration = { documentGeneration },
+                                onEnqueuePermission = { pending, allAppGranted ->
                                     pendingWebPermission = pending
-                                    if (!allAppGranted) {
-                                        webPermissionAwaitingConsent = true
-                                    } else {
-                                        requestAndroidMediaPermissions(pending)
-                                    }
-                                }
-
-                                override fun onPermissionRequestCanceled(request: PermissionRequest?) {
-                                    if (request != null && pendingWebPermission?.request === request) {
+                                    if (!allAppGranted) webPermissionAwaitingConsent = true
+                                    else requestAndroidMediaPermissions(pending)
+                                },
+                                onCancelMedia = { req ->
+                                    val cur = pendingWebPermission?.target as? Plugin2WebPermissionTarget.Media
+                                    if (cur?.request === req) dismissPendingWebPermission(deny = false)
+                                },
+                                onCancelGeolocation = {
+                                    if (pendingWebPermission?.target is Plugin2WebPermissionTarget.Geolocation) {
                                         dismissPendingWebPermission(deny = false)
                                     }
-                                }
-                            }
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                                    !request.isForMainFrame || pagePolicy.pluginFile(request.url.toString()) == null
-
-                                override fun shouldInterceptRequest(
-                                    view: WebView?,
-                                    request: WebResourceRequest?,
-                                ): WebResourceResponse? {
-                                    val url = request?.url?.toString()
-                                        ?: return Plugin2PageAssetServer.blockedPageRequest(Plugin2PageAssetServer.RequestFailure.INVALID_REQUEST)
-                                    if (request.method != "GET") {
-                                        return Plugin2PageAssetServer.blockedPageRequest(Plugin2PageAssetServer.RequestFailure.METHOD_NOT_ALLOWED)
+                                },
+                                appendLog = { level, message -> manager.appendLog(pluginId, level, message) },
+                                onShowFileChooserCallback = { callback, acceptTypes, allowMultiple ->
+                                    cancelPendingFileChooser()
+                                    pendingFileChooser = callback
+                                    try {
+                                        if (allowMultiple) {
+                                            fileChooserMultiLauncher.launch(acceptTypes)
+                                        } else {
+                                            fileChooserSingleLauncher.launch(acceptTypes)
+                                        }
+                                        true
+                                    } catch (_: Throwable) {
+                                        cancelPendingFileChooser()
+                                        false
                                     }
-                                    if (!request.isForMainFrame) {
-                                        pagePolicy.sdkAsset(url)?.let { name ->
-                                            return Plugin2PageAssetServer.serveSdkAsset(appContext, name, dynamicCssVars)
-                                                ?: Plugin2PageAssetServer.blockedPageRequest(Plugin2PageAssetServer.RequestFailure.RESOURCE_UNAVAILABLE)
-                                        }
+                                },
+                            )
+                            webViewClient = Plugin2HostWebViewClient(
+                                context = context,
+                                appContext = appContext,
+                                record = record,
+                                permissions = manager.permissionStore,
+                                pagePolicy = pagePolicy,
+                                liveTheme = liveTheme,
+                                isCurrentView = { it === webViewRef },
+                                onBlockedExternal = { host, code ->
+                                    val prev = blockedExternalNotice
+                                    blockedExternalNotice = if (prev != null && prev.host == host && prev.reasonCode == code) {
+                                        prev.copy(count = prev.count + 1)
+                                    } else {
+                                        BlockedExternalResourceNotice(host, code, 1)
                                     }
-                                    val relativePath = pagePolicy.pluginFile(url)
-                                        ?: return Plugin2PageAssetServer.blockedPageRequest(Plugin2PageAssetServer.RequestFailure.RESOURCE_NOT_ALLOWED)
-                                    return runCatching {
-                                        val root = File(record.installDir).canonicalFile
-                                        var file = File(root, relativePath).canonicalFile
-                                        if ((!file.isFile || file == root) &&
-                                            record.manifest.miniApp?.spaFallback == true &&
-                                            request.isForMainFrame &&
-                                            !relativePath.substringAfterLast('/').contains('.')
-                                        ) {
-                                            file = File(root, record.manifest.miniApp.entry).canonicalFile
-                                        }
-                                        if (file == root || !file.toPath().startsWith(root.toPath())) {
-                                            return Plugin2PageAssetServer.blockedPageRequest(Plugin2PageAssetServer.RequestFailure.RESOURCE_NOT_ALLOWED)
-                                        }
-                                        Plugin2PageAssetServer.servePluginFile(file)
-                                    }.getOrElse { Plugin2PageAssetServer.blockedPageRequest(Plugin2PageAssetServer.RequestFailure.RESOURCE_UNAVAILABLE) }
-                                }
-
-                                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-                                    if (view !== webViewRef) return
+                                },
+                                onPageNavigationStarted = { view, url ->
                                     pendingToolApproval?.result?.complete(false)
+                                    cancelPendingFileChooser()
                                     errorMessage = null
                                     loading = true
                                     dismissPendingWebPermission(deny = true)
@@ -785,60 +845,23 @@ internal fun Plugin2PageHost(
                                     requestSequence = Plugin2PageRequestSequence()
                                     lastStartedPage = url?.takeIf { pagePolicy.pluginFile(it) != null }
                                     if (lastStartedPage == null) view?.stopLoading()
-                                }
-
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    if (view === webViewRef) loading = false
-                                }
-
-                                override fun onReceivedError(
-                                    view: WebView?,
-                                    request: WebResourceRequest?,
-                                    error: WebResourceError?,
-                                ) {
-                                    if (view !== webViewRef) return
-                                    val msg = Plugin2PageAssetServer.resourceLoadDiagnostic(error?.errorCode, request?.url?.host)
-                                    manager.appendLog(pluginId, "WEBVIEW_ERR", msg)
-                                    if (request?.isForMainFrame == true) {
-                                        loading = false
-                                        errorMessage = "页面加载异常：${error?.description ?: "请查看运行日志"}"
-                                    }
-                                }
-
-                                override fun onReceivedHttpError(
-                                    view: WebView?,
-                                    request: WebResourceRequest?,
-                                    errorResponse: WebResourceResponse?,
-                                ) {
-                                    if (view !== webViewRef) return
-                                    val status = errorResponse?.statusCode ?: 0
-                                    val code = errorResponse?.responseHeaders?.get(Plugin2PageAssetServer.ERROR_CODE_HEADER)
-                                    manager.appendLog(
-                                        pluginId,
-                                        "WEBVIEW_ERR",
-                                        "HTTP $status ${code.orEmpty()}: ${request?.url?.host.orEmpty()}",
-                                    )
-                                    if (request?.isForMainFrame == true) {
-                                        loading = false
-                                        errorMessage = "页面加载失败（HTTP $status），请查看运行日志"
-                                    }
-                                }
-
-                                override fun onRenderProcessGone(
-                                    view: WebView?,
-                                    detail: RenderProcessGoneDetail?,
-                                ): Boolean {
-                                    val crashed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) detail?.didCrash() == true else true
-                                    manager.appendLog(pluginId, "WEBVIEW_ERR", "WebView 渲染进程退出（didCrash=$crashed）")
+                                },
+                                onPageLoaded = { loading = false },
+                                onMainFrameError = { msg ->
+                                    loading = false
+                                    errorMessage = msg
+                                },
+                                onRenderGone = { view, _ ->
                                     if (view === webViewRef) {
                                         pendingToolApproval?.result?.complete(false)
                                         dismissPendingWebPermission(deny = true)
+                                        cancelPendingFileChooser()
                                         loading = false
                                         errorMessage = "应用渲染进程异常中断，请点击刷新重试"
                                     }
-                                    return true
-                                }
-                            }
+                                },
+                                appendLog = { level, message -> manager.appendLog(pluginId, level, message) },
+                            )
                             webViewRef = this
                             issuedMediaGrants = emptyMap()
                             if (isCurrentLoginRecord(record)) loadUrl(targetPageUrl) else loading = false
@@ -850,6 +873,14 @@ internal fun Plugin2PageHost(
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         InfiniteProgressIndicator(size = 24.dp)
                     }
+                }
+                blockedExternalNotice?.let { notice ->
+                    Plugin2BlockedDomainPill(
+                        notice = notice,
+                        onOpenPermissions = { showMenuSheet = true },
+                        onDismiss = { blockedExternalNotice = null },
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
                 }
             }
         }
@@ -864,71 +895,12 @@ internal fun Plugin2PageHost(
                 .navigationBarsPadding(),
         ) {
             WebViewContent(Modifier.fillMaxSize())
-
-            // Refined Apple / HyperOS-grade floating capsule control pill
-            val pillSurface = if (immersiveBgColor.luminance() < 0.45f) {
-                Color(0xD91E293B)
-            } else {
-                Color(0xE6FFFFFF)
-            }
-            val pillIconTint = if (immersiveBgColor.luminance() < 0.45f) {
-                Color(0xFFF8FAFC)
-            } else {
-                Color(0xFF0F172A)
-            }
-            val pillBorder = if (immersiveBgColor.luminance() < 0.45f) {
-                Color.White.copy(alpha = 0.16f)
-            } else {
-                Color.Black.copy(alpha = 0.08f)
-            }
-
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 8.dp, end = 12.dp)
-                    .shadow(4.dp, RoundedCornerShape(999.dp))
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(pillSurface)
-                    .border(0.6.dp, pillBorder, RoundedCornerShape(999.dp))
-                    .height(34.dp)
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable { showMenuSheet = true }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Rounded.MoreHoriz,
-                        contentDescription = "应用菜单",
-                        tint = pillIconTint,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                Box(
-                    Modifier
-                        .width(0.6.dp)
-                        .height(14.dp)
-                        .background(pillBorder),
-                )
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable(onClick = onBack)
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Rounded.Close,
-                        contentDescription = "关闭应用",
-                        tint = pillIconTint,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
+            Plugin2ImmersiveCapsulePill(
+                immersiveBgColor = immersiveBgColor,
+                onShowMenu = { showMenuSheet = true },
+                onClose = onBack,
+                modifier = Modifier.align(Alignment.TopEnd),
+            )
         }
     } else {
         Scaffold(
@@ -939,16 +911,8 @@ internal fun Plugin2PageHost(
                     title = resolvedTitle,
                     navigationIcon = { MiuixBackButton(onClick = onBack) },
                     actions = {
-                        if (record != null && record.manifest.contributes.preferences.isNotEmpty() && onOpenPreferences != null) {
-                            IconButton(onClick = { onOpenPreferences(pluginId) }) {
-                                Icon(Icons.Rounded.Tune, contentDescription = "插件设置")
-                            }
-                        }
                         IconButton(onClick = { showMenuSheet = true }) {
-                            Icon(Icons.Rounded.MoreHoriz, contentDescription = "应用详情")
-                        }
-                        IconButton(onClick = { webViewRef?.reload() }) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = "刷新页面")
+                            Icon(Icons.Rounded.MoreHoriz, contentDescription = "应用菜单")
                         }
                     },
                 )
@@ -961,154 +925,62 @@ internal fun Plugin2PageHost(
     if (showMenuSheet && record != null) {
         val permStates = remember(record, permRev) { manager.permissionStore.listStates(record) }
         val storageSummary = remember(record, rev) { manager.storageEngine.summary(record.id) }
-        WindowDialog(
-            show = true,
-            title = "${record.manifest.name.resolve()} · 应用控制台",
-            summary = "v${record.version} · 独立域 ${pagePolicy.origin.removePrefix("https://")} · SQLite ${(storageSummary.dbBytes / 1024.0).let { String.format(Locale.US, "%.1f", it) }} KB",
-            onDismissRequest = { showMenuSheet = false },
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (permStates.isNotEmpty()) {
-                    Text(
-                        "独立权限控制（即时生效）",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MiuixTheme.colorScheme.onSurface,
-                    )
-                    permStates.forEach { st ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f).padding(end = 10.dp)) {
-                                Text(st.label, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                Text(
-                                    st.description,
-                                    fontSize = 11.sp,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                )
-                            }
-                            Switch(
-                                checked = st.granted,
-                                onCheckedChange = { next ->
-                                    manager.permissionStore.setGrant(record.id, st.capability, next)
-                                },
-                            )
-                        }
-                    }
-                    HorizontalDivider()
-                }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    NexoCompactAction("刷新页面", onClick = {
-                        showMenuSheet = false
-                        webViewRef?.reload()
-                    })
-                    NexoCompactAction("导出 .nexusapp", onClick = {
-                        showMenuSheet = false
-                        nexusAppExportLauncher.launch("${record.id}-v${record.version}.nexusapp")
-                    })
-                    NexoCompactAction("运行日志", onClick = {
-                        showMenuSheet = false
-                        showLogsDialog = true
-                    })
-                    if (record.manifest.contributes.preferences.isNotEmpty() && onOpenPreferences != null) {
-                        NexoCompactAction("偏好设置", onClick = {
-                            showMenuSheet = false
-                            onOpenPreferences(record.id)
-                        })
-                    }
-                }
-                Spacer(Modifier.height(2.dp))
-                MiuixDialogActions(
-                    confirmText = "关闭应用",
-                    onCancel = { showMenuSheet = false },
-                    onConfirm = {
-                        showMenuSheet = false
-                        onBack()
-                    },
-                )
-            }
-        }
+        Plugin2PageMenuDialog(
+            record = record,
+            originHost = pagePolicy.origin.removePrefix("https://"),
+            storageSummary = storageSummary,
+            permStates = permStates,
+            hasPreferencesAction = record.manifest.contributes.preferences.isNotEmpty() && onOpenPreferences != null,
+            onTogglePermission = { cap, next ->
+                manager.permissionStore.setGrant(record.id, cap, next)
+                if (cap == MiniAppPermissions.NETWORK_FETCH && next) blockedExternalNotice = null
+            },
+            onReload = { showMenuSheet = false; webViewRef?.reload() },
+            onExport = { showMenuSheet = false; nexusAppExportLauncher.launch("${record.id}-v${record.version}.nexusapp") },
+            onShowLogs = { showMenuSheet = false; showLogsDialog = true },
+            onOpenPreferences = { showMenuSheet = false; onOpenPreferences?.invoke(record.id) },
+            onCloseApp = { showMenuSheet = false; onBack() },
+            onDismiss = { showMenuSheet = false },
+        )
     }
 
     pendingToolApproval?.let { pending ->
-        val request = pending.request
-        WindowDialog(
-            show = true,
-            title = "跨插件工具调用",
-            summary = "请求插件：${request.requesterId}\n目标插件：${request.providerId}\n工具：${request.toolName}",
-            onDismissRequest = { pending.result.complete(false) },
-        ) {
-            MiuixDialogActions(
-                confirmText = "仅允许本次",
-                cancelText = "拒绝",
-                onCancel = { pending.result.complete(false) },
-                onConfirm = { pending.result.complete(isCurrentLoginDocument(pending.document)) },
-            )
-        }
+        Plugin2PageToolApprovalDialog(
+            request = pending.request,
+            onReject = { pending.result.complete(false) },
+            onApprove = { pending.result.complete(isCurrentLoginDocument(pending.document)) },
+        )
     }
 
     if (webPermissionAwaitingConsent && pendingWebPermission != null && record != null) {
         val pending = pendingWebPermission!!
-        val labels = pending.versions.keys.joinToString("、") { MiniAppPermissions.labelFor(it) }
-        WindowDialog(
-            show = true,
-            title = "媒体权限请求",
-            summary = "「${record.manifest.name.resolve()}」正在请求${labels}，是否允许？可在右上角「应用菜单」随时收回。",
-            onDismissRequest = { dismissPendingWebPermission(deny = true) },
-        ) {
-            MiuixDialogActions(
-                confirmText = "允许使用",
-                cancelText = "拒绝",
-                onCancel = { dismissPendingWebPermission(deny = true) },
-                onConfirm = {
-                    if (pendingWebPermission === pending) {
-                        val approved = if (isCurrentMediaRequest(pending))
-                            manager.permissionStore.approveMediaRequest(pending.record, pending.versions) else null
-                        if (approved == null) {
-                            dismissPendingWebPermission()
-                        } else {
-                            val updated = pending.copy(versions = approved)
-                            pendingWebPermission = updated
-                            webPermissionAwaitingConsent = false
-                            requestAndroidMediaPermissions(updated)
-                        }
+        Plugin2PageMediaConsentDialog(
+            appName = record.manifest.name.resolve(),
+            capabilities = pending.versions.keys,
+            onReject = { dismissPendingWebPermission(deny = true) },
+            onApprove = {
+                if (pendingWebPermission === pending) {
+                    val approved = if (isCurrentMediaRequest(pending))
+                        manager.permissionStore.approveMediaRequest(pending.record, pending.versions) else null
+                    if (approved == null) {
+                        dismissPendingWebPermission()
+                    } else {
+                        val updated = pending.copy(versions = approved)
+                        pendingWebPermission = updated
+                        webPermissionAwaitingConsent = false
+                        requestAndroidMediaPermissions(updated)
                     }
-                },
-            )
-        }
+                }
+            },
+        )
     }
 
     if (showLogsDialog && record != null) {
-        val logs = manager.logsFor(record.id)
-        val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
-        WindowDialog(
-            show = true,
-            title = "${record.manifest.name.resolve()} · 运行日志",
-            summary = if (logs.isEmpty()) "暂无日志或报错记录" else logs.takeLast(20).joinToString("\n") {
-                "[${fmt.format(Date(it.timestamp))}] ${it.level}: ${it.message}"
-            },
-            onDismissRequest = { showLogsDialog = false },
-        ) {
-            MiuixDialogActions(
-                confirmText = "清空日志",
-                onCancel = { showLogsDialog = false },
-                onConfirm = {
-                    manager.clearLogs(record.id)
-                    showLogsDialog = false
-                },
-            )
-        }
+        Plugin2PageLogsDialog(
+            appName = record.manifest.name.resolve(),
+            logs = manager.logsFor(record.id),
+            onClear = { manager.clearLogs(record.id); showLogsDialog = false },
+            onDismiss = { showLogsDialog = false },
+        )
     }
-}
-
-private fun parseHexColorOrNull(hex: String?): Color? {
-    if (hex.isNullOrBlank()) return null
-    return runCatching {
-        Color(android.graphics.Color.parseColor(hex.trim()))
-    }.getOrNull()
 }

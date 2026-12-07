@@ -13,6 +13,9 @@ import io.github.mangi.nexo.agent.runtime.*
 import io.github.mangi.nexo.data.repository.RuntimeConfigRepository
 import io.github.mangi.nexo.data.repository.NexoExecutionStore
 import io.github.zhh_lgtm.nexo.kernel.api.RunId
+import io.github.zhh_lgtm.nexo.kernel.api.SkillEvolutionDiffDraft
+import io.github.zhh_lgtm.nexo.kernel.api.SkillEvolutionTriggerKind
+import io.github.zhh_lgtm.nexo.kernel.api.SkillImmutableVersion
 import io.github.mangi.nexo.data.model.ModelRolePurpose
 import io.github.mangi.nexo.fork.learning.LearningDatabase
 import io.github.mangi.nexo.fork.learning.LearningKind
@@ -218,16 +221,29 @@ internal object SkillEvolution {
                     SkillRuntime.createIndexService(context).enabledAtRevision(active.id, active.revision)
             }
         } else null
+        val dao = LearningDatabase.get(context).skillEvolutionDao()
+        val classification = SkillEvolutionEngine.classifyTrigger(events, prompt, trustedUserTurn, readSkills)
+        val installedTarget = if (correctionTarget == null) {
+            SkillEvolutionInstalledBridge.resolveCaptureTarget(context, readSkills, classification.triggerKind, dao)
+        } else null
         // Discovery/Skill lookup enable a workflow but do not verify its steps.
         val workflowResults = verified.filterNot { receipt ->
             val name = receipt.finish.name
             name in NexoToolDiscoveryCatalog.NAMES || name.startsWith("memory_") ||
                 name.startsWith("learning_") || name.startsWith("skills_")
         }
-        if (workflowResults.size < (if (explicitlyRequested(prompt)) 1 else 2) && correctionTarget == null) return
+        val minResults = when {
+            correctionTarget != null -> 0
+            installedTarget != null && classification.triggerKind == SkillEvolutionTriggerKind.EXPLICIT_USER_CORRECTION -> 0
+            installedTarget != null && classification.triggerKind == SkillEvolutionTriggerKind.RECOVERED_AFTER_ERROR -> 1
+            explicitlyRequested(prompt) -> 1
+            else -> 2
+        }
+        if (workflowResults.size < minResults) return
         val tools = (workflowResults.map { it.finish.name } +
-            correctionTarget?.let { SkillEvolutionPatch.tools(it.tools) }.orEmpty()).distinct()
-        if (tools.isEmpty()) return
+            correctionTarget?.let { SkillEvolutionPatch.tools(it.tools) }.orEmpty() +
+            installedTarget?.allowedTools.orEmpty()).distinct()
+        if (tools.isEmpty() && installedTarget == null) return
         val safeEvents = workflowResults.takeLast(24).map { receipt ->
             val name = receipt.finish.name
             val sensitive = AgentSensitiveToolPolicy.isSensitive(name) || name in setOf("observe_screen", "tap", "tap_element")
@@ -239,7 +255,6 @@ internal object SkillEvolution {
                     if (name == "read_file" && receipt.finish.verifiedCsvTotals) item.put("verified_csv_totals", true)
                     if (receipt.verifiedGuiRecovery) item.put("verified_gui_recovery", "STALE_CONTENT_REFRESH_SAME_DISPLAY_THEN_WINDOW_CHANGE") }
         }
-        val dao = LearningDatabase.get(context).skillEvolutionDao()
         val restricted = onDeviceOnly || LongMessagePromptOptimization.requiresLocalProcessing(
             AgentFileReferencePromptCodec.parse(prompt).request) ||
             readSkills.distinct().any { it.startsWith("auto-") && !SkillReviewPrivacy.shareableRecipe(dao.evidence(it)) }
@@ -247,28 +262,45 @@ internal object SkillEvolution {
             .put("on_device_only", restricted)
             .put("verified_tool_results", JSONArray(safeEvents))
             .put("read_skills", JSONArray(readSkills.distinct().take(20)))
-            .apply { correctionTarget?.let {
-                put("user_workflow_correction_target", it.id)
-                put("correction_version", it.version)
-                put("correction_revision", it.revision)
-            } }.toString()
+            .put("evolution_trigger", classification.triggerKind.wireValue)
+            .put("evolution_error_codes", JSONArray(classification.errorCodes))
+            .put("evolution_correction_excerpt", classification.correctionExcerpt)
+            .apply {
+                correctionTarget?.let {
+                    put("user_workflow_correction_target", it.id)
+                    put("correction_version", it.version)
+                    put("correction_revision", it.revision)
+                }
+                installedTarget?.let {
+                    put(SkillEvolutionInstalledBridge.DIGEST_TARGET_KEY, it.id)
+                    put(SkillEvolutionInstalledBridge.DIGEST_REVISION_KEY, it.revision)
+                    if (classification.triggerKind == SkillEvolutionTriggerKind.EXPLICIT_USER_CORRECTION) {
+                        put(SkillEvolutionInstalledBridge.DIGEST_USER_CORRECTION_KEY, true)
+                    }
+                }
+            }.toString()
         dao.insert(SkillExperience(runId, scope, digest, tools.joinToString("\n"), System.currentTimeMillis()))
         enqueue(context)
     }
 
     // Preserve the caller's API, but do not attribute an unrelated or overlapping run to a new patch.
     suspend fun recordUse(context: Context, runId: String, ids: List<String>, successful: Boolean?) {
-        val learned = ids.distinct().filter { it.startsWith("auto-") }
-        if (learned.isEmpty()) return
+        val usedIds = ids.distinct().filter(String::isNotBlank)
+        if (usedIds.isEmpty()) return
         val startedAt = NexoExecutionStore.get(context).find(RunId(runId))?.createdAt
-        val onlySkill = ids.distinct().size == 1
+        val onlySkill = usedIds.size == 1
         val db = LearningDatabase.get(context)
         val dao = db.skillEvolutionDao()
         val index = SkillRuntime.createIndexService(context)
+        val installedEntries = index.listSkillsForManagement()
         val needsReview = db.withTransaction {
             var review = false
-            for (id in learned) {
-                val recipe = dao.recipe(id)?.takeIf { it.version > 0 } ?: continue
+            for (id in usedIds) {
+                val recipe = dao.recipe(id)?.takeIf { it.version > 0 }
+                if (recipe == null) {
+                    SkillEvolutionInstalledBridge.recordInstalledUse(installedEntries, index, dao, runId, id, successful, onlySkill, startedAt)
+                    continue
+                }
                 val published = dao.versionAt(id, recipe.version) ?: continue
                 val attributed = successful.takeIf {
                     onlySkill && startedAt != null && startedAt > published.createdAt &&
@@ -329,6 +361,16 @@ internal object SkillEvolution {
 
     suspend fun acceptProposal(context: Context, source: SkillExperience, proposal: SkillRecipe?) {
         val db = LearningDatabase.get(context); val dao = db.skillEvolutionDao()
+        if (source.digest.contains("user_workflow_correction_target")) {
+            SkillRuntime.createIndexService(context).listSkillsForManagement()
+        }
+        if (proposal != null && proposal.state == SkillEvolutionInstalledBridge.INSTALLED_USER_STATE) {
+            SkillEvolutionInstalledBridge.acceptInstalledProposal(context, db, source, proposal)
+            return
+        }
+        var draftParams: Triple<SkillRecipe?, String?, SkillRecipe>? = null
+        var draftMetadata: JSONObject? = null
+        var draftCorrectionTarget = ""
         db.withTransaction {
             // A restore, cancellation or another reviewer may have removed/replaced the source.
             if (dao.experience(source.runId) != source || !source.awaitingReview) return@withTransaction
@@ -375,6 +417,17 @@ internal object SkillEvolution {
                 else -> reviewRecipe(candidate, evidence).let { if (candidate.version > 0) "update_$it" else it }
             }
             dao.save(candidate.copy(state = state))
+            val publishedBody = if (existing != null && existing.version > 0) dao.versionAt(existing.id, existing.version)?.body else null
+            draftParams = Triple(existing, publishedBody, candidate)
+            draftMetadata = metadata
+            draftCorrectionTarget = correctionTarget
+        }
+        val params = draftParams
+        val meta = draftMetadata
+        if (params != null && meta != null) {
+            SkillEvolutionInstalledBridge.proposeEvolutionDrafts(
+                context, dao, source, meta, params.first, params.second, params.third, draftCorrectionTarget,
+            )
         }
     }
 
@@ -475,6 +528,11 @@ internal object SkillEvolution {
         if (correctionTarget.isNotBlank()) {
             if (!matchesCorrectionBase(JSONObject(source.digest), existing) || response.optString("action") != "patch") return null
         }
+        if (existing?.state == SkillEvolutionInstalledBridge.INSTALLED_USER_STATE) {
+            return if (response.optString("action") == "patch") {
+                SkillEvolutionInstalledBridge.parseInstalledPatch(raw, existing, source)
+            } else null
+        }
         if (response.optString("action") == "validate") {
             require(existing != null && existing.state in setOf("collecting", "update_collecting", "butler_approved", "update_butler_approved"))
             require(SkillEvolutionPatch.tools(source.tools).containsAll(SkillEvolutionPatch.tools(existing.tools))) { "本次未实际验证这些步骤" }
@@ -559,15 +617,17 @@ internal object SkillEvolution {
                 } else {
                     val db = LearningDatabase.get(context)
                     val index = SkillRuntime.createIndexService(context)
-                    val paused = db.withTransaction {
-                        if (!enabled(context) || MemoryAutomationCapture.activeRuns.get() > 0 || dao.recipe(recipe.id) != recipe)
-                            return@withTransaction false
-                        // Never disable a separately edited or user-disabled installation by guessing its identity.
-                        if (!index.setEnabledForRevision(recipe.id, recipe.revision, true, false)) return@withTransaction false
-                        dao.insert(rejection)
-                        dao.save(recipe.copy(state = "paused", updatedAt = maxOf(System.currentTimeMillis(), recipe.updatedAt + 1)))
-                        true
-                    }
+                    val paused = if (enabled(context) && MemoryAutomationCapture.activeRuns.get() == 0 &&
+                        dao.recipe(recipe.id) == recipe &&
+                        index.setEnabledForRevision(recipe.id, recipe.revision, true, false)
+                    ) {
+                        db.withTransaction {
+                            if (dao.recipe(recipe.id) != recipe) return@withTransaction false
+                            dao.insert(rejection)
+                            dao.save(recipe.copy(state = "paused", updatedAt = maxOf(System.currentTimeMillis(), recipe.updatedAt + 1)))
+                            true
+                        }
+                    } else false
                     if (paused) recordNotice(context, "《${current.title}》试用多次失败，且没有可安全恢复的版本，已暂停")
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -618,82 +678,161 @@ internal object SkillEvolution {
     ): String {
         SkillPublicationJournal.recover(context)
         val db = LearningDatabase.get(context); val dao = db.skillEvolutionDao()
-        return db.withTransaction {
-            val recipe = checkNotNull(dao.recipe(id))
-            require(recipe.updatedAt == expectedUpdatedAt) { "候选已更新，请重新查看" }
-            require(recipe.state !in setOf("rejected", "merged", "conflict")) { "当前状态不允许发布" }
-            val target = restoreVersion?.let { requested ->
-                require(requested in 1 until recipe.version && recipe.state != "paused") { "只能恢复已发布的较早版本" }
-                checkNotNull(dao.versionAt(id, requested)) { "旧版本不存在" }
+        val recipe = checkNotNull(dao.recipe(id))
+        require(recipe.updatedAt == expectedUpdatedAt) { "候选已更新，请重新查看" }
+        require(recipe.state !in setOf("rejected", "merged", "conflict")) { "当前状态不允许发布" }
+        val target = restoreVersion?.let { requested ->
+            require(requested in 1 until recipe.version && recipe.state != "paused") { "只能恢复已发布的较早版本" }
+            checkNotNull(dao.versionAt(id, requested)) { "旧版本不存在" }
+        }
+        if (automatic) {
+            require(enabled(context) && MemoryAutomationCapture.activeRuns.get() == 0 && recipe.state !in setOf("paused", "locked"))
+            if (target == null) require(autoPublish(context) && mayAutoPublish(dao, recipe)) { "当前不满足自动发布条件" }
+            else {
+                val current = checkNotNull(dao.versionAt(id, recipe.version))
+                require(canaryRejection != null && target.version == current.version - 1 &&
+                    SkillEvolutionPatch.tools(current.tools).containsAll(SkillEvolutionPatch.tools(target.tools)))
             }
-            if (automatic) {
-                require(enabled(context) && MemoryAutomationCapture.activeRuns.get() == 0 && recipe.state !in setOf("paused", "locked"))
-                if (target == null) require(autoPublish(context) && mayAutoPublish(dao, recipe)) { "当前不满足自动发布条件" }
-                else {
-                    val current = checkNotNull(dao.versionAt(id, recipe.version))
-                    require(canaryRejection != null && target.version == current.version - 1 &&
-                        SkillEvolutionPatch.tools(current.tools).containsAll(SkillEvolutionPatch.tools(target.tools)))
-                }
+        }
+        val published = if (ownerEdit) {
+            require(canEditPublishedBody(recipe)) { "当前版本不可编辑" }
+            checkNotNull(dao.versionAt(id, recipe.version)) { "未找到已发布版本" }
+        } else null
+        val baseline = target ?: published
+        val nextBody = target?.body ?: body
+        val candidate = recipe.copy(body = nextBody, title = baseline?.title ?: recipe.title,
+            description = baseline?.description ?: recipe.description, tools = baseline?.tools ?: recipe.tools)
+        SkillEvolutionPatch.validate(candidate, learned = if (baseline != null) baseline.tools.isNotBlank() else recipe.state != "user_draft")
+        var evidence = if (target == null && !ownerEdit) evidenceForDraft(dao, recipe) else emptyList()
+        if (target == null && !ownerEdit) {
+            if (automatic && recipe.state != "user_draft") {
+                SkillEvolutionPatch.validateAutomatic(candidate)
+                evidence = exactPatchEvidence(candidate, evidence)
             }
-            val published = if (ownerEdit) {
-                require(canEditPublishedBody(recipe)) { "当前版本不可编辑" }
-                checkNotNull(dao.versionAt(id, recipe.version)) { "未找到已发布版本" }
-            } else null
-            val baseline = target ?: published
-            val nextBody = target?.body ?: body
-            val candidate = recipe.copy(body = nextBody, title = baseline?.title ?: recipe.title,
-                description = baseline?.description ?: recipe.description, tools = baseline?.tools ?: recipe.tools)
-            SkillEvolutionPatch.validate(candidate, learned = if (baseline != null) baseline.tools.isNotBlank() else recipe.state != "user_draft")
-            var evidence = if (target == null && !ownerEdit) evidenceForDraft(dao, recipe) else emptyList()
-            if (target == null && !ownerEdit) {
-                if (automatic && recipe.state != "user_draft") {
-                    SkillEvolutionPatch.validateAutomatic(candidate)
-                    evidence = exactPatchEvidence(candidate, evidence)
-                }
-                require(recipe.state != "locked" && evidence.size >= evidenceRequired(recipe)) { "Skill 已锁定或缺少符合条件的来源" }
-                require(reviewRecipe(candidate, evidence) == "butler_approved") { "Skill 未通过发布检查" }
-            }
-            val next = candidate.copy(state = if (ownerEdit || recipe.state == "locked") "locked" else "active",
-                version = recipe.version + 1, updatedAt = maxOf(System.currentTimeMillis(), recipe.updatedAt + 1,
-                    evidence.maxOfOrNull { it.createdAt + 1 } ?: 0))
-            val origin = when {
-                canaryRejection != null && target != null -> "试用回滚到已验证版本 v${target.version}"
-                target != null -> "用户恢复已发布版本 v${target.version}"
-                ownerEdit -> "用户手动编辑，已锁定"
-                recipe.state == "user_draft" -> "用户要求生成，未验证工具"
-                else -> "独立任务证据：${evidence.size}"
-            }
-            val args = JSONObject().put("action", if (recipe.version == 0) "create" else "update")
-                .put("skillId", id).put("description", next.description).put("bodyMarkdown",
-                    "${next.body}\n\n## 来源\n作用域：${recipe.scope}\n$origin；版本：${next.version}\n" +
-                        evidence.take(20).joinToString("\n") { "- run:${it.runId}" })
-            if (recipe.version > 0) args.put("expectedRevision", recipe.revision)
-            val index = SkillRuntime.createIndexService(context)
-            val result = SkillAuthoringService(index, SkillRuntime.createPackageInstaller(context),
-                backupCurrent = { skillId -> SkillVersionService(context).backupCurrent(skillId) },
-            ).manage(args, requireEnabledOnUpdate = automatic, beforeInstall = { revision ->
-                // An exact expected digest prevents crash recovery from adopting a hand-edited file
-                // with matching body but different metadata/tool declarations.
-                SkillPublicationJournal.prepare(context, recipe, next.body, args.getString("bodyMarkdown"), next,
-                    expectedRevision = revision, enableOnCommit = target == null && !ownerEdit, canaryRejection = canaryRejection)
-            }, isCancelled = {
-                automatic && (!enabled(context) || MemoryAutomationCapture.activeRuns.get() > 0 || target == null && !autoPublish(context))
-            })
-            if (!result.optBoolean("ok")) {
-                if (!result.optBoolean("recoveryRequired")) SkillPublicationJournal.clear(context)
-                error(result.optString("message", "提交失败"))
-            }
-            val publishedAt = maxOf(next.updatedAt, System.currentTimeMillis())
+            require(recipe.state != "locked" && evidence.size >= evidenceRequired(recipe)) { "Skill 已锁定或缺少符合条件的来源" }
+            require(reviewRecipe(candidate, evidence) == "butler_approved") { "Skill 未通过发布检查" }
+        }
+        val next = candidate.copy(state = if (ownerEdit || recipe.state == "locked") "locked" else "active",
+            version = recipe.version + 1, updatedAt = maxOf(System.currentTimeMillis(), recipe.updatedAt + 1,
+                evidence.maxOfOrNull { it.createdAt + 1 } ?: 0))
+        val origin = when {
+            canaryRejection != null && target != null -> "试用回滚到已验证版本 v${target.version}"
+            target != null -> "用户恢复已发布版本 v${target.version}"
+            ownerEdit -> "用户手动编辑，已锁定"
+            recipe.state == "user_draft" -> "用户要求生成，未验证工具"
+            else -> "独立任务证据：${evidence.size}"
+        }
+        val args = JSONObject().put("action", if (recipe.version == 0) "create" else "update")
+            .put("skillId", id).put("description", next.description).put("bodyMarkdown",
+                "${next.body}\n\n## 来源\n作用域：${recipe.scope}\n$origin；版本：${next.version}\n" +
+                    evidence.take(20).joinToString("\n") { "- run:${it.runId}" })
+        if (recipe.version > 0) args.put("expectedRevision", recipe.revision)
+        // Run filesystem/SkillRegistryStore authoring outside NexoCoreDatabase.withTransaction to avoid
+        // re-entering Room's single-threaded TransactionExecutor via SkillRegistryStore.write().
+        val index = SkillRuntime.createIndexService(context)
+        val result = SkillAuthoringService(index, SkillRuntime.createPackageInstaller(context),
+            backupCurrent = { skillId -> SkillVersionService(context).backupCurrent(skillId) },
+        ).manage(args, requireEnabledOnUpdate = automatic, beforeInstall = { revision ->
+            // An exact expected digest prevents crash recovery from adopting a hand-edited file
+            // with matching body but different metadata/tool declarations.
+            SkillPublicationJournal.prepare(context, recipe, next.body, args.getString("bodyMarkdown"), next,
+                expectedRevision = revision, enableOnCommit = target == null && !ownerEdit, canaryRejection = canaryRejection)
+        }, isCancelled = {
+            automatic && (!enabled(context) || MemoryAutomationCapture.activeRuns.get() > 0 || target == null && !autoPublish(context))
+        })
+        if (!result.optBoolean("ok")) {
+            if (!result.optBoolean("recoveryRequired")) SkillPublicationJournal.clear(context)
+            error(result.optString("message", "提交失败"))
+        }
+        val publishedAt = maxOf(next.updatedAt, System.currentTimeMillis())
+        val committed = next.copy(revision = result.getString("revision"), updatedAt = publishedAt)
+        val summary = db.withTransaction {
             dao.version(SkillRecipeVersion(id, next.version, next.title, next.description, next.body, next.tools, publishedAt))
-            dao.save(next.copy(revision = result.getString("revision"), updatedAt = publishedAt))
+            dao.save(committed)
             if (canaryRejection != null) dao.insert(canaryRejection)
             when {
                 target != null -> "已恢复 v${target.version}，保存为 v${next.version}"
                 ownerEdit -> "已保存 v${next.version}，并锁定自动更新"
                 else -> "已启用 v${next.version}，下次任务可调用"
             }
-        }.also { SkillPublicationJournal.recover(context) }
+        }
+        SkillEvolutionEngine.recordPublishedRecipeSnapshot(
+            context = context,
+            recipe = committed,
+            evidenceRunId = target?.let { "rollback:v${it.version}" } ?: evidence.firstOrNull()?.runId,
+        )
+        SkillPublicationJournal.recover(context)
+        return summary
     }
+
+    internal suspend fun applyEvolutionBody(context: Context, id: String, body: String, originNote: String): SkillRecipe =
+        withContext(Dispatchers.IO) {
+            io.github.mangi.nexo.data.repository.NexoBackupOperations.exclusive {
+                SkillPublicationJournal.recover(context)
+                val db = LearningDatabase.get(context); val dao = db.skillEvolutionDao()
+                val recipe = checkNotNull(dao.recipe(id)) { "未找到目标自学 Skill" }
+                require(recipe.version > 0 && recipe.state !in setOf("rejected", "merged", "conflict")) { "当前状态不允许更新" }
+                val baseline = dao.versionAt(id, recipe.version)
+                val next = recipe.copy(
+                    body = body.trim(),
+                    title = baseline?.title ?: recipe.title,
+                    description = baseline?.description ?: recipe.description,
+                    tools = baseline?.tools ?: recipe.tools,
+                    version = recipe.version + 1,
+                    updatedAt = maxOf(System.currentTimeMillis(), recipe.updatedAt + 1),
+                )
+                SkillEvolutionPatch.validate(next, learned = next.tools.isNotBlank())
+                val args = JSONObject().put("action", "update").put("skillId", id)
+                    .put("description", next.description)
+                    .put("bodyMarkdown", "${next.body}\n\n## 来源\n作用域：${recipe.scope}\n$originNote；版本：${next.version}")
+                    .put("expectedRevision", recipe.revision)
+                val index = SkillRuntime.createIndexService(context)
+                val result = SkillAuthoringService(index, SkillRuntime.createPackageInstaller(context),
+                    backupCurrent = { skillId -> SkillVersionService(context).backupCurrent(skillId) },
+                ).manage(args, beforeInstall = { rev ->
+                    SkillPublicationJournal.prepare(context, recipe, next.body, args.getString("bodyMarkdown"), next,
+                        expectedRevision = rev, enableOnCommit = false)
+                })
+                if (!result.optBoolean("ok")) {
+                    if (!result.optBoolean("recoveryRequired")) SkillPublicationJournal.clear(context)
+                    error(result.optString("message", "提交失败"))
+                }
+                val publishedAt = maxOf(next.updatedAt, System.currentTimeMillis())
+                val committed = next.copy(revision = result.getString("revision"), updatedAt = publishedAt)
+                db.withTransaction {
+                    dao.version(SkillRecipeVersion(id, committed.version, committed.title, committed.description, committed.body, committed.tools, publishedAt))
+                    dao.save(committed)
+                }
+                SkillPublicationJournal.recover(context)
+                committed
+            }
+        }
+
+    internal suspend fun applyUnpublishedRecipeBody(context: Context, id: String, body: String): SkillRecipe =
+        withContext(Dispatchers.IO) {
+            val db = LearningDatabase.get(context); val dao = db.skillEvolutionDao()
+            db.withTransaction {
+                val recipe = checkNotNull(dao.recipe(id)) { "未找到目标草稿" }
+                val updated = recipe.copy(body = body.trim(), updatedAt = maxOf(System.currentTimeMillis(), recipe.updatedAt + 1))
+                dao.save(updated)
+                updated
+            }
+        }
+
+    fun pendingDiffDrafts(context: Context, skillId: String? = null): List<SkillEvolutionDiffDraft> =
+        SkillEvolutionEngine.listPendingDrafts(context, skillId)
+
+    suspend fun immutableVersions(context: Context, skillId: String): List<SkillImmutableVersion> =
+        SkillEvolutionEngine.listVersions(context, skillId)
+
+    suspend fun adoptDiffDraft(context: Context, draftId: String): SkillEvolutionMutationResult =
+        SkillEvolutionEngine.adoptDraft(context, draftId)
+
+    fun dismissDiffDraft(context: Context, draftId: String): SkillEvolutionMutationResult =
+        SkillEvolutionEngine.dismissDraft(context, draftId)
+
+    suspend fun rollbackImmutableVersion(context: Context, skillId: String, targetVersion: Int): SkillEvolutionMutationResult =
+        SkillEvolutionEngine.rollbackToVersion(context, skillId, targetVersion)
 
 }
 
@@ -738,15 +877,20 @@ internal class SkillEvolutionWorker(context: Context, parameters: WorkerParamete
                     }
                     continue
                 }
-                val catalog = if (SkillEvolution.isUserDraft(source)) emptyList() else db.withTransaction {
-                    dao.recipes().filter {
-                        it.scope == source.scope && it.state !in setOf("paused", "locked", "rejected", "merged", "conflict", "user_draft")
-                    }.filter { restricted || SkillReviewPrivacy.shareableRecipe(dao.evidence(it.id)) }
-                        .sortedByDescending { it.id in read }.take(8).map { candidate ->
-                            if (candidate.id == digest.optString("user_workflow_correction_target"))
-                                SkillEvolution.runtimeRecipe(context, candidate.id) ?: candidate
-                            else candidate
-                        }
+                val catalog = if (SkillEvolution.isUserDraft(source)) emptyList() else {
+                    val recipeCatalog = db.withTransaction {
+                        dao.recipes().filter {
+                            it.scope == source.scope && it.state !in setOf("paused", "locked", "rejected", "merged", "conflict", "user_draft")
+                        }.filter { restricted || SkillReviewPrivacy.shareableRecipe(dao.evidence(it.id)) }
+                            .sortedByDescending { it.id in read }.take(8).map { candidate ->
+                                if (candidate.id == digest.optString("user_workflow_correction_target"))
+                                    SkillEvolution.runtimeRecipe(context, candidate.id) ?: candidate
+                                else candidate
+                            }
+                    }
+                    recipeCatalog + SkillEvolutionInstalledBridge.installedCatalogEntries(
+                        context, read, recipeCatalog.mapTo(hashSetOf()) { it.id }, source.scope,
+                    )
                 }
                 digest.put("existing_skills", JSONArray(catalog.map {
                     JSONObject().put("id", it.id).put("title", it.title).put("description", it.description)
@@ -770,7 +914,7 @@ internal class SkillEvolutionWorker(context: Context, parameters: WorkerParamete
                     val proposal = SkillEvolution.readReviewResponse(raw, source, catalog)
                     io.github.mangi.nexo.data.repository.NexoBackupOperations.exclusive {
                         if (!SkillEvolution.enabled(context) || MemoryAutomationCapture.activeRuns.get() > 0) return@exclusive
-                        if (catalog.any { it.id == proposal?.id && dao.recipe(it.id)?.updatedAt != it.updatedAt }) return@exclusive
+                        if (catalog.any { it.id == proposal?.id && it.state != SkillEvolutionInstalledBridge.INSTALLED_USER_STATE && dao.recipe(it.id)?.updatedAt != it.updatedAt }) return@exclusive
                         SkillEvolution.acceptProposal(context, source, proposal)
                         SkillEvolution.autoPublishApprovedLocked(context, dao)
                     }

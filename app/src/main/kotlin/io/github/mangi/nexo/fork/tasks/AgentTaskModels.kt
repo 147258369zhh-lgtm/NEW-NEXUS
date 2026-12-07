@@ -131,6 +131,8 @@ internal data class WorkflowCheckpoint(
     val workflowStartedAt: Long? = null,
     /** Binds the cursor to the definition identity and version that produced it. */
     val definitionFingerprint: String? = null,
+    /** Durable approval id when suspended at a deterministic step waiting for local user confirmation. */
+    val pendingApprovalId: String? = null,
 ) {
     fun json(): String = org.json.JSONObject()
         .put("nextStepIndex", nextStepIndex)
@@ -141,6 +143,7 @@ internal data class WorkflowCheckpoint(
         .put("stepStarted", stepStarted)
         .put("workflowStartedAt", workflowStartedAt ?: org.json.JSONObject.NULL)
         .put("definitionFingerprint", definitionFingerprint ?: org.json.JSONObject.NULL)
+        .apply { if (pendingApprovalId != null) put("pendingApprovalId", pendingApprovalId) }
         .toString()
 
     /** Drops a cursor that was bound to a different definition or that cannot be parsed. */
@@ -167,6 +170,7 @@ internal data class WorkflowCheckpoint(
             "stepStarted",
             "workflowStartedAt",
             "definitionFingerprint",
+            "pendingApprovalId",
         )
 
         fun parse(raw: String): WorkflowCheckpoint {
@@ -216,6 +220,10 @@ internal data class WorkflowCheckpoint(
             require(fingerprint == null || fingerprint.length <= MAX_FINGERPRINT_CHARS) {
                 "工作流定义指纹过长"
             }
+            val pendingApprovalId = stringField("pendingApprovalId", "").takeIf(String::isNotBlank)
+            require(pendingApprovalId == null || pendingApprovalId.length <= MAX_FINGERPRINT_CHARS) {
+                "工作流审批标识过长"
+            }
             return WorkflowCheckpoint(
                 nextStepIndex = intField("nextStepIndex", 0, 0..20),
                 nextIteration = intField("nextIteration", 1, 1..5),
@@ -225,6 +233,7 @@ internal data class WorkflowCheckpoint(
                 stepStarted = booleanField("stepStarted", false),
                 workflowStartedAt = longField("workflowStartedAt", minimum = 0L),
                 definitionFingerprint = fingerprint,
+                pendingApprovalId = pendingApprovalId,
             )
         }
     }
@@ -254,7 +263,7 @@ internal sealed interface AgentTaskExecutionResult {
         val runtimeResultId: String? = null,
     ) : AgentTaskExecutionResult
     data class InputRequired(val prompt: String) : AgentTaskExecutionResult
-    data class AuthRequired(val reason: String) : AgentTaskExecutionResult
+    data class AuthRequired(val reason: String, val approvalId: String? = null) : AgentTaskExecutionResult
     /**
      * The remote task exists and is bound to this logical run but is still working. Nothing is
      * re-sent: the same run is claimed again after [delayMillis] and queries that remote task.
@@ -379,3 +388,13 @@ internal data class AgentTaskClaim(
     val leaseExpiresAt: Long,
     val firstQueuedAt: Long?,
 )
+
+private val MISSED_SCHEDULE_FORMATTER: java.time.format.DateTimeFormatter =
+    java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+
+internal fun formatScheduledTime(epochMillis: Long, timeZoneId: String? = null): String {
+    val zone = timeZoneId?.takeIf(String::isNotBlank)
+        ?.let { runCatching { java.time.ZoneId.of(it) }.getOrNull() }
+        ?: java.time.ZoneId.systemDefault()
+    return java.time.Instant.ofEpochMilli(epochMillis).atZone(zone).format(MISSED_SCHEDULE_FORMATTER)
+}

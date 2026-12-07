@@ -6,7 +6,6 @@ import io.github.mangi.nexo.data.db.ConversationBranchSetupEntity
 import io.github.mangi.nexo.data.db.NexoDatabase
 import io.github.mangi.nexo.fork.conversations.ConversationExtensionDatabase
 import io.github.mangi.nexo.fork.conversations.ConversationExtensionRepository
-import io.github.mangi.nexo.fork.projects.ProjectDatabase
 import io.github.mangi.nexo.fork.projects.ProjectRepository
 import io.github.mangi.nexo.fork.projects.ProjectSubjectType
 import java.util.UUID
@@ -14,15 +13,17 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** 核心事务固定配置快照，目标库事务同时写回执；崩溃/取消后补做剩余阶段，不重置已生效设置。 */
+/** 核心事务固定配置快照，各阶段按 scope 独立提交回执；崩溃/取消后补做剩余阶段，不重置已生效设置。 */
 internal object ConversationBranchSetupCoordinator {
     private val mutex = Mutex()
 
     suspend fun capture(context: Context, sourceId: String, childId: String, now: Long): ConversationBranchSetupEntity = withContext(Dispatchers.IO) {
         val extension = ConversationExtensionDatabase.get(context).conversationExtensionDao().extension(sourceId)
         val project = ProjectRepository.bindingForSubject(context, ProjectSubjectType.CONVERSATION, sourceId)
-        ConversationBranchSetupEntity(childId, UUID.randomUUID().toString(), extension?.folderId,
-            extension?.contextWindowOverride, project?.projectId, now)
+        ConversationBranchSetupEntity(
+            childId, UUID.randomUUID().toString(), extension?.folderId,
+            extension?.contextWindowOverride, project?.projectId, now,
+        )
     }
 
     suspend fun ensure(context: Context, id: String, useCurrent: Boolean = false): Boolean = withContext(Dispatchers.IO) {
@@ -33,29 +34,37 @@ internal object ConversationBranchSetupCoordinator {
             try {
                 val database = NexoDatabase.get(context)
                 db = database
+                val dao = database.conversationDao()
+                val row = dao.branchSetup(id) ?: return@withLock true
+                setup = row
+                if (row.completedAt != null) return@withLock true
+                // 在 mutex 串行保护下依次提交扩展初始化、项目初始化与完成确认，避免完成确认触发器失败回滚已落盘回执。
+                stage = "FOLDER_UNAVAILABLE"
+                ConversationExtensionRepository.initializeBranch(context, row, useCurrent)
+                stage = "PROJECT_UNAVAILABLE"
+                ProjectRepository.initializeBranch(context, row, useCurrent)
+                stage = "SETUP_STORAGE_UNAVAILABLE"
+                currentCoroutineContext().ensureActive()
                 database.withTransaction {
-                    val dao = database.conversationDao()
-                    val row = dao.branchSetup(id) ?: return@withTransaction
-                    setup = row
-                    if (row.completedAt != null) return@withTransaction
-                    // 保持核心事务直到回执确认，删除/导入必须等候；目标库各自幂等提交。
-                    stage = "FOLDER_UNAVAILABLE"
-                    ConversationExtensionRepository.initializeBranch(context, row, useCurrent)
-                    stage = "PROJECT_UNAVAILABLE"
-                    ProjectRepository.initializeBranch(context, row, useCurrent)
-                    stage = "SETUP_STORAGE_UNAVAILABLE"
-                    currentCoroutineContext().ensureActive()
-                    dao.completeBranchSetup(id, row.setupId, maxOf(System.currentTimeMillis(), row.createdAt),
-                        if (useCurrent) "current_settings" else "inherited")
+                    val latest = dao.branchSetup(id) ?: return@withTransaction
+                    if (latest.setupId != row.setupId || latest.completedAt != null) return@withTransaction
+                    dao.completeBranchSetup(
+                        id,
+                        row.setupId,
+                        maxOf(System.currentTimeMillis(), row.createdAt),
+                        if (useCurrent) "current_settings" else "inherited",
+                    )
                 }
                 true
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 // 不把 SQL/路径/服务异常正文写进持久记录，只保存稳定且可翻译的阶段码。
-                setup?.let { row -> withContext(NonCancellable) {
-                    runCatching { db?.conversationDao()?.branchSetupError(id, row.setupId, stage) }
-                } }
+                setup?.let { row ->
+                    withContext(NonCancellable) {
+                        runCatching { db?.conversationDao()?.branchSetupError(id, row.setupId, stage) }
+                    }
+                }
                 false
             }
         }
@@ -72,23 +81,22 @@ internal object ConversationBranchSetupCoordinator {
             if (rows.size < 128) break
             offset += rows.size
         }
-        for (id in ids) { currentCoroutineContext().ensureActive(); ensure(context, id) }
+        for (id in ids) {
+            currentCoroutineContext().ensureActive()
+            ensure(context, id)
+        }
     }
 
     suspend fun cleanDeleted(context: Context, id: String) = withContext(Dispatchers.IO) {
         mutex.withLock {
-            NexoDatabase.get(context).withTransaction {
-                if (NexoDatabase.get(context).conversationDao().conversationExists(id)) return@withTransaction
-                val extensions = ConversationExtensionDatabase.get(context)
-                extensions.withTransaction {
-                    val dao = extensions.conversationExtensionDao()
-                    dao.deleteArchiveEvents(id); dao.deleteExtension(id); dao.deleteBranchSetupReceipts(id)
-                }
-                val projects = ProjectDatabase.get(context)
-                projects.withTransaction {
-                    projects.projectDao().deleteBinding(ProjectSubjectType.CONVERSATION, id)
-                    projects.projectDao().deleteBranchSetupReceipts(id)
-                }
+            val database = NexoDatabase.get(context)
+            database.withTransaction {
+                if (database.conversationDao().conversationExists(id)) return@withTransaction
+                val extDao = database.conversationExtensionDao()
+                extDao.deleteArchiveEvents(id)
+                extDao.deleteExtension(id)
+                extDao.deleteBranchSetupReceipts(id)
+                database.projectDao().deleteBinding(ProjectSubjectType.CONVERSATION, id)
             }
         }
     }

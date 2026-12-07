@@ -22,22 +22,15 @@ internal object LinuxSdkArtifacts {
                         if(arm) 67_129_258L else 70_680_823L)
                 }
                 ManagedLinuxTool.RUST -> {
-                    val libc = if(distribution == LinuxDistribution.ALPINE) "musl" else "gnu"
+                    val libc = "gnu"
                     val arch = if(arm) "aarch64" else "x86_64"
                     val triple = "$arch-unknown-linux-$libc"
-                    val digest = when(triple) {
-                        "aarch64-unknown-linux-gnu" -> "a21f6a21818df07c1e2e7addb570af5444b3fa9dd61e3a207f4fb1c5a5e665c9"
-                        "aarch64-unknown-linux-musl" -> "fb99a831b7ba7216181133eb80ce199f583fd8e9e3b43442648ab67860e74315"
-                        "x86_64-unknown-linux-gnu" -> "98ee6bec240e1cfe944f17e7092412dc5ef6e008484bb668c6936d35a7d15acd"
-                        else -> "fda6aa497a5c40df71274f92463b8cf0a1d36040dc9d22ef62236fc40e62b648"
-                    }
-                    val size = if(arm) { if(libc == "gnu") 189_083_072L else 282_332_904L } else { if(libc == "gnu") 211_225_068L else 327_831_468L }
+                    val digest = if(arm) "a21f6a21818df07c1e2e7addb570af5444b3fa9dd61e3a207f4fb1c5a5e665c9" else "98ee6bec240e1cfe944f17e7092412dc5ef6e008484bb668c6936d35a7d15acd"
+                    val size = if(arm) 189_083_072L else 211_225_068L
                     val file = "rust-1.100.0-$triple.tar.xz"
                     VerifiedArtifact("rust-$triple", "1.100.0", file, "https://static.rust-lang.org/dist/2026-11-12/$file", digest, size)
                 }
                 ManagedLinuxTool.JDK -> {
-                    // The published OpenJDK GA archives use glibc; Alpine must use its supported APK package.
-                    if(distribution == LinuxDistribution.ALPINE) return@firstNotNullOfOrNull null
                     val arch = if(arm) "aarch64" else "x64"
                     val file = "openjdk-27.0.1.0.3_linux-${arch}_bin.tar.gz"
                     VerifiedArtifact("jdk-$arch", "27.0.1.0.3", file,

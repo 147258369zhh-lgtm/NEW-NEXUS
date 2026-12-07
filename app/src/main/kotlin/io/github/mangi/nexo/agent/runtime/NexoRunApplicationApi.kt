@@ -113,16 +113,17 @@ internal class NexoRunApplicationApi(
         val limited = budget.intersect(parentLimits)
         val id=RunId(identity("child:${parentId.value}:$operationIdentity"))
         check(store.find(id) == null && id !in childControllers) { "CHILD_RUN_ALREADY_EXISTS" }
-        // Child tool grants resolve against the bound identity, so a plan-mode parent must hand
-        // plan mode down instead of recording a weaker TASK run for the child.
-        val childMode = if (parent.request.mode == RunMode.PLAN) RunMode.PLAN else RunMode.TASK
+        // Child tool grants resolve against the bound identity, so a plan-mode parent (including
+        // CHAT runs that auto-escalated into PLAN mode) must hand plan mode down instead of TASK.
+        val effectiveParentMode = recorders[parentId]?.currentWorkflowMode() ?: parent.request.mode
+        val childMode = if (parent.request.mode == RunMode.PLAN || effectiveParentMode == RunMode.PLAN) RunMode.PLAN else RunMode.TASK
         val request=RunRequest(id,RunSource.SUBAGENT,childMode,parent.request.hostId,
             sessionId=SessionId(identity("child-session:${parent.request.sessionId?.value}:$sessionIdentity")),
             projectId=parent.request.projectId,parentRunId=parentId,taskId=parent.request.taskId,
             goalId=parent.request.goalId,budget=limited)
         val recorder=NexoExecutionRecorder(store,request,independentBudget=budget.intersect(RunBudget(hardDurationMs = remaining)),
             onTerminal={ synchronized(submissionLock) {
-            childControllers.remove(id); recorders.remove(id); Unit
+            childControllers.remove(id); recorders.remove(id)
         } }, onBudgetRestricted = ::budgetRestricted, onBudgetIncreased = ::budgetIncreased,
             onResourceBudgetExtended = ::resourceBudgetExtended)
         recorder.bindController(controller)
@@ -172,7 +173,7 @@ internal class NexoRunApplicationApi(
         val admission = runs.admit(input.legacy) {
             val resolved = NexoRunMapper.fromLegacy(input.legacy, context = input.resolveContext(input.legacy)).request
             val recorder = NexoExecutionRecorder(store, resolved, listener = listener,
-                onTerminal = { synchronized(submissionLock) { recorders.remove(resolved.runId); Unit } },
+                onTerminal = { synchronized(submissionLock) { recorders.remove(resolved.runId) } },
                 onBudgetRestricted = ::budgetRestricted, onBudgetIncreased = ::budgetIncreased,
                 onResourceBudgetExtended = ::resourceBudgetExtended)
             input.create(recorder).also {

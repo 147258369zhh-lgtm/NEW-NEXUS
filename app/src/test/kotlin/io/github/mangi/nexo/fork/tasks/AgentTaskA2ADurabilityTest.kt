@@ -36,7 +36,7 @@ class AgentTaskA2ADurabilityTest {
     @Before
     fun resetDatabases() {
         AgentTaskDatabase.closeForTests()
-        context.deleteDatabase("nexo_task.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         A2ADatabase.closeForTests()
     }
 

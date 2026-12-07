@@ -9,21 +9,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.zhh_lgtm.nexo.metrics.MetricTrace
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalNexoThemeTokens
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable fun AgentTraceRow(step: MetricTrace, title: String, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClickLabel = title, role = Role.Button, onClick = onClick).padding(horizontal = 24.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    val pageH = LocalNexoThemeTokens.current.spacing.pageHorizontal + 8.dp
+    Row(Modifier.fillMaxWidth().clickable(onClickLabel = title, role = Role.Button, onClick = onClick).padding(horizontal = pageH, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.width(58.dp), horizontalAlignment = Alignment.End) {
-            Text("%.2fs".format(step.elapsedMs / 1000.0), style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            Text("%.2fs".format(step.elapsedMs / 1000.0), style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 1)
         }
         Box(Modifier.padding(top = 5.dp).size(7.dp).background(if (step.success == false || step.kind == "failed") MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.primary.copy(alpha = .6f), CircleShape))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, style = MiuixTheme.textStyles.body2, fontWeight = FontWeight.Medium)
+            Text(title, style = MiuixTheme.textStyles.body2, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             val summary = metricTraceSummary(step)
-            if (summary.isNotBlank()) Text(summary, style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            if (summary.isNotBlank()) Text(summary, style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }

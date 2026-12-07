@@ -33,10 +33,9 @@ import io.github.mangi.nexo.agent.prompt.PromptInheritance
 import io.github.mangi.nexo.ui.components.NexoChoiceChip
 import io.github.mangi.nexo.ui.components.MiuixDialogActions
 import io.github.mangi.nexo.ui.components.MiuixScaffoldPage
-import io.github.mangi.nexo.ui.components.nexoCardSurface
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalNexoThemeTokens
 import kotlinx.coroutines.launch
 import io.github.mangi.nexo.ui.components.NexoSettingsCard as Card
-import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import io.github.mangi.nexo.ui.components.NexoSettingsSmallTitle as SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
@@ -53,6 +52,7 @@ internal fun PromptScopeTargetsScreen(
     onPick: (PromptTarget) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
     var query by rememberSaveable(type) { mutableStateOf("") }
     val allTargets = store.targets(type)
     val targets = allTargets.filter { target ->
@@ -65,18 +65,12 @@ internal fun PromptScopeTargetsScreen(
 
     EntryBackHandler { onBack() }
     MiuixScaffoldPage(
-        title = stringResource(type.titleRes()),
+        title = type.titleText(),
         onBack = onBack,
     ) {
         item(key = "scope_targets_summary") {
-            val colors = MiuixTheme.colorScheme
             Card(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                    ,
-                colors = CardDefaults.defaultColors(
-                    color = colors.secondaryContainer.copy(alpha = 0.28f),
-                    contentColor = colors.onSurface,
-                ),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 6.dp),
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -103,7 +97,7 @@ internal fun PromptScopeTargetsScreen(
                     label = stringResource(R.string.prompt_injection_search_targets),
                     useLabelAsPlaceholder = true,
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 4.dp),
                 )
             }
         }
@@ -123,18 +117,8 @@ internal fun PromptScopeTargetsScreen(
                 item(key = "scope_target_${target.target.key}") {
                     val binding = store.bindingFor(target.target)
                     val template = store.template(binding?.templateId)
-                    val colors = MiuixTheme.colorScheme
                     Card(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                            ,
-                        colors = CardDefaults.defaultColors(
-                            color = if (binding != null) {
-                                colors.secondaryContainer.copy(alpha = 0.38f)
-                            } else {
-                                colors.surfaceContainer.copy(alpha = 0.76f)
-                            },
-                            contentColor = colors.onSurface,
-                        ),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 4.dp),
                         onClick = { onPick(target.target) },
                     ) {
                         Column(
@@ -145,7 +129,7 @@ internal fun PromptScopeTargetsScreen(
                                 verticalAlignment = Alignment.Top,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                PromptIconBadge(type.icon())
+                                PromptIconBadge(type.icon(), tone = type.iconTone())
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Text(
                                         text = target.title.ifBlank { target.target.primaryId },
@@ -233,6 +217,7 @@ internal fun PromptScopePickerScreen(
     onBound: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
     val currentBinding = store.bindingFor(target)
     val currentTemplate = store.template(currentBinding?.templateId)
     var inheritanceName by rememberSaveable(target.key) { mutableStateOf(currentBinding?.inheritance?.name ?: PromptInheritance.APPEND.name) }
@@ -260,14 +245,8 @@ internal fun PromptScopePickerScreen(
         onBack = onBack,
     ) {
         item(key = "picker_target") {
-            val colors = MiuixTheme.colorScheme
             Card(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                    ,
-                colors = CardDefaults.defaultColors(
-                    color = colors.secondaryContainer.copy(alpha = 0.26f),
-                    contentColor = colors.onSurface,
-                ),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 6.dp),
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -275,7 +254,7 @@ internal fun PromptScopePickerScreen(
                 ) {
                     PromptKeyValueRow(
                         label = stringResource(R.string.prompt_injection_scope),
-                        value = stringResource(target.type.titleRes()),
+                        value = target.type.titleText(),
                     )
                     PromptKeyValueRow(
                         label = stringResource(R.string.prompt_injection_target),
@@ -311,14 +290,14 @@ internal fun PromptScopePickerScreen(
                             if (succeeded) onBound()
                         }
                     },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 4.dp),
                 )
             }
         }
         item(key = "picker_inheritance") {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("继承方式", style = MiuixTheme.textStyles.body1)
-                Text("仅控制行为方案模板；不会移除运行时合同、角色卡或真实权限边界。", style = MiuixTheme.textStyles.footnote1)
+                Text("仅控制指令模板继承；不会移除运行时合同、角色卡或真实权限边界。", style = MiuixTheme.textStyles.footnote1)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PromptInheritance.entries.forEach { mode ->
                         NexoChoiceChip(text = mode.title, selected = mode == inheritance, onClick = {
@@ -346,18 +325,8 @@ internal fun PromptScopePickerScreen(
             templates.forEach { template ->
                 item(key = "picker_template_${template.id}") {
                     val selected = currentBinding?.templateId == template.id
-                    val colors = MiuixTheme.colorScheme
                     Card(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                            ,
-                        colors = CardDefaults.defaultColors(
-                            color = when {
-                                selected -> colors.secondaryContainer.copy(alpha = 0.48f)
-                                template.enabled -> colors.surfaceContainer.copy(alpha = 0.82f)
-                                else -> colors.surfaceContainer.copy(alpha = 0.62f)
-                            },
-                            contentColor = colors.onSurface,
-                        ),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 4.dp),
                         onClick = {
                             when {
                                 selected -> Unit

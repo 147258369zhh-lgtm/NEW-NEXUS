@@ -11,6 +11,9 @@ import io.github.mangi.nexo.data.model.ProviderTypes
 import io.github.mangi.nexo.data.model.runtimeProviderType
 import io.github.mangi.nexo.data.model.usesEmbeddedMagpie
 import io.github.mangi.nexo.data.repository.NexoArtifactMedia
+import io.github.mangi.nexo.data.repository.RelayCapabilityOverrideStore
+import io.github.mangi.nexo.data.repository.RelayMultimodalCapability
+import io.github.mangi.nexo.data.repository.RelayProviderCapabilities
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
@@ -40,9 +43,59 @@ internal object OnlineMusicGeneration {
         ) }
     }
 
-    fun candidates(providers: List<ProviderSetting>): List<ProviderModel> = providers.flatMap { provider ->
-        if (!provider.isEnabled || provider.apiKey.trim().let { it.length !in 1..8192 || it.any { c -> c !in '!'..'~' } } || base(provider) == null) emptyList() else
+    fun candidates(
+        providers: List<ProviderSetting>,
+        relayOverrides: Map<String, RelayProviderCapabilities> = RelayCapabilityOverrideStore.loadAll(),
+    ): List<ProviderModel> = providers.flatMap { provider ->
+        val validKey = provider.apiKey.trim().let { it.length in 1..8192 && it.none { c -> c !in '!'..'~' } }
+        val eleven = if (!provider.isEnabled || !validKey || base(provider) == null) emptyList() else
             provider.models.filter { it.isEnabled && it.modelId in models }.map { ProviderModel(provider, it) }
+        val relay = relayMusicCandidates(provider, validKey, relayOverrides[provider.id])
+        if (relay.isEmpty()) eleven else {
+            val seen = eleven.mapTo(hashSetOf()) { it.model.modelId.lowercase() }
+            eleven + relay.filter { seen.add(it.model.modelId.lowercase()) }
+        }
+    }
+
+    private fun relayMusicCandidates(
+        provider: ProviderSetting,
+        validKey: Boolean,
+        override: RelayProviderCapabilities?,
+    ): List<ProviderModel> {
+        if (override == null || RelayMultimodalCapability.MUSIC_GEN !in override.enabledCapabilities) return emptyList()
+        if (!provider.isEnabled || !validKey || provider.authMode != ProviderAuthModes.API_KEY) return emptyList()
+        if (!RelayCapabilityOverrideStore.isRelayCandidate(provider)) return emptyList()
+        val url = provider.baseUrl.trim().toHttpUrlOrNull() ?: return emptyList()
+        if (!url.isHttps || url.username.isNotEmpty() || url.password.isNotEmpty() || url.query != null || url.fragment != null) return emptyList()
+        val explicitId = override.capabilityModels[RelayMultimodalCapability.MUSIC_GEN]?.trim().orEmpty()
+        if (explicitId.isNotEmpty()) {
+            val existing = provider.models.firstOrNull { it.isEnabled && it.modelId.equals(explicitId, ignoreCase = true) }
+            val model = existing ?: Model(
+                id = "relay:music_gen:$explicitId",
+                modelId = explicitId,
+                displayName = explicitId,
+                outputModalities = listOf("music"),
+                toolCall = false,
+                source = ModelSource.MANUAL,
+            )
+            return listOf(ProviderModel(provider, model))
+        }
+        val matched = provider.models.filter { it.isEnabled && RelayCapabilityOverrideStore.matchesCapability(it, RelayMultimodalCapability.MUSIC_GEN) }
+        if (matched.isNotEmpty()) return matched.map { ProviderModel(provider, it) }
+        val fallbackId = RelayCapabilityOverrideStore.defaultPlaceholderModel(RelayMultimodalCapability.MUSIC_GEN)
+        return listOf(
+            ProviderModel(
+                provider,
+                Model(
+                    id = "relay:music_gen:$fallbackId",
+                    modelId = fallbackId,
+                    displayName = fallbackId,
+                    outputModalities = listOf("music"),
+                    toolCall = false,
+                    source = ModelSource.MANUAL,
+                ),
+            ),
+        )
     }
 
     fun bound(providers: List<ProviderSetting>, binding: ImageModelBinding?): ProviderModel? = binding?.let { selected ->

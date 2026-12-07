@@ -33,8 +33,9 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +48,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -60,13 +62,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
-import io.github.mangi.nexo.agent.dsh.DshMediaController
 import io.github.mangi.nexo.agent.voice.NexoSpeechPhase
 import io.github.mangi.nexo.agent.voice.SpeechInputController
+import io.github.mangi.nexo.ui.app.LocalNexoDesignTokens
+import io.github.mangi.nexo.ui.components.LocalNexoBackdrop
+import io.github.mangi.nexo.ui.components.LocalNexoRootBackdrop
 import io.github.mangi.nexo.ui.components.NexoMotion
 import io.github.mangi.nexo.ui.components.nexoControlSurface
 import io.github.mangi.nexo.ui.components.nexoGlassSurface
 import io.github.mangi.nexo.ui.components.nexoPressScale
+import io.github.mangi.nexo.ui.components.nexoRippleIndication
+import io.github.mangi.nexo.ui.components.scaledNexoCorner
+import io.github.mangi.nexo.ui.components.smoothShape
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -83,7 +90,7 @@ internal fun SpeechDictationOverlay(
     onDismiss: () -> Unit,
     onFinish: () -> Unit,
 ) {
-    val state by controller.state.collectAsState()
+    val state by controller.state.collectAsStateWithLifecycle()
     val hasError = state.error != null
     val effectiveVisible = visible || hasError
     var keepMounted by remember { mutableStateOf(effectiveVisible) }
@@ -112,7 +119,6 @@ internal fun SpeechDictationOverlay(
 
     val context = LocalContext.current
     val request = rememberSpeechPermission {
-        DshMediaController.stopForInput(context)
         onStart()
         controller.start()
     }
@@ -135,21 +141,38 @@ internal fun SpeechDictationOverlay(
             offset = IntOffset(0, -gapPx),
             properties = PopupProperties(focusable = false),
         ) {
-            val p = popProgress.value
-            val alpha = p.coerceIn(0f, 1f)
-            val scaleX = 0.42f + 0.58f * p
-            val scaleY = 0.34f + 0.66f * p
-            val risePx = with(density) { ((1f - p) * 26f).dp.toPx() }
+            // Popup runs in its own PopupWindow: isolate it from MainActivity's LayerBackdrop so
+            // cross-window coordinate/FBO mismatches cannot bleed torn dark streaks across the capsule.
+            CompositionLocalProvider(
+                LocalNexoRootBackdrop provides null,
+                LocalNexoBackdrop provides null,
+            ) {
+            val maxRisePx = with(density) { 26.dp.toPx() }
+            val tokens = LocalNexoDesignTokens.current
+            val isGlassSkin = tokens.skin.isGlass
+            val isDark = MiuixTheme.colorScheme.surface.luminance() < 0.42f
+            val scaledRadius = remember(tokens.cornerRadiusScale) {
+                28.dp.scaledNexoCorner(tokens.cornerRadiusScale)
+            }
+            val capsuleShape = remember(scaledRadius) { smoothShape(scaledRadius) }
+            val frostedBacking = remember(isGlassSkin, isDark) {
+                when {
+                    !isGlassSkin -> Color.Transparent
+                    isDark -> Color(0xFF151923).copy(alpha = 0.90f)
+                    else -> Color(0xFFF8FAFE).copy(alpha = 0.92f)
+                }
+            }
 
-            Row(
+            Box(
                 modifier = Modifier
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
                     .widthIn(min = 296.dp, max = 356.dp)
                     .graphicsLayer {
-                        this.alpha = alpha
-                        this.scaleX = scaleX
-                        this.scaleY = scaleY
-                        this.translationY = risePx
+                        val p = popProgress.value
+                        this.alpha = p.coerceIn(0f, 1f)
+                        this.scaleX = 0.42f + 0.58f * p
+                        this.scaleY = 0.34f + 0.66f * p
+                        this.translationY = (1f - p) * maxRisePx
                         this.transformOrigin = TransformOrigin(0.68f, 1f)
                     }
                     .nexoGlassSurface(
@@ -158,8 +181,21 @@ internal fun SpeechDictationOverlay(
                         elevated = true,
                         selected = false,
                         shadowElevation = 6.dp,
+                        backdrop = null,
+                    ),
+            ) {
+                if (isGlassSkin) {
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .padding(1.dp)
+                            .background(frostedBacking, capsuleShape),
                     )
-                    .padding(start = 12.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+                }
+                Row(
+                    modifier = Modifier
+                        .widthIn(min = 296.dp, max = 356.dp)
+                        .padding(start = 12.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(11.dp),
             ) {
@@ -258,6 +294,8 @@ internal fun SpeechDictationOverlay(
                         )
                     }
                 }
+                }
+            }
             }
         }
     }
@@ -289,7 +327,7 @@ private fun DictationCapsuleAction(
             .semantics { contentDescription = label }
             .clickable(
                 interactionSource = interaction,
-                indication = null,
+                indication = nexoRippleIndication(),
                 enabled = enabled,
                 role = Role.Button,
                 onClick = onClick,
@@ -352,7 +390,7 @@ private fun DictationPrimaryFinishAction(
             .semantics { contentDescription = label }
             .clickable(
                 interactionSource = interaction,
-                indication = null,
+                indication = nexoRippleIndication(),
                 role = Role.Button,
                 onClick = onClick,
             ),

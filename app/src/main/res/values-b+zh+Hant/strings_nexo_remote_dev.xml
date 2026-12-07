@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="remote_dev_title">遠端開發</string>
+    <string name="remote_dev_mdns_on">mDNS 已廣播</string>
+    <string name="remote_dev_mdns_off">mDNS 關閉</string>
+    <string name="remote_dev_mdns_err">mDNS 異常</string>
+    <string name="remote_dev_ssh_start">開啟 SSH</string>
+    <string name="remote_dev_ssh_stop">停止 SSH</string>
+    <string name="remote_dev_copy_ssh">複製 SSH</string>
+    <string name="remote_dev_copy_vscode">VS Code 設定</string>
+    <string name="remote_dev_webdav_start">開啟 WebDAV</string>
+    <string name="remote_dev_webdav_stop">停止 WebDAV</string>
+    <string name="remote_dev_copy_webdav">複製憑證</string>
+    <string name="remote_dev_ports_label">本機連接埠</string>
+    <string name="remote_dev_refresh">重新整理</string>
+    <string name="remote_dev_copied">已複製</string>
+    <string name="remote_dev_ssh_running">SSH :%1$d</string>
+    <string name="remote_dev_webdav_running">WebDAV :%1$d</string>
+    <string name="remote_dev_stopped">未啟動</string>
+    <string name="remote_dev_need_ubuntu">請先安裝 Ubuntu</string>
+    <string name="remote_dev_ssh_section">SSH 終端服務</string>
+    <string name="remote_dev_ssh_not_installed">未安裝</string>
+    <string name="remote_dev_webdav_section">WebDAV 檔案掛載</string>
+    <string name="remote_dev_ports_section">本機開發服務連接埠</string>
+    <string name="remote_dev_ports_empty_tip">本機服務建議監聽 127.0.0.1:18000-18999，啟動後可直接在此一鍵以瀏覽器開啟</string>
+    <string name="remote_dev_open">開啟</string>
+    <string name="remote_dev_copy">複製</string>
+    <string name="remote_dev_open_failed">找不到可用的瀏覽器應用程式</string>
+</resources>

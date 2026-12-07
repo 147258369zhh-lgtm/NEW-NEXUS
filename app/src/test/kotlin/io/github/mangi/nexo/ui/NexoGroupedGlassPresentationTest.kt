@@ -30,16 +30,22 @@ class NexoGroupedGlassPresentationTest {
             }.use { panel ->
                 panel.await { panel.texts().contains("界面皮肤") }
                 panel.capture("${skin.persistedValue}-appearance-theme")
-                panel.scrollUntil("模糊效果", requireVisible = true)
-                panel.scrollTabsUntil("字体与动效")
-                panel.click("字体与动效")
                 panel.scrollUntil("界面缩放", requireVisible = true)
                 panel.capture("${skin.persistedValue}-appearance-display")
-                panel.scrollUntil("导航手势", requireVisible = true)
-                panel.click("导航手势")
+                panel.scrollUntil("语言与导航手势", requireVisible = true)
                 panel.scrollUntil("预测性返回手势", requireVisible = true)
                 assertTrue(panel.texts().contains("预测性返回手势"))
                 panel.capture("${skin.persistedValue}-appearance-effects")
+            }
+            Panel(fontScale = 1.3f) {
+                AgentAppTheme(appearance, applyInterfaceScale = true) { AppearanceSettingsScreen(onBack = {}) }
+            }.use { panel ->
+                panel.await { panel.texts().contains("高自由度 DIY") }
+                panel.click("高自由度 DIY")
+                panel.scrollUntil("玻璃材质、圆角、切边与投影", requireVisible = true)
+                panel.click("玻璃材质、圆角、切边与投影")
+                panel.scrollUntil("模糊效果", requireVisible = true)
+                assertTrue(panel.texts().contains("模糊效果"))
             }
         }
     }

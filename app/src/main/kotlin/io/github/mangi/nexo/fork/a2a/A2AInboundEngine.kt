@@ -6,18 +6,28 @@ import io.github.mangi.nexo.agent.model.AgentModelClient
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
-import java.util.UUID
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlinx.coroutines.runBlocking
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.JsonObject
@@ -33,9 +43,15 @@ internal class A2AInboundEngine(
     private val tasks: A2AInboundTaskHandler,
     private val bindAddress: String = DEFAULT_BIND_ADDRESS,
     private val advertisedEndpointProvider: () -> String? = { null },
-    private val runtimeBootstrap: (() -> Unit)? = null,
     private val accessProvider: (String) -> A2AToolAccess = { A2AToolAccess.readOnly(it) },
     private val peerObserver: (String) -> Unit = {},
+    private val replayGuard: A2AReplayGuard = A2AReplayGuard(),
+    private val requireReplayProtection: () -> Boolean = {
+        advertisedEndpointProvider() != null || bindAddress != DEFAULT_BIND_ADDRESS
+    },
+    private val allowLanClients: Boolean = bindAddress != DEFAULT_BIND_ADDRESS,
+    private val additionalTokensProvider: () -> List<String> = { emptyList() },
+    private val fallbackHostProvider: () -> String? = { null },
 ) {
     constructor(
         context: Context,
@@ -48,7 +64,6 @@ internal class A2AInboundEngine(
             dao = A2ADatabase.get(context.applicationContext).dao(),
             executor = AgentRuntimeA2AInboundExecutor(context.applicationContext),
         ),
-        runtimeBootstrap = { A2ARuntimeBootstrap.ensure(context.applicationContext) },
     )
 
     constructor(
@@ -59,6 +74,13 @@ internal class A2AInboundEngine(
         advertisedEndpointProvider: () -> String? = { null },
         accessProvider: (String) -> A2AToolAccess = { A2AToolAccess.readOnly(it) },
         peerObserver: (String) -> Unit = {},
+        replayGuard: A2AReplayGuard = A2AReplayGuard(),
+        requireReplayProtection: () -> Boolean = {
+            advertisedEndpointProvider() != null || bindAddress != DEFAULT_BIND_ADDRESS
+        },
+        allowLanClients: Boolean = bindAddress != DEFAULT_BIND_ADDRESS,
+        additionalTokensProvider: () -> List<String> = { emptyList() },
+        fallbackHostProvider: () -> String? = { null },
     ) : this(
         port = port,
         bearerTokenProvider = bearerTokenProvider,
@@ -68,9 +90,13 @@ internal class A2AInboundEngine(
         ),
         bindAddress = bindAddress,
         advertisedEndpointProvider = advertisedEndpointProvider,
-        runtimeBootstrap = { A2ARuntimeBootstrap.ensure(context.applicationContext) },
         accessProvider = accessProvider,
         peerObserver = peerObserver,
+        replayGuard = replayGuard,
+        requireReplayProtection = requireReplayProtection,
+        allowLanClients = allowLanClients,
+        additionalTokensProvider = additionalTokensProvider,
+        fallbackHostProvider = fallbackHostProvider,
     )
 
     /** Test and legacy-compatible constructor for a synchronous message-only endpoint. */
@@ -84,38 +110,61 @@ internal class A2AInboundEngine(
         tasks = LegacyA2AInboundMessageHandler(complete),
     )
     private val running = AtomicBoolean(false)
-    private val workers: ExecutorService = ThreadPoolExecutor(
-        MAX_CLIENTS,
-        MAX_CLIENTS,
-        30L,
-        TimeUnit.SECONDS,
-        ArrayBlockingQueue(MAX_QUEUED_CLIENTS),
-    ) { runnable ->
-        Thread(runnable, "nexo-a2a-client").apply {
-            isDaemon = true
-            setUncaughtExceptionHandler { thread, failure ->
-                warn("Uncaught A2A worker failure on ${thread.name}", failure)
-            }
-        }
-    }.apply { allowCoreThreadTimeOut(true) }
+    private val admittedConnections = AtomicInteger(0)
+    private val concurrencySlots = Semaphore(MAX_CLIENTS)
+    private val activeSockets: MutableSet<Socket> = Collections.newSetFromMap(ConcurrentHashMap())
+    private val engineExceptionHandler = CoroutineExceptionHandler { _, failure ->
+        warn("Uncaught A2A coroutine failure", failure)
+    }
+    @Volatile
+    private var engineScope: CoroutineScope = newEngineScope()
+    @Volatile
+    private var recoveryDeferred: Deferred<Int>? = null
+    @Volatile
     private var serverSocket: ServerSocket? = null
+
+    private fun newEngineScope(): CoroutineScope =
+        CoroutineScope(SupervisorJob() + Dispatchers.IO + engineExceptionHandler)
+
+    suspend fun startSuspend() {
+        check(running.compareAndSet(false, true)) { "A2A inbound server is already running" }
+        val scope = newEngineScope()
+        engineScope = scope
+        recoveryDeferred = null
+        try {
+            withContext(Dispatchers.IO) { tasks.recoverPendingTasks() }
+            bindAndAccept(scope)
+        } catch (failure: Throwable) {
+            running.set(false)
+            scope.cancel()
+            throw failure
+        }
+    }
 
     fun start() {
         check(running.compareAndSet(false, true)) { "A2A inbound server is already running" }
+        val scope = newEngineScope()
+        engineScope = scope
         try {
-            runBlocking { tasks.recoverPendingTasks() }
-            val socket = ServerSocket().apply {
-                reuseAddress = true
-                bind(InetSocketAddress(bindAddress, port), MAX_BACKLOG)
-            }
-            serverSocket = socket
-            Thread({ acceptLoop(socket) }, "nexo-a2a-accept").apply {
-                isDaemon = true
-                start()
-            }
+            recoveryDeferred = scope.async(Dispatchers.IO) { tasks.recoverPendingTasks() }
+            bindAndAccept(scope)
         } catch (failure: Throwable) {
             running.set(false)
+            recoveryDeferred = null
+            scope.cancel()
             throw failure
+        }
+    }
+
+    private fun bindAndAccept(scope: CoroutineScope) {
+        val socket = ServerSocket().apply {
+            reuseAddress = true
+            bind(InetSocketAddress(bindAddress, port), MAX_BACKLOG)
+        }
+        serverSocket = socket
+        Thread({ acceptLoop(socket, scope) }, "nexo-a2a-accept").apply {
+            isDaemon = true
+            start()
         }
     }
 
@@ -123,11 +172,14 @@ internal class A2AInboundEngine(
         if (!running.compareAndSet(true, false)) return
         runCatching { serverSocket?.close() }
         serverSocket = null
-        workers.shutdownNow()
+        recoveryDeferred = null
+        activeSockets.toList().forEach { it.closeQuietly() }
+        activeSockets.clear()
+        engineScope.cancel()
         tasks.close()
     }
 
-    private fun acceptLoop(socket: ServerSocket) {
+    private fun acceptLoop(socket: ServerSocket, scope: CoroutineScope) {
         while (running.get() && !socket.isClosed) {
             val client = try {
                 socket.accept()
@@ -136,13 +188,33 @@ internal class A2AInboundEngine(
             } catch (_: Throwable) {
                 continue
             }
-            runCatching {
-                workers.execute {
-                    runCatching { handle(client) }.onFailure { failure ->
+            val admitted = admittedConnections.incrementAndGet()
+            if (admitted > MAX_ADMITTED_CLIENTS || !running.get()) {
+                admittedConnections.decrementAndGet()
+                runCatching {
+                    val body = errorResponse(null, -32029, "Too many concurrent A2A requests")
+                    writeResponse(client, 429, body)
+                }.onFailure { client.closeQuietly() }
+                continue
+            }
+            val launched = runCatching {
+                scope.launch(Dispatchers.IO) {
+                    try {
+                        concurrencySlots.withPermit {
+                            handle(client)
+                        }
+                    } catch (cancelled: CancellationException) {
+                        client.closeQuietly()
+                        throw cancelled
+                    } catch (failure: Throwable) {
                         warn("A2A connection closed after failure", failure)
+                    } finally {
+                        admittedConnections.decrementAndGet()
                     }
                 }
-            }.onFailure {
+            }.getOrNull()
+            if (launched == null) {
+                admittedConnections.decrementAndGet()
                 runCatching {
                     val body = errorResponse(null, -32029, "Too many concurrent A2A requests")
                     writeResponse(client, 429, body)
@@ -151,13 +223,17 @@ internal class A2AInboundEngine(
         }
     }
 
-    private fun handle(socket: Socket) {
+    private suspend fun awaitRecovery() {
+        recoveryDeferred?.await()
+    }
+
+    private suspend fun handle(socket: Socket) {
+        activeSockets.add(socket)
         try {
-            if (!socket.inetAddress.isLoopbackAddress) {
+            if (!isAllowedClientAddress(socket.inetAddress, allowLanClients)) {
                 socket.closeQuietly()
                 return
             }
-            runtimeBootstrap?.invoke()
             socket.use { connection ->
                 connection.soTimeout = READ_TIMEOUT_MS
             val input = BufferedInputStream(connection.getInputStream())
@@ -182,7 +258,7 @@ internal class A2AInboundEngine(
                 return@use writeResponse(
                     connection,
                     200,
-                    agentCardJson(),
+                    agentCardJson(requestHost = headers["host"]),
                     origin = origin,
                 )
             }
@@ -212,10 +288,25 @@ internal class A2AInboundEngine(
                     extraHeaders = mapOf("WWW-Authenticate" to "Bearer"),
                 )
             }
-            // A display header is not an authenticated node identity. This transport currently
-            // has one credential, so all authority must remain bound to that credential.
+            val replayCheck = replayGuard.validate(
+                peerId = peerId,
+                timestampHeader = headers[A2AReplayGuard.HEADER_TIMESTAMP.lowercase()],
+                nonceHeader = headers[A2AReplayGuard.HEADER_NONCE.lowercase()],
+                requireHeaders = requireReplayProtection(),
+            )
+            if (replayCheck is A2AReplayGuard.ReplayCheckResult.Rejected) {
+                return@use writeResponse(
+                    connection,
+                    401,
+                    errorResponse(null, -32002, "${replayCheck.code}: ${replayCheck.message}"),
+                    origin = origin,
+                )
+            }
+            // A display header is not an authenticated node identity. Authority remains strictly
+            // bound to the authenticated credential (default or per-peer Bearer token).
             val access = accessProvider(peerId)
             peerObserver(peerId)
+            awaitRecovery()
 
             val rawBody = body.toString(Charsets.UTF_8)
             val requestId = extractRpcId(rawBody)
@@ -226,19 +317,27 @@ internal class A2AInboundEngine(
                 handleStreamingRpc(connection, rawBody, origin, access)
                 return@use
             }
-            val response = runCatching { handleRpc(rawBody, access) }.getOrElse { failure ->
+            val response = try {
+                handleRpc(rawBody, access)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
                 errorResponse(requestId, -32603, failure.message ?: "A2A request failed")
             }
                 writeResponse(connection, 200, response, origin = origin)
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (failure: Throwable) {
             // A peer closing early is a connection-local event. It must never escape the worker
             // or be mistaken for a process-wide service failure.
             warn("A2A peer connection ended before a response was delivered", failure)
+        } finally {
+            activeSockets.remove(socket)
         }
     }
 
-    private fun handleRpc(raw: String, access: A2AToolAccess): String {
+    private suspend fun handleRpc(raw: String, access: A2AToolAccess): String {
         val request = runCatching { A2A_JSON.decodeFromString<A2AJsonRpcRequest>(raw) }
             .getOrElse { failure -> return errorResponse(null, -32700, failure.message ?: "Invalid JSON-RPC") }
         if (request.jsonrpc != "2.0") return errorResponse(request.id, -32600, "Invalid JSON-RPC version")
@@ -252,45 +351,56 @@ internal class A2AInboundEngine(
         }
     }
 
-    private fun handleSendMessage(request: A2AJsonRpcRequest, access: A2AToolAccess): String {
+    private suspend fun handleSendMessage(request: A2AJsonRpcRequest, access: A2AToolAccess): String {
         val params = runCatching {
             A2A_JSON.decodeFromJsonElement<A2ASendMessageRequest>(request.params)
         }.getOrElse { failure -> return errorResponse(request.id, -32602, failure.message ?: "Invalid params") }
-        val response = runCatching { runBlocking { tasks.sendMessage(params, access) } }
-            .getOrElse { failure -> return errorResponse(request.id, -32603, failure.message ?: "A2A request failed") }
+        val response = try {
+            tasks.sendMessage(params, access)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Throwable) {
+            return errorResponse(request.id, -32603, failure.message ?: "A2A request failed")
+        }
         val result = A2A_JSON.encodeToJsonElement(response).toJsonObject()
         return A2A_JSON.encodeToString(A2AJsonRpcResponse(id = request.id, result = result))
     }
 
-    private fun handleGetTask(request: A2AJsonRpcRequest, access: A2AToolAccess): String {
+    private suspend fun handleGetTask(request: A2AJsonRpcRequest, access: A2AToolAccess): String {
         if (!tasks.persistentTasks) return errorResponse(request.id, -32601, "GetTask is unavailable")
         val params = runCatching {
             A2A_JSON.decodeFromJsonElement<A2AGetTaskRequest>(request.params)
         }.getOrElse { failure -> return errorResponse(request.id, -32602, failure.message ?: "Invalid params") }
-        val task = runCatching { runBlocking {
+        val task = try {
             tasks.authorizeTask(params.id, access.peerId)
             tasks.getTask(params.id, params.historyLength)
-        } }
-            .getOrElse { failure -> return errorResponse(request.id, -32602, failure.message ?: "Unknown task") }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Throwable) {
+            return errorResponse(request.id, -32602, failure.message ?: "Unknown task")
+        }
         val result = A2A_JSON.encodeToJsonElement(task).toJsonObject()
         return A2A_JSON.encodeToString(A2AJsonRpcResponse(id = request.id, result = result))
     }
 
-    private fun handleCancelTask(request: A2AJsonRpcRequest, access: A2AToolAccess): String {
+    private suspend fun handleCancelTask(request: A2AJsonRpcRequest, access: A2AToolAccess): String {
         if (!tasks.persistentTasks) return errorResponse(request.id, -32601, "CancelTask is unavailable")
         val params = runCatching {
             A2A_JSON.decodeFromJsonElement<A2ACancelTaskRequest>(request.params)
         }.getOrElse { failure -> return errorResponse(request.id, -32602, failure.message ?: "Invalid params") }
-        val task = runCatching { runBlocking {
+        val task = try {
             tasks.authorizeTask(params.id, access.peerId)
             tasks.cancelTask(params.id)
-        } }
-            .getOrElse { failure -> return errorResponse(request.id, -32602, failure.message ?: "Unknown task") }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Throwable) {
+            return errorResponse(request.id, -32602, failure.message ?: "Unknown task")
+        }
         val result = A2A_JSON.encodeToJsonElement(task).toJsonObject()
         return A2A_JSON.encodeToString(A2AJsonRpcResponse(id = request.id, result = result))
     }
 
-    private fun handleStreamingRpc(
+    private suspend fun handleStreamingRpc(
         socket: Socket,
         raw: String,
         origin: String?,
@@ -304,39 +414,39 @@ internal class A2AInboundEngine(
             writeResponse(socket, 200, errorResponse(request.id, -32600, "Invalid JSON-RPC version"), origin = origin)
             return
         }
-        runBlocking {
-            checkPeerActive(access.peerId)
-            val output = socket.getOutputStream().buffered()
-            writeEventStreamHeaders(output, origin)
-            runCatching {
-                when (canonicalRpcMethod(request.method)) {
-                    "SendStreamingMessage" -> {
-                        val params = A2A_JSON.decodeFromJsonElement<A2ASendMessageRequest>(request.params)
-                        val configuration = (params.configuration ?: A2ASendMessageConfiguration())
-                            .copy(returnImmediately = true)
-                        val response = tasks.sendMessage(params.copy(configuration = configuration), access)
-                        val task = response.task
-                        if (task != null) {
-                            streamTask(output, request.id, task, access.peerId)
-                        } else {
-                            val result = A2A_JSON.encodeToJsonElement(response).toJsonObject()
-                            writeSseEvent(output, A2A_JSON.encodeToString(A2AJsonRpcResponse(id = request.id, result = result)))
-                        }
+        checkPeerActive(access.peerId)
+        val output = socket.getOutputStream().buffered()
+        writeEventStreamHeaders(output, origin)
+        try {
+            when (canonicalRpcMethod(request.method)) {
+                "SendStreamingMessage" -> {
+                    val params = A2A_JSON.decodeFromJsonElement<A2ASendMessageRequest>(request.params)
+                    val configuration = (params.configuration ?: A2ASendMessageConfiguration())
+                        .copy(returnImmediately = true)
+                    val response = tasks.sendMessage(params.copy(configuration = configuration), access)
+                    val task = response.task
+                    if (task != null) {
+                        streamTask(output, request.id, task, access.peerId)
+                    } else {
+                        val result = A2A_JSON.encodeToJsonElement(response).toJsonObject()
+                        writeSseEvent(output, A2A_JSON.encodeToString(A2AJsonRpcResponse(id = request.id, result = result)))
                     }
-                    "SubscribeToTask" -> {
-                        if (!tasks.persistentTasks) error("SubscribeToTask is unavailable")
-                        val params = A2A_JSON.decodeFromJsonElement<A2AGetTaskRequest>(request.params)
-                        tasks.authorizeTask(params.id, access.peerId)
-                        streamTask(output, request.id, tasks.getTask(params.id, params.historyLength), access.peerId)
-                    }
-                    else -> error("Unsupported streaming method")
                 }
-            }.onFailure { failure ->
-                val error = errorResponse(request.id, -32603, failure.message ?: "A2A stream failed")
-                runCatching { writeSseEvent(output, error) }
+                "SubscribeToTask" -> {
+                    if (!tasks.persistentTasks) error("SubscribeToTask is unavailable")
+                    val params = A2A_JSON.decodeFromJsonElement<A2AGetTaskRequest>(request.params)
+                    tasks.authorizeTask(params.id, access.peerId)
+                    streamTask(output, request.id, tasks.getTask(params.id, params.historyLength), access.peerId)
+                }
+                else -> error("Unsupported streaming method")
             }
-            runCatching { output.flush() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Throwable) {
+            val error = errorResponse(request.id, -32603, failure.message ?: "A2A stream failed")
+            runCatching { writeSseEvent(output, error) }
         }
+        runCatching { output.flush() }
     }
 
     private suspend fun streamTask(
@@ -413,10 +523,8 @@ internal class A2AInboundEngine(
         else -> method
     }
 
-    private fun agentCardJson(): String {
-        val endpoint = advertisedEndpointProvider()
-            ?.takeIf(A2AInboundConfigStore::isValidAdvertisedEndpoint)
-            ?: "http://127.0.0.1:$port/a2a"
+    private fun agentCardJson(requestHost: String? = null): String {
+        val endpoint = resolveAgentCardEndpoint(requestHost)
         val authRequirement = buildJsonObject { put("bearerAuth", kotlinx.serialization.json.JsonArray(emptyList())) }
         val card = A2AAgentCard(
             name = "Nexo on this device",
@@ -455,6 +563,55 @@ internal class A2AInboundEngine(
         return A2A_JSON.encodeToString(card)
     }
 
+    private fun resolveAgentCardEndpoint(requestHost: String?): String {
+        advertisedEndpointProvider()
+            ?.takeIf(A2AInboundConfigStore::isValidAdvertisedEndpoint)
+            ?.let { return it }
+        sanitizeRequestHostEndpoint(requestHost)?.let { return it }
+        fallbackHostProvider()
+            ?.trim()
+            ?.takeIf(String::isNotEmpty)
+            ?.let { host ->
+                val formatted = if (host.contains(':') && !host.startsWith('[')) "[$host]" else host
+                "http://$formatted:$port/a2a".takeIf(A2AInboundConfigStore::isValidAdvertisedEndpoint)
+            }
+            ?.let { return it }
+        return "http://127.0.0.1:$port/a2a"
+    }
+
+    private fun sanitizeRequestHostEndpoint(requestHost: String?): String? {
+        val raw = requestHost?.trim()?.takeIf(String::isNotEmpty) ?: return null
+        if (raw.any { it.isWhitespace() || it.isISOControl() || it in "/?@#\\" }) return null
+        val (hostPart, portPart) = if (raw.startsWith('[')) {
+            val closeIdx = raw.indexOf(']')
+            if (closeIdx <= 1) return null
+            val h = raw.substring(1, closeIdx)
+            val rest = raw.substring(closeIdx + 1)
+            val p = when {
+                rest.isEmpty() -> null
+                rest.startsWith(':') -> rest.substring(1)
+                else -> return null
+            }
+            h to p
+        } else {
+            val colon = raw.lastIndexOf(':')
+            if (colon >= 0) {
+                if (raw.indexOf(':') != colon) return null
+                raw.substring(0, colon) to raw.substring(colon + 1)
+            } else {
+                raw to null
+            }
+        }
+        if (hostPart.isBlank() || !isAllowedPrivateHttpHost(hostPart)) return null
+        val resolvedPort = if (portPart != null) {
+            portPart.toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+        } else {
+            port
+        }
+        val formattedHost = if (hostPart.contains(':')) "[$hostPart]" else hostPart
+        return "http://$formattedHost:$resolvedPort/a2a".takeIf(A2AInboundConfigStore::isValidAdvertisedEndpoint)
+    }
+
     private fun errorResponse(id: String?, code: Int, message: String): String =
         A2A_JSON.encodeToString(
             A2AJsonRpcResponse(
@@ -469,21 +626,32 @@ internal class A2AInboundEngine(
         }
     }.getOrNull()
 
+    private fun activeTokens(): List<String> = buildList {
+        bearerTokenProvider().trim().takeIf(String::isNotEmpty)?.let(::add)
+        additionalTokensProvider().forEach { candidate ->
+            candidate.trim().takeIf(String::isNotEmpty)?.let(::add)
+        }
+    }
+
     private fun authenticatedPeer(header: String?): String? {
-        val expected = bearerTokenProvider().trim()
-        if (expected.isEmpty()) return null
+        val candidates = activeTokens()
+        if (candidates.isEmpty()) return null
         val supplied = header?.takeIf { it.startsWith("Bearer ", ignoreCase = true) }
             ?.substringAfter(' ')?.trim().orEmpty()
-        val matches = supplied.isNotEmpty() && java.security.MessageDigest.isEqual(
-            supplied.toByteArray(Charsets.UTF_8),
-            expected.toByteArray(Charsets.UTF_8),
-        )
-        return if (matches) A2AAccessPolicyStore.tokenPeerId(expected) else null
+        if (supplied.isEmpty()) return null
+        val suppliedBytes = supplied.toByteArray(Charsets.UTF_8)
+        var matchedToken: String? = null
+        for (expected in candidates) {
+            if (java.security.MessageDigest.isEqual(suppliedBytes, expected.toByteArray(Charsets.UTF_8))) {
+                matchedToken = expected
+            }
+        }
+        return matchedToken?.let(A2AAccessPolicyStore::tokenPeerId)
     }
 
     private fun checkPeerActive(peerId: String) {
-        val token = bearerTokenProvider().trim()
-        check(token.isNotEmpty() && A2AAccessPolicyStore.tokenPeerId(token) == peerId) { "A2A credential revoked" }
+        val active = activeTokens().any { A2AAccessPolicyStore.tokenPeerId(it) == peerId }
+        check(active) { "A2A credential revoked" }
     }
 
     private fun readHeaders(input: InputStream): Map<String, String>? {
@@ -568,6 +736,7 @@ internal class A2AInboundEngine(
         private const val DEFAULT_BIND_ADDRESS = A2ABindAddress
         private const val MAX_CLIENTS = 4
         private const val MAX_QUEUED_CLIENTS = 16
+        private const val MAX_ADMITTED_CLIENTS = MAX_CLIENTS + MAX_QUEUED_CLIENTS
         private const val MAX_BACKLOG = 32
         private const val READ_TIMEOUT_MS = 10_000
         private const val MAX_LINE_BYTES = 8 * 1024
@@ -586,6 +755,15 @@ internal class A2AInboundEngine(
             runCatching { Log.w(LOG_TAG, message, failure) }
         }
     }
+}
+
+internal fun isAllowedClientAddress(address: InetAddress, allowLanClients: Boolean): Boolean {
+    if (address.isLoopbackAddress) return true
+    if (!allowLanClients) return false
+    return address.isSiteLocalAddress ||
+        address.isLinkLocalAddress ||
+        address.isA2ALanAddress() ||
+        address.isA2ATailnetAddress()
 }
 
 private fun Socket.closeQuietly() {

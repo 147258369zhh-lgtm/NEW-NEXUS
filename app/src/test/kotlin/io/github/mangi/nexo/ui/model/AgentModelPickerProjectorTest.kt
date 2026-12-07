@@ -14,7 +14,7 @@ import org.junit.Test
 
 class AgentModelPickerProjectorTest {
     @Test
-    fun project_showsDisabledProvidersAndModelsWithoutSelectingThem() {
+    fun project_excludesDisabledProvidersAndModelsStrictly() {
         val selected = model(id = "model-selected", displayName = "GPT 5.6", contextWindowOverride = 1_050_000)
         val providers = listOf(
             provider(
@@ -46,10 +46,8 @@ class AgentModelPickerProjectorTest {
         )
 
         val models = result.providerGroups.flatMap { it.models }
-        assertEquals(setOf("disabled-provider", "no-enabled-models", "openai"), result.providerGroups.map { it.providerId }.toSet())
-        assertEquals(listOf(selected.id), models.filter { it.canSelect }.map { it.id })
-        assertEquals("服务商已停用", models.first { it.id == "hidden-provider-model" }.selectionIssue)
-        assertEquals("模型已停用", models.first { it.id == "disabled-model" }.selectionIssue)
+        assertEquals(listOf("openai"), result.providerGroups.map { it.providerId })
+        assertEquals(listOf(selected.id), models.map { it.id })
         assertEquals(selected.id, result.selectedModel?.id)
         assertEquals(1_050_000, result.selectedModel?.contextWindow)
     }
@@ -73,8 +71,7 @@ class AgentModelPickerProjectorTest {
             selectedModelId = selected.id,
         )
 
-        assertEquals(setOf("missing-key", "configured"), result.providerGroups.map { it.providerId }.toSet())
-        assertEquals("连接未配置", result.providerGroups.first { it.providerId == "missing-key" }.models.single().selectionIssue)
+        assertEquals(listOf("configured"), result.providerGroups.map { it.providerId })
         assertEquals("available", result.selectedModel?.id)
         assertEquals("configured", result.selectedModel?.providerId)
     }
@@ -131,7 +128,7 @@ class AgentModelPickerProjectorTest {
             selectedModelId = null,
         )
 
-        assertEquals("不支持的连接方式", result.providerGroups.single().models.single().selectionIssue)
+        assertEquals(emptyList<AgentModelProviderGroupUi>(), result.providerGroups)
         assertNull(result.selectedModel)
     }
 
@@ -305,9 +302,7 @@ class AgentModelPickerProjectorTest {
         assertNull(providers.enabledModel(image.id))
         val picker = AgentModelPickerProjector.project(providers, "image-route", image.id)
         val options = picker.providerGroups.flatMap { it.models }
-        assertEquals(listOf(image.id, chat.id), options.map { it.id })
-        assertEquals(listOf(CatalogCapability.IMAGE_GENERATION), options.first().capabilities)
-        assertEquals(false, options.first().canSelect)
+        assertEquals(listOf(chat.id), options.map { it.id })
         assertEquals(chat.id, picker.selectedModel?.id)
     }
 
@@ -323,9 +318,7 @@ class AgentModelPickerProjectorTest {
         val state = AgentModelPickerProjector.project(providers, "remote", asr.id, health)
         val options = state.providerGroups.single().models.associateBy { it.id }
 
-        assertEquals(listOf(CatalogCapability.ASR), options.getValue(asr.id).capabilities)
-        assertEquals(listOf(CatalogCapability.TTS), options.getValue(tts.id).capabilities)
-        assertNull(options.getValue(asr.id).health)
+        assertEquals(setOf(chat.id), options.keys)
         assertEquals(chat.id, state.selectedModel?.id)
         assertEquals(listOf(CatalogCapability.TEXT, CatalogCapability.TOOLS, CatalogCapability.VISION), state.selectedModel?.capabilities)
         assertEquals(verified, state.selectedModel?.health)

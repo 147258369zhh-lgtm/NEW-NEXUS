@@ -50,7 +50,7 @@
     <string name="linux_toolbox_profile_go_summary">Build and run Go programs.</string>
     <string name="linux_toolbox_profile_frida">Frida</string>
     <string name="linux_toolbox_frida_unverified">No working Frida client detected</string>
-    <string name="linux_toolbox_profile_playwright">Playwright</string>
+    <string name="linux_toolbox_profile_playwright">Playwright Browser</string>
     <string name="linux_toolbox_profile_rust">Rust</string>
     <string name="linux_toolbox_profile_rust_summary">Build programs with the Rust toolchain and Cargo.</string>
     <string name="linux_toolbox_profile_java">Java</string>
@@ -99,4 +99,7 @@
     <string name="linux_toolbox_profile_database_clients">Database clients</string>
     <string name="linux_toolbox_profile_file_sync">File synchronization</string>
     <string name="linux_toolbox_profile_vector_graphics">SVG conversion</string>
+    <string name="linux_toolbox_profile_ai_web_service">AI &amp; Web Services</string>
+    <string name="linux_toolbox_profile_doc_convert">Document Conversion</string>
+    <string name="linux_toolbox_profile_cloud_git_sync">Cloud Sync &amp; Git CLI</string>
 </resources>

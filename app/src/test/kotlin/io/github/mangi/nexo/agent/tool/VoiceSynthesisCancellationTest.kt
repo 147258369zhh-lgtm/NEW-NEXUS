@@ -25,7 +25,7 @@ class VoiceSynthesisCancellationTest {
         SpeechSettingsRepository.save(SpeechSettings(tts = TtsProvider.QWEN))
         val controller = AgentRunController()
         val entered = CountDownLatch(1); val released = CountDownLatch(1)
-        val result = async(Dispatchers.IO) { runCatching { RuntimeInvocationScope.withController(controller) {
+        val result = async(Dispatchers.IO) { runCatching { RuntimeInvocationScope.withControllerSuspend(controller) {
             VoiceSynthesisTool.executeOwned(context, JSONObject().put("text", "fixture speech"),
                 credentialsProvider = { SpeechCredentials(qwenTts = "fixture-key") }) { _, _, _, _ ->
                 entered.countDown()

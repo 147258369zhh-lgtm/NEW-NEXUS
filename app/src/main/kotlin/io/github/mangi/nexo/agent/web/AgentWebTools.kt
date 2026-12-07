@@ -13,7 +13,7 @@ import org.json.JSONObject
 internal class AgentWebTools(
     private val transport: WebHttpTransport,
     private val localNetworkAccess: () -> String = { "unknown" },
-    private val runtimeConfig: () -> WebToolsRuntimeConfig = { WebToolsRuntimeConfig() },
+    private val runtimeConfig: suspend () -> WebToolsRuntimeConfig = { WebToolsRuntimeConfig() },
     private val now: () -> Instant = Instant::now,
 ) : Closeable {
     private data class Snapshot(
@@ -30,7 +30,7 @@ internal class AgentWebTools(
     private val closed = AtomicBoolean(false)
     private val documents = LinkedHashMap<String, Snapshot>(8, 0.75f, true)
 
-    fun execute(name: String, args: JSONObject): String = try {
+    suspend fun execute(name: String, args: JSONObject): String = try {
         ensureActive()
         when (name) {
             "web_search" -> search(args)
@@ -49,7 +49,7 @@ internal class AgentWebTools(
         failure(name, "INVALID_ARGUMENT", "网页工具参数不在允许范围内").toString()
     }
 
-    private fun search(args: JSONObject): JSONObject {
+    private suspend fun search(args: JSONObject): JSONObject {
         val limit = args.optInt("max_results", 5)
         val query = args.getString("query")
         val config = runtimeConfig()
@@ -128,7 +128,7 @@ internal class AgentWebTools(
         return PublicWebSearch.parse(decoded.text, response.finalUrl, limit, ::ensureActive)
     }
 
-    private fun fetch(args: JSONObject): JSONObject {
+    private suspend fun fetch(args: JSONObject): JSONObject {
         if (args.has("url") == args.has("document_id")) throw WebRequestException("INVALID_ARGUMENT", "url 与 document_id 必须且只能提供一个")
         val offset = args.optInt("offset_chars", 0)
         val maxChars = args.optInt("max_chars", 12_000)

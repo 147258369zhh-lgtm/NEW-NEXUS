@@ -17,6 +17,7 @@ android {
 
 dependencies {
     api(project(":run-metrics"))
+    implementation(project(":ui-foundation"))
     api(libs.miuix.ui)
     testImplementation(libs.junit)
 }

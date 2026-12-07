@@ -69,7 +69,9 @@ fun <T : Any> ChatTimelineList(
         contentPadding = PaddingValues(top = topPadding, bottom = bottomInset + 16.dp),
         overscrollEffect = null,
     ) {
-        if (historyBoundary != null) item(key = ChatHistoryBoundaryKey) { historyBoundary() }
+        if (historyBoundary != null) {
+            item(key = ChatHistoryBoundaryKey, contentType = ChatHistoryBoundaryKey) { historyBoundary() }
+        }
         items(
             items = entries,
             key = { it.key },
@@ -91,6 +93,8 @@ fun <T : Any> ChatTimelineList(
                 is AgentTimelineEntry.WorkProcess -> workProcessItem(entry, itemModifier)
             }
         }
-        item(key = ChatBottomSentinelKey) { Spacer(Modifier.fillMaxWidth().height(1.dp)) }
+        item(key = ChatBottomSentinelKey, contentType = ChatBottomSentinelKey) {
+            Spacer(Modifier.fillMaxWidth().height(1.dp))
+        }
     }
 }

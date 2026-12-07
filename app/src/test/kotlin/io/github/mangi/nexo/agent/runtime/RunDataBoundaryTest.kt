@@ -119,4 +119,98 @@ class RunDataBoundaryTest {
         assertEquals("complete", complete(RunDataBoundary(), false, send).getString("resultType"))
         assertEquals(1, sends)
     }
+
+    @Test fun localOtpPlaceholderFormFillIsExcludedFromSensitiveEgress() {
+        val boundary = RunDataBoundary()
+        boundary.recordResult("read_sms_code", """{"code":"{{OTP_1}}"}""", sensitive = true)
+        assertEquals(
+            null,
+            boundary.requiredAuthorization(
+                toolName = "type_text",
+                arguments = JSONObject().put("text", "{{OTP_1}}"),
+                effect = io.github.zhh_lgtm.nexo.kernel.api.EffectClass.GUI_ACTION,
+                host = io.github.zhh_lgtm.nexo.kernel.api.HostKind.NATIVE_ANDROID,
+                rootExecution = false,
+            ),
+        )
+        assertEquals(
+            null,
+            boundary.requiredAuthorization(
+                toolName = "browser_use",
+                arguments = JSONObject().put("action", "type").put("text", "{{OTP_1}}"),
+                effect = io.github.zhh_lgtm.nexo.kernel.api.EffectClass.GUI_ACTION,
+                host = io.github.zhh_lgtm.nexo.kernel.api.HostKind.NATIVE_ANDROID,
+                rootExecution = false,
+            ),
+        )
+        assertEquals(
+            RunDataBoundary.Reason.SENSITIVE_EGRESS,
+            boundary.requiredAuthorization(
+                toolName = "web_search",
+                arguments = JSONObject().put("query", "leak"),
+                effect = io.github.zhh_lgtm.nexo.kernel.api.EffectClass.EXTERNAL_SIDE_EFFECT,
+                host = io.github.zhh_lgtm.nexo.kernel.api.HostKind.NATIVE_ANDROID,
+                rootExecution = false,
+            ),
+        )
+    }
+
+    @Test fun privateReadOnlyTaintDoesNotStickForeverAcrossOlderRedactedOrCompactedTurns() {
+        val clipCall = AgentModelClient.ToolCall("clip1", "get_clipboard", "{}")
+
+        // 1. Sensitive clipboard read in Turn 1 followed by Turn 2 + Turn 3 -> expired for Run 3 (NORMAL).
+        val staleHistory = JSONArray()
+            .put(AgentConversationCodec.userTextMessage("读一下剪贴板").put("_nexo_history_run", "run-1"))
+            .put(AgentConversationCodec.assistantHistoryMessage(JSONObject().put("role", "assistant"), listOf(clipCall)).put("_nexo_history_run", "run-1"))
+            .put(AgentConversationCodec.toolResultMessage(clipCall, AgentModelClient.ToolResult("secret-token")).put("_nexo_history_run", "run-1"))
+            .put(JSONObject().put("role", "assistant").put("content", "已查看").put("_nexo_history_run", "run-1"))
+            .put(AgentConversationCodec.userTextMessage("现在帮我搜索天气").put("_nexo_history_run", "run-2"))
+            .put(JSONObject().put("role", "assistant").put("content", "晴天").put("_nexo_history_run", "run-2"))
+            .put(AgentConversationCodec.userTextMessage("继续查一下新闻").put("_nexo_history_run", "run-3"))
+
+        val staleBoundary = RunDataBoundary()
+        staleBoundary.recordHistory(staleHistory, activeRunId = "run-3")
+        assertEquals(io.github.zhh_lgtm.nexo.kernel.api.DataSensitivity.NORMAL, staleBoundary.sensitivity())
+        assertEquals(
+            null,
+            staleBoundary.requiredAuthorization(
+                toolName = "web_search",
+                arguments = JSONObject().put("query", "news"),
+                effect = io.github.zhh_lgtm.nexo.kernel.api.EffectClass.EXTERNAL_SIDE_EFFECT,
+                host = io.github.zhh_lgtm.nexo.kernel.api.HostKind.NATIVE_ANDROID,
+                rootExecution = false,
+            ),
+        )
+
+        // 2. Redacted placeholder from ChatHistoryPrivacy does NOT taint even in active window.
+        val redactedHistory = JSONArray()
+            .put(AgentConversationCodec.assistantHistoryMessage(JSONObject().put("role", "assistant"), listOf(clipCall)).put("_nexo_history_run", "run-1"))
+            .put(
+                AgentConversationCodec.toolResultMessage(
+                    clipCall,
+                    AgentModelClient.ToolResult("[敏感工具参数与原始结果仅供当前回合使用，未写入持久会话]"),
+                ).put("_nexo_history_run", "run-1"),
+            )
+        val redactedBoundary = RunDataBoundary()
+        redactedBoundary.recordHistory(redactedHistory, activeRunId = "run-1")
+        assertEquals(io.github.zhh_lgtm.nexo.kernel.api.DataSensitivity.NORMAL, redactedBoundary.sensitivity())
+
+        // 3. Context compaction summary clears prior unredacted taint.
+        val compactedHistory = JSONArray()
+            .put(AgentConversationCodec.assistantHistoryMessage(JSONObject().put("role", "assistant"), listOf(clipCall)))
+            .put(AgentConversationCodec.toolResultMessage(clipCall, AgentModelClient.ToolResult("raw-secret")))
+            .put(JSONObject().put("role", "user").put("content", "历史摘要").put("_nexo_context_summary", true))
+        val compactedBoundary = RunDataBoundary()
+        compactedBoundary.recordHistory(compactedHistory, activeRunId = "run-4")
+        assertEquals(io.github.zhh_lgtm.nexo.kernel.api.DataSensitivity.NORMAL, compactedBoundary.sensitivity())
+
+        // 4. Same active run with unredacted sensitive data STILL triggers PRIVATE_READ_ONLY / RL4.
+        val activeHistory = JSONArray()
+            .put(AgentConversationCodec.userTextMessage("读剪贴板并发送").put("_nexo_history_run", "run-5"))
+            .put(AgentConversationCodec.assistantHistoryMessage(JSONObject().put("role", "assistant"), listOf(clipCall)).put("_nexo_history_run", "run-5"))
+            .put(AgentConversationCodec.toolResultMessage(clipCall, AgentModelClient.ToolResult("raw-secret")).put("_nexo_history_run", "run-5"))
+        val activeBoundary = RunDataBoundary()
+        activeBoundary.recordHistory(activeHistory, activeRunId = "run-5")
+        assertEquals(io.github.zhh_lgtm.nexo.kernel.api.DataSensitivity.PRIVATE_READ_ONLY, activeBoundary.sensitivity())
+    }
 }

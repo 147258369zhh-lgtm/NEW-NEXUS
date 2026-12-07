@@ -81,39 +81,15 @@ internal fun linuxPackageInstallScript(
     repair: Boolean = false,
     offlineOnly: Boolean = false,
 ): String = buildString {
-    val alpine = distribution == LinuxDistribution.ALPINE
-    val helper = if (alpine) "/usr/local/bin/nexo-apk" else "/usr/local/bin/nexo-apt"
+    val helper = "/usr/local/bin/nexo-apt"
     val arguments = packages.joinToString(" ", transform = ::shellQuote)
-    append("set -e\nexport LC_ALL=C DEBIAN_FRONTEND=noninteractive\n")
-    if (!alpine) append(debianNoServiceStartScript())
+    append("set -e\nexport LANG=C.UTF-8 LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive\n")
+    append(debianNoServiceStartScript())
     append("printf %s ").append(shellQuote(mirrorScript)).append(" > ").append(helper).append("\nchmod 0755 ").append(helper).append('\n')
-    if (alpine && repair) appendLine("nexo_before=${'$'}(apk list --manifest)")
     append("printf 'NEXO_STAGE=DOWNLOADING\\n'\n")
     append(helper).append(" install ")
-    if (!alpine && offlineOnly) append("--offline ")
-    if (force && alpine) append("--upgrade ")
-    if (!alpine && (force || repair)) append("--reinstall ")
-    if (alpine) append("--progress-fd 2 ") else append("-o Dpkg::Use-Pty=0 -o APT::Status-Fd=2 ")
+    if (offlineOnly) append("--offline ")
+    if (force || repair) append("--reinstall ")
+    append("-o Dpkg::Use-Pty=0 -o APT::Status-Fd=2 ")
     append(arguments).append('\n')
-    if (alpine && repair) append(alpineRepairUnchangedPackagesScript(arguments))
 }
-
-/** Fix only named, already-installed packages whose version did not change during apk add. */
-private fun alpineRepairUnchangedPackagesScript(arguments: String): String = """
-    nexo_after=${'$'}(apk list --manifest)
-    nexo_package_version() {
-      printf '%s\n' "${'$'}1" | awk -v name="${'$'}2" '${'$'}1 == name { print ${'$'}2; exit }'
-    }
-    set --
-    for nexo_package in $arguments; do
-      nexo_old=${'$'}(nexo_package_version "${'$'}nexo_before" "${'$'}nexo_package")
-      nexo_new=${'$'}(nexo_package_version "${'$'}nexo_after" "${'$'}nexo_package")
-      if [ -n "${'$'}nexo_old" ] && [ "${'$'}nexo_old" = "${'$'}nexo_new" ]; then
-        set -- "${'$'}@" "${'$'}nexo_package"
-      fi
-    done
-    if [ "${'$'}#" -gt 0 ]; then
-      printf 'NEXO_STAGE=INSTALLING\n'
-      apk fix --reinstall --progress-fd 2 "${'$'}@"
-    fi
-""".trimIndent() + "\n"

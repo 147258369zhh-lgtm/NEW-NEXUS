@@ -25,8 +25,8 @@ class AgentPromptBuilderTest {
     @Test fun firstMediaRequestUsesOnlyTheSelectedInstancesProbe() {
         val media = io.github.mangi.nexo.agent.terminal.LinuxCapabilityCatalog.MEDIA
         val debian = files.newFolder("debian")
-        val alpine = files.newFolder("alpine")
-        for (root in listOf(debian, alpine)) root.resolve(io.github.mangi.nexo.agent.terminal.LinuxEnvironmentPaths.READY_MARKER).writeText("ready")
+        val otherDebian = files.newFolder("debian-other")
+        for (root in listOf(debian, otherDebian)) root.resolve(io.github.mangi.nexo.agent.terminal.LinuxEnvironmentPaths.READY_MARKER).writeText("ready")
         val bin = debian.resolve("usr/bin").apply { mkdirs() }
         bin.resolve("ffmpeg").createNewFile()
         val probe = bin.resolve("ffprobe")
@@ -37,9 +37,8 @@ class AgentPromptBuilderTest {
         val terminal = JSONArray().put(schema("terminal"))
         val discovery = JSONArray().put(schema("tool_search")).put(schema("tool_activate"))
         fun prompt(config: AgentModelClient.ModelConfig, root: java.io.File, task: String = "在本机压缩视频", tools: JSONArray = terminal): String {
-            val env = if (root == debian) TerminalEnvironment.DEBIAN else TerminalEnvironment.ALPINE
             val initial = AgentPromptBuilder.buildSystemMessages(config, SkillContext.EMPTY, AgentMemoryContext.DISABLED, false,
-                executionContext = TerminalExecutionContext(env, root.absolutePath, "/workspace"), taskPrompt = task)
+                executionContext = TerminalExecutionContext(TerminalEnvironment.DEBIAN, root.absolutePath, "/workspace"), taskPrompt = task)
             val wire = AgentPromptBuilder.forRequest(ProviderRequest(config, initial, tools))
             return if (config.isEmbeddedLocalTextModel()) LocalTextToolProtocol.projectMessages(wire.messages, tools, 2048).first.toString()
                 else wire.messages.toString()
@@ -50,7 +49,7 @@ class AgentPromptBuilderTest {
             assertTrue(prompt(config, debian).contains("已通过 FFmpeg 转码探测"))
             assertFalse(prompt(config, debian).contains(AgentPromptBuilder.LOCAL_HINT_TOOL))
             assertFalse(prompt(config, debian, tools = discovery).contains("已通过 FFmpeg 转码探测"))
-            assertTrue(prompt(config, alpine).contains("转码能力尚未确认"))
+            assertTrue(prompt(config, otherDebian).contains("转码能力尚未确认"))
             assertFalse(prompt(config, debian, "你好").contains("已通过 FFmpeg 转码探测"))
             assertFalse(prompt(config.copy(terminalTools = false), debian).contains("已通过 FFmpeg 转码探测"))
         }
@@ -675,6 +674,23 @@ class AgentPromptBuilderTest {
         assertTrue(withMemory.systemContents().any { it.contains("调用 memory_write") })
         assertFalse(withMemory.toString().contains("_nexo_prompt_required_tools"))
         assertEquals("当前用户原话", projection.getJSONObject(projection.length() - 1).getString("content"))
+    }
+
+    @Test
+    fun includesStructuredInspectionFirstAndNexoCliAndArtifactHandleGuidance() {
+        val config = modelConfig("", terminalTools = true, browserTools = true)
+        val contents = AgentPromptBuilder.buildSystemMessages(
+            config = config,
+            skillContext = SkillContext.EMPTY,
+            memoryContext = AgentMemoryContext.DISABLED,
+            rootAvailable = false,
+        )
+        val joined = contents.systemContents().joinToString("\n")
+        assertTrue(joined.contains("结构化检查优先"))
+        assertTrue(joined.contains("nexo capabilities"))
+        assertTrue(joined.contains("nexo-handle://"))
+        assertTrue(joined.contains("plugin(action=\"inspect\")"))
+        assertTrue(joined.contains("observe_screen"))
     }
 
     private fun modelConfig(

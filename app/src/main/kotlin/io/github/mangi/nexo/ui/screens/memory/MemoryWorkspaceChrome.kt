@@ -22,6 +22,7 @@ import io.github.mangi.nexo.ui.components.NexoSettingsCard
 import io.github.mangi.nexo.ui.components.NexoWindowListPopup
 import io.github.mangi.nexo.ui.components.nexoGlassDropdownColors
 import io.github.mangi.nexo.ui.components.scaledNexoCorner
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalNexoThemeTokens
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.DropdownImpl
@@ -34,7 +35,8 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Composable
 internal fun MemoryWorkspaceChromeCard(content: @Composable ColumnScope.() -> Unit) {
     val tokens = LocalNexoDesignTokens.current
-    val modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
+    val modifier = Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 4.dp)
     if (tokens.skin.isGlass) {
         NexoSettingsCard(modifier, insideMargin = PaddingValues(0.dp), content = content)
     } else {

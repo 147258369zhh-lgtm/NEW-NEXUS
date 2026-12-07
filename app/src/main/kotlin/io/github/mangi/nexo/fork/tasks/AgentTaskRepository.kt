@@ -65,10 +65,9 @@ internal class AgentTaskRepository(
         dao.deleteDefinitionIfIdle(definitionId)
     }
 
-    /** Queues one user-triggered execution without changing the recurring schedule. */
+    /** Queues one user-triggered execution without changing the recurring schedule (works even if paused). */
     suspend fun runNow(definitionId: String): String? {
         val definition = dao.definition(definitionId) ?: return null
-        if (!definition.enabled) return null
         val now = clock()
         val runId = idFactory()
         val inserted = dao.enqueueManual(

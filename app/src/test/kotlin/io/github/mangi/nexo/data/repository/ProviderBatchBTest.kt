@@ -68,7 +68,7 @@ class ProviderBatchBTest {
     fun selectingDefaultVideoModelAutoEnablesCloudTools() = runBlocking {
         val app = RuntimeEnvironment.getApplication()
         NexoDatabase.closeForTests()
-        app.deleteDatabase("nexo.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(app)
         SettingsDataStore.init(app)
         ProviderRepository.init(app, testProviderApiKeyCipher())
         try {

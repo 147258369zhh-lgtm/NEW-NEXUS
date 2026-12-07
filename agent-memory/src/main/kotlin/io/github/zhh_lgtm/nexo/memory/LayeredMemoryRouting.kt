@@ -3,7 +3,8 @@ package io.github.zhh_lgtm.nexo.memory
 /** Scope is access control. Layer is intent/retention, never a way to widen access. */
 object LayeredMemoryRouting {
     const val EXPERIENCE = "experience"
-    val storageLayers = setOf("core", "project", "task", "long_term", "working", "other", EXPERIENCE)
+    const val EPISODIC = "episodic"
+    val storageLayers = setOf("core", "project", "task", "long_term", "working", "other", EXPERIENCE, EPISODIC)
 
     private val lasting = Regex("^(?:以后|今后|从今以后|以后都|今后都)[，,：:\\s]*")
     private val temporary = Regex("这次|这回|本[次轮]|当前会话|仅限|一次性|本项目|这个项目|下次先")

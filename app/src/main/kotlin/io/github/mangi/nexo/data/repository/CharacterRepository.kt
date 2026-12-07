@@ -112,6 +112,7 @@ internal object CharacterRepository {
         get(id) ?: throw IllegalArgumentException("角色已不存在")
         dao().deleteCharacter(id)
         CharacterMemoryRepository.discard(appContext(), id)
+        CharacterPreferencesStore.remove(appContext(), id)
     }
 
     /** 新角色库播种一次默认角色；已有角色的库和删除过默认角色都不再播种。 */
@@ -135,19 +136,32 @@ internal object CharacterRepository {
     suspend fun import(input: InputStream): CharacterProfile = withContext(Dispatchers.IO) {
         val bytes = input.readRoleplayBytes()
         val png = CharacterCardPng.isPng(bytes)
+        val zip = !png && CharacterCardCodec.isCharxZip(bytes)
         try {
-            if (png) {
-                val card = CharacterCardPng.read(bytes)
-                // 保留原始 PNG 的非角色数据块，后续导出只替换角色定义块。
-                createStored(validated(card), bytes)
-            } else {
-                create(CharacterCardCodec.decodeBytes(bytes))
+            when {
+                png -> {
+                    val card = CharacterCardPng.read(bytes)
+                    // 保留原始 PNG 的非角色数据块，后续导出只替换角色定义块。
+                    createStored(validated(card), bytes)
+                }
+                zip -> {
+                    val (card, avatarBytes) = CharacterCardCodec.decodeCharxBytes(bytes)
+                    create(card, avatarBytes)
+                }
+                else -> create(CharacterCardCodec.decodeBytes(bytes))
             }
         } catch (failure: CharacterCardException) {
             throw failure
         } catch (failure: IllegalArgumentException) {
             throw CharacterCardException(if (png) "CARD_INVALID_PNG" else "CARD_INVALID_DATA", "角色卡数据无效", failure)
         }
+    }
+
+    suspend fun importLorebook(id: String, input: InputStream): Pair<CharacterProfile, Int> = withContext(Dispatchers.IO) {
+        val profile = get(id) ?: throw IllegalArgumentException("角色已不存在")
+        val bytes = input.readRoleplayBytes()
+        val (updatedCard, count) = CharacterCardCodec.mergeLorebookBytes(profile.card, bytes)
+        save(profile.copy(card = updatedCard)) to count
     }
 
     suspend fun export(id: String, format: CharacterCardFormat, output: OutputStream) = withContext(Dispatchers.IO) {
@@ -172,7 +186,7 @@ internal object CharacterRepository {
 
     suspend fun binding(id: String): RoleplayBinding {
         val profile = get(id) ?: throw IllegalArgumentException("角色已不存在")
-        val persona = persona()
+        val persona = CharacterPreferencesStore.resolvePersonaForCharacter(appContext(), id, persona())
         return RoleplayBinding(profile.id, CharacterCardCodec.encodeJson(profile.card), profile.card.name,
             profile.avatarPath, persona.name, persona.description)
     }

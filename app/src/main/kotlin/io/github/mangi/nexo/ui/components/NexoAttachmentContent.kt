@@ -17,7 +17,10 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -25,9 +28,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import io.github.mangi.nexo.data.repository.NexoArtifactAccess
 import io.github.mangi.nexo.data.repository.NexoArtifactMedia
@@ -145,10 +151,23 @@ internal fun NexoAttachmentContent(source: NexoAttachmentSource, modifier: Modif
     width: Int? = null, height: Int? = null, onOpenImage: (() -> Unit)? = null) {
     val kind = NexoArtifactMedia.kind(source.mime, source.label)
     when (kind) {
-        NexoArtifactMedia.Kind.IMAGE -> Column(modifier) {
-            MarkdownImageBlock(MarkdownImage(0, source.uri, source.label), onInternalOpen = onOpenImage)
-            // This always retains a save/open route, including undecodable or oversized images.
-            NexoFileCard(source, allowPreview = false, compact = true)
+        NexoArtifactMedia.Kind.IMAGE -> {
+            var localPreview by remember(source.uri) { mutableStateOf(false) }
+            MarkdownImageBlock(
+                block = MarkdownImage(0, source.uri, source.label),
+                modifier = modifier,
+                onInternalOpen = onOpenImage ?: { localPreview = true },
+            )
+            if (localPreview) {
+                NexoImagePreview(
+                    uri = source.uri,
+                    label = source.label,
+                    show = true,
+                    onDismiss = { localPreview = false },
+                    artifactId = source.artifactId,
+                    attachmentSource = source,
+                )
+            }
         }
         NexoArtifactMedia.Kind.AUDIO, NexoArtifactMedia.Kind.VIDEO -> NexoPlayableAttachment(source, kind == NexoArtifactMedia.Kind.VIDEO, modifier, durationMs, width, height)
         else -> NexoFileCard(source, modifier)
@@ -228,25 +247,130 @@ private fun NexoPlayableAttachment(source: NexoAttachmentSource, video: Boolean,
             Toast.makeText(context, "无法打开全屏播放器", Toast.LENGTH_SHORT).show()
         }
     }
-    Column(modifier.onGloballyPositioned { coordinates ->
+    val cardShape = RoundedCornerShape(14.dp)
+    val visibilityMod = modifier.onGloballyPositioned { coordinates ->
         val bounds = coordinates.boundsInWindow()
         visible = coordinates.isAttached && bounds.width > 0 && bounds.height > 0 && bounds.right > 0 && bounds.bottom > 0 && bounds.left < hostView.rootView.width && bounds.top < hostView.rootView.height
-    }.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = .7f)).padding(8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(source.label, style = MiuixTheme.textStyles.footnote1, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (video) {
-            val ratio = if (width != null && height != null && width > 0 && height > 0) width.toFloat() / height
-                else frame?.let { it.width.toFloat() / it.height } ?: 16f / 9f
-            Box(Modifier.fillMaxWidth().heightIn(max = 320.dp).aspectRatio(ratio.coerceIn(.2f, 5f)), contentAlignment = Alignment.Center) {
-                NexoVideoSurface(playback, frame, source.label)
-                if (!playback.playRequested) NexoMediaPill("播放视频", ::toggle, icon = Icons.Rounded.PlayArrow, enabled = !checking, selected = true)
+    }
+    val error = capacityFailure ?: playback.failure
+    if (!video) {
+        Column(
+            modifier = visibilityMod
+                .fillMaxWidth()
+                .clip(cardShape)
+                .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f))
+                .border(0.5.dp, MiuixTheme.colorScheme.outline.copy(alpha = 0.30f), cardShape)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            NexoAudioPlayerBar(
+                label = source.label,
+                playback = playback,
+                checking = checking,
+                onPlayPause = ::toggle,
+                onSave = actions.save,
+                onShare = actions.share,
+                saving = actions.saving,
+            )
+            error?.let {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(it, Modifier.weight(1f), style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.error)
+                    NexoMediaPill("外部打开", actions.open, icon = Icons.Rounded.OpenInNew)
+                }
             }
         }
-        NexoPlaybackControls(playback, checking, ::toggle, onFullscreen = if (video) ::openFullscreen else null,
-            onSave = actions.save, onShare = actions.share, saving = actions.saving)
-        (capacityFailure ?: playback.failure)?.let {
-            Text(it, style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.error)
-            NexoMediaPill("外部打开", actions.open, icon = Icons.Rounded.OpenInNew)
+        return
+    }
+    Column(
+        modifier = visibilityMod
+            .fillMaxWidth()
+            .clip(cardShape)
+            .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f))
+            .border(0.5.dp, MiuixTheme.colorScheme.outline.copy(alpha = 0.30f), cardShape),
+    ) {
+        val ratio = if (width != null && height != null && width > 0 && height > 0) width.toFloat() / height
+            else frame?.let { it.width.toFloat() / it.height } ?: 16f / 9f
+        val frameShape = RoundedCornerShape(14.dp)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 300.dp)
+                .aspectRatio(ratio.coerceIn(0.35f, 3.2f))
+                .clip(frameShape)
+                .background(Color.Black)
+                .clickable(enabled = !checking, onClick = ::toggle),
+            contentAlignment = Alignment.Center,
+        ) {
+            NexoVideoSurface(playback, frame, source.label)
+            if ((frame == null && !playback.ready && !playback.playing) || checking || playback.loading) {
+                Box(
+                    Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.52f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.HourglassTop,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = Color.White.copy(alpha = 0.85f),
+                    )
+                }
+            } else if (!playback.playRequested) {
+                Box(
+                    Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.56f))
+                        .border(0.5.dp, Color.White.copy(alpha = 0.28f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "播放视频",
+                        modifier = Modifier.size(28.dp),
+                        tint = Color.White,
+                    )
+                }
+            }
+            if (!playback.playing && playback.duration > 0L) {
+                Text(
+                    text = mediaTime(playback.duration),
+                    style = MiuixTheme.textStyles.footnote2.copy(
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.Black.copy(alpha = 0.62f))
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                )
+            }
+        }
+        NexoPlaybackControls(
+            playback = playback,
+            checking = checking,
+            onPlayPause = ::toggle,
+            onFullscreen = ::openFullscreen,
+            onSave = actions.save,
+            onShare = actions.share,
+            saving = actions.saving,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+        )
+        error?.let {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 10.dp, end = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(it, Modifier.weight(1f), style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.error)
+                NexoMediaPill("外部打开", actions.open, icon = Icons.Rounded.OpenInNew)
+            }
         }
     }
 }

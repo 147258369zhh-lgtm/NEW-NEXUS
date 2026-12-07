@@ -36,23 +36,37 @@ internal class CapabilityHttpSession(client: OkHttpClient) : AutoCloseable {
             client.newCall(request).also { calls += it }
         }
         val binding = io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope.controller?.register(call::cancel)
-        continuation.invokeOnCancellation { call.cancel() }
         fun finish() { binding?.close(); synchronized(lock) { calls.remove(call) } }
+        continuation.invokeOnCancellation {
+            call.cancel()
+            finish()
+        }
         try {
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
-                    try { continuation.resumeWith(Result.failure(e)) } finally { finish() }
+                    try {
+                        if (continuation.isActive) continuation.resumeWith(Result.failure(e))
+                    } finally {
+                        finish()
+                    }
                 }
                 override fun onResponse(call: Call, response: Response) {
                     try {
-                        val result = runCatching { response.use { if (!continuation.isActive) throw IOException("请求已取消"); read(it) } }
-                        continuation.resumeWith(result)
-                    } finally { finish() }
+                        val result = runCatching {
+                            response.use {
+                                if (!continuation.isActive) throw IOException("请求已取消")
+                                read(it)
+                            }
+                        }
+                        if (continuation.isActive) continuation.resumeWith(result)
+                    } finally {
+                        finish()
+                    }
                 }
             })
         } catch (failure: Exception) {
             finish()
-            continuation.resumeWith(Result.failure(failure))
+            if (continuation.isActive) continuation.resumeWith(Result.failure(failure))
         }
     }
 

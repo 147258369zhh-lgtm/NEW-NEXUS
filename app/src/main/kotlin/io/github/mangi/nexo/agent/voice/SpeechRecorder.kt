@@ -14,7 +14,7 @@ import kotlin.math.sqrt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal class SpeechRecorder(private val backgroundWake: Boolean = false) : SpeechAudioCapture {
+internal class SpeechRecorder : SpeechAudioCapture {
     override val frames = speechFrameChannel()
     private val finishing = AtomicBoolean(false)
     @Volatile private var recorder: AudioRecord? = null
@@ -29,7 +29,6 @@ internal class SpeechRecorder(private val backgroundWake: Boolean = false) : Spe
     ) = withContext(Dispatchers.IO) {
         try {
             if (finishing.get()) return@withContext
-            if (!backgroundWake) BackgroundWakeWordRuntime.yieldMicrophone()
             SpeechBargeInMonitor.awaitCaptureReleased()
             if (finishing.get()) return@withContext
             val minimum = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)

@@ -69,4 +69,36 @@ class MarkdownFeatureTest {
         assertEquals(source, highlighted.text)
         assertTrue(highlighted.spanStyles.isNotEmpty())
     }
+
+    @Test
+    fun overlayPrefixHighlightPreservesPrefixSpansDuringStreamingAndDropsOnReplace() {
+        val palette = CodeHighlightPalette(Color.Red, Color.Green, Color.Blue, Color.Gray, Color.Yellow, Color.Cyan)
+        val prefix = "fun greet(name: String) {\n    println(\"hi\")"
+        val prefixHighlighted = highlightCode(prefix, "kotlin", palette)
+        val extended = "$prefix\n    return\n}"
+
+        val overlaid = overlayPrefixHighlight(extended, prefixHighlighted)
+        assertEquals(extended, overlaid.text)
+        assertEquals(prefixHighlighted.spanStyles, overlaid.spanStyles)
+
+        val replaced = "val x = 42"
+        val fallback = overlayPrefixHighlight(replaced, prefixHighlighted)
+        assertEquals(replaced, fallback.text)
+        assertTrue(fallback.spanStyles.isEmpty())
+    }
+
+    @Test
+    fun streamingHighlightDoesNotPolluteCompletedHighlightCache() {
+        clearCodeHighlightCache()
+        val palette = CodeHighlightPalette(Color.Red, Color.Green, Color.Blue, Color.Gray, Color.Yellow, Color.Cyan)
+        val completed = "fun done() = 1"
+        val cached = highlightCodeCached(completed, "kotlin", palette)
+        assertEquals(completed, peekHighlightedCode(completed, "kotlin", palette)?.text)
+
+        // Streaming calls use uncached highlightCode; global cache retains completed blocks.
+        repeat(80) { step ->
+            highlightCode("fun stream$step() = $step", "kotlin", palette)
+        }
+        assertEquals(cached, peekHighlightedCode(completed, "kotlin", palette))
+    }
 }

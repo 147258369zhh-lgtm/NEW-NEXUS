@@ -14,7 +14,6 @@ enum class MigrationCategory {
     WORKSPACE_FILES,
     MODELS,
     LINUX_HOST,
-    DSH_HOST,
 }
 
 data class MigrationArtifactEntry(

@@ -1,8 +1,10 @@
 package io.github.mangi.nexo.agent.model
 
-import io.github.mangi.nexo.agent.packages.PackageAiRegistry
 import io.github.mangi.nexo.agent.runtime.AgentRunController
+import io.github.mangi.nexo.agent.runtime.AgentRunMetricsStore
+import io.github.mangi.nexo.agent.runtime.AgentTokenUsage
 import io.github.mangi.nexo.agent.runtime.AgentEvent
+import io.github.mangi.nexo.agent.runtime.mergeCumulative
 import io.github.mangi.nexo.data.model.EmbeddedMagpieConnection
 import io.github.mangi.nexo.data.model.ReasoningEffort
 import kotlinx.coroutines.CancellationException
@@ -23,8 +25,7 @@ internal class AutomaticTitleGenerator(
         if (onDeviceOnly || LongMessagePromptOptimization.requiresLocalProcessing(prompt) ||
             prompt.isBlank() || reply.isBlank() || config.isEmbeddedLocalTextModel() ||
             config.openAiEndpointMode == EmbeddedMagpieConnection.MODE ||
-            config.openAiEndpointMode == EmbeddedMagpieConnection.GATEWAY_MODE ||
-            PackageAiRegistry.isPackageProvider(config.providerId)
+            config.openAiEndpointMode == EmbeddedMagpieConnection.GATEWAY_MODE
         ) return null
         if (!requestSlots.tryAcquire()) return null
         return try {
@@ -60,11 +61,16 @@ internal class AutomaticTitleGenerator(
             .put(JSONObject().put("role", "user").put("content", input.toString()))
         val controller = AgentRunController()
         val work = async(Dispatchers.IO) {
+            val startedNs = System.nanoTime()
+            var usage: AgentTokenUsage? = null
             val response = providerFor(restricted).complete(
                 ProviderRequest(restricted, messages, JSONArray(), purpose = ProviderRequestPurpose.TITLE_GENERATION,
                     contextOutputTokenCeiling = 96),
                 controller,
             ) { event ->
+                if (event is ProviderEvent.Usage) {
+                    usage = usage?.mergeCumulative(event.usage) ?: event.usage
+                }
                 val toolBlock = when (event) {
                     is ProviderEvent.BlockStart -> event.kind == AssistantBlockKind.TOOL_CALL
                     is ProviderEvent.BlockDelta -> event.kind == AssistantBlockKind.TOOL_CALL
@@ -73,6 +79,16 @@ internal class AutomaticTitleGenerator(
                 }
                 check(!toolBlock && event !is ProviderEvent.HostedToolStarted && event !is ProviderEvent.HostedToolFinished)
             }
+            val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
+            AgentRunMetricsStore.recordUtilityModelUsage(
+                operation = "title_generation",
+                providerId = config.providerId,
+                modelId = config.model,
+                modelName = config.modelDisplayName.ifBlank { config.model },
+                usage = usage,
+                durationMs = elapsedMs,
+                succeeded = response.stopReason == AssistantStopReason.END_TURN,
+            )
             val message = response.assistantMessage
             if (response.stopReason != AssistantStopReason.END_TURN ||
                 (!message.isNull("tool_calls") && message.optJSONArray("tool_calls")?.length() != 0) ||

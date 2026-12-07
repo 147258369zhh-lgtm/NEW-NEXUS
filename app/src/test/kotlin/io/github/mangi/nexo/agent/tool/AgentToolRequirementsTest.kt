@@ -101,9 +101,52 @@ class AgentToolRequirementsTest {
 
     @Test
     fun rootOnlyToolsAndPrivilegedKeysAreDeniedWithoutRoot() {
-        assertTrue(AgentToolRequirements.rootDenied("press_key", JSONObject().put("button", "PASTE"), false))
+        assertTrue(
+            AgentToolRequirements.rootDenied(
+                "press_key",
+                JSONObject().put("button", "PASTE"),
+                rootAvailable = false,
+                privilegedServerAvailable = false,
+                wirelessAdbAvailable = false,
+            ),
+        )
+        assertFalse(
+            AgentToolRequirements.rootDenied(
+                "press_key",
+                JSONObject().put("button", "PASTE"),
+                rootAvailable = false,
+                privilegedServerAvailable = true,
+                wirelessAdbAvailable = false,
+            ),
+        )
+        assertFalse(
+            AgentToolRequirements.rootDenied(
+                "press_key",
+                JSONObject().put("button", "PASTE"),
+                rootAvailable = false,
+                privilegedServerAvailable = false,
+                wirelessAdbAvailable = true,
+            ),
+        )
         assertTrue(AgentToolRequirements.rootDenied("set_setting", JSONObject(), false))
         assertFalse(AgentToolRequirements.rootDenied("set_setting", JSONObject(), true))
+
+        val original = catalog(root = true)
+        val projectedAdb = AgentToolRequirements.project(
+            original,
+            rootAvailable = false,
+            privilegedServerAvailable = false,
+            wirelessAdbAvailable = true,
+        )
+        assertTrue(projectedAdb.properties("press_key").getJSONObject("button").getJSONArray("enum").toString().contains("PASTE"))
+
+        val projectedPrivServer = AgentToolRequirements.project(
+            original,
+            rootAvailable = false,
+            privilegedServerAvailable = true,
+            wirelessAdbAvailable = false,
+        )
+        assertTrue(projectedPrivServer.properties("press_key").getJSONObject("button").getJSONArray("enum").toString().contains("PASTE"))
     }
 
     @Test

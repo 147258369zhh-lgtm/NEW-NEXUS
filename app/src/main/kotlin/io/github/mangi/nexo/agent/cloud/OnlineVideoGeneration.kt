@@ -3,6 +3,8 @@ package io.github.mangi.nexo.agent.cloud
 import io.github.mangi.nexo.data.model.CloudCapabilityRoute
 import io.github.mangi.nexo.data.model.CloudToolsRuntimeConfig
 import io.github.mangi.nexo.data.model.CustomProviderSetting
+import io.github.mangi.nexo.data.model.Model
+import io.github.mangi.nexo.data.model.ModelSource
 import io.github.mangi.nexo.data.model.OpenAiCompatibleProviderSetting
 import io.github.mangi.nexo.data.model.ProviderAuthModes
 import io.github.mangi.nexo.data.model.ProviderModel
@@ -10,6 +12,9 @@ import io.github.mangi.nexo.data.model.ProviderSetting
 import io.github.mangi.nexo.data.model.ProviderSourceTypes
 import io.github.mangi.nexo.data.model.VideoModelBinding
 import io.github.mangi.nexo.data.provider.ProviderSourceRegistry
+import io.github.mangi.nexo.data.repository.RelayCapabilityOverrideStore
+import io.github.mangi.nexo.data.repository.RelayMultimodalCapability
+import io.github.mangi.nexo.data.repository.RelayProviderCapabilities
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 
@@ -28,17 +33,73 @@ internal object OnlineVideoGeneration {
         args.optString("path")
     }.trim().takeIf(String::isNotEmpty)
 
-    fun candidates(providers: List<ProviderSetting>, fromImage: Boolean): List<ProviderModel> {
+    fun candidates(
+        providers: List<ProviderSetting>,
+        fromImage: Boolean,
+        relayOverrides: Map<String, RelayProviderCapabilities> = RelayCapabilityOverrideStore.loadAll(),
+    ): List<ProviderModel> {
         val supported = if (fromImage) imageModels else textModels
         return uniqueProviders(providers).flatMap { provider ->
-            if (!canPoll(provider) || provider.customHeaders.isNotEmpty() || provider.customBody.isNotEmpty()) emptyList()
+            val bailian = if (!canPoll(provider) || provider.customHeaders.isNotEmpty() || provider.customBody.isNotEmpty()) emptyList()
             else provider.models.groupBy { it.id }.values.mapNotNull { rows ->
                 rows.singleOrNull()?.takeIf { model ->
                     model.id.isNotBlank() && model.isEnabled && model.modelId in supported &&
                         model.customHeaders.isEmpty() && model.customBody.isEmpty()
                 }?.let { ProviderModel(provider, it) }
             }
+            val relay = relayVideoCandidates(provider, fromImage, relayOverrides[provider.id])
+            if (relay.isEmpty()) bailian else {
+                val seen = bailian.mapTo(hashSetOf()) { it.model.modelId.lowercase() }
+                bailian + relay.filter { seen.add(it.model.modelId.lowercase()) }
+            }
         }
+    }
+
+    private fun relayVideoCandidates(
+        provider: ProviderSetting,
+        fromImage: Boolean,
+        override: RelayProviderCapabilities?,
+    ): List<ProviderModel> {
+        if (override == null || RelayMultimodalCapability.VIDEO_GEN !in override.enabledCapabilities) return emptyList()
+        if (!provider.isEnabled || provider.authMode != ProviderAuthModes.API_KEY || !validKey(provider.apiKey)) return emptyList()
+        if (!RelayCapabilityOverrideStore.isRelayCandidate(provider) || !validRelayHttps(provider.baseUrl)) return emptyList()
+        val inputs = if (fromImage) listOf(Model.TEXT_MODALITY, Model.IMAGE_MODALITY) else listOf(Model.TEXT_MODALITY)
+        val explicitId = override.capabilityModels[RelayMultimodalCapability.VIDEO_GEN]?.trim().orEmpty()
+        if (explicitId.isNotEmpty()) {
+            val existing = provider.models.firstOrNull { it.isEnabled && it.modelId.equals(explicitId, ignoreCase = true) }
+            val model = existing ?: Model(
+                id = "relay:video_gen:$explicitId",
+                modelId = explicitId,
+                displayName = explicitId,
+                inputModalities = inputs,
+                outputModalities = listOf("video"),
+                toolCall = false,
+                source = ModelSource.MANUAL,
+            )
+            return listOf(ProviderModel(provider, model))
+        }
+        val matched = provider.models.filter { it.isEnabled && RelayCapabilityOverrideStore.matchesCapability(it, RelayMultimodalCapability.VIDEO_GEN) }
+        if (matched.isNotEmpty()) return matched.map { ProviderModel(provider, it) }
+        val fallbackId = RelayCapabilityOverrideStore.defaultPlaceholderModel(RelayMultimodalCapability.VIDEO_GEN)
+        return listOf(
+            ProviderModel(
+                provider,
+                Model(
+                    id = "relay:video_gen:$fallbackId",
+                    modelId = fallbackId,
+                    displayName = fallbackId,
+                    inputModalities = inputs,
+                    outputModalities = listOf("video"),
+                    toolCall = false,
+                    source = ModelSource.MANUAL,
+                ),
+            ),
+        )
+    }
+
+    private fun validRelayHttps(raw: String): Boolean {
+        val url = raw.trim().toHttpUrlOrNull() ?: return false
+        return url.isHttps && url.username.isEmpty() && url.password.isEmpty() && url.query == null && url.fragment == null
     }
 
     fun bound(providers: List<ProviderSetting>, fromImage: Boolean, binding: VideoModelBinding): ProviderModel? =

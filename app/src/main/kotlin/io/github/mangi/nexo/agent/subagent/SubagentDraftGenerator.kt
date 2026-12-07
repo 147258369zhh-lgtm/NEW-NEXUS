@@ -15,7 +15,7 @@ internal object SubagentDraftGenerator {
             systemPrompt = "你是严谨的 Agent 角色设计师。只输出调用方要求的 JSON 对象。",
             thinkingEnabled = false,
         )
-        val response = AgentModelClient.complete(
+        val response = AgentModelClient.completeSuspend(
             config = config,
             prompt = SubagentRoleAuthoring.generationPrompt(seed),
             toolExecutor = AgentModelClient.ToolExecutor {

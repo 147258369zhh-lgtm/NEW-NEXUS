@@ -3,25 +3,35 @@ package io.github.mangi.nexo.ui.pages.providers
 import io.github.mangi.nexo.ui.navigation.EntryBackHandler
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import io.github.mangi.nexo.data.repository.CredentialVaultRepository
 import io.github.mangi.nexo.data.repository.ServiceConnection
 import io.github.mangi.nexo.data.repository.ServiceConnectionsRepository
+import io.github.mangi.nexo.ui.components.DetailListRow
 import io.github.mangi.nexo.ui.components.MiuixScaffoldPage
+import io.github.mangi.nexo.ui.components.NexoIconTone
 import io.github.mangi.nexo.ui.components.NexoSettingsDropdownPreference
 import io.github.mangi.nexo.ui.components.NexoTextButton
+import io.github.mangi.nexo.ui.screens.capability.CredentialVaultScreen
 import io.github.mangi.nexo.ui.voice.SpeechField
 import io.github.mangi.nexo.ui.voice.SpeechFieldColumn
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -29,6 +39,17 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal fun ServiceConnectionsScreen(section: String, onBack: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
+    var showVault by rememberSaveable { mutableStateOf(false) }
+    var vaultCount by remember { mutableIntStateOf(0) }
+    if (showVault) {
+        CredentialVaultScreen(onBack = { showVault = false })
+        return
+    }
+    LaunchedEffect(showVault) {
+        vaultCount = runCatching {
+            withContext(Dispatchers.IO) { CredentialVaultRepository(context).count() }
+        }.getOrDefault(0)
+    }
     val categories = remember { ServiceConnection.entries.groupBy { it.category } }
     var selected by remember { mutableStateOf(if (section == "OSS") ServiceConnection.OSS else categories[section]?.firstOrNull() ?: ServiceConnection.WEB_SEARCH) }
     val choices = categories.getValue(selected.category)
@@ -51,6 +72,18 @@ internal fun ServiceConnectionsScreen(section: String, onBack: () -> Unit) {
     }
     EntryBackHandler(enabled = dirty || saving) { leave() }
     MiuixScaffoldPage(title = "服务账户与凭据", onBack = ::leave, modifier = Modifier.imePadding()) {
+        item(key = "credential_vault") {
+            ProviderSection(title = "统一凭证保险箱") {
+                DetailListRow(
+                    title = "网页会话与统一凭证",
+                    subtitle = "管理网页登录 Cookie、账号密码与 API 令牌，供所有连接按域名复用",
+                    icon = Icons.Rounded.Lock,
+                    tone = NexoIconTone.MODEL,
+                    value = if (vaultCount > 0) "$vaultCount 项" else "管理",
+                    onClick = { showVault = true },
+                )
+            }
+        }
         item(key = "switch") {
             ProviderSection(title = "独立服务连接") {
                 Text(

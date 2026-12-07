@@ -81,7 +81,7 @@ class LinuxPackageProfileStatusTest {
             val cached = LinuxPackageProfileStatus.read(marker, profile.revision)
             assertTrue(live.ready)
             assertTrue("Marker was not ready:\n$markerText\nShell output:\n$output", cached.ready)
-            assertEquals("node: v26.13.1 ; npm: 11.20.0 ; g++: g++ (Debian) 14.2.0 ", live.installedVersion)
+            assertEquals("node: v26.13.1 ; npm: 11.20.0 ", live.installedVersion)
             assertEquals(live.installedVersion, cached.installedVersion)
         } finally { directory.deleteRecursively() }
     }
@@ -110,7 +110,7 @@ class LinuxPackageProfileStatusTest {
             assertTrue(tex.indexOf("probe.pdf") < tex.indexOf("schema=2"))
             assertTrue(tex.contains("tail -n 16"))
         }
-        assertTrue(LinuxCapabilityCatalog.TEX.spec(LinuxDistribution.ALPINE).packages.contains("texmf-dist-langchinese"))
+        assertTrue(LinuxCapabilityCatalog.TEX.spec(LinuxDistribution.DEBIAN).packages.contains("texlive-lang-chinese"))
         assertEquals(LinuxCapabilityCatalog.PDF_FONTS, LinuxCapabilityCatalog.TEX.dependsOn)
     }
     @Test fun dependencyGraphHasNoCyclesAndAllSupportedProfilesHaveRuntimeProbes() {
@@ -129,7 +129,7 @@ class LinuxPackageProfileStatusTest {
                 assertTrue(script.indexOf("command -v") < script.indexOf("schema=2"))
             }
         }
-        assertTrue(LinuxCapabilityCatalog.PDF.specs.containsKey(LinuxDistribution.ALPINE))
-        assertFalse(LinuxCapabilityCatalog.DUCKDB.specs.containsKey(LinuxDistribution.ALPINE))
+        assertTrue(LinuxCapabilityCatalog.PDF.specs.containsKey(LinuxDistribution.DEBIAN))
+        assertTrue(LinuxCapabilityCatalog.DUCKDB.specs.containsKey(LinuxDistribution.DEBIAN))
     }
 }

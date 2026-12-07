@@ -108,7 +108,9 @@ class ConversationMessagePresentationTest {
     }) { panel ->
         assertTrue(panel.texts().contains("Existing Character"))
         assertTrue(panel.descriptions().contains(panel.activity.getString(R.string.ui_regenerate_reply_84a7d9)))
-        assertTrue(panel.descriptions().contains(panel.activity.getString(R.string.ui_delete_this_conversation_3f351b)))
+        assertTrue(panel.descriptions().contains("更多操作"))
+        panel.clickDescription("更多操作")
+        assertTrue(panel.texts().contains(panel.activity.getString(R.string.ui_delete_3755f5)))
     }
 
     @Test fun sharedRunningTimelineKeepsBothCompletedMembersCopyable() = withContent({
@@ -260,7 +262,7 @@ class ConversationMessagePresentationTest {
                 Snapshot.sendApplyNotifications()
                 shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
                 frameClock.sendFrame(SystemClock.uptimeMillis() * 1_000_000L)
-                root().measureAndLayoutForTest()
+                roots().forEach { it.measureAndLayoutForTest() }
             }
         }
         fun await(condition: () -> Boolean) {
@@ -283,19 +285,26 @@ class ConversationMessagePresentationTest {
         }
         fun rootWidth(): Float = root().view.width.toFloat()
         private fun root(): ViewRootForTest = findRoot(activity.window.decorView) ?: error("Missing Compose root")
+        private fun roots(): List<ViewRootForTest> {
+            val views = try {
+                val global = org.robolectric.util.ReflectionHelpers.callStaticMethod<Any>(Class.forName("android.view.WindowManagerGlobal"), "getInstance")
+                org.robolectric.util.ReflectionHelpers.getField<List<View>>(global, "mViews")
+            } catch (_: Throwable) { emptyList() }
+            return (listOf(root()) + views.mapNotNull(::findRoot)).distinct()
+        }
         private fun findRoot(view: View): ViewRootForTest? {
             if (view is ViewRootForTest) return view
             if (view is ViewGroup) for (index in 0 until view.childCount) findRoot(view.getChildAt(index))?.let { return it }
             return null
         }
-        private fun nodes(node: SemanticsNode = root().semanticsOwner.unmergedRootSemanticsNode): List<SemanticsNode> =
-            listOf(node) + node.children.flatMap { nodes(it) }
-        fun texts(): List<String> = nodes().flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
-        fun descriptions(): List<String> = nodes().flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
-        fun nodesWithDescription(description: String): List<SemanticsNode> = nodes().filter { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(description) == true }
-        fun nodesWithText(text: String): List<SemanticsNode> = nodes().filter { it.config.getOrNull(SemanticsProperties.Text)?.any { item -> item.text == text } == true }
-        fun clickText(text: String) = click(nodes().first { it.config.getOrNull(SemanticsProperties.Text)?.any { item -> item.text == text } == true })
-        fun clickDescription(description: String) = click(nodes().first { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(description) == true })
+        private fun nodes(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap { nodes(it) }
+        private fun allNodes(): List<SemanticsNode> = roots().flatMap { nodes(it.semanticsOwner.unmergedRootSemanticsNode) }
+        fun texts(): List<String> = allNodes().flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+        fun descriptions(): List<String> = allNodes().flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+        fun nodesWithDescription(description: String): List<SemanticsNode> = allNodes().filter { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(description) == true }
+        fun nodesWithText(text: String): List<SemanticsNode> = allNodes().filter { it.config.getOrNull(SemanticsProperties.Text)?.any { item -> item.text == text } == true }
+        fun clickText(text: String) = click(allNodes().first { it.config.getOrNull(SemanticsProperties.Text)?.any { item -> item.text == text } == true })
+        fun clickDescription(description: String) = click(allNodes().first { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(description) == true })
         private fun click(node: SemanticsNode) {
             var actionNode: SemanticsNode? = node
             while (actionNode != null && actionNode.config.getOrNull(SemanticsActions.OnClick) == null) actionNode = actionNode.parent

@@ -1,6 +1,7 @@
 package io.github.mangi.nexo.ui.screens.metrics
 
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import io.github.mangi.nexo.R
@@ -21,11 +22,11 @@ internal fun AgentMetricSourceLinks(record: MetricRun, onOpenConversation: (Stri
     val chatExists by remember(context, record.conversationId) {
         if (record.conversationId.isBlank()) flowOf(false)
         else RunMetricsActions.conversationExistsFlow(context, record.conversationId)
-    }.collectAsState(initial = false)
+    }.collectAsStateWithLifecycle(initialValue = false)
     val roomExists by remember(context, record.roomId) {
         if (record.roomId.isBlank()) flowOf(false)
         else MeetingRepository.room(context, record.roomId).map { it != null }.catch { emit(false) }.flowOn(Dispatchers.IO)
-    }.collectAsState(initial = false)
+    }.collectAsStateWithLifecycle(initialValue = false)
     if (record.conversationId.isNotBlank()) ArrowPreference(title = stringResource(R.string.metrics_open_chat),
         summary = if (chatExists) null else stringResource(R.string.metrics_source_unavailable), enabled = chatExists,
         onClick = { onOpenConversation(record.conversationId) })

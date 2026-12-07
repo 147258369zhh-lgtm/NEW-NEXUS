@@ -34,7 +34,7 @@ object GeminiInteractionsRequest {
             .put("stream", true)
             .put("store", false)
         val system = (0 until messages.length()).mapNotNull { index ->
-            messages.optJSONObject(index)?.takeIf { it.optString("role") == "system" }
+            messages.optJSONObject(index)?.takeIf { it.optString("role") in setOf("system", "developer") }
                 ?.let { providerMessageText(it.opt("content")) }?.takeIf(String::isNotBlank)
         }.joinToString("\n\n")
         if (system.isNotBlank()) body.put("system_instruction", system)
@@ -76,9 +76,11 @@ internal object GeminiInteractionHistory {
             messages.optJSONObject(it)?.let(GeminiEphemeralState::isRunStart) == true
         } ?: (messages.length() - 1 downTo 0).firstOrNull {
             messages.optJSONObject(it)?.let { message ->
-                message.optString("role") == "user" && !message.optBoolean("_nexo_observation")
+                message.optString("role") == "user" && !message.optBoolean("_nexo_observation") &&
+                    !message.optBoolean("_nexo_prompt_injection")
             } == true
         } ?: messages.length()
+        val lastObjectIndex = (messages.length() - 1 downTo 0).firstOrNull { messages.optJSONObject(it) != null } ?: -1
         val input = JSONArray()
         val history = mutableListOf<String>()
         val liveCalls = mutableMapOf<String, String>()
@@ -95,10 +97,13 @@ internal object GeminiInteractionHistory {
         for (index in 0 until messages.length()) {
             val message = messages.optJSONObject(index) ?: continue
             val role = message.optString("role")
-            if (role == "system") continue
+            if (role == "system" || role == "developer") continue
+            val isInjectedAssistant = role == "assistant" && message.optBoolean("_nexo_prompt_injection")
+            val isTrailingPrefill = isInjectedAssistant && index == lastObjectIndex
+            if (isInjectedAssistant && !isTrailingPrefill) continue
             val nativeSteps = GeminiEphemeralState.steps(message)
-            if (index < start || role == "assistant" && nativeSteps == null ||
-                role == "tool" && message.optString("tool_call_id") !in liveCalls
+            if (!isTrailingPrefill && (index < start || role == "assistant" && nativeSteps == null ||
+                role == "tool" && message.optString("tool_call_id") !in liveCalls)
             ) {
                 history += historyText(message)
                 continue
@@ -106,7 +111,17 @@ internal object GeminiInteractionHistory {
             flushHistory()
             when (role) {
                 "user" -> input.put(userInput(content(message.opt("content"))))
-                "assistant" -> if (nativeSteps != null) {
+                "assistant" -> if (isTrailingPrefill) {
+                    val prefillText = providerMessageText(message.opt("content"))
+                    if (prefillText.isNotBlank()) {
+                        input.put(
+                            JSONObject()
+                                .put("type", "model_output")
+                                .put("role", "model")
+                                .put("content", JSONArray().put(text(prefillText))),
+                        )
+                    }
+                } else if (nativeSteps != null) {
                     for (stepIndex in 0 until nativeSteps.length()) {
                         val step = JSONObject(nativeSteps.getJSONObject(stepIndex).toString())
                         input.put(step)

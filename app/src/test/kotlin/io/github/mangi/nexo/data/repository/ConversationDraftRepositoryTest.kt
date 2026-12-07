@@ -170,6 +170,32 @@ class ConversationDraftRepositoryTest {
         store.flush()
         assertEquals("only unsaved copy", ConversationDraftRepository(prefs, scope).let { it.load(it.open(chat)) }!!.text)
     }
+
+    @Test fun insertionUpdatesTheActualMountedEditorSelectionAndPersistsWithoutASendOrStaleOverwrite() = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("drafts", 0).edit().clear().commit()
+        val localScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = ConversationDraftRepository(app.getSharedPreferences("drafts", 0), localScope)
+            val subject = ConversationSubject.chat("chat")
+            val lease = store.open(subject)
+            var editor = ConversationDraft("Hello old world", 6, 9)
+            store.registerActive(lease, replace = { editor = it }) { editor }.use {
+                assertTrue(store.insertExternal(subject, "new"))
+                assertEquals("Hello new world", editor.text); assertEquals(9, editor.selectionStart)
+                editor = ConversationDraft(editor.text + "!")
+                store.save(lease, editor).await()
+            }
+            val restored = ConversationDraftRepository(app.getSharedPreferences("drafts", 0), localScope)
+            assertEquals("Hello new world!", restored.load(restored.open(subject))!!.text)
+            assertFalse(store.insertExternal(subject, "blocked") { false })
+            assertEquals("Hello new world!", store.load(store.open(subject))!!.text)
+            val meeting = ConversationSubject.meeting("chat")
+            assertTrue(store.insertExternal(meeting, "separate"))
+            assertEquals("separate", store.load(store.open(meeting))!!.text)
+            assertEquals("Hello new world!", store.load(store.open(subject))!!.text)
+        } finally { localScope.cancel() }
+    }
 }
 
 /** Keeps commit failure and latency independent of a real preference file's disk speed. */

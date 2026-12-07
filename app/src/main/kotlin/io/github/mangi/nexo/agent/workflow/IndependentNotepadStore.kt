@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.AtomicFile
+import android.util.JsonReader
 import java.io.File
 import java.util.UUID
 import org.json.JSONArray
@@ -20,6 +21,21 @@ internal data class NotepadEntry(val id: String, val createdAt: Long, val text: 
 internal fun notebookOriginDefault(id: String, source: String): Boolean? =
     if (source.isEmpty() || (source.startsWith("recording:") && id != "recording-${source.substringAfter(':')}")) false else null
 internal data class NotepadSnapshot(val revision: Long, val entries: List<NotepadEntry>)
+
+internal fun JsonReader.readNotebookAttachmentNames(onName: (String) -> Unit) {
+    beginArray()
+    while (hasNext()) onName(nextString())
+    endArray()
+}
+
+internal fun JsonReader.readNotebookEntryAttachments(onName: (String) -> Unit) {
+    beginObject()
+    while (hasNext()) {
+        if (nextName() == "attachments") readNotebookAttachmentNames(onName) else skipValue()
+    }
+    endObject()
+}
+
 internal class NotepadRevisionConflict : IllegalStateException("记事本版本已更改")
 
 internal fun NotepadEntry.withEditorChanges(text: String, attachments: List<String>): NotepadEntry = copy(
@@ -37,6 +53,30 @@ internal class IndependentNotepadStore(context: Context) {
     private val resolver = context.applicationContext.contentResolver
 
     fun read(): NotepadSnapshot = synchronized(lock) { readUnlocked() }
+
+    fun forEachLegacyAttachment(onName: (String) -> Unit) = synchronized(lock) {
+        if (!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists()) return@synchronized
+        JsonReader(file.openRead().bufferedReader(Charsets.UTF_8)).use { reader ->
+            var recognizedVersion = false
+            var foundEntries = false
+            reader.beginObject()
+            while (reader.hasNext()) {
+                when (reader.nextName()) {
+                    "version" -> recognizedVersion = reader.nextInt() == 1
+                    "entries" -> {
+                        reader.beginArray()
+                        while (reader.hasNext()) reader.readNotebookEntryAttachments(onName)
+                        reader.endArray()
+                        foundEntries = true
+                    }
+                    else -> reader.skipValue()
+                }
+            }
+            reader.endObject()
+            check(recognizedVersion && foundEntries) { "记事本格式不受支持" }
+        }
+    }
+
     private fun readUnlocked(): NotepadSnapshot {
         if (!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists()) return NotepadSnapshot(0, emptyList())
         val json = JSONObject(file.openRead().bufferedReader(Charsets.UTF_8).use { it.readText() })

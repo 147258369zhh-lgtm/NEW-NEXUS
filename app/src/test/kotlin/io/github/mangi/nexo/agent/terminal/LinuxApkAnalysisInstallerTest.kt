@@ -100,7 +100,6 @@ class LinuxApkAnalysisInstallerTest {
 
     @Test
     fun fallbackInstallsOnlyTheDistributionHeadlessRuntime() {
-        assertEquals("openjdk25-jre-headless", linuxApkAnalysisRuntimePackage(LinuxDistribution.ALPINE))
         assertEquals("openjdk-21-jre-headless", linuxApkAnalysisRuntimePackage(LinuxDistribution.DEBIAN))
     }
 

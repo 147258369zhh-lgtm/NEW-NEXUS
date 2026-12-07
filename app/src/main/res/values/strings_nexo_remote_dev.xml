@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="remote_dev_title">Remote Dev</string>
+    <string name="remote_dev_mdns_on">mDNS on</string>
+    <string name="remote_dev_mdns_off">mDNS off</string>
+    <string name="remote_dev_mdns_err">mDNS err</string>
+    <string name="remote_dev_ssh_start">Start SSH</string>
+    <string name="remote_dev_ssh_stop">Stop SSH</string>
+    <string name="remote_dev_copy_ssh">Copy SSH</string>
+    <string name="remote_dev_copy_vscode">VS Code</string>
+    <string name="remote_dev_webdav_start">Start WebDAV</string>
+    <string name="remote_dev_webdav_stop">Stop WebDAV</string>
+    <string name="remote_dev_copy_webdav">Credentials</string>
+    <string name="remote_dev_ports_label">Local Ports</string>
+    <string name="remote_dev_refresh">Refresh</string>
+    <string name="remote_dev_copied">Copied</string>
+    <string name="remote_dev_ssh_running">SSH :%1$d</string>
+    <string name="remote_dev_webdav_running">WebDAV :%1$d</string>
+    <string name="remote_dev_stopped">Off</string>
+    <string name="remote_dev_need_ubuntu">Install Ubuntu first</string>
+    <string name="remote_dev_ssh_section">SSH Terminal</string>
+    <string name="remote_dev_ssh_not_installed">Not installed</string>
+    <string name="remote_dev_webdav_section">WebDAV Mount</string>
+    <string name="remote_dev_ports_section">Local Dev Ports</string>
+    <string name="remote_dev_ports_empty_tip">Bind local services to 127.0.0.1:18000-18999 to open them in the browser with one tap</string>
+    <string name="remote_dev_open">Open</string>
+    <string name="remote_dev_copy">Copy</string>
+    <string name="remote_dev_open_failed">No browser app available</string>
+</resources>

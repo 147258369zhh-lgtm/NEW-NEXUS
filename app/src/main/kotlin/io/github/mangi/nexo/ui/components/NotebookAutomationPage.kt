@@ -5,15 +5,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -44,7 +42,7 @@ internal fun NotebookAutomationPage(
 ) {
     val context = LocalContext.current
     val colors = MiuixTheme.colorScheme
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+    Column(Modifier.fillMaxSize()) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -61,127 +59,133 @@ internal fun NotebookAutomationPage(
             )
         }
 
-        Column(
-            Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .notebookPaper(radius = 22)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+            item(key = "auto_organize_timing") {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .notebookPaper(radius = 22)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    NexoIconTile(
-                        icon = Icons.Rounded.AutoAwesome,
-                        tone = NexoIconTone.AUTOMATION,
-                        size = 36.dp,
-                        glyphSize = 19.dp,
-                    )
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = "后台自动整理时机",
-                            style = MiuixTheme.textStyles.body1.copy(fontWeight = FontWeight.SemiBold),
-                        )
-                        Text(
-                            text = "自动提炼笔记摘要、归类未分类笔记，并保留全部原文与录音",
-                            style = MiuixTheme.textStyles.footnote2,
-                            color = colors.onSurfaceVariantSummary,
-                        )
-                    }
-                }
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    for ((mode, label) in listOf(
-                        NotebookAutoMode.OFF to "关闭",
-                        NotebookAutoMode.ON_SAVE to "保存笔记后自动整理",
-                        NotebookAutoMode.DAILY to "每天定时巡检",
-                    )) {
-                        NotebookFilter(label, settings.mode == mode) {
-                            if (!busy) onChange(settings.copy(mode = mode))
-                        }
-                    }
-                }
-
-                if (settings.mode == NotebookAutoMode.DAILY) {
-                    val time = LocalTime.of(settings.minuteOfDay / 60, settings.minuteOfDay % 60)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        NotebookPill(
-                            label = "每日执行时间 · ${time.format(DateTimeFormatter.ofPattern("HH:mm"))}",
-                            icon = Icons.Rounded.Schedule,
-                            onClick = {
-                                TimePickerDialog(
-                                    context,
-                                    { _, hour, minute -> onChange(settings.copy(minuteOfDay = hour * 60 + minute)) },
-                                    time.hour,
-                                    time.minute,
-                                    true,
-                                ).show()
-                            },
-                            enabled = !busy,
-                            primary = true,
+                        NexoIconTile(
+                            icon = Icons.Rounded.AutoAwesome,
+                            tone = NexoIconTone.AUTOMATION,
+                            size = 36.dp,
+                            glyphSize = 19.dp,
                         )
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "后台自动整理时机",
+                                style = MiuixTheme.textStyles.body1.copy(fontWeight = FontWeight.SemiBold),
+                            )
+                            Text(
+                                text = "自动提炼笔记摘要、归类未分类笔记，并保留全部原文与录音",
+                                style = MiuixTheme.textStyles.footnote2,
+                                color = colors.onSurfaceVariantSummary,
+                            )
+                        }
                     }
-                    Text(
-                        text = "按手机本地时区调度，系统省电策略下可能顺延数分钟执行。",
-                        style = MiuixTheme.textStyles.footnote2,
-                        color = colors.onSurfaceVariantSummary,
-                    )
-                }
-            }
 
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .notebookPaper(radius = 22)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    NexoIconTile(
-                        icon = Icons.Rounded.NotificationsActive,
-                        tone = NexoIconTone.MEMORY,
-                        size = 36.dp,
-                        glyphSize = 19.dp,
-                    )
-                    Column(Modifier.weight(1f)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        for ((mode, label) in listOf(
+                            NotebookAutoMode.OFF to "关闭",
+                            NotebookAutoMode.ON_SAVE to "保存笔记后自动整理",
+                            NotebookAutoMode.DAILY to "每天定时巡检",
+                        )) {
+                            NotebookFilter(label, settings.mode == mode) {
+                                if (!busy) onChange(settings.copy(mode = mode))
+                            }
+                        }
+                    }
+
+                    if (settings.mode == NotebookAutoMode.DAILY) {
+                        val time = LocalTime.of(settings.minuteOfDay / 60, settings.minuteOfDay % 60)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            NotebookPill(
+                                label = "每日执行时间 · ${time.format(DateTimeFormatter.ofPattern("HH:mm"))}",
+                                icon = Icons.Rounded.Schedule,
+                                onClick = {
+                                    TimePickerDialog(
+                                        context,
+                                        { _, hour, minute -> onChange(settings.copy(minuteOfDay = hour * 60 + minute)) },
+                                        time.hour,
+                                        time.minute,
+                                        true,
+                                    ).show()
+                                },
+                                enabled = !busy,
+                                primary = true,
+                            )
+                        }
                         Text(
-                            text = "自动创建准点提醒",
-                            style = MiuixTheme.textStyles.body1.copy(fontWeight = FontWeight.SemiBold),
-                        )
-                        Text(
-                            text = "当笔记中包含明确日期与时间提醒原句且处于全权模式时，自动注册提醒任务",
+                            text = "按手机本地时区调度，系统省电策略下可能顺延数分钟执行。",
                             style = MiuixTheme.textStyles.footnote2,
                             color = colors.onSurfaceVariantSummary,
                         )
                     }
                 }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+            }
+
+            item(key = "auto_reminder_policy") {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .notebookPaper(radius = 22)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    NotebookFilter("自动加入定时提醒", settings.allowReminders) {
-                        if (!busy) onChange(settings.copy(allowReminders = true))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        NexoIconTile(
+                            icon = Icons.Rounded.NotificationsActive,
+                            tone = NexoIconTone.MEMORY,
+                            size = 36.dp,
+                            glyphSize = 19.dp,
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "自动创建准点提醒",
+                                style = MiuixTheme.textStyles.body1.copy(fontWeight = FontWeight.SemiBold),
+                            )
+                            Text(
+                                text = "当笔记中包含明确日期与时间提醒原句且处于全权模式时，自动注册提醒任务",
+                                style = MiuixTheme.textStyles.footnote2,
+                                color = colors.onSurfaceVariantSummary,
+                            )
+                        }
                     }
-                    NotebookFilter("仅标记为待确认", !settings.allowReminders) {
-                        if (!busy) onChange(settings.copy(allowReminders = false))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        NotebookFilter("自动加入定时提醒", settings.allowReminders) {
+                            if (!busy) onChange(settings.copy(allowReminders = true))
+                        }
+                        NotebookFilter("仅标记为待确认", !settings.allowReminders) {
+                            if (!busy) onChange(settings.copy(allowReminders = false))
+                        }
                     }
                 }
             }
-            Spacer(Modifier.height(20.dp))
         }
     }
 }
@@ -205,7 +209,7 @@ internal fun NotebookAutoResultCard(result: NotebookAutoResult) {
                 imageVector = Icons.Rounded.AutoAwesome,
                 contentDescription = null,
                 tint = colors.primary,
-                modifier = androidx.compose.ui.Modifier.padding(end = 2.dp),
+                modifier = Modifier.padding(end = 2.dp),
             )
             Text(
                 text = "AI 自动整理摘要",

@@ -9,6 +9,7 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
@@ -53,8 +54,11 @@ internal class MarkdownInlineBuilder(
         val state = LineState()
         builder.appendNodes(nodes, parent = null, state)
         val rendered = builder.toAnnotatedString().trimTrailingWhitespace()
+        if (!rendered.text.contains("[^")) return rendered
+        val matches = FOOTNOTE_REF_REGEX.findAll(rendered.text).toList()
+        if (matches.isEmpty()) return rendered
         val result = AnnotatedString.Builder(rendered)
-        Regex("""\[\^([^\]\s]+)]""").findAll(rendered.text).forEach { match ->
+        matches.forEach { match ->
             val inCode = rendered.spanStyles.any { it.start <= match.range.first && it.end >= match.range.last + 1 && it.item.fontFamily == FontFamily.Monospace }
             if (!inCode) result.addStringAnnotation("NEXO_FOOTNOTE", match.groupValues[1], match.range.first, match.range.last + 1)
         }
@@ -84,13 +88,13 @@ internal class MarkdownInlineBuilder(
         state.afterHardBreak = false
         when (type) {
             MarkdownTokenTypes.WHITE_SPACE -> append(' ')
-            MarkdownElementTypes.STRONG -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+            MarkdownElementTypes.STRONG -> withStyle(STRONG_SPAN_STYLE) {
                 appendChildren(node, state)
             }
-            MarkdownElementTypes.EMPH -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+            MarkdownElementTypes.EMPH -> withStyle(EMPH_SPAN_STYLE) {
                 appendChildren(node, state)
             }
-            GFMElementTypes.STRIKETHROUGH -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
+            GFMElementTypes.STRIKETHROUGH -> withStyle(STRIKE_SPAN_STYLE) {
                 appendChildren(node, state)
             }
             MarkdownElementTypes.CODE_SPAN -> appendCode(codeSpanText(node))
@@ -170,8 +174,21 @@ internal class MarkdownInlineBuilder(
         val padSpaces: Boolean = false,
     )
 
-    private fun pairLooseInline(nodes: List<ASTNode>): Map<Int, PairedInline> =
-        pairLooseDelimiters(nodes) + pairStyledHtmlTags(nodes)
+    private fun pairLooseInline(nodes: List<ASTNode>): Map<Int, PairedInline> {
+        var hasDelimiter = false
+        var hasHtml = false
+        for (i in nodes.indices) {
+            when (nodes[i].type) {
+                MarkdownTokenTypes.EMPH, GFMTokenTypes.TILDE -> hasDelimiter = true
+                MarkdownTokenTypes.HTML_TAG -> hasHtml = true
+            }
+            if (hasDelimiter && hasHtml) break
+        }
+        if (!hasDelimiter && !hasHtml) return emptyMap()
+        if (hasDelimiter && !hasHtml) return pairLooseDelimiters(nodes)
+        if (!hasDelimiter) return pairStyledHtmlTags(nodes)
+        return pairLooseDelimiters(nodes) + pairStyledHtmlTags(nodes)
+    }
 
     private fun pairLooseDelimiters(nodes: List<ASTNode>): Map<Int, PairedInline> {
         data class Run(val start: Int, val char: Char, val length: Int)
@@ -216,9 +233,9 @@ internal class MarkdownInlineBuilder(
             if (opener != null) {
                 openers.remove(opener)
                 val style = when {
-                    run.char == '~' -> SpanStyle(textDecoration = TextDecoration.LineThrough)
-                    run.length == 2 -> SpanStyle(fontWeight = FontWeight.SemiBold)
-                    else -> SpanStyle(fontStyle = FontStyle.Italic)
+                    run.char == '~' -> STRIKE_SPAN_STYLE
+                    run.length == 2 -> STRONG_SPAN_STYLE
+                    else -> EMPH_SPAN_STYLE
                 }
                 pairs[opener.start] = PairedInline(
                     contentStart = opener.start + opener.length,
@@ -262,28 +279,26 @@ internal class MarkdownInlineBuilder(
     }
 
     private fun htmlSpanStyle(name: String): Pair<SpanStyle, Boolean>? = when (name) {
-        "b", "strong" -> SpanStyle(fontWeight = FontWeight.SemiBold) to false
-        "i", "em" -> SpanStyle(fontStyle = FontStyle.Italic) to false
-        "u" -> SpanStyle(textDecoration = TextDecoration.Underline) to false
-        "s", "del", "strike" -> SpanStyle(textDecoration = TextDecoration.LineThrough) to false
+        "b", "strong" -> STRONG_HTML_PAIR
+        "i", "em" -> EMPH_HTML_PAIR
+        "u" -> UNDERLINE_HTML_PAIR
+        "s", "del", "strike" -> STRIKE_HTML_PAIR
         "mark" -> SpanStyle(background = style.linkColor.copy(alpha = .16f)) to false
-        "small" -> SpanStyle(fontSize = .85.em) to false
-        "code", "kbd" -> SpanStyle(
-            fontFamily = FontFamily.Monospace,
-            fontSize = style.codeFontScale.em,
-            background = style.codeBackground,
-        ) to true
+        "small" -> SMALL_HTML_PAIR
+        "sup" -> SUP_HTML_PAIR
+        "sub" -> SUB_HTML_PAIR
+        "code", "kbd" -> codeSpanStyle to true
         else -> null
     }
 
+    private val codeSpanStyle = SpanStyle(
+        fontFamily = FontFamily.Monospace,
+        fontSize = style.codeFontScale.em,
+        background = style.codeBackground,
+    )
+
     private fun AnnotatedString.Builder.appendCode(code: String) {
-        withStyle(
-            SpanStyle(
-                fontFamily = FontFamily.Monospace,
-                fontSize = style.codeFontScale.em,
-                background = style.codeBackground,
-            ),
-        ) {
+        withStyle(codeSpanStyle) {
             // 前后半角空格让底色不贴着字形，读起来像一个独立的代码片段。
             append(' ')
             append(code)
@@ -305,7 +320,17 @@ internal class MarkdownInlineBuilder(
         labelNode: ASTNode?,
         state: LineState,
     ) {
-        val destination = labelNode?.let { links?.getLinkInfo(it.text()) }?.destination?.toString()
+        val labelText = labelNode?.text()
+        // CommonMark parses `[^1]: ...` footnote definitions as link definitions, turning inline `[^1]`
+        // into a SHORT_REFERENCE_LINK whose brackets would otherwise be stripped into broken `^1`.
+        if (node.type == MarkdownElementTypes.SHORT_REFERENCE_LINK &&
+            labelText != null &&
+            FOOTNOTE_REF_REGEX.matches(labelText)
+        ) {
+            append(decodeMarkdownText(node.text()))
+            return
+        }
+        val destination = labelText?.let { links?.getLinkInfo(it) }?.destination?.toString()
         if (destination == null) {
             // 没有对应定义时它只是带方括号的普通文字，原样保留。
             append(decodeMarkdownText(node.text()))
@@ -403,6 +428,7 @@ internal class MarkdownInlineBuilder(
     private companion object {
         val BR_TAG = Regex("""<\s*br\s*/?\s*>""", RegexOption.IGNORE_CASE)
         val HTML_TAG = Regex("""<\s*(/?)\s*([a-zA-Z][a-zA-Z0-9]*)(?:\s[^>]*)?>""")
+        val FOOTNOTE_REF_REGEX = Regex("""\[\^([^\]\s]+)]""")
 
         /** 这些节点的 EMPH/TILDE 子节点是已被消费的真正分隔符，不参与宽松配对。 */
         val REAL_EMPHASIS_TYPES = setOf(
@@ -462,6 +488,21 @@ private fun decodeEntity(name: String): String? = when {
 
 private fun Int.toCodePointString(): String? =
     takeIf { Character.isValidCodePoint(it) && it != 0 }?.let { String(Character.toChars(it)) }
+
+private val STRONG_SPAN_STYLE = SpanStyle(fontWeight = FontWeight.SemiBold)
+private val EMPH_SPAN_STYLE = SpanStyle(fontStyle = FontStyle.Italic)
+private val STRIKE_SPAN_STYLE = SpanStyle(textDecoration = TextDecoration.LineThrough)
+private val UNDERLINE_SPAN_STYLE = SpanStyle(textDecoration = TextDecoration.Underline)
+private val SMALL_SPAN_STYLE = SpanStyle(fontSize = .85.em)
+private val SUP_SPAN_STYLE = SpanStyle(fontSize = .74.em, baselineShift = BaselineShift.Superscript)
+private val SUB_SPAN_STYLE = SpanStyle(fontSize = .74.em, baselineShift = BaselineShift.Subscript)
+private val STRONG_HTML_PAIR = STRONG_SPAN_STYLE to false
+private val EMPH_HTML_PAIR = EMPH_SPAN_STYLE to false
+private val UNDERLINE_HTML_PAIR = UNDERLINE_SPAN_STYLE to false
+private val STRIKE_HTML_PAIR = STRIKE_SPAN_STYLE to false
+private val SMALL_HTML_PAIR = SMALL_SPAN_STYLE to false
+private val SUP_HTML_PAIR = SUP_SPAN_STYLE to false
+private val SUB_HTML_PAIR = SUB_SPAN_STYLE to false
 
 private const val ESCAPABLE = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
 

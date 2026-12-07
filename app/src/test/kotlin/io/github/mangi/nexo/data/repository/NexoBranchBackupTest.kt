@@ -30,9 +30,9 @@ import io.github.mangi.nexo.fork.projects.ProjectDatabase
 class NexoBranchBackupTest {
     private val context = RuntimeEnvironment.getApplication()
     @Before fun reset() {
-        NexoDatabase.closeForTests(); context.deleteDatabase("nexo.db")
-        ConversationExtensionDatabase.closeForTests(); context.deleteDatabase("nexo_fork.db")
-        ProjectDatabase.closeForTests(); context.deleteDatabase("nexo_projects.db")
+        NexoDatabase.closeForTests(); io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
+        ConversationExtensionDatabase.closeForTests(); io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
+        ProjectDatabase.closeForTests(); io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         SettingsDataStore.init(context); ProviderRepository.init(context, testProviderApiKeyCipher()); AgentMemoryRepository.init(context)
         runBlocking { SettingsDataStore.setSelection(null, null); SettingsDataStore.setOfficialModelCatalogRevision(0) }
         AgentMemoryRepository.replaceAll("")

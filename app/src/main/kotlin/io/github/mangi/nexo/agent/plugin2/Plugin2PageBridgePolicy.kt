@@ -1,7 +1,10 @@
 package io.github.mangi.nexo.agent.plugin2
 
 import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
 import android.webkit.PermissionRequest
+import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import java.net.URI
 import java.security.MessageDigest
@@ -18,6 +21,22 @@ internal enum class Plugin2PageMediaCapability(
         Manifest.permission.RECORD_AUDIO),
     CAMERA(PermissionRequest.RESOURCE_VIDEO_CAPTURE, "media.camera", MiniAppPermissions.CAMERA,
         Manifest.permission.CAMERA),
+    LOCATION("android.webkit.resource.GEOLOCATION", "location.get", MiniAppPermissions.LOCATION,
+        Manifest.permission.ACCESS_FINE_LOCATION),
+    ;
+
+    fun isAndroidPermissionGranted(context: Context): Boolean = when (this) {
+        LOCATION -> MiniAppLocationProvider.hasForegroundLocationPermission(context)
+        else -> ContextCompat.checkSelfPermission(context, androidPermission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun requestableAndroidPermissions(): List<String> = when (this) {
+        LOCATION -> listOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+        )
+        else -> listOf(androidPermission)
+    }
 }
 
 internal class Plugin2PageBridgePolicy(
@@ -58,7 +77,7 @@ internal class Plugin2PageBridgePolicy(
     }
 
     companion object {
-        private val SDK_ASSETS = setOf("nexo.js", "aicode.js", "nexo-ui.js", "theme.css", "ui.css")
+        private val SDK_ASSETS = setOf("nexo.js", "aicode.js", "nexo-ui.js", "nexo-map.js", "nexo-map.css", "theme.css", "ui.css")
 
         fun originForApp(pluginId: String): String {
             val slug = pluginId.lowercase()
@@ -87,8 +106,18 @@ internal data class Plugin2PageRequest(val id: String, val sequence: Long, val m
             "storage.get", "storage.set", "storage.remove", "storage.keys", "storage.clear",
             "db.query", "db.execute", "db.transaction", "db.schemaVersion", "db.migrate",
             "files.readBase64", "files.writeBase64", "files.export", "files.import",
-            "models.generate", "models.stream", "models.list",
+            "models.generate", "models.stream", "models.list", "models.embed",
+            "speech.asr", "speech.tts",
             "tools.list", "tools.invoke",
+            "workspace.list", "workspace.readText", "workspace.readBinary", "workspace.writeText",
+            "artifact.list", "artifact.resolve",
+            "location.get", "maps.open",
+            "media.pickImage", "media.readLatestScreenshot",
+            "screen.capture",
+            "clipboard.read", "clipboard.write",
+            "notifications.notify",
+            "share.send",
+            "network.fetch", "bus.call",
             "permissions.list", "permissions.check",
             "app.info",
             "log",

@@ -17,6 +17,7 @@ import io.github.mangi.nexo.agent.tool.AgentToolCapabilities
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -256,7 +257,7 @@ class SubagentTest {
     }
 
     @Test
-    fun agentLoopExecutesMultipleSubagentCallsInParallelAndPreservesOrder() {
+    fun agentLoopExecutesMultipleSubagentCallsInParallelAndPreservesOrder() = runBlocking {
         val startedLatch = CountDownLatch(2)
         val releaseLatch = CountDownLatch(1)
         val events = mutableListOf<AgentEvent>()
@@ -390,7 +391,7 @@ class SubagentTest {
     }
 
     @Test
-    fun agentLoopQueuesExcessSubagentsAboveConfiguredConcurrency() {
+    fun agentLoopQueuesExcessSubagentsAboveConfiguredConcurrency() = runBlocking {
         val releaseLatch = CountDownLatch(1)
         val queueObserved = CountDownLatch(1)
         val events = mutableListOf<AgentEvent>()

@@ -139,7 +139,7 @@ class MeetingConversationTimelineTest {
     }
 
     @Test fun importedSensitiveToolFieldsAreAlsoSanitizedAtTheDisplayBoundary() {
-        val tool = MeetingToolActivity("run", 1, "call", false, "mcp_search", MeetingToolPhase.SUCCESS,
+        val tool = MeetingToolActivity("run", 1, "call", false, "read_sms_code", MeetingToolPhase.SUCCESS,
             arguments = "private args", command = "private command", result = "private result")
         val event = MeetingEventEntity(id = 1, roomId = room.id, type = tool.eventType, payloadJson = tool.encode(false), createdAt = 1)
         val projected = state(listOf(message(tool.messageId, MeetingAuthorType.SYSTEM)), listOf(event))

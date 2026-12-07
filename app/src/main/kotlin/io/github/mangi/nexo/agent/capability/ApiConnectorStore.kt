@@ -73,13 +73,19 @@ internal class ApiConnectorStore(context: Context) {
         require(description.length <= 1_000 && description.none(Char::isISOControl)) {
             "API 连接说明不能超过 1000 个字符"
         }
-        val baseUrl = validateBaseUrl(connector.baseUrl)
+        val baseUrl = validateBaseUrl(connector.baseUrl, connector.allowPrivateEndpoints)
         val authType = connector.authType.takeIf { it in ApiConnectorAuthType.values }
             ?: throw ApiConnectorException("INVALID_AUTH", "不支持的认证方式")
         val headerName = connector.authHeaderName.trim()
         if (authType == ApiConnectorAuthType.HEADER) {
             require(SAFE_HEADER.matches(headerName) && headerName.uppercase(Locale.ROOT) !in FORBIDDEN_HEADERS) {
                 "API Key 请求头名称无效"
+            }
+        }
+        val vaultEntryId = connector.vaultEntryId?.trim()?.takeIf(String::isNotBlank)
+        if (vaultEntryId != null) {
+            require(vaultEntryId.length <= 128 && vaultEntryId.none(Char::isISOControl)) {
+                "凭证绑定编号无效"
             }
         }
         val oauth = connector.oauth?.let(::validateOAuth)
@@ -102,6 +108,7 @@ internal class ApiConnectorStore(context: Context) {
             oauth = oauth,
             actions = actions,
             updatedAt = connector.updatedAt.coerceAtLeast(connector.createdAt),
+            vaultEntryId = vaultEntryId,
         )
     }
 
@@ -141,6 +148,11 @@ internal class ApiConnectorStore(context: Context) {
         require(action.headerParameters.all { SAFE_HEADER.matches(it) && it.uppercase(Locale.ROOT) !in FORBIDDEN_HEADERS }) {
             "API 操作包含不安全的自定义请求头"
         }
+        val normalizedContentType = action.contentType.trim().lowercase(Locale.ROOT)
+            .ifBlank { "application/json" }
+        require(normalizedContentType in SUPPORTED_CONTENT_TYPES) {
+            "API 操作请求体类型不受支持"
+        }
         return action.copy(
             name = name,
             description = action.description.trim().take(1_000),
@@ -151,20 +163,24 @@ internal class ApiConnectorStore(context: Context) {
             headerParameters = parameters(action.headerParameters),
             bodyParameters = parameters(action.bodyParameters),
             destructive = action.method.uppercase(Locale.ROOT) !in setOf(ApiHttpMethod.GET, "HEAD"),
+            contentType = normalizedContentType,
         )
     }
 
-    private fun validateBaseUrl(raw: String): String {
+    private fun validateBaseUrl(raw: String, allowPrivateEndpoints: Boolean = false): String {
         val uri = runCatching { URI(raw.trim()) }
             .getOrElse { throw ApiConnectorException("INVALID_BASE_URL", "API 基础地址无效") }
         val loopback = uri.host?.lowercase(Locale.ROOT)?.removePrefix("[")?.removeSuffix("]") in setOf("127.0.0.1", "localhost", "::1")
-        require(!uri.host.isNullOrBlank() && (uri.scheme.equals("https", ignoreCase = true) || loopback && uri.scheme.equals("http", ignoreCase = true))) {
+        val schemeOk = uri.scheme.equals("https", ignoreCase = true) ||
+            ((loopback || allowPrivateEndpoints) && uri.scheme.equals("http", ignoreCase = true))
+        require(!uri.host.isNullOrBlank() && schemeOk) {
             "API 基础地址必须使用 HTTPS"
         }
         require(uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null) {
             "API 基础地址不能包含凭据、查询参数或片段"
         }
-        require(uri.port in setOf(-1, 443) || loopback && uri.port in 1..65535) { "API 基础地址只允许标准 HTTPS 端口或本机服务端口" }
+        val portOk = uri.port in setOf(-1, 443) || ((loopback || allowPrivateEndpoints) && uri.port in 1..65535)
+        require(portOk) { "API 基础地址只允许标准 HTTPS 端口或本机/内网服务端口" }
         return uri.toASCIIString().trimEnd('/')
     }
 
@@ -228,6 +244,8 @@ internal class ApiConnectorStore(context: Context) {
             sourceUrl = value.optionalString("sourceUrl"),
             createdAt = value.optLong("createdAt", System.currentTimeMillis()),
             updatedAt = value.optLong("updatedAt", System.currentTimeMillis()),
+            vaultEntryId = value.optionalString("vaultEntryId"),
+            allowPrivateEndpoints = value.optBoolean("allowPrivateEndpoints", false),
         ).let(::validate)
     }
 
@@ -244,6 +262,7 @@ internal class ApiConnectorStore(context: Context) {
         requestBodyRequired = value.optBoolean("requestBodyRequired", false),
         enabled = value.optBoolean("enabled", false),
         destructive = value.optBoolean("destructive", true),
+        contentType = value.optString("contentType", "application/json").ifBlank { "application/json" },
     )
 
     private fun parseOAuth(value: JSONObject): ApiOAuth2Configuration = ApiOAuth2Configuration(
@@ -272,6 +291,8 @@ internal class ApiConnectorStore(context: Context) {
                             .put("sourceUrl", connector.sourceUrl ?: JSONObject.NULL)
                             .put("createdAt", connector.createdAt)
                             .put("updatedAt", connector.updatedAt)
+                            .put("vaultEntryId", connector.vaultEntryId ?: JSONObject.NULL)
+                            .put("allowPrivateEndpoints", connector.allowPrivateEndpoints)
                             .put("actions", JSONArray().also { actionValues ->
                                 connector.actions.forEach { action ->
                                     actionValues.put(
@@ -287,7 +308,8 @@ internal class ApiConnectorStore(context: Context) {
                                             .put("bodyParameters", JSONArray(action.bodyParameters))
                                             .put("requestBodyRequired", action.requestBodyRequired)
                                             .put("enabled", action.enabled)
-                                            .put("destructive", action.destructive),
+                                            .put("destructive", action.destructive)
+                                            .put("contentType", action.contentType),
                                     )
                                 }
                             }),
@@ -350,6 +372,10 @@ internal class ApiConnectorStore(context: Context) {
         val FORBIDDEN_HEADERS = setOf(
             "AUTHORIZATION", "HOST", "CONTENT-LENGTH", "TRANSFER-ENCODING",
             "CONNECTION", "COOKIE", "PROXY-AUTHORIZATION",
+        )
+        val SUPPORTED_CONTENT_TYPES = setOf(
+            "application/json",
+            "application/x-www-form-urlencoded",
         )
     }
 }

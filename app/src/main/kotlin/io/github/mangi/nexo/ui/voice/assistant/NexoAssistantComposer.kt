@@ -18,6 +18,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,12 +28,18 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -78,6 +85,7 @@ import io.github.mangi.nexo.agent.voice.NexoVoicePhase
 import io.github.mangi.nexo.agent.voice.NexoVoiceUiState
 import io.github.mangi.nexo.ui.components.NexoMotion
 import io.github.mangi.nexo.ui.components.NexoShapes
+import io.github.mangi.nexo.ui.components.rememberIsForegroundAnimationActive
 import kotlinx.coroutines.flow.first
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
@@ -105,11 +113,49 @@ internal fun AssistantComposer(
     onSubmit: () -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
+    onToggleDuplexMute: ((muted: Boolean) -> Unit)? = null,
 ) {
+    var duplexMuted by remember { mutableStateOf(speech.duplexMuted) }
+    var prevBargeInArmed by remember { mutableStateOf(speech.bargeInArmed) }
+    LaunchedEffect(speech.duplexMuted) {
+        duplexMuted = speech.duplexMuted
+    }
+    LaunchedEffect(speech.bargeInArmed, speech.speaking, speech.active, speech.duplexMuted) {
+        if (speech.bargeInArmed && !prevBargeInArmed && !speech.duplexMuted) {
+            duplexMuted = false
+        } else if (!speech.bargeInArmed && !speech.speaking && !speech.active && !speech.duplexMuted) {
+            duplexMuted = false
+        }
+        prevBargeInArmed = speech.bargeInArmed
+    }
+    val showDuplexBar = recognitionEnabled && (speech.bargeInArmed || duplexMuted)
     Column(
         modifier = modifier,
     ) {
         if (recognitionEnabled) NexoSpeechFeedback(speech, colors, onOpenSpeechSettings)
+        AnimatedVisibility(
+            visible = showDuplexBar,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(140)),
+        ) {
+            AssistantDuplexStatusRow(
+                muted = duplexMuted,
+                colors = colors,
+                onToggleMute = { nextMuted ->
+                    duplexMuted = nextMuted
+                    if (onToggleDuplexMute != null) {
+                        onToggleDuplexMute(nextMuted)
+                    } else if (nextMuted) {
+                        onCancelSpeech()
+                    } else {
+                        onMicrophone(false)
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+            )
+        }
         AnimatedContent(
             // 按住说话期间保持输入栏：切换布局会移除正被按住的按钮，松手事件随之丢失。
             targetState = recognitionEnabled && speech.active && !speech.holdToTalk && state.messages.isEmpty(),
@@ -385,16 +431,21 @@ private fun AssistantTrailingButton(
     val buttonStroke = if (prominent) Color.White.copy(alpha = 0.34f) else tint.copy(alpha = 0.12f)
     val iconTint = if (!enabled) tint.copy(alpha = 0.34f) else if (prominent) Color.White else tint
     // 朗读中话筒确实在听：用一圈缓慢呼吸的描边表示“说句话就能打断”。
-    val haloTransition = rememberInfiniteTransition(label = "assistant_mic_halo")
-    val haloAlpha by haloTransition.animateFloat(
-        initialValue = 0.10f,
-        targetValue = 0.42f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1200, easing = LinearOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "assistant_mic_halo_alpha",
-    )
+    val animateHalo = halo && rememberIsForegroundAnimationActive()
+    val haloAlphaState = if (animateHalo) {
+        val haloTransition = rememberInfiniteTransition(label = "assistant_mic_halo")
+        haloTransition.animateFloat(
+            initialValue = 0.10f,
+            targetValue = 0.42f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1200, easing = LinearOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "assistant_mic_halo_alpha",
+        )
+    } else {
+        null
+    }
     Box(
         modifier = Modifier
             .size(44.dp)
@@ -413,7 +464,15 @@ private fun AssistantTrailingButton(
             .border(0.8.dp, buttonStroke, interactionShape)
             .then(
                 if (halo) {
-                    Modifier.border(1.2.dp, tint.copy(alpha = haloAlpha), CircleShape)
+                    Modifier.drawWithContent {
+                        drawContent()
+                        val strokePx = 1.2.dp.toPx()
+                        drawCircle(
+                            color = tint.copy(alpha = haloAlphaState?.value ?: 0.24f),
+                            radius = (size.minDimension - strokePx) * 0.5f,
+                            style = Stroke(width = strokePx),
+                        )
+                    }
                 } else {
                     Modifier
                 },
@@ -532,6 +591,77 @@ private fun AssistantVoiceEntry(
             enabled = controls.value >= 0.5f && speech.phase != NexoSpeechPhase.RECOGNIZING,
             onClick = onFinishSpeech,
         )
+    }
+}
+
+@Composable
+private fun AssistantDuplexStatusRow(
+    muted: Boolean,
+    colors: NexoVoicePanelColors,
+    onToggleMute: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val primary = MiuixTheme.colorScheme.primary
+    val pillShape = RoundedCornerShape(50)
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(pillShape)
+                .background(if (muted) colors.chipBackground else primary.copy(alpha = 0.16f))
+                .border(
+                    width = 0.75.dp,
+                    color = if (muted) colors.chipStroke else primary.copy(alpha = 0.36f),
+                    shape = pillShape,
+                )
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(if (muted) colors.inputSecondary else primary),
+            )
+            Text(
+                text = if (muted) "双工已静音" else "双工监听中",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (muted) colors.inputSecondary else colors.inputPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        Row(
+            modifier = Modifier
+                .clip(pillShape)
+                .background(colors.chipBackground)
+                .border(0.75.dp, colors.chipStroke, pillShape)
+                .clickable(role = Role.Button) { onToggleMute(!muted) }
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                imageVector = if (muted) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                contentDescription = if (muted) "恢复双工监听" else "静音双工监听",
+                tint = colors.inputPrimary,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = if (muted) "恢复监听" else "双工静音",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = colors.inputPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

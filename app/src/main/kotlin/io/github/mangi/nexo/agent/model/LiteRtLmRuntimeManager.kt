@@ -28,7 +28,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -54,25 +53,30 @@ internal object LiteRtLmRuntimeManager {
     private val mutex = Mutex()
 
     @Volatile private var appContext: Context? = null
-    private var active: ActiveRuntime? = null
-    private var idleJob: Job? = null
+    @Volatile private var active: ActiveRuntime? = null
+    @Volatile private var busy: Boolean = false
     @Volatile private var runJournal: LiteRtRunJournal? = null
 
     fun initialize(context: Context) {
         appContext = context.applicationContext
+        NexoLocalEngines.bindContext(context.applicationContext)
         LocalModelRepository.init(context.applicationContext)
         LocalModelNativeCrashGuard.initialize(context.applicationContext)
         QualcommNpuRuntimeManager.initialize(context.applicationContext)
         runJournal = LiteRtRunJournal(LiteRtRunFilePersistence(context.applicationContext))
     }
 
+    fun activeRecordId(): String? = active?.takeIf { it.engine.alive }?.recordId
+    fun activeHostPid(): Int? = active?.takeIf { it.engine.alive }?.engine?.hostPid
+    fun isBusy(): Boolean = busy
+    fun idleTimeoutMs(): Long = (active?.settings?.idleUnloadMinutes ?: 10).coerceIn(1, 120) * 60_000L
+
     suspend fun warmUp(
         recordId: String,
         launchKind: NativeLaunchKind = NativeLaunchKind.USER,
     ): LocalModelRuntimeSnapshot = withContext(inferenceDispatcher) {
         mutex.withLock {
-            val runtime = acquire(recordId, forceReload = false, launchKind = launchKind)
-            scheduleIdleUnload(recordId, runtime)
+            acquire(recordId, forceReload = false, launchKind = launchKind)
             LocalModelRepository.runtime.value
         }
     }
@@ -81,8 +85,6 @@ internal object LiteRtLmRuntimeManager {
         mutex.withLock {
             val current = active ?: return@withLock
             if (recordId != null && current.recordId != recordId) return@withLock
-            idleJob?.cancelAndJoin()
-            idleJob = null
             active = null
             runCatching { current.close() }
             LocalModelRepository.publishRuntimeSnapshot(
@@ -98,7 +100,7 @@ internal object LiteRtLmRuntimeManager {
      * Runs one chat completion. The first call may take several seconds while the model is mapped
      * and initialized; callers receive pump events as soon as LiteRT-LM starts producing text.
      */
-    fun complete(
+    suspend fun complete(
         recordId: String,
         systemPrompt: String,
         messages: JSONArray,
@@ -117,15 +119,18 @@ internal object LiteRtLmRuntimeManager {
                 .also { journal.finish(runId, LiteRtRunOutcome.SUCCESS) }
         } catch (failure: Throwable) {
             if (journal.record(runId)?.outcome == LiteRtRunOutcome.RUNNING) {
-                val outcome = if (failure is AgentRunCancelledException || runController.isCancelled) LiteRtRunOutcome.CANCELED
-                    else LiteRtRunOutcome.FAILED
+                val outcome = if (LiteRtWarmupCache.isUserCancellation(failure, runController.isCancelled)) {
+                    LiteRtRunOutcome.CANCELED
+                } else {
+                    LiteRtRunOutcome.FAILED
+                }
                 journal.finish(runId, outcome, failure.javaClass.simpleName)
             }
             throw failure
         }
     }
 
-    private fun completeInternal(
+    private suspend fun completeInternal(
         recordId: String,
         systemPrompt: String,
         messages: JSONArray,
@@ -134,8 +139,10 @@ internal object LiteRtLmRuntimeManager {
         outputTokenCeiling: Int?,
         allowSpeculativeText: Boolean,
         onDelta: (String) -> Unit,
-    ): LocalRuntimeCompletion = runBlocking(inferenceDispatcher) {
+    ): LocalRuntimeCompletion = withContext(inferenceDispatcher) {
         mutex.withLock {
+            busy = true
+            try {
             checkResources(recordId)
             val runtime = acquire(
                 recordId = recordId,
@@ -313,7 +320,6 @@ internal object LiteRtLmRuntimeManager {
                     LiteRtLmTurn("user", prompt, promptImages),
                     LiteRtLmTurn("assistant", visible),
                 )
-                scheduleIdleUnload(recordId, runtime)
                 val benchmark = runCatching { conversation.benchmark() }.getOrNull()
                 val contextTokenCount = generation.getInt("tokenCount", -1).takeIf { it > 0 }
                 val nativePromptTokens = benchmark?.lastPrefillTokenCount?.takeIf { it >= 0 }
@@ -381,15 +387,16 @@ internal object LiteRtLmRuntimeManager {
                 )
             } catch (failure: Throwable) {
                 val hostLost = !runtime.engine.alive
+                val userCanceled = !hostLost && LiteRtWarmupCache.isUserCancellation(failure, runController.isCancelled)
                 val mapped = if (hostLost) {
                     handleHostLoss(runtime, turnLease, requestId, failure)
                 } else {
                     LocalModelNativeCrashGuard.failed(turnLease)
-                    if (runtime.conversationSpeculationMode != SpeculativeDecodingMode.OFF) {
+                    if (!userCanceled && runtime.conversationSpeculationMode != SpeculativeDecodingMode.OFF) {
                         // Generation may have emitted text or mutated native state. Do not replay.
                         runtime.availableSpeculationMode = SpeculativeDecodingMode.OFF
                     }
-                    LocalRuntimePromptBudget.failure("LiteRT-LM", recordId, failure)
+                    if (userCanceled) AgentRunCancelledException() else LocalRuntimePromptBudget.failure("LiteRT-LM", recordId, failure)
                 }
                 val benchmark = if (hostLost) null else runCatching { conversation.benchmark() }.getOrNull()
                 val contextTokenCount = runCatching<Int?> { conversation.tokenCount() }
@@ -431,6 +438,9 @@ internal object LiteRtLmRuntimeManager {
                 throw LocalRuntimeFailureTelemetry.attach(mapped, failureMetrics)
             } finally {
                 cancelBinding.close()
+            }
+            } finally {
+                busy = false
             }
         }
     }
@@ -479,12 +489,8 @@ internal object LiteRtLmRuntimeManager {
                 }
                 current.settings = effective
                 current.requestedSettings = requestedSettings
-                idleJob?.cancel()
-                idleJob = null
                 return current
             }
-            idleJob?.cancelAndJoin()
-            idleJob = null
             active = null
             runCatching { current.close() }
         }
@@ -660,6 +666,7 @@ internal object LiteRtLmRuntimeManager {
                     }
                     val loaded = ActiveRuntime(
                         recordId = recordId,
+                        sha256 = descriptor.record.sha256,
                         engine = engine,
                         availableSpeculationMode = actualMode,
                         settings = effectiveSettings,
@@ -670,16 +677,29 @@ internal object LiteRtLmRuntimeManager {
                         loadDurationMs = SystemClock.elapsedRealtime() - loadStartedAt,
                     )
                     LocalModelNativeCrashGuard.phase(lease, "conversation-create")
-                    val warmupCacheKey = "${descriptor.record.sha256.take(24)}:$backendKey"
-                    val nativeContext = if (isWarmupVerified(context, warmupCacheKey)) {
-                        lease.firstTokenReceived()
-                        lease.completed()
-                        0
+                    val warmupCacheKey = LiteRtWarmupCache.key(
+                        sha256 = descriptor.record.sha256,
+                        backendKey = backendKey,
+                        contextWindow = effectiveSettings.contextWindow,
+                        speculationMode = actualMode,
+                    )
+                    val hasUnresolvedCrash = LocalModelNativeCrashGuard.hasUnresolvedCrashOrDisconnect(
+                        record = descriptor.record,
+                        engine = NativeModelEngine.LITERT_LM,
+                        backend = backendKey,
+                    )
+                    val cachedWarmup = if (hasUnresolvedCrash) null else LiteRtWarmupCache.read(context, warmupCacheKey)
+                    val nativeContext = if (cachedWarmup != null) {
+                        check(loaded.engine.alive) { "LiteRT 引擎在预热时退出" }
+                        LocalModelNativeCrashGuard.finishWarmupSkipped(lease)
+                        cachedWarmup.nativeContext
                     } else {
-                        verifyConversationWarmUp(loaded, lease, startup).also { markWarmupVerified(context, warmupCacheKey) }
+                        verifyConversationWarmUp(loaded, lease, startup).also { verifiedContext ->
+                            LiteRtWarmupCache.record(context, warmupCacheKey, verifiedContext)
+                        }
                     }
-                    if (nativeContext > 0) loaded.settings = loaded.settings.copy(
-                        contextWindow = minOf(loaded.settings.contextWindow, nativeContext),
+                    loaded.settings = loaded.settings.copy(
+                        contextWindow = LiteRtWarmupCache.clampContextWindow(loaded.settings.contextWindow, nativeContext),
                     )
                     active = loaded
                     candidateEngine = null
@@ -688,12 +708,15 @@ internal object LiteRtLmRuntimeManager {
                         recordId = recordId, state = LocalModelRuntimeState.READY, backend = backendName,
                         message = "已就绪", loadedAt = loaded.loadedAt,
                     ))
-                    scheduleIdleUnload(recordId, loaded)
                     return@trackRuntimeStartup loaded
                 } catch (failure: Throwable) {
                     attempt?.let { lease ->
-                        if (candidateHost?.alive == false) LocalModelNativeCrashGuard.hostDisconnected(lease)
-                        else LocalModelNativeCrashGuard.failed(lease)
+                        if (candidateHost?.alive == false) {
+                            LiteRtWarmupCache.invalidateForModel(context, descriptor.record.sha256)
+                            LocalModelNativeCrashGuard.hostDisconnected(lease)
+                        } else {
+                            LocalModelNativeCrashGuard.failed(lease)
+                        }
                     }
                     runCatching { candidateEngine?.close() }
                     if (candidateEngine == null) runCatching { candidateHost?.close() }
@@ -782,9 +805,8 @@ internal object LiteRtLmRuntimeManager {
     // All callers hold the runtime mutex. Ignore death notifications from an obsolete connection.
     private fun releaseDisconnectedRuntime(runtime: ActiveRuntime) {
         if (active !== runtime) return
-        idleJob?.cancel()
-        idleJob = null
         active = null
+        appContext?.let { LiteRtWarmupCache.invalidateForModel(it, runtime.sha256) }
         runCatching { runtime.close() }
         LocalModelRepository.publishRuntimeSnapshot(LocalModelRuntimeSnapshot(
             recordId = runtime.recordId,
@@ -802,20 +824,17 @@ internal object LiteRtLmRuntimeManager {
             backend = runtime.backendName,
             loadedAt = runtime.loadedAt,
         ))
-        scheduleIdleUnload(runtime.recordId, runtime)
     }
 
     /** Releases an idle model under memory pressure; a running generation finishes first. */
     fun requestMemoryRelief(critical: Boolean) {
         val recordId = active?.recordId ?: return
-        if (!critical && idleJob == null) return
+        if (!critical && isBusy()) return
         scope.launch {
             mutex.withLock {
                 val current = active ?: return@withLock
                 if (current.recordId != recordId) return@withLock
-                if (!critical && idleJob == null) return@withLock
-                idleJob?.cancelAndJoin()
-                idleJob = null
+                if (!critical && isBusy()) return@withLock
                 active = null
                 runCatching { current.close() }
                 LocalModelRepository.publishRuntimeSnapshot(
@@ -826,17 +845,6 @@ internal object LiteRtLmRuntimeManager {
                     ),
                 )
             }
-        }
-    }
-
-    private fun scheduleIdleUnload(recordId: String, runtime: ActiveRuntime) {
-        idleJob?.cancel()
-        idleJob = scope.launch {
-            delay(runtime.settings.idleUnloadMinutes.coerceIn(1, 120) * 60_000L)
-            // stop() cancels the public idle job. Clear our own reference first so the unload
-            // path never tries to cancel and join the coroutine that is currently running it.
-            idleJob = null
-            stop(recordId)
         }
     }
 
@@ -914,6 +922,7 @@ internal object LiteRtLmRuntimeManager {
 
     private data class ActiveRuntime(
         val recordId: String,
+        val sha256: String,
         val engine: LiteRtRemoteEngine,
         var availableSpeculationMode: SpeculativeDecodingMode,
         var settings: LocalModelRuntimeSettings,
@@ -941,15 +950,6 @@ internal object LiteRtLmRuntimeManager {
         }
     }
 
-    private fun isWarmupVerified(context: Context, key: String): Boolean =
-        context.getSharedPreferences(WARMUP_PREFS, Context.MODE_PRIVATE).getBoolean(key, false)
-
-    private fun markWarmupVerified(context: Context, key: String) {
-        context.getSharedPreferences(WARMUP_PREFS, Context.MODE_PRIVATE)
-            .edit().putBoolean(key, true).apply()
-    }
-
-    private const val WARMUP_PREFS = "nexo_local_model_warmup_v1"
     private const val WARM_UP_TIMEOUT_MS = 60_000L
     private const val WARM_UP_OUTPUT_TOKENS = 1
     private const val THINKING_BUDGET_TOKENS = 512

@@ -6,10 +6,14 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
+import io.github.mangi.nexo.agent.cli.NexoCliBridgeServer
 import io.github.mangi.nexo.agent.device.RootAccess
 import io.github.mangi.nexo.agent.device.RootCommandRevocation
 import io.github.mangi.nexo.agent.device.RootExecutionLifetime
+import io.github.mangi.nexo.agent.runtime.AgentRunController
 import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
+import io.github.zhh_lgtm.nexo.kernel.api.PolicyOrigin
+import io.github.zhh_lgtm.nexo.kernel.api.RunSource
 
 /** 负责 Shell 进程的启动接纳、所有权识别、进程树终止与回收。 */
 internal class ShellProcessSupervisor(
@@ -21,11 +25,14 @@ internal class ShellProcessSupervisor(
     private val linuxLimits: LinuxExecutionLimits? = null,
     private val processStarter: (ProcessBuilder) -> Process = ProcessBuilder::start,
     private val pkgStorePath: String? = null,
+    private val cliEnvProvider: () -> Map<String, String> = { defaultCliBridgeEnv() },
+    private val workspaceFixupRunner: ((String, RootExecutionLifetime?) -> Unit)? = null,
 ) {
-    private companion object {
+    internal companion object {
         const val PROCESS_REAP_TIMEOUT_MS = 1_000L
         const val PROCESS_OWNERSHIP_WAIT_MS = 3_000L
         const val PROCESS_SIGNAL_TIMEOUT_MS = 1_000L
+        const val WORKSPACE_FIXUP_TIMEOUT_MS = 10_000L
         const val DEFAULT_PTY_COLS = 120
         const val DEFAULT_PTY_ROWS = 40
         const val PTY_TERM_TYPE = "xterm-256color"
@@ -34,6 +41,111 @@ internal class ShellProcessSupervisor(
         fun isAndroidRuntime(): Boolean =
             System.getProperty("java.vm.name").orEmpty().equals("Dalvik", ignoreCase = true) ||
                 System.getProperty("java.runtime.name").orEmpty().contains("Android", ignoreCase = true)
+
+        private val SAFE_ENV_KEY = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
+        private val FORBIDDEN_ENV_KEYS = setOf("LD_PRELOAD", "LD_LIBRARY_PATH", "PROOT_LOADER", "PROOT_TMP_DIR")
+
+        internal data class CliShellCallerContext(
+            val origin: PolicyOrigin = PolicyOrigin.LOCAL_USER,
+            val runId: String? = null,
+            val sessionKey: String? = null,
+            val a2aPeerId: String? = null,
+            val a2aPeerAllowedTools: Set<String>? = null,
+        )
+
+        internal fun resolveCliCallerContext(
+            controller: AgentRunController? = RuntimeInvocationScope.controller,
+        ): CliShellCallerContext {
+            if (controller == null) return CliShellCallerContext()
+            val source = controller.executionIdentity?.source ?: controller.recoverySurface
+            val runId = controller.executionIdentity?.runId?.value ?: controller.approvalPolicy?.runId
+            val origin = when {
+                controller.isRemoteA2AInbound || source == RunSource.A2A_INBOUND -> PolicyOrigin.A2A_REMOTE
+                controller.sourcePluginIds.isNotEmpty() -> PolicyOrigin.PLUGIN_DRAFT_CONFIRMED
+                source == RunSource.AUTOMATION -> PolicyOrigin.AUTOMATION_TASK
+                else -> PolicyOrigin.LOCAL_USER
+            }
+            val a2aPeerId = if (origin == PolicyOrigin.A2A_REMOTE) controller.recoveryActorId else null
+            val a2aAllowedTools = if (origin == PolicyOrigin.A2A_REMOTE) {
+                controller.approvalPolicy?.toolPolicy?.allowedTools?.toSet() ?: emptySet()
+            } else null
+            return CliShellCallerContext(
+                origin = origin,
+                runId = runId,
+                sessionKey = controller.conversationId,
+                a2aPeerId = a2aPeerId,
+                a2aPeerAllowedTools = a2aAllowedTools,
+            )
+        }
+
+        internal fun defaultCliBridgeEnv(): Map<String, String> {
+            val ctx = TerminalRuntime.applicationContextOrNull ?: return emptyMap()
+            val caller = resolveCliCallerContext()
+            val cliEnv = runCatching {
+                NexoCliBridgeServer.ensureStartedForContext(ctx).envForShell(
+                    origin = caller.origin,
+                    runId = caller.runId,
+                    sessionKey = caller.sessionKey,
+                    a2aPeerId = caller.a2aPeerId,
+                    a2aPeerAllowedTools = caller.a2aPeerAllowedTools,
+                )
+            }.getOrDefault(emptyMap())
+            val adbEnv = runCatching { NexoLocalAdbBridgeServer.ensureStartedForContext(ctx).env() }.getOrDefault(emptyMap())
+            return cliEnv + adbEnv
+        }
+
+        internal fun defaultDaemonCliBridgeEnv(daemonId: String? = null): Map<String, String> {
+            val ctx = TerminalRuntime.applicationContextOrNull ?: return emptyMap()
+            val controller = RuntimeInvocationScope.controller
+            val caller = resolveCliCallerContext(controller)
+            val effectiveOrigin = if (controller != null) caller.origin else PolicyOrigin.AUTOMATION_TASK
+            val effectiveRunId = caller.runId ?: daemonId?.takeIf(String::isNotBlank)?.let { "daemon:$it" }
+            return runCatching {
+                NexoCliBridgeServer.ensureStartedForContext(ctx).envForShell(
+                    origin = effectiveOrigin,
+                    runId = effectiveRunId,
+                    sessionKey = caller.sessionKey,
+                    a2aPeerId = caller.a2aPeerId,
+                    a2aPeerAllowedTools = caller.a2aPeerAllowedTools,
+                )
+            }.getOrDefault(emptyMap())
+        }
+
+        internal fun filterSafeExtraEnv(raw: Map<String, String>): Map<String, String> =
+            raw.filter { (k, v) -> k.matches(SAFE_ENV_KEY) && k !in FORBIDDEN_ENV_KEYS && '\u0000' !in v }
+
+        internal fun buildWorkspaceOwnershipFixupScript(
+            workspaceHost: String,
+            contextSourcePath: String? = null,
+        ): String {
+            val wsQuoted = shellQuote(workspaceHost)
+            val ctxSource = contextSourcePath?.takeIf(String::isNotBlank)
+                ?: TerminalRuntime.applicationContextOrNull?.filesDir?.absolutePath
+                ?: File(workspaceHost).parentFile?.absolutePath
+                ?: workspaceHost
+            val ctxQuoted = shellQuote(ctxSource)
+            return """
+                ${AndroidBusyBox.discoveryScript()}
+                nexo_ws_host=$wsQuoted
+                if [ -d "${'$'}nexo_ws_host" ]; then
+                  if [ -n "${'$'}nexo_busybox" ]; then
+                    nexo_ws_owner=${'$'}("${'$'}nexo_busybox" stat -c '%u:%g' "${'$'}nexo_ws_host" 2>/dev/null || true)
+                    if [ -n "${'$'}nexo_ws_owner" ] && [ "${'$'}nexo_ws_owner" != "0:0" ]; then
+                      nexo_ws_uid=${'$'}{nexo_ws_owner%%:*}
+                      "${'$'}nexo_busybox" find "${'$'}nexo_ws_host" -user 0 -exec "${'$'}nexo_busybox" chown -h "${'$'}nexo_ws_owner" {} + 2>/dev/null || true
+                      "${'$'}nexo_busybox" find "${'$'}nexo_ws_host" -user "${'$'}nexo_ws_uid" -type d ! -perm -0700 -exec "${'$'}nexo_busybox" chmod u+rwx {} + 2>/dev/null || true
+                    fi
+                  else
+                    nexo_ws_owner=${'$'}(stat -c '%u:%g' "${'$'}nexo_ws_host" 2>/dev/null || true)
+                    if [ -n "${'$'}nexo_ws_owner" ] && [ "${'$'}nexo_ws_owner" != "0:0" ]; then
+                      chown -hR "${'$'}nexo_ws_owner" "${'$'}nexo_ws_host" 2>/dev/null || true
+                    fi
+                  fi
+                  ${AndroidBusyBox.readSelinuxContextScript(ctxQuoted, fallbackSourceExpr = "\"${'$'}nexo_ws_host\"", variable = "nexo_ws_ctx")}
+                  ${AndroidBusyBox.applySelinuxContextScript("\"${'$'}nexo_ws_host\"", variable = "nexo_ws_ctx")}
+                fi
+            """.trimIndent()
+        }
     }
 
     private val activeProcesses = mutableSetOf<Process>()
@@ -61,6 +173,12 @@ internal class ShellProcessSupervisor(
         ptyRows: Int = DEFAULT_PTY_ROWS,
         rootLifetime: RootExecutionLifetime? = if (identity == "root") RootAccess.executionLifetime else null,
         onProcessStarted: () -> Unit = {},
+        linuxBackend: LinuxExecutionBackend? = null,
+        extraEnv: Map<String, String> = emptyMap(),
+        extraReadOnlyMounts: Map<String, String> = emptyMap(),
+        extraWritableMounts: Map<String, String> = emptyMap(),
+        isolateFromHostStorage: Boolean = false,
+        restrictDirectNetwork: Boolean = false,
     ): Process? {
         synchronized(activeProcesses) {
             if (isClosing || linuxLimits != null && processMetadata.size + startingProcesses >= linuxLimits.maxShells) return null
@@ -68,26 +186,35 @@ internal class ShellProcessSupervisor(
         }
         return try {
             startAdmittedShellProcess(identity, command, mergeStderr, environment, linuxRootfsPath,
-                linuxSharedMounts, pty, ptyCols, ptyRows, rootLifetime, onProcessStarted)
+                linuxSharedMounts, pty, ptyCols, ptyRows, rootLifetime, onProcessStarted,
+                linuxBackend, extraEnv, extraReadOnlyMounts, extraWritableMounts, isolateFromHostStorage, restrictDirectNetwork)
         }
         finally { synchronized(activeProcesses) { startingProcesses-- } }
     }
 
     private fun startAdmittedShellProcess(identity: String, command: String?, mergeStderr: Boolean, environment: TerminalEnvironment,
         linuxRootfsPath: String?, linuxSharedMounts: List<SharedFolderMount>, pty: Boolean, ptyCols: Int, ptyRows: Int,
-        rootLifetime: RootExecutionLifetime?, onProcessStarted: () -> Unit): Process? {
+        rootLifetime: RootExecutionLifetime?, onProcessStarted: () -> Unit,
+        linuxBackend: LinuxExecutionBackend? = null,
+        extraEnv: Map<String, String> = emptyMap(),
+        extraReadOnlyMounts: Map<String, String> = emptyMap(),
+        extraWritableMounts: Map<String, String> = emptyMap(),
+        isolateFromHostStorage: Boolean = false,
+        restrictDirectNetwork: Boolean = false): Process? {
         if (isClosing) return null
         require(identity == "root" || identity == "user") { "identity 仅支持 root/user" }
-        require(!environment.isLinux || identity == "root" || LinuxEnvironmentPaths.backendOf(linuxRootfsPath) == LinuxExecutionBackend.PROOT) {
+        val resolvedBackend = LinuxEnvironmentPaths.resolveBackend(linuxRootfsPath, linuxBackend, identity)
+        require(!environment.isLinux || identity == "root" || resolvedBackend == LinuxExecutionBackend.PROOT) {
             "Linux 工具环境仅支持 root identity"
         }
-        if (environment.isLinux && identity == "root" && LinuxEnvironmentPaths.backendOf(linuxRootfsPath) == LinuxExecutionBackend.PROOT) return null
+        if (environment.isLinux && identity == "root" && resolvedBackend == LinuxExecutionBackend.PROOT) return null
         val lifetime = if (identity == "root") rootLifetime ?: RootAccess.executionLifetime else null
         if (lifetime != null && (lifetime.isRevoked || !rootAvailable())) return null
         val ownershipFile = runCatching {
             File.createTempFile("nexo-terminal-", ".owner")
         }.getOrNull() ?: return null
         val ownershipToken = UUID.randomUUID().toString().replace("-", "")
+        val mergedEnv = if (environment.isLinux && !isolateFromHostStorage) cliEnvProvider() + extraEnv else extraEnv
         val launcher = try {
             buildTrackedShellLauncher(
                 ownershipFile = ownershipFile,
@@ -100,6 +227,12 @@ internal class ShellProcessSupervisor(
                 pty = pty,
                 ptyCols = ptyCols,
                 ptyRows = ptyRows,
+                linuxBackend = resolvedBackend,
+                extraEnv = mergedEnv,
+                extraReadOnlyMounts = extraReadOnlyMounts,
+                extraWritableMounts = extraWritableMounts,
+                isolateFromHostStorage = isolateFromHostStorage,
+                restrictDirectNetwork = restrictDirectNetwork,
             )
         } catch (_: IllegalArgumentException) {
             ownershipFile.delete()
@@ -118,8 +251,19 @@ internal class ShellProcessSupervisor(
             } else {
                 ProcessBuilder("sh", "-c", launcher)
             }
-            if (identity == "user" && environment == TerminalEnvironment.ANDROID) {
-                builder.environment()["HOME"] = workspacePath ?: TerminalRuntime.userWorkspacePath
+            if (environment == TerminalEnvironment.ANDROID) {
+                val envMap = builder.environment()
+                if (identity == "user") {
+                    envMap["HOME"] = workspacePath ?: TerminalRuntime.userWorkspacePath
+                }
+                TerminalRuntime.applicationContextOrNull?.let { appCtx ->
+                    TerminalRuntime.ensureAndroidBinShims(appCtx)?.takeIf { it.isDirectory }?.let { binDir ->
+                        val curPath = envMap["PATH"] ?: "/system/bin:/system/xbin:/vendor/bin"
+                        if (!curPath.contains(binDir.absolutePath)) envMap["PATH"] = "${binDir.absolutePath}:$curPath"
+                    }
+                    runCatching { NexoLocalAdbBridgeServer.ensureStartedForContext(appCtx).env() }
+                        .getOrDefault(emptyMap()).forEach { (k, v) -> envMap[k] = v }
+                }
             }
             processStarter(builder.redirectErrorStream(mergeStderr))
         }.getOrElse {
@@ -127,7 +271,10 @@ internal class ShellProcessSupervisor(
             return null
         }
         onProcessStarted()
-        val metadata = ProcessMetadata(identity, ownershipFile, ownershipToken, lifetime)
+        val chrootWs = if (identity == "root" && environment.isLinux && resolvedBackend == LinuxExecutionBackend.CHROOT) {
+            workspacePath ?: TerminalRuntime.userWorkspacePath
+        } else null
+        val metadata = ProcessMetadata(identity, ownershipFile, ownershipToken, lifetime, chrootWs)
         val accepted = synchronized(activeProcesses) {
             if (isClosing || lifetime?.register(process) == false) {
                 false
@@ -210,6 +357,38 @@ internal class ShellProcessSupervisor(
         unregisterProcess(process)
     }
 
+    /** Chroot 进程异常终止、超时、取消或交互会话退出后，在宿主侧兜底修复 `/workspace` 属主与 SELinux MCS 标签。 */
+    internal fun fixupWorkspaceOwnershipForProcess(process: Process) {
+        val metadata = synchronized(activeProcesses) { processMetadata[process] } ?: return
+        val targetWorkspace = metadata.chrootWorkspaceHost ?: return
+        if (!metadata.workspaceFixupDone.compareAndSet(false, true)) return
+        fixupWorkspaceOwnership(targetWorkspace, metadata.rootLifetime)
+    }
+
+    internal fun fixupWorkspaceOwnership(
+        targetWorkspace: String? = workspacePath ?: TerminalRuntime.userWorkspacePath,
+        rootLifetime: RootExecutionLifetime? = RootAccess.executionLifetime,
+    ) {
+        val ws = targetWorkspace?.takeIf(String::isNotBlank) ?: return
+        if (rootLifetime?.isRevoked == true || !rootAvailable()) return
+        workspaceFixupRunner?.let { runner ->
+            runCatching { runner(ws, rootLifetime) }
+            return
+        }
+        val script = buildWorkspaceOwnershipFixupScript(ws)
+        val process = runCatching {
+            ProcessBuilder("su", "-c", script)
+                .redirectOutput(File("/dev/null"))
+                .redirectError(File("/dev/null"))
+                .start()
+        }.getOrNull() ?: return
+        runCatching { process.outputStream.close() }
+        val finished = runCatching {
+            process.waitFor(WORKSPACE_FIXUP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        }.getOrDefault(false)
+        if (!finished) runCatching { process.destroyForcibly() }
+    }
+
     internal fun buildTrackedShellLauncher(
         ownershipFile: File,
         ownershipToken: String,
@@ -221,6 +400,12 @@ internal class ShellProcessSupervisor(
         pty: Boolean = false,
         ptyCols: Int = DEFAULT_PTY_COLS,
         ptyRows: Int = DEFAULT_PTY_ROWS,
+        linuxBackend: LinuxExecutionBackend? = null,
+        extraEnv: Map<String, String> = emptyMap(),
+        extraReadOnlyMounts: Map<String, String> = emptyMap(),
+        extraWritableMounts: Map<String, String> = emptyMap(),
+        isolateFromHostStorage: Boolean = false,
+        restrictDirectNetwork: Boolean = false,
     ): String {
         val managedCommand = command?.let { value ->
             "$value\nnexo_status=${'$'}?\nwait\nexit \"${'$'}nexo_status\""
@@ -238,6 +423,12 @@ internal class ShellProcessSupervisor(
                 command = managedCommand,
                 sharedMounts = linuxSharedMounts,
                 termType = if (pty) PTY_TERM_TYPE else "dumb",
+                linuxBackend = LinuxEnvironmentPaths.resolveBackend(linuxRootfsPath, linuxBackend, identity),
+                extraEnv = extraEnv,
+                extraReadOnlyMounts = extraReadOnlyMounts,
+                extraWritableMounts = extraWritableMounts,
+                isolateFromHostStorage = isolateFromHostStorage,
+                restrictDirectNetwork = restrictDirectNetwork,
             )
         }
 
@@ -324,11 +515,31 @@ internal class ShellProcessSupervisor(
         sharedMounts: List<SharedFolderMount> = emptyList(),
         termType: String = "dumb",
         inputsWorkspace: String = TerminalRuntime.userWorkspacePath,
+        linuxBackend: LinuxExecutionBackend? = null,
+        extraEnv: Map<String, String> = emptyMap(),
+        extraReadOnlyMounts: Map<String, String> = emptyMap(),
+        extraWritableMounts: Map<String, String> = emptyMap(),
+        isolateFromHostStorage: Boolean = false,
+        restrictDirectNetwork: Boolean = false,
+        forDaemon: Boolean = false,
     ): String {
-        val boundedCommand = linuxLimits?.command(command) ?: command
-        if (LinuxEnvironmentPaths.backendOf(rootfsPath) == LinuxExecutionBackend.PROOT) {
-            return ProotCommandBuilder.payload(rootfsPath, boundedCommand, sharedMounts, termType,
-                workspace = workspacePath ?: TerminalRuntime.userWorkspacePath, inputsWorkspace = inputsWorkspace, pkgStorePath = pkgStorePath)
+        val boundedCommand = linuxLimits?.command(command, forDaemon = forDaemon) ?: command
+        val effectiveBackend = linuxBackend ?: LinuxEnvironmentPaths.backendOf(rootfsPath)
+        if (effectiveBackend == LinuxExecutionBackend.PROOT) {
+            return ProotCommandBuilder.payload(
+                rootfsPath,
+                boundedCommand,
+                sharedMounts,
+                termType,
+                workspace = workspacePath ?: TerminalRuntime.userWorkspacePath,
+                inputsWorkspace = inputsWorkspace,
+                pkgStorePath = pkgStorePath,
+                extraEnv = extraEnv,
+                extraReadOnlyMounts = extraReadOnlyMounts,
+                extraWritableMounts = extraWritableMounts,
+                isolateFromHostStorage = isolateFromHostStorage,
+                restrictDirectNetwork = restrictDirectNetwork,
+            )
         }
         val rootfs = shellQuote(rootfsPath)
         val mode = if (boundedCommand == null) "session" else "command"
@@ -339,19 +550,51 @@ internal class ShellProcessSupervisor(
         val storeMount = storeHost?.let {
             "nexo_mount_optional ${shellQuote(it)} \"\$nexo_rootfs${LinuxOfflinePackageStore.GUEST_STORE_PATH}\" bind"
         }.orEmpty()
-        val inputsMount = "nexo_mount_optional ${shellQuote(inputsWorkspace)} \"\$nexo_rootfs${TerminalRuntime.LINUX_INPUTS_PATH}\" bind"
+        val inputsMount = if (isolateFromHostStorage) "" else {
+            "nexo_mount_optional ${shellQuote(inputsWorkspace)} \"\$nexo_rootfs${TerminalRuntime.LINUX_INPUTS_PATH}\" bind"
+        }
+        val roMountsBlock = extraReadOnlyMounts.entries
+            .filter { (host, guest) ->
+                host.isNotBlank() && guest.startsWith("/") &&
+                    '\u0000' !in host && '\n' !in host && '\r' !in host &&
+                    '\u0000' !in guest && '\n' !in guest && '\r' !in guest &&
+                    ".." !in guest.split('/')
+            }
+            .joinToString("\n") { (host, guest) ->
+                "nexo_mount_ro_optional ${shellQuote(host)} \"\$nexo_rootfs\"${shellQuote(guest)}"
+            }
+        val rwMountsBlock = extraWritableMounts.entries
+            .filter { (host, guest) ->
+                host.isNotBlank() && guest.startsWith("/") &&
+                    '\u0000' !in host && '\n' !in host && '\r' !in host &&
+                    '\u0000' !in guest && '\n' !in guest && '\r' !in guest &&
+                    ".." !in guest.split('/')
+            }
+            .joinToString("\n") { (host, guest) ->
+                "\"${'$'}nexo_busybox\" mkdir -p ${shellQuote(host)} 2>/dev/null || true\n" +
+                    "nexo_mount_optional ${shellQuote(host)} \"\$nexo_rootfs\"${shellQuote(guest)} bind"
+            }
+        val extraEnvArgs = extraEnv.entries
+            .filter { (key, value) -> key.matches(SAFE_ENV_KEY) && key !in FORBIDDEN_ENV_KEYS && '\u0000' !in value }
+            .joinToString(" ") { (key, value) -> shellQuote("$key=$value") }
+        val extraEnvSuffix = if (extraEnvArgs.isEmpty()) "" else " $extraEnvArgs"
         // name 经 SharedFolderMounts 校验只含 [A-Za-z0-9._-]，可安全拼进双引号路径。
-        val mountsBlock = sharedMounts.joinToString("\n") { mount ->
+        val mountsBlock = if (isolateFromHostStorage) "" else sharedMounts.joinToString("\n") { mount ->
             "nexo_mount_optional ${shellQuote(mount.sourcePath)} " +
                 "\"\$nexo_rootfs${SharedFolderMounts.LINUX_MOUNTS_ROOT}/${mount.name}\" bind"
         }
+        val wsCtxSource = TerminalRuntime.applicationContextOrNull?.filesDir?.absolutePath
+            ?: File(workspaceHost).parentFile?.absolutePath
+            ?: workspaceHost
         val innerScriptHead = """
             nexo_rootfs=${'$'}1
             nexo_busybox=${'$'}2
             nexo_mode=${'$'}3
             nexo_payload=${'$'}4
             nexo_ws_host=$workspace
+            nexo_ws_ctx_src=${shellQuote(wsCtxSource)}
             nexo_ws_owner=${'$'}("${'$'}nexo_busybox" stat -c '%u:%g' "${'$'}nexo_ws_host" 2>/dev/null || true)
+            ${AndroidBusyBox.readSelinuxContextScript("\"${'$'}nexo_ws_ctx_src\"", fallbackSourceExpr = "\"${'$'}nexo_ws_host\"", variable = "nexo_ws_ctx")}
             nexo_mount_required() {
               nexo_source=${'$'}1
               nexo_target=${'$'}2
@@ -365,6 +608,17 @@ internal class ShellProcessSupervisor(
               nexo_options=${'$'}3
               "${'$'}nexo_busybox" mkdir -p "${'$'}nexo_target" 2>/dev/null || return 0
               "${'$'}nexo_busybox" mount -o "${'$'}nexo_options" "${'$'}nexo_source" "${'$'}nexo_target" 2>/dev/null || true
+            }
+            nexo_mount_ro_optional() {
+              nexo_source=${'$'}1
+              nexo_target=${'$'}2
+              "${'$'}nexo_busybox" mkdir -p "${'$'}nexo_target" 2>/dev/null || return 0
+              if "${'$'}nexo_busybox" mount -o bind "${'$'}nexo_source" "${'$'}nexo_target" 2>/dev/null; then
+                "${'$'}nexo_busybox" mount -o remount,ro,bind "${'$'}nexo_target" 2>/dev/null || \
+                  "${'$'}nexo_busybox" mount -o remount,ro,bind "${'$'}nexo_source" "${'$'}nexo_target" 2>/dev/null || \
+                  mount -o remount,ro,bind "${'$'}nexo_target" 2>/dev/null || \
+                  { "${'$'}nexo_busybox" umount "${'$'}nexo_target" 2>/dev/null || true; return 1; }
+              fi
             }
             "${'$'}nexo_busybox" mount -t proc proc "${'$'}nexo_rootfs/proc" || exit 125
             nexo_mount_required /dev "${'$'}nexo_rootfs/dev" rbind
@@ -380,9 +634,10 @@ internal class ShellProcessSupervisor(
         val chownFixup = """
             if [ -n "${'$'}nexo_ws_owner" ] && [ "${'$'}nexo_ws_owner" != "0:0" ]; then
               nexo_ws_uid=${'$'}{nexo_ws_owner%%:*}
-              "${'$'}nexo_busybox" find "${'$'}nexo_ws_host" -user 0 -exec "${'$'}nexo_busybox" chown "${'$'}nexo_ws_owner" {} + 2>/dev/null || true
+              "${'$'}nexo_busybox" find "${'$'}nexo_ws_host" -user 0 -exec "${'$'}nexo_busybox" chown -h "${'$'}nexo_ws_owner" {} + 2>/dev/null || true
               "${'$'}nexo_busybox" find "${'$'}nexo_ws_host" -user "${'$'}nexo_ws_uid" -type d ! -perm -0700 -exec "${'$'}nexo_busybox" chmod u+rwx {} + 2>/dev/null || true
             fi
+            ${AndroidBusyBox.applySelinuxContextScript("\"${'$'}nexo_ws_host\"", variable = "nexo_ws_ctx")}
         """.trimIndent()
         val innerScriptTail = """
             nexo_rc=0
@@ -390,30 +645,30 @@ internal class ShellProcessSupervisor(
               if [ -x "${'$'}nexo_rootfs/usr/bin/env" ]; then
                 "${'$'}nexo_busybox" chroot "${'$'}nexo_rootfs" /usr/bin/env -i \
                   HOME=/root USER=root LOGNAME=root SHELL=/bin/sh TERM=$termType NO_COLOR=1 \
-                  LANG=C.UTF-8 LC_ALL=C.UTF-8 \
-                  PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+                  LANG=C.UTF-8 LC_ALL=C.UTF-8 VIRTUAL_ENV=${ProotCommandBuilder.DEFAULT_GLOBAL_VENV} \
+                  PATH=${ProotCommandBuilder.DEFAULT_LINUX_PATH}$extraEnvSuffix \
                   /bin/sh -lc "${'$'}nexo_payload"
                 nexo_rc=${'$'}?
               else
                 "${'$'}nexo_busybox" chroot "${'$'}nexo_rootfs" /bin/busybox env -i \
                   HOME=/root USER=root LOGNAME=root SHELL=/bin/sh TERM=$termType NO_COLOR=1 \
-                  LANG=C.UTF-8 LC_ALL=C.UTF-8 \
-                  PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+                  LANG=C.UTF-8 LC_ALL=C.UTF-8 VIRTUAL_ENV=${ProotCommandBuilder.DEFAULT_GLOBAL_VENV} \
+                  PATH=${ProotCommandBuilder.DEFAULT_LINUX_PATH}$extraEnvSuffix \
                   /bin/sh -lc "${'$'}nexo_payload"
                 nexo_rc=${'$'}?
               fi
             elif [ -x "${'$'}nexo_rootfs/usr/bin/env" ]; then
               "${'$'}nexo_busybox" chroot "${'$'}nexo_rootfs" /usr/bin/env -i \
                 HOME=/root USER=root LOGNAME=root SHELL=/bin/sh TERM=$termType \
-                LANG=C.UTF-8 LC_ALL=C.UTF-8 \
-                PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+                LANG=C.UTF-8 LC_ALL=C.UTF-8 VIRTUAL_ENV=${ProotCommandBuilder.DEFAULT_GLOBAL_VENV} \
+                PATH=${ProotCommandBuilder.DEFAULT_LINUX_PATH}$extraEnvSuffix \
                 /bin/sh
               nexo_rc=${'$'}?
             else
               "${'$'}nexo_busybox" chroot "${'$'}nexo_rootfs" /bin/busybox env -i \
                 HOME=/root USER=root LOGNAME=root SHELL=/bin/sh TERM=$termType \
-                LANG=C.UTF-8 LC_ALL=C.UTF-8 \
-                PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+                LANG=C.UTF-8 LC_ALL=C.UTF-8 VIRTUAL_ENV=${ProotCommandBuilder.DEFAULT_GLOBAL_VENV} \
+                PATH=${ProotCommandBuilder.DEFAULT_LINUX_PATH}$extraEnvSuffix \
                 /bin/sh
               nexo_rc=${'$'}?
             fi
@@ -423,12 +678,14 @@ internal class ShellProcessSupervisor(
         val innerScript = buildString {
             appendLine(innerScriptHead)
             if (mountsBlock.isNotEmpty()) appendLine(mountsBlock)
+            if (roMountsBlock.isNotEmpty()) appendLine(roMountsBlock)
+            if (rwMountsBlock.isNotEmpty()) appendLine(rwMountsBlock)
             if (storeMount.isNotEmpty()) appendLine(storeMount)
-            appendLine(inputsMount)
+            if (inputsMount.isNotEmpty()) appendLine(inputsMount)
             append(innerScriptTail)
         }
         val discovery = AndroidBusyBox.discoveryScript()
-        // Alpine 的 /bin/sh 是指向 /bin/busybox 的绝对符号链接，Android 侧 -x 会按宿主根目录
+        // Linux 的 /bin/sh 可能是绝对符号链接，Android 侧 -x 会按宿主根目录
         // 解析链接目标而误判缺失；符号链接视为存在，真实可执行性由 chroot 后的内核解析兜底。
         return "$discovery; " +
             "[ -n \"${'$'}nexo_busybox\" ] || { echo 'NEXO_LINUX_BUSYBOX_MISSING' >&2; exit 127; }; " +
@@ -561,9 +818,11 @@ internal class ShellProcessSupervisor(
         val ownershipFile: File,
         val ownershipToken: String,
         val rootLifetime: RootExecutionLifetime?,
+        val chrootWorkspaceHost: String? = null,
     ) {
         @Volatile
         var ownership: ProcessOwnership? = null
+        val workspaceFixupDone = AtomicBoolean(false)
     }
 
     private data class ProcessOwnership(
@@ -610,6 +869,12 @@ internal fun runOneShotShell(
     linuxSharedMounts: List<SharedFolderMount> = emptyList(),
     maxOutputBytes: Int = Int.MAX_VALUE,
     rootLifetime: RootExecutionLifetime? = if (identity == "root") RootAccess.executionLifetime else null,
+    linuxBackend: LinuxExecutionBackend? = null,
+    extraEnv: Map<String, String> = emptyMap(),
+    extraReadOnlyMounts: Map<String, String> = emptyMap(),
+    extraWritableMounts: Map<String, String> = emptyMap(),
+    isolateFromHostStorage: Boolean = false,
+    restrictDirectNetwork: Boolean = false,
 ): OneShotShellResult {
     val controller = RuntimeInvocationScope.controller
     controller?.throwIfCancelled()
@@ -627,6 +892,12 @@ internal fun runOneShotShell(
         linuxSharedMounts = linuxSharedMounts,
         rootLifetime = rootLifetime,
         onProcessStarted = { started = true },
+        linuxBackend = linuxBackend,
+        extraEnv = extraEnv,
+        extraReadOnlyMounts = extraReadOnlyMounts,
+        extraWritableMounts = extraWritableMounts,
+        isolateFromHostStorage = isolateFromHostStorage,
+        restrictDirectNetwork = restrictDirectNetwork,
     ) ?: return if (rootLifetime?.isRevoked == true) revoked() else OneShotShellResult(
         if (processSupervisor.isClosing) -3 else -1,
         ByteArray(0),
@@ -637,6 +908,7 @@ internal fun runOneShotShell(
     )
 
     val cancelled = AtomicBoolean(false)
+    var abnormalTermination = false
     val binding = controller?.register {
         cancelled.set(true)
         thread(name = "agent-terminal-call-cancel", isDaemon = true) { processSupervisor.terminateProcessTree(process) }
@@ -663,8 +935,12 @@ internal fun runOneShotShell(
         }
 
         val finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
-        if (rootLifetime?.isRevoked == true) return revoked()
+        if (rootLifetime?.isRevoked == true) {
+            abnormalTermination = true
+            return revoked()
+        }
         if (!finished) {
+            abnormalTermination = true
             processSupervisor.terminateProcessTree(process)
             outputThread.join(500)
             stderrThread.join(500)
@@ -676,9 +952,16 @@ internal fun runOneShotShell(
         outputThread.join(500)
         stderrThread.join(500)
         stdinThread.join(500)
-        if (rootLifetime?.isRevoked == true) return revoked()
+        if (rootLifetime?.isRevoked == true) {
+            abnormalTermination = true
+            return revoked()
+        }
         val exitCode = process.exitValue()
-        if (cancelled.get()) return OneShotShellResult(-3, output.bytes(), "操作已取消".toByteArray(), output.isTruncated(), stderr.isTruncated())
+        if (exitCode < 0) abnormalTermination = true
+        if (cancelled.get()) {
+            abnormalTermination = true
+            return OneShotShellResult(-3, output.bytes(), "操作已取消".toByteArray(), output.isTruncated(), stderr.isTruncated())
+        }
         // 子进程的失败保留原始语义；声称成功但输入传输失败时不能把不完整写入当作成功。
         if (exitCode == 0 && stdin?.isNotEmpty() == true && stdinFailed.get()) {
             return OneShotShellResult(
@@ -689,12 +972,19 @@ internal fun runOneShotShell(
         return OneShotShellResult(
             exitCode, output.bytes(), stderr.bytes(), output.isTruncated(), stderr.isTruncated(),
         )
+    } catch (failure: Throwable) {
+        abnormalTermination = true
+        throw failure
     } finally {
         binding?.close()
         if (processSupervisor.isClosing || cancelled.get()) {
+            abnormalTermination = true
             processSupervisor.terminateAndReap(process)
         } else {
             processSupervisor.reapProcess(process)
+        }
+        if (abnormalTermination) {
+            processSupervisor.fixupWorkspaceOwnershipForProcess(process)
         }
         processSupervisor.unregisterProcess(process)
     }

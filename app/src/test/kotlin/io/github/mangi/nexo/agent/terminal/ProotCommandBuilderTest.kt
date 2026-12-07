@@ -49,4 +49,56 @@ class ProotCommandBuilderTest {
         assertEquals(127, process.waitFor())
         assertEquals("NEXO_PROOT_UNAVAILABLE", process.errorStream.bufferedReader().readText().trim())
     }
+
+    @Test fun extraReadOnlyMountGuardRejectsUnsafeTargetsAndStrictModeFailsClosed() {
+        val native = temporary.newFolder("native-ro")
+        File(native, "libproot_exec.so").apply { writeText("#!/bin/sh\nexit 0\n"); setExecutable(true) }
+        File(native, "libproot_loader.so").apply { writeText("loader"); setExecutable(true) }
+        val pluginCode = temporary.newFolder("plugin-code")
+
+        assertFalse(ProotCommandBuilder.SUPPORTS_KERNEL_READ_ONLY_MOUNTS)
+        assertTrue(ProotCommandBuilder.isValidExtraReadOnlyMount(pluginCode.path, "/nexo-plugin/code", false))
+        assertFalse(ProotCommandBuilder.isValidExtraReadOnlyMount(pluginCode.path, "/../escape", false))
+        assertFalse(ProotCommandBuilder.isValidExtraReadOnlyMount(pluginCode.path, "/workspace/shadow", false))
+        assertFalse(ProotCommandBuilder.isValidExtraReadOnlyMount(pluginCode.path, "/proc/override", false))
+        assertFalse(ProotCommandBuilder.isValidExtraReadOnlyMount("/sdcard/Download", "/nexo-plugin/dl", false))
+        assertTrue(ProotCommandBuilder.isValidExtraReadOnlyMount("/sdcard/Download", "/nexo-plugin/dl", true))
+
+        val strictPayload = ProotCommandBuilder.payload(
+            rootfsPath = "/rootfs",
+            command = "echo ok",
+            nativeDirectory = native,
+            extraReadOnlyMounts = mapOf(pluginCode.path to "/nexo-plugin/code"),
+            strictReadOnlyMounts = true,
+        )
+        val proc = ProcessBuilder("sh", "-c", strictPayload).start()
+        assertEquals(126, proc.waitFor())
+        assertEquals("NEXO_PROOT_RO_MOUNT_UNSUPPORTED", proc.errorStream.bufferedReader().readText().trim())
+    }
+
+    @Test fun thirdPartyIsolationBindsOnlyPluginDataAndIsolatedResolvConf() {
+        val native = temporary.newFolder("native-iso")
+        File(native, "libproot_exec.so").apply { writeText("#!/bin/sh\nexit 0\n"); setExecutable(true) }
+        File(native, "libproot_loader.so").apply { writeText("loader"); setExecutable(true) }
+        val pluginData = temporary.newFolder("plugin-data")
+        val tmp = temporary.newFolder("tmp-iso")
+        val payload = ProotCommandBuilder.payload(
+            rootfsPath = "/rootfs",
+            command = "python3 main.py",
+            nativeDirectory = native,
+            workspace = File(temporary.root, "ws").path,
+            inputsWorkspace = File(temporary.root, "inputs").path,
+            tempDirectory = tmp,
+            publicStorageGranted = true,
+            extraWritableMounts = mapOf(pluginData.path to "/nexo-plugin-data"),
+            isolateFromHostStorage = true,
+            restrictDirectNetwork = true,
+        )
+        assertTrue(payload.contains("${pluginData.path}:/nexo-plugin-data"))
+        assertTrue(payload.contains("nexo-isolated-resolv.conf:/etc/resolv.conf"))
+        assertTrue(payload.contains("NEXO_NETWORK_ISOLATED=1"))
+        assertFalse(payload.contains(":/workspace"))
+        assertFalse(payload.contains(":/nexo-inputs"))
+        assertFalse(payload.contains("/storage/emulated/0"))
+    }
 }

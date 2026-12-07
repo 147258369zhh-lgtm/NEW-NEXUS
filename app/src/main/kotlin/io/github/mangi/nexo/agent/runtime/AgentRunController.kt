@@ -1,7 +1,6 @@
 package io.github.mangi.nexo.agent.runtime
 
 import io.github.zhh_lgtm.nexo.metrics.LocalRuntimeMetrics
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.ArrayDeque
 import java.util.concurrent.CopyOnWriteArraySet
@@ -10,6 +9,8 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal class AgentRunController(private val instructionParent: AgentRunController? = null) : io.github.zhh_lgtm.nexo.run.RunBudgetOwner {
     val dataBoundary: RunDataBoundary = instructionParent?.dataBoundary ?: RunDataBoundary()
@@ -377,6 +378,7 @@ internal class AgentRunController(private val instructionParent: AgentRunControl
 
     private val lock = ReentrantLock()
     private val pauseCondition = lock.newCondition()
+    @Volatile private var pauseDeferred: CompletableDeferred<Unit>? = null
     data class SteeringMessage(val text: String, val sourcePluginIds: Set<String>,
         val sourcePluginRequestIds: Set<String> = emptySet())
 
@@ -400,14 +402,16 @@ internal class AgentRunController(private val instructionParent: AgentRunControl
         get() = paused
 
     fun cancel() {
-        lock.withLock {
+        val gate = lock.withLock {
             if (aborted != null) return
             cancelled = true
             acceptingSteering = false
             steeringMessages.clear()
             paused = false
             pauseCondition.signalAll()
+            pauseDeferred.also { pauseDeferred = null }
         }
+        gate?.complete(Unit)
         resources.forEach { resource ->
             runCatching { resource.cancel() }
         }
@@ -415,14 +419,16 @@ internal class AgentRunController(private val instructionParent: AgentRunControl
 
     /** Stop active resources while preserving a non-user failure (for example a deadline). */
     override fun abort(failure: RuntimeException) {
-        lock.withLock {
+        val gate = lock.withLock {
             if (cancelled || aborted != null) return
             aborted = failure
             acceptingSteering = false
             steeringMessages.clear()
             paused = false
             pauseCondition.signalAll()
+            pauseDeferred.also { pauseDeferred = null }
         }
+        gate?.complete(Unit)
         resources.forEach { resource -> runCatching { resource.cancel() } }
     }
 
@@ -487,19 +493,40 @@ internal class AgentRunController(private val instructionParent: AgentRunControl
             if (isCancelled || paused) return
             pauseObservers.forEach { it(true) }
             paused = true
+            if (pauseDeferred == null) pauseDeferred = CompletableDeferred()
         }
     }
 
     /**
-     * 恢复执行：唤醒被 [throwIfCancelled] 阻塞的工作线程，从挂起点继续。
+     * 恢复执行：唤醒被 [throwIfCancelled] 或 [awaitIfPaused] 挂起的执行流，从挂起点继续。
      */
     fun resume() {
-        lock.withLock {
+        val gate = lock.withLock {
             if (isCancelled || !paused) return
             pauseObservers.forEach { it(false) }
             paused = false
             pauseCondition.signalAll()
+            pauseDeferred.also { pauseDeferred = null }
         }
+        gate?.complete(Unit)
+    }
+
+    suspend fun awaitIfPaused() {
+        val scope = RuntimeInvocationScope.resourceScope
+        scope?.checkActive()
+        while (paused && !isCancelled) {
+            val gate = lock.withLock {
+                if (!paused || isCancelled) null
+                else pauseDeferred ?: CompletableDeferred<Unit>().also { pauseDeferred = it }
+            } ?: break
+            if (scope == null) {
+                gate.await()
+            } else {
+                withTimeoutOrNull(250L) { gate.await() }
+                scope.checkActive()
+            }
+        }
+        throwIfStopped()
     }
 
     /**
@@ -534,10 +561,16 @@ internal class AgentRunController(private val instructionParent: AgentRunControl
 
     fun awaitRetryDelay(delayMs: Long) {
         throwIfCancelled()
-        val cancelledLatch = CountDownLatch(1)
-        val binding = register { cancelledLatch.countDown() }
+        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(delayMs.coerceAtLeast(0L))
+        val binding = register { lock.withLock { pauseCondition.signalAll() } }
         try {
-            cancelledLatch.await(delayMs, TimeUnit.MILLISECONDS)
+            lock.withLock {
+                while (!isCancelled) {
+                    val remaining = deadlineNanos - System.nanoTime()
+                    if (remaining <= 0L) break
+                    pauseCondition.awaitNanos(remaining)
+                }
+            }
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             aborted?.let { throw it }
@@ -546,6 +579,19 @@ internal class AgentRunController(private val instructionParent: AgentRunControl
             binding.close()
         }
         throwIfCancelled()
+    }
+
+    suspend fun awaitRetryDelaySuspend(delayMs: Long) {
+        awaitIfPaused()
+        if (delayMs <= 0L) return
+        val cancelledSignal = CompletableDeferred<Unit>()
+        val binding = register { cancelledSignal.complete(Unit) }
+        try {
+            withTimeoutOrNull(delayMs) { cancelledSignal.await() }
+        } finally {
+            binding.close()
+        }
+        awaitIfPaused()
     }
 
     fun register(cancel: () -> Unit): ResourceBinding {

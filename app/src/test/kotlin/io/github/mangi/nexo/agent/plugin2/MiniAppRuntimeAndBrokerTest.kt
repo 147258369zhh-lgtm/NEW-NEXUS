@@ -1,6 +1,10 @@
 package io.github.mangi.nexo.agent.plugin2
 
 import android.app.Application
+import io.github.mangi.nexo.data.datastore.SettingsDataStore
+import io.github.zhh_lgtm.nexo.kernel.api.UbuntuSubprocessRequest
+import io.github.zhh_lgtm.nexo.kernel.api.UbuntuSubprocessResult
+import io.github.zhh_lgtm.nexo.kernel.api.UbuntuSubprocessRunner
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -27,11 +31,16 @@ class MiniAppRuntimeAndBrokerTest {
     @get:Rule
     val temp = TemporaryFolder()
 
+    @org.junit.Before
+    fun initSettings() {
+        SettingsDataStore.init(RuntimeEnvironment.getApplication())
+    }
+
     @Test
-    fun pausedLinuxPluginsKeepInstallationButAreHiddenAndCannotExecute() = runBlocking {
+    fun ubuntuLinuxPluginsExposeToolsAndExecuteViaControlledSubprocessRunner() = runBlocking {
         val app = RuntimeEnvironment.getApplication()
         val manager = Plugin2RuntimeManager.get(app)
-        val ids = listOf("fixture.pausedpython", "fixture.pausednode", "fixture.activequickjs")
+        val ids = listOf("fixture.ubuntupython", "fixture.ubuntunode", "fixture.activequickjs")
         try {
             for ((index, runtime) in listOf("python", "javascript", "quickjs").withIndex()) {
                 val id = ids[index]
@@ -47,16 +56,50 @@ class MiniAppRuntimeAndBrokerTest {
                 val installed = manager.store.recordPrivilegedApproval(manager.store.installFromDirectory(source), true)
                 assertTrue(installed.enabled)
             }
-            assertEquals(listOf(ids.last()), manager.store.activeTools().map { it.plugin.id })
+            val activeIds = manager.store.activeTools().map { it.plugin.id }.toSet()
+            assertTrue(ids.all { it in activeIds })
+
+            // 1. Unavailable Ubuntu runner reports PLUGIN2_LINUX_UNAVAILABLE cleanly without tripping circuit breaker.
+            manager.bindUbuntuSubprocessRunner {
+                object : UbuntuSubprocessRunner {
+                    override fun isAvailable(requireRootless: Boolean): Boolean = false
+                    override suspend fun run(request: UbuntuSubprocessRequest): UbuntuSubprocessResult =
+                        error("should not invoke when unavailable")
+                }
+            }
             for (id in ids.take(2)) {
                 val installed = requireNotNull(manager.store.findRecord(id))
                 val failure = runCatching {
                     manager.invokeHandler(id, "main", expectedRecord = installed)
                 }.exceptionOrNull()
-                assertEquals("PLUGIN2_LINUX_RUNTIME_PAUSED", (failure as? Plugin2InvocationDenied)?.code)
+                assertEquals("PLUGIN2_LINUX_UNAVAILABLE", (failure as? Plugin2InvocationDenied)?.code)
                 assertTrue(requireNotNull(manager.store.findRecord(id)).enabled)
             }
+
+            // 2. Ready Ubuntu runner executes Python and Node handlers over JSON-RPC 2.0.
+            manager.bindUbuntuSubprocessRunner {
+                object : UbuntuSubprocessRunner {
+                    override fun isAvailable(requireRootless: Boolean): Boolean = true
+                    override suspend fun run(request: UbuntuSubprocessRequest): UbuntuSubprocessResult {
+                        val req = JSONObject(request.env.getValue("NEXO_PLUGIN_RPC_REQUEST"))
+                        val id = req.getInt("id")
+                        val pluginId = request.env.getValue("NEXO_PLUGIN_ID")
+                        val reply = JSONObject()
+                            .put("jsonrpc", "2.0")
+                            .put("id", id)
+                            .put("result", JSONObject().put("engine", "ubuntu").put("pluginId", pluginId))
+                        return UbuntuSubprocessResult(exitCode = 0, stdout = reply.toString() + "\n")
+                    }
+                }
+            }
+            for (id in ids.take(2)) {
+                val installed = requireNotNull(manager.store.findRecord(id))
+                val out = manager.invokeHandler(id, "main", JSONObject().put("x", 1), expectedRecord = installed)
+                assertEquals("ubuntu", out.getString("engine"))
+                assertEquals(id, out.getString("pluginId"))
+            }
         } finally {
+            manager.resetUbuntuSubprocessRunner()
             ids.forEach { id -> manager.store.findRecord(id)?.let { manager.uninstallApp(id) } }
         }
     }

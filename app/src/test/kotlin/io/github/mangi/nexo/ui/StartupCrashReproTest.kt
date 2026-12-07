@@ -86,6 +86,7 @@ class StartupCrashReproTest {
                         onConversationRename = {},
                         onConversationExport = {},
                         onConversationDelete = {},
+                        onConversationSwipeDelete = {},
                         onConversationArchive = {},
                         onConversationRestore = {},
                         onConversationMoveToFolder = {},

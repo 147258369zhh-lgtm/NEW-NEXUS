@@ -123,6 +123,7 @@ internal fun DetailListRow(
                 if (!value.isNullOrBlank()) {
                     Text(
                         text = value,
+                        modifier = Modifier.widthIn(max = 148.dp),
                         style = MiuixTheme.textStyles.footnote1.copy(
                             fontSize = if (glass) 13.5.sp else 13.sp,
                             lineHeight = 18.sp,
@@ -138,7 +139,7 @@ internal fun DetailListRow(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                         contentDescription = null,
                         modifier = Modifier.size(if (glass) 18.dp else 16.dp),
-                        tint = MiuixTheme.colorScheme.onSurfaceVariantActions.copy(alpha = if (glass) 0.62f else 0.52f),
+                        tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
                     )
                 }
             }

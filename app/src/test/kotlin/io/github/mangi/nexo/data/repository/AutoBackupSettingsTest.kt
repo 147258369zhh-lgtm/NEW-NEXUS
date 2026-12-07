@@ -1,6 +1,7 @@
 package io.github.mangi.nexo.data.repository
 
 import android.app.Application
+import io.github.zhh_lgtm.nexo.kernel.api.BackupModuleId
 import java.time.ZonedDateTime
 import kotlinx.coroutines.*
 import org.junit.Assert.*
@@ -25,6 +26,7 @@ class AutoBackupSettingsTest {
         assertTrue(AutoBackupStore.lastSuccess(context) > 0)
         assertEquals("成功", AutoBackupStore.status(context))
     }
+
     @Test fun notepadSelectionSurvivesPersistenceAndControlEncoding() {
         val context = RuntimeEnvironment.getApplication()
         val settings = AutoBackupSettings(options = NexoBackupOptions(includeNotepad = false))
@@ -35,15 +37,17 @@ class AutoBackupSettingsTest {
         encoded.remove("includeNotepad")
         assertTrue(AutoBackupSettingsRepository.decode(encoded).options.includeNotepad)
     }
-    @Test fun modelFilesAreAnIndependentOptInForScheduledBackups() {
+
+    @Test fun selectedModulesSurvivePersistenceAndControlEncoding() {
         val context = RuntimeEnvironment.getApplication()
-        val settings = AutoBackupSettings(options = NexoBackupOptions(includeLocalModelFiles = true))
+        val subset = setOf(BackupModuleId.CONVERSATIONS_AND_BRANCHES, BackupModuleId.MEMORY_AND_PERSONA, BackupModuleId.WORKSPACE_FILES)
+        val settings = AutoBackupSettings(options = NexoBackupOptions(selectedModules = subset))
         AutoBackupStore.save(context, settings)
         assertEquals(settings, AutoBackupStore.read(context))
         val encoded = AutoBackupSettingsRepository.encode(settings)
         assertEquals(settings, AutoBackupSettingsRepository.decode(encoded))
-        encoded.remove("includeLocalModelFiles")
-        assertFalse(AutoBackupSettingsRepository.decode(encoded).options.includeLocalModelFiles)
+        encoded.remove("selectedModules")
+        assertEquals(BackupModuleId.ALL, AutoBackupSettingsRepository.decode(encoded).options.selectedModules)
     }
 
     @Test fun backupAndRestoreGateRejectsOverlapAndReleasesAfterFailure() = runBlocking {
@@ -56,8 +60,10 @@ class AutoBackupSettingsTest {
         assertTrue(runCatching { NexoBackupOperations.exclusive { error("fixture") } }.isFailure)
         assertEquals(42, NexoBackupOperations.exclusive { 42 })
     }
-    @Test fun fullFormatAlwaysMeansAllContentsAndEmptySelectionIsRejected() {
+
+    @Test fun fullFormatRequiresSelectedModulesAndJsonRequiresContents() {
         assertEquals(NexoBackupContent.entries.toSet(), NexoBackupOptions(NexoBackupFormat.FULL, setOf(NexoBackupContent.MEMORY)).validated().contents)
+        assertTrue(runCatching { NexoBackupOptions(NexoBackupFormat.FULL, selectedModules = emptySet()).validated() }.isFailure)
         assertTrue(runCatching { NexoBackupOptions(NexoBackupFormat.JSON, emptySet()).validated() }.isFailure)
     }
 

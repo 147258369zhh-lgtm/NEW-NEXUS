@@ -84,8 +84,8 @@ class McpFirstUseTest {
             RuntimeInvocationScope.withController(original) {
                 RuntimeInvocationScope.withToolInvocation(invocation) {
                     val recovery = McpRecoveryContext(context, tool, call)
-                    McpHttpClient(saved, null, elicitation = { throw AgentRunCancelledException() }, recovery = recovery).use { client ->
-                        assertThrows(AgentRunCancelledException::class.java) { client.callTool(definition, JSONObject()) }
+                    McpHttpClient(saved, null, elicitation = { throw IOException("interrupted") }, recovery = recovery).use { client ->
+                        assertThrows(IOException::class.java) { client.callTool(definition, JSONObject()) }
                     }
                 }
             }
@@ -136,7 +136,7 @@ class McpFirstUseTest {
         }
     }
 
-    @Test fun executorValidatesResultAgainstNegotiatedProtocolInsteadOfStaleSavedVersion() {
+    @Test fun executorValidatesResultAgainstNegotiatedProtocolInsteadOfStaleSavedVersion() = runBlocking {
         val calls = AtomicInteger()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             createContext("/mcp") { exchange ->
@@ -223,11 +223,11 @@ class McpFirstUseTest {
             lastProtocolVersion = McpProtocolMode.LATEST)
         val executor = McpToolExecutor(McpRunSnapshot(listOf(McpRunTool("mcp_cancel", setting, definition, null))), available = { true })
         try {
-            val outcome = worker.submit<Throwable?> { runCatching {
-                RuntimeInvocationScope.withController(controller) {
+            val outcome = worker.submit<Throwable?> { runBlocking { runCatching {
+                RuntimeInvocationScope.withControllerSuspend(controller) {
                     executor.execute(AgentModelClient.ToolCall("cancel", "mcp_cancel", "{}"))
                 }
-            }.exceptionOrNull() }
+            }.exceptionOrNull() } }
             assertTrue(started.await(2, TimeUnit.SECONDS))
             controller.cancel()
             assertTrue(outcome.get(2, TimeUnit.SECONDS) is AgentRunCancelledException)

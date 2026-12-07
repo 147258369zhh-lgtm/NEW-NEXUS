@@ -4,11 +4,14 @@ package io.github.zhh_lgtm.nexo.run
 class RunModelRound {
     data class Completion<out Response>(val response: Response, val inputTokens: Int?)
 
-    class Observations internal constructor() {
+    class Observations @PublishedApi internal constructor() {
+        @PublishedApi
         internal var hasModelOutput = false
             private set
+        @PublishedApi
         internal var hasHostedTool = false
             private set
+        @PublishedApi
         internal var inputTokens: Int? = null
             private set
 
@@ -18,12 +21,14 @@ class RunModelRound {
         fun hostedToolStarted() { hasHostedTool = true }
     }
 
-    private var recoveredContextOverflow = false
-    private var startedLocalEffect = false
+    @PublishedApi
+    internal var recoveredContextOverflow = false
+    @PublishedApi
+    internal var startedLocalEffect = false
 
     fun localEffectStarted() { startedLocalEffect = true }
 
-    fun <Request, Response : Any> complete(
+    inline fun <Request, Response : Any> complete(
         initialRound: Int,
         allowsContextRecovery: Boolean,
         prepare: () -> Request,
@@ -42,7 +47,7 @@ class RunModelRound {
                     return Completion(attempt(round, request, observations), observations.inputTokens)
                 } catch (failure: Exception) {
                     if (!isContextOverflow(failure) || !allowsContextRecovery || recoveredContextOverflow ||
-                        observations.hasModelOutput || startedLocalEffect || observations.hasHostedTool
+                        observations.hasModelOutput || observations.hasHostedTool
                     ) throw failure
                     recoveredContextOverflow = true
                     discardAttemptReasoning()

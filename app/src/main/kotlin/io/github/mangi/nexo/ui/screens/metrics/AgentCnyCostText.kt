@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
@@ -34,7 +35,7 @@ internal fun cnyAmountText(amount: BigDecimal): String = when {
 @Composable
 internal fun CnyMetricCostText(models: List<MetricModel>): String? {
     val context = LocalContext.current.applicationContext
-    val revision by AgentCnyExchangeStore.revision.collectAsState()
+    val revision by AgentCnyExchangeStore.revision.collectAsStateWithLifecycle()
     var estimate by remember { mutableStateOf<Pair<List<MetricModel>, AgentCnyEstimate>?>(null) }
     LaunchedEffect(context) { AgentCnyExchangeStore.refresh(context) }
     LaunchedEffect(models, revision) {
@@ -60,7 +61,7 @@ internal fun CnyMetricCostText(models: List<MetricModel>): String? {
 internal fun AgentCnyRateControls() {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
-    val revision by AgentCnyExchangeStore.revision.collectAsState()
+    val revision by AgentCnyExchangeStore.revision.collectAsStateWithLifecycle()
     val rate = remember(revision) { AgentCnyExchangeStore.current(context, "USD") }
     var automatic by remember(revision) { mutableStateOf(AgentCnyExchangeStore.automatic(context)) }
     var edit by remember { mutableStateOf(false) }
@@ -92,9 +93,10 @@ internal fun AgentCnyRateControls() {
         onDismissRequest = { if (!busy) edit = false }) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             TextField(value = editCurrency, onValueChange = { editCurrency = it.uppercase(java.util.Locale.ROOT).filter(Char::isLetter).take(3) },
-                singleLine = true, label = "外币代码，例如 USD、EUR")
+                singleLine = true, label = "外币代码", supportingText = "例如 USD、EUR")
             TextField(value = draft, onValueChange = { draft = it.take(32) }, singleLine = true,
-                label = "1 $editCurrency = 多少 CNY", keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                label = "人民币汇率", supportingText = "1 ${editCurrency.ifBlank { "外币" }} 对应的人民币金额",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
             error?.let { Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error) }
             TextButton("恢复自动参考", enabled = !busy, onClick = { scope.launch {
                 busy = true

@@ -3,6 +3,7 @@ package io.github.mangi.nexo.fork.projects
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 
 internal object ProjectWorkspaceRepository {
     data class Copy(val projectId: String, val runId: String, val relativePath: String, val createdAt: Long)
@@ -26,10 +27,10 @@ internal object ProjectWorkspaceRepository {
         }.getOrNull()
         }.sortedByDescending { it.createdAt }.take(64)
     }
-    fun forRun(context: Context, projectId: String?, runId: String): ProjectWorkspace? {
+    suspend fun forRun(context: Context, projectId: String?, runId: String): ProjectWorkspace? {
         if (projectId == null) return null
         val dao = ProjectDatabase.get(context).projectDao()
-        val project = runBlocking(Dispatchers.IO) { dao.project(projectId) } ?: error("项目已不存在")
+        val project = withContext(Dispatchers.IO) { dao.project(projectId) } ?: error("项目已不存在")
         check(project.archivedAt == null) { "项目已归档" }
         return ProjectWorkspace.open(context, project, runId, projectAvailable = {
             runBlocking(Dispatchers.IO) { dao.project(projectId) }?.let { current ->

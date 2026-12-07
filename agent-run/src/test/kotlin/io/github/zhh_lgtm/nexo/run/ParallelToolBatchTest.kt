@@ -1,7 +1,9 @@
 package io.github.zhh_lgtm.nexo.run
 
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -9,20 +11,20 @@ import org.junit.Test
 
 class ParallelToolBatchTest {
     @Test
-    fun laterCallCanFinishFirstWhileSettledReceiptsStayInModelOrder() {
-        val laterFinished = CountDownLatch(1)
-        val finished = java.util.concurrent.CopyOnWriteArrayList<String>()
+    fun laterCallCanFinishFirstWhileSettledReceiptsStayInModelOrder() = runBlocking {
+        val laterFinished = CompletableDeferred<Unit>()
+        val finished = CopyOnWriteArrayList<String>()
         val settled = mutableListOf<String>()
         val calls = listOf("first", "second")
         val returned = ParallelToolBatch.execute(
             calls,
             onFinished = { value ->
                 finished += value
-                if (value == "second") laterFinished.countDown()
+                if (value == "second") laterFinished.complete(Unit)
             },
-            onSettled = settled::add,
+            onSettled = { settled += it },
         ) { value ->
-            if (value == "first") assertTrue(laterFinished.await(5, TimeUnit.SECONDS))
+            if (value == "first") withTimeout(5_000L) { laterFinished.await() }
             value
         }
         assertEquals(calls.reversed(), finished)
@@ -32,19 +34,21 @@ class ParallelToolBatchTest {
 
     @Test
     fun aFailedFinishEventRetainsAnAlreadyExecutedCall() {
-        val finished = CountDownLatch(1)
+        val finished = CompletableDeferred<Unit>()
         val settled = mutableListOf<String>()
         val failure = assertThrows(IllegalStateException::class.java) {
-            ParallelToolBatch.execute(
-                listOf("first", "second"),
-                onFinished = { value ->
-                    if (value == "first") error("event sink failed")
-                    finished.countDown()
-                },
-                onSettled = settled::add,
-            ) { value ->
-                if (value == "first") assertTrue(finished.await(5, TimeUnit.SECONDS))
-                value
+            runBlocking {
+                ParallelToolBatch.execute(
+                    listOf("first", "second"),
+                    onFinished = { value ->
+                        if (value == "first") error("event sink failed")
+                        finished.complete(Unit)
+                    },
+                    onSettled = { settled += it },
+                ) { value ->
+                    if (value == "first") withTimeout(5_000L) { finished.await() }
+                    value
+                }
             }
         }
         assertTrue(generateSequence<Throwable>(failure) { it.cause }.any { it.message == "event sink failed" })

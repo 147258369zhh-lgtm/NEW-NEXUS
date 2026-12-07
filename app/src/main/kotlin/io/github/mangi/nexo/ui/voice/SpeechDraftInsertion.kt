@@ -45,5 +45,7 @@ internal class SpeechDraftInsertion(private val field: TextFieldState) {
         detach()
     }
 
+    fun hasSession(): Boolean = original != null
+
     fun detach() { original = null }
 }

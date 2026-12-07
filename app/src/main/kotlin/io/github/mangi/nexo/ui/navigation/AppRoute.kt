@@ -124,6 +124,14 @@ sealed interface AppRoute : NavKey {
     data object MessageTypography : AppRoute
 
     @Serializable
+    @SerialName("io.github.mangi.nexo.ui.navigation.AppRoute.LanguageAndGestures")
+    data object LanguageAndGestures : AppRoute
+
+    @Serializable
+    @SerialName("io.github.mangi.nexo.ui.navigation.AppRoute.About")
+    data object About : AppRoute
+
+    @Serializable
     @SerialName("io.github.mangi.nexo.ui.navigation.AppRoute.ConversationArchiveSettings")
     data object ConversationArchiveSettings : AppRoute
 
@@ -156,9 +164,6 @@ sealed interface AppRoute : NavKey {
     data object SpeechOss : AppRoute
 
     @Serializable
-    data object SpeechWakeAndVoiceprint : AppRoute
-
-    @Serializable
     @SerialName("io.github.mangi.nexo.ui.navigation.AppRoute.DataBackup")
     data object DataBackup : AppRoute
 
@@ -169,6 +174,14 @@ sealed interface AppRoute : NavKey {
     @Serializable
     @SerialName("io.github.mangi.nexo.ui.navigation.AppRoute.LinuxEnvironment")
     data object LinuxEnvironment : AppRoute
+
+    @Serializable
+    @SerialName("io.github.mangi.nexo.ui.navigation.AppRoute.TailscaleNetwork")
+    data object TailscaleNetwork : AppRoute
+
+    @Serializable
+    @SerialName("io.github.mangi.nexo.ui.navigation.AppRoute.ProactiveAssistant")
+    data object ProactiveAssistant : AppRoute
 
     @Serializable
     @SerialName("io.github.mangi.nexo.ui.navigation.AppRoute.SharedFolders")

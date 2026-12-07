@@ -17,8 +17,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -40,6 +41,8 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.core.content.ContextCompat
 import io.github.mangi.nexo.agent.voice.ComposerVoiceCapture
+import io.github.mangi.nexo.ui.components.LocalNexoBackdrop
+import io.github.mangi.nexo.ui.components.LocalNexoRootBackdrop
 import io.github.mangi.nexo.ui.components.nexoGlassSurface
 import kotlinx.coroutines.flow.MutableStateFlow
 import top.yukonga.miuix.kmp.basic.Text
@@ -152,8 +155,8 @@ internal fun ComposerVoiceDropOverlay(
     val transcribing = state.transcribing
     if (capture == null && thrown == null && !transcribing) return
     val density = LocalDensity.current
-    val pointer = state.pointer.collectAsState()
-    val level = capture?.level?.collectAsState()
+    val pointer = state.pointer.collectAsStateWithLifecycle()
+    val level = capture?.level?.collectAsStateWithLifecycle()
     val highlighted = target.contains(pointer.value)
     val flight = remember { Animatable(0f) }
     LaunchedEffect(thrown) {
@@ -175,6 +178,11 @@ internal fun ComposerVoiceDropOverlay(
             dismissOnBackPress = false, dismissOnClickOutside = false,
         ),
     ) {
+        // Popup runs in an isolated PopupWindow: do not sample MainActivity's LayerBackdrop across windows.
+        CompositionLocalProvider(
+            LocalNexoRootBackdrop provides null,
+            LocalNexoBackdrop provides null,
+        ) {
         Box(Modifier.size(width = 232.dp, height = topInset + rise + 28.dp)) {
             Column(
                 modifier = Modifier
@@ -186,6 +194,7 @@ internal fun ComposerVoiceDropOverlay(
                         elevated = true,
                         selected = false,
                         shadowElevation = 6.dp,
+                        backdrop = null,
                     )
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -251,6 +260,7 @@ internal fun ComposerVoiceDropOverlay(
                 drawCircle(color.copy(alpha = .85f * alpha), 6.2.dp.toPx() * alpha, spot)
                 drawCircle(Color.White.copy(alpha = .85f * alpha), 2.5.dp.toPx() * alpha, spot)
             }
+        }
         }
     }
 }

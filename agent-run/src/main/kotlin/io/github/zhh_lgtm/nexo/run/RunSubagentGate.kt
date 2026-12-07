@@ -12,7 +12,7 @@ class RunSubagentGate(requestedLimit: Int) {
     suspend fun <T> withPermit(
         onQueued: (position: Int) -> Unit,
         onAdmitted: (waitedMillis: Long) -> Unit,
-        block: () -> T,
+        block: suspend () -> T,
     ): T {
         var waitStarted: Long? = null
         if (!permits.tryAcquire()) {

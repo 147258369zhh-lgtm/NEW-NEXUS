@@ -11,9 +11,9 @@ internal class AgentToolPermissionGate(
     private val directEnabled: () -> Boolean,
     private val sensitiveReadEnabled: () -> Boolean,
     private val sensitiveActionEnabled: () -> Boolean,
-    private val memoryPermissionError: (String) -> AgentModelClient.ToolResult?,
+    private val memoryPermissionError: suspend (String) -> AgentModelClient.ToolResult?,
 ) {
-    fun preflight(name: String, args: JSONObject): AgentModelClient.ToolResult? {
+    suspend fun preflight(name: String, args: JSONObject): AgentModelClient.ToolResult? {
         if (AgentToolRequirements.find(name) != null && AgentToolRequirements.rootDenied(name, args, rootAvailable())) {
             return failure(name, "ROOT_REQUIRED", "此操作需要 Root 授权，本次未执行", sensitive = false)
         }

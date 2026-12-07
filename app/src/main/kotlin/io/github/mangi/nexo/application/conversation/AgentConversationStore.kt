@@ -15,6 +15,7 @@ import io.github.mangi.nexo.data.db.ConversationDao
 import io.github.mangi.nexo.data.db.ConversationMessageEntity
 import io.github.mangi.nexo.data.db.ConversationStateEntity
 import io.github.mangi.nexo.data.db.NexoDatabase
+import io.github.mangi.nexo.storage.MediaArtifactStore
 import io.github.mangi.nexo.data.db.openTextStream
 import io.github.mangi.nexo.data.model.ReasoningEffort
 import io.github.mangi.nexo.data.repository.ConversationSearchRepository
@@ -30,12 +31,31 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.json.JSONArray
 
+internal data class ConversationBranchLink(
+    val conversationId: String,
+    val familyId: String,
+    val parentConversationId: String?,
+)
+
 internal object AgentConversationStore {
     fun observeBranches(context: Context) = NexoDatabase.get(context.applicationContext).conversationDao().branchesFlow()
+
+    fun observeBranchLinks(context: Context): Flow<List<ConversationBranchLink>> =
+        observeBranches(context).map { branches ->
+            branches.map { branch ->
+                ConversationBranchLink(
+                    conversationId = branch.conversationId,
+                    familyId = branch.familyId,
+                    parentConversationId = branch.parentConversationId,
+                )
+            }
+        }
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -87,7 +107,6 @@ internal object AgentConversationStore {
         saveMutex.withLock {
             withContext(Dispatchers.IO) {
                 var phase = "read_metadata"
-                val committedMessages = mutableListOf<io.github.mangi.nexo.agent.packages.PackagePersistedMessage>()
                 try {
                     val queuedWrites = mutableMapOf<String, String?>()
                     val attachmentDrafts by lazy { ConversationAttachmentDrafts.get(appContext) }
@@ -163,28 +182,13 @@ internal object AgentConversationStore {
                                     prefix++
                                 }
                                 val origins = dao.messageOriginsFrom(id, state.messageStartIndex + prefix)
-                                val persistedRows = dao.messageRowsRange(id, state.messageStartIndex + prefix,
-                                    state.messageStartIndex + state.messages.lastIndex).associate { row -> row.id to dao.restoreMessage(row) }
                                 phase = "delete_message_suffix"
                                 dao.deleteMessagesFrom(id, state.messageStartIndex + prefix)
                                 for (index in prefix until state.messages.size) {
                                     phase = "encode_message"
-                                    val row = state.messages[index].toEntityOrNull(id, state.messageStartIndex + index) ?: continue
+                                    val row = state.messages[index].toEntityOrNull(id, state.messageStartIndex + index, appContext) ?: continue
                                     phase = "write_message"
                                     dao.insertMessages(listOf(row))
-                                    val message = state.messages[index]
-                                    val changed = persistedRows[row.id]?.copy(
-                                        promptOptimizedContent = row.promptOptimizedContent,
-                                        promptOptimizationAttempted = row.promptOptimizationAttempted,
-                                        promptOptimizationPendingRunId = row.promptOptimizationPendingRunId,
-                                    ) != row
-                                    if (changed && row.type in setOf(TYPE_USER, TYPE_ASSISTANT) &&
-                                        (message !is AgentMessageUi || !message.isStreaming)) {
-                                        committedMessages += io.github.mangi.nexo.agent.packages.PackagePersistedMessage(
-                                            io.github.mangi.nexo.data.model.ConversationSubject.chat(id), row.id,
-                                            if (row.type == TYPE_USER) "user" else "ai", row.content, state.updatedAt,
-                                            row.inputTokens?.toLong(), row.outputTokens?.toLong(), row.cachedTokens?.toLong())
-                                    }
                                 }
                                 // 后缀重写删除再插入同 ID 的消息时保留真实来源；真正删除的消息不恢复来源。
                                 origins.forEach { origin ->
@@ -218,7 +222,6 @@ internal object AgentConversationStore {
                         if (selected == null) dao.deleteState()
                         else dao.insertState(ConversationStateEntity(selectedConversationId = selected))
                     }
-                    io.github.mangi.nexo.agent.packages.PackageMessageEvents.committed(appContext, committedMessages)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Throwable) {
@@ -520,6 +523,7 @@ internal object AgentConversationStore {
     private fun AgentChatMessageUi.toEntityOrNull(
         conversationId: String,
         sortIndex: Int,
+        context: Context? = null,
     ): ConversationMessageEntity? =
         when (this) {
             is UserMessageUi -> ConversationMessageEntity(
@@ -528,7 +532,7 @@ internal object AgentConversationStore {
                 sortIndex = sortIndex,
                 type = TYPE_USER,
                 content = content,
-                imagesJson = images.toJsonArrayString(),
+                imagesJson = (if (context != null) MediaArtifactStore.externalizeImageRefs(context, images) else images).toJsonArrayString(),
                 isEdited = isEdited,
                 promptOptimizedContent = promptOptimizedContent,
                 promptOptimizationAttempted = promptOptimizationAttempted,
@@ -552,6 +556,9 @@ internal object AgentConversationStore {
                         outputTokens = usage?.outputTokens,
                         reasoningTokens = usage?.reasoningTokens,
                         cachedTokens = usage?.cachedTokens,
+                        durationMs = durationMs,
+                        firstTextMs = firstTextMs,
+                        modelName = modelName,
                     )
                 }
             }
@@ -629,6 +636,9 @@ internal object AgentConversationStore {
                     reasoningTokens = reasoningTokens,
                     cachedTokens = cachedTokens,
                 ).takeUnless { it.isEmpty },
+                durationMs = durationMs,
+                firstTextMs = firstTextMs,
+                modelName = modelName,
             )
 
             TYPE_SYSTEM_NOTICE -> SystemNoticeCode.fromWireValue(content)?.let { code ->

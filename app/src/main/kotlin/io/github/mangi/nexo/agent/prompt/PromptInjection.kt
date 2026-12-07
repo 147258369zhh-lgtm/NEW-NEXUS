@@ -13,6 +13,7 @@ internal const val PROMPT_INJECTION_MARKER = "_nexo_prompt_injection"
 /** Where a fixed prompt may be applied. One template can target several independent scopes. */
 internal enum class PromptScopeType(val wireValue: String) {
     GLOBAL("global"),
+    PROVIDER("provider"),
     MODEL("model"),
     PROJECT("project"),
     CONVERSATION("conversation"),
@@ -51,6 +52,8 @@ internal data class PromptTarget(
     companion object {
         val GLOBAL = PromptTarget(PromptScopeType.GLOBAL)
         val NEW_CONVERSATION = PromptTarget(PromptScopeType.CONVERSATION, "__nexo_new_conversation_default__")
+
+        fun provider(providerId: String) = PromptTarget(PromptScopeType.PROVIDER, providerId.trim())
 
         fun model(providerId: String, modelId: String) = PromptTarget(
             PromptScopeType.MODEL,
@@ -170,11 +173,14 @@ internal data class PromptRunScope(
     }
 }
 
-internal enum class PromptBlockPosition(val wireValue: String) {
-    SYSTEM_TOP("system_top"),
-    SYSTEM_PREFIX("system_prefix"),
-    POST_HISTORY("post_history"),
-    ASSISTANT_PREFILL("assistant_prefill");
+internal enum class PromptBlockPosition(val wireValue: String, val label: String) {
+    SYSTEM_TOP("system_top", "系统最顶"),
+    SYSTEM_PREFIX("system_prefix", "系统末尾"),
+    DEVELOPER("developer", "Developer 指令"),
+    HISTORY_DEPTH("history_depth", "历史深度 @Depth"),
+    USER_PREFIX("user_prefix", "用户消息前置"),
+    POST_HISTORY("post_history", "用户消息后置"),
+    ASSISTANT_PREFILL("assistant_prefill", "助手预填 Prefill");
 
     companion object {
         fun fromWire(value: String?): PromptBlockPosition =
@@ -191,6 +197,8 @@ internal data class PromptBlock(
     val order: Int = 0,
     /** Empty means every stage, preserving all legacy templates. */
     val stages: Set<PromptStage> = emptySet(),
+    /** Depth from the tail of conversation history for HISTORY_DEPTH blocks. */
+    val depth: Int = DEFAULT_DEPTH,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("id", id)
@@ -200,8 +208,12 @@ internal data class PromptBlock(
         .put("position", position.wireValue)
         .put("order", order)
         .put("stages", JSONArray(stages.map { it.wireValue }.sorted()))
+        .apply { if (position == PromptBlockPosition.HISTORY_DEPTH || depth != DEFAULT_DEPTH) put("depth", depth.coerceIn(0, MAX_DEPTH)) }
 
     companion object {
+        const val DEFAULT_DEPTH = 2
+        const val MAX_DEPTH = 64
+
         fun fromJson(json: JSONObject) = PromptBlock(
             id = json.optString("id").ifBlank { UUID.randomUUID().toString() },
             title = json.optString("title").trim().take(PromptInjectionStore.MAX_BLOCK_TITLE_CHARS),
@@ -213,6 +225,7 @@ internal data class PromptBlock(
                 (0 until values.length()).map { PromptStage.fromWire(values.optString(it)) }
                     .filter { it != PromptStage.AUTO }.toSet()
             }.orEmpty(),
+            depth = json.optInt("depth", DEFAULT_DEPTH).coerceIn(0, MAX_DEPTH),
         )
     }
 }
@@ -344,6 +357,11 @@ internal data class PromptInjectionConfig(
     }
 }
 
+internal data class ResolvedDepthInjection(
+    val depth: Int,
+    val content: String,
+)
+
 /** Frozen injection content used for one model request. */
 internal data class ResolvedPromptInjection(
     val prefixText: String = "",
@@ -357,14 +375,26 @@ internal data class ResolvedPromptInjection(
     val systemTopText: String = "",
     val assistantPrefillText: String = "",
     val rawModeActive: Boolean = false,
+    val developerText: String = "",
+    val userPrefixText: String = "",
+    val depthInjections: List<ResolvedDepthInjection> = emptyList(),
 ) {
     val characterCount: Int
-        get() = systemTopText.length + prefixText.length + postHistoryText.length + assistantPrefillText.length
+        get() = systemTopText.length + prefixText.length + developerText.length +
+            depthInjections.sumOf { it.content.length } +
+            userPrefixText.length + postHistoryText.length + assistantPrefillText.length
     val isEmpty: Boolean
-        get() = systemTopText.isBlank() && prefixText.isBlank() && postHistoryText.isBlank() && assistantPrefillText.isBlank()
+        get() = systemTopText.isBlank() && prefixText.isBlank() && developerText.isBlank() &&
+            depthInjections.all { it.content.isBlank() } &&
+            userPrefixText.isBlank() && postHistoryText.isBlank() && assistantPrefillText.isBlank()
 }
 
 internal object PromptInjectionResolver {
+    private val knownMacroPlaceholder = Regex(
+        "\\{\\{\\s*(model|user|date|time|device|original|char|persona|bot|description|personality|scenario|mesexamples|mesexamplesraw|charfirstmessage|charprompt|charinstruction|chardepthprompt|group|charifnotgroup|notchar)\\s*\\}\\}|<(CHAR|BOT|USER)>",
+        RegexOption.IGNORE_CASE,
+    )
+
     fun resolve(
         config: PromptInjectionConfig,
         model: AgentModelClient.ModelConfig,
@@ -377,7 +407,10 @@ internal object PromptInjectionResolver {
             fun addScope(type: PromptScopeType, rank: Int, target: () -> PromptTarget) {
                 runCatching(target).onSuccess { add(it to rank) }.onFailure { skipped += type.wireValue }
             }
-            addScope(PromptScopeType.MODEL, 20) { PromptTarget.model(model.providerId, model.model) }
+            model.providerId.takeIf(String::isNotBlank)?.let { add(PromptTarget.provider(it) to 15) }
+            if (model.providerId.isNotBlank() || model.model.isNotBlank()) {
+                addScope(PromptScopeType.MODEL, 20) { PromptTarget.model(model.providerId, model.model) }
+            }
             runScope.projectId.takeIf(String::isNotBlank)?.let { add(PromptTarget.project(it) to 25) }
             runScope.meetingRoomId.takeIf(String::isNotBlank)?.let { add(PromptTarget.meeting(it) to 30) }
             runScope.characterId.takeIf(String::isNotBlank)?.let { add(PromptTarget.character(it) to 40) }
@@ -398,7 +431,7 @@ internal object PromptInjectionResolver {
             .sortedBy { ranks.getValue(it.target.key) }.forEach { binding ->
                 val template = templates[binding.templateId] ?: return@forEach
                 if (!template.enabled && binding.inheritance != PromptInheritance.DISABLE) {
-                    template.blocks.forEach { traces += trace(template, binding, it, "方案已停用") }
+                    template.blocks.forEach { traces += trace(template, binding, it, "模板已停用") }
                     return@forEach
                 }
                 if (binding.inheritance != PromptInheritance.APPEND) {
@@ -430,8 +463,7 @@ internal object PromptInjectionResolver {
                 if (expanded.isFailure) traces += trace(applied.template, applied.binding, block, "宏展开失败，未注入")
                 else {
                     val text = expanded.getOrThrow()
-                    val unresolved = !applied.template.rawMode &&
-                        Regex("\\{\\{[^{}]+\\}\\}|<(CHAR|BOT|USER)>", RegexOption.IGNORE_CASE).containsMatchIn(text)
+                    val unresolved = !applied.template.rawMode && knownMacroPlaceholder.containsMatchIn(text)
                     if (unresolved) traces += trace(applied.template, applied.binding, block, "缺少宏上下文或宏不受支持，未注入")
                     else candidates += applied to trace(applied.template, applied.binding, block, "已注入", text)
                 }
@@ -442,19 +474,34 @@ internal object PromptInjectionResolver {
         val embedded = model.isEmbeddedLocalTextModel()
         val systemLimit = if (embedded) (context / 3).coerceIn(400, 2_000) else (context / 2).coerceIn(1_000, 64_000)
         val postLimit = if (embedded) (context / 6).coerceIn(240, 800) else (context / 4).coerceIn(600, 32_000)
+        val prefillLimit = if (embedded) (context / 12).coerceIn(120, 400) else (context / 16).coerceIn(400, 4_000)
         var systemRemaining = systemLimit
         var postRemaining = postLimit
+        var prefillRemaining = prefillLimit
         val included = mutableSetOf<String>()
         // Allocate complete blocks from specific to inherited scopes; output retains stable scope order.
         candidates.sortedWith(compareByDescending<Pair<AppliedTemplate, PromptFragmentTrace>> { it.first.rank })
             .forEach { (_, fragment) ->
                 val size = render(fragment).length + 2
-                val isSystemSlot = fragment.position == PromptBlockPosition.SYSTEM_TOP ||
-                    fragment.position == PromptBlockPosition.SYSTEM_PREFIX
-                val available = if (isSystemSlot) systemRemaining else postRemaining
-                if (size <= available) {
-                    included += fragmentKey(fragment)
-                    if (isSystemSlot) systemRemaining -= size else postRemaining -= size
+                when (fragment.position) {
+                    PromptBlockPosition.SYSTEM_TOP,
+                    PromptBlockPosition.SYSTEM_PREFIX,
+                    PromptBlockPosition.DEVELOPER,
+                    -> if (size <= systemRemaining) {
+                        included += fragmentKey(fragment)
+                        systemRemaining -= size
+                    }
+                    PromptBlockPosition.ASSISTANT_PREFILL -> if (size <= prefillRemaining) {
+                        included += fragmentKey(fragment)
+                        prefillRemaining -= size
+                    }
+                    PromptBlockPosition.HISTORY_DEPTH,
+                    PromptBlockPosition.USER_PREFIX,
+                    PromptBlockPosition.POST_HISTORY,
+                    -> if (size <= postRemaining) {
+                        included += fragmentKey(fragment)
+                        postRemaining -= size
+                    }
                 }
             }
         val effective = candidates.map { (_, fragment) ->
@@ -462,6 +509,14 @@ internal object PromptInjectionResolver {
         }
         traces += effective
         val actual = effective.filter { it.status == "已注入" }
+        val depthInjections = actual
+            .filter { it.position == PromptBlockPosition.HISTORY_DEPTH }
+            .groupBy { it.depth.coerceIn(0, PromptBlock.MAX_DEPTH) }
+            .entries
+            .sortedBy { it.key }
+            .map { (depth, items) ->
+                ResolvedDepthInjection(depth = depth, content = items.joinToString("\n", transform = ::render))
+            }
         return ResolvedPromptInjection(
             prefixText = actual.filter { it.position == PromptBlockPosition.SYSTEM_PREFIX }.joinToString("\n", transform = ::render),
             postHistoryText = actual.filter { it.position == PromptBlockPosition.POST_HISTORY }.joinToString("\n", transform = ::render),
@@ -474,6 +529,9 @@ internal object PromptInjectionResolver {
             systemTopText = actual.filter { it.position == PromptBlockPosition.SYSTEM_TOP }.joinToString("\n", transform = ::render),
             assistantPrefillText = actual.filter { it.position == PromptBlockPosition.ASSISTANT_PREFILL }.joinToString("\n", transform = ::render),
             rawModeActive = actual.any { it.rawMode },
+            developerText = actual.filter { it.position == PromptBlockPosition.DEVELOPER }.joinToString("\n", transform = ::render),
+            userPrefixText = actual.filter { it.position == PromptBlockPosition.USER_PREFIX }.joinToString("\n", transform = ::render),
+            depthInjections = depthInjections,
         )
     }
 
@@ -485,21 +543,24 @@ internal object PromptInjectionResolver {
         PromptFragmentTrace(template.id, template.name, block.id, block.title, template.source,
             scopeLabel(binding.target), block.position, binding.inheritance, status, content,
             sourceCharacters = content.takeIf(String::isNotEmpty)?.length ?: block.content.length,
-            rawMode = template.rawMode)
+            rawMode = template.rawMode,
+            depth = block.depth.coerceIn(0, PromptBlock.MAX_DEPTH))
 
-    private fun render(fragment: PromptFragmentTrace): String = if (fragment.rawMode) {
-        fragment.content
-    } else buildString {
-        append("<nexo_prompt_template name=").append(JSONObject.quote(fragment.templateName))
-        append(" scope=").append(JSONObject.quote(fragment.scope))
-        append(" position=").append(JSONObject.quote(fragment.position.wireValue)).append(">\n")
-        append("用户配置的行为补充；当前用户明确要求优先，不授予或提升工具权限。\n")
-        if (fragment.title.isNotBlank()) append("### ").append(fragment.title.trim()).append('\n')
-        append(fragment.content).append("\n</nexo_prompt_template>")
-    }
+    private fun render(fragment: PromptFragmentTrace): String =
+        if (fragment.rawMode || fragment.position == PromptBlockPosition.ASSISTANT_PREFILL) {
+            fragment.content
+        } else buildString {
+            append("<nexo_prompt_template name=").append(JSONObject.quote(fragment.templateName))
+            append(" scope=").append(JSONObject.quote(fragment.scope))
+            append(" position=").append(JSONObject.quote(fragment.position.wireValue)).append(">\n")
+            append("用户配置的行为补充；当前用户明确要求优先，不授予或提升工具权限。\n")
+            if (fragment.title.isNotBlank()) append("### ").append(fragment.title.trim()).append('\n')
+            append(fragment.content).append("\n</nexo_prompt_template>")
+        }
 
     private fun scopeLabel(target: PromptTarget): String = when (target.type) {
         PromptScopeType.GLOBAL -> "全局"
+        PromptScopeType.PROVIDER -> "服务商 ${target.primaryId}"
         PromptScopeType.MODEL -> "模型 ${target.primaryId} / ${target.secondaryId}"
         PromptScopeType.PROJECT -> "项目 ${target.primaryId}"
         PromptScopeType.CONVERSATION -> "会话 ${target.primaryId}"
@@ -666,6 +727,7 @@ internal object PromptInjectionStore {
             block.copy(
                 title = block.title.trim().take(MAX_BLOCK_TITLE_CHARS),
                 content = block.content.trim().take(MAX_BLOCK_CHARS),
+                depth = block.depth.coerceIn(0, PromptBlock.MAX_DEPTH),
             )
         },
         updatedAt = System.currentTimeMillis(),

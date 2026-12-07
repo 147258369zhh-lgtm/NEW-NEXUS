@@ -4,7 +4,7 @@ import io.github.mangi.nexo.data.model.ProviderSetting
 import io.github.mangi.nexo.data.repository.ProviderRepository
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -39,7 +39,7 @@ internal fun <T> rememberProviderConfiguration(
     vararg inputs: Any?,
     project: suspend (List<ProviderSetting>) -> T,
 ): State<T> {
-    val catalog by remember { ProviderRepository.settingsCatalog() }.collectAsState()
+    val catalog by remember { ProviderRepository.settingsCatalog() }.collectAsStateWithLifecycle()
     val projection by rememberUpdatedState(project)
     return produceState(initial, catalog, *inputs) {
         val current = catalog?.getOrNull()

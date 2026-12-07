@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import io.github.mangi.nexo.ui.app.LocalNexoThemeTokens
 
 /** Settings category navigation stays above the page's scrolling content. */
 @Composable
@@ -15,31 +16,34 @@ internal fun NexoSettingsTabs(
     onTabSelected: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val spacing = LocalNexoThemeTokens.current.spacing
     NexoFluidSegmentedTabs(
         tabs = tabs,
         selectedTabIndex = selectedTab,
         onTabSelected = onTabSelected,
-        modifier = modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+        modifier = modifier.padding(horizontal = spacing.pageHorizontal, vertical = 6.dp),
     )
 }
 
 @Composable
 internal fun NexoSettingsGroup(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val spacing = LocalNexoThemeTokens.current.spacing
     NexoSettingsSurface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .padding(bottom = 10.dp),
+            .padding(horizontal = spacing.pageHorizontal)
+            .padding(bottom = spacing.groupGap),
         content = content,
     )
 }
 
 @Composable
 internal fun NexoSettingsSurface(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val themeTokens = LocalNexoThemeTokens.current
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .nexoGlassSurface(cornerRadius = 18.dp, shadowElevation = 4.dp),
+            .nexoSettingsSurfaceFill(cornerRadius = themeTokens.radius.card),
     ) {
         if (LocalNexoSettingsVisuals.current) {
             NexoSettingsCardContent(content)

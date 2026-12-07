@@ -27,7 +27,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
@@ -76,21 +76,10 @@ internal enum class ConversationDraftStatus { LOADING, READY, LOAD_FAILED, SAVE_
 
 /** Both navigation entries use the same identity boundary for local editor/timeline/audio state. */
 @Composable
-internal fun ConversationStage(subject: ConversationSubject, onDshCommand: (String, String) -> Boolean = { _, _ -> false }, content: @Composable () -> Unit) {
-    val eventContext = LocalContext.current
-    androidx.compose.runtime.DisposableEffect(subject.key) {
-        if (subject.id.isNotBlank()) io.github.mangi.nexo.agent.packages.PackageApplicationEvents.emit(eventContext,
-            "ChatViewHook", "view_opened", org.json.JSONObject().put("chatId", subject.id).put("viewId", subject.key).put("runtime", "main"), subject)
-        onDispose {
-            if (subject.id.isNotBlank()) io.github.mangi.nexo.agent.packages.PackageApplicationEvents.emit(eventContext,
-                "ChatViewHook", "view_closed", org.json.JSONObject().put("chatId", subject.id).put("viewId", subject.key).put("runtime", "main"), subject)
-        }
-    }
+internal fun ConversationStage(subject: ConversationSubject, content: @Composable () -> Unit) {
     key(subject.key) {
         CompositionLocalProvider(LocalConversationSubject provides subject) {
-          io.github.mangi.nexo.ui.screens.capability.DshConversationEntry(subject, onCommand = onDshCommand) {
             content()
-          }
         }
     }
 }
@@ -295,7 +284,7 @@ internal fun ConversationTextEditor(
 
 @Composable
 internal fun ConversationDraftFeedback(editor: ConversationEditorState, modifier: Modifier = Modifier) {
-    val status by editor.status.collectAsState()
+    val status by editor.status.collectAsStateWithLifecycle()
     if (status == ConversationDraftStatus.READY) return
     val scope = rememberCoroutineScope()
     Row(

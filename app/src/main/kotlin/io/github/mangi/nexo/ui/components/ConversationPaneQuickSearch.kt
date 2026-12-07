@@ -18,7 +18,6 @@ import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.Notes
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Backup
-import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -28,10 +27,10 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -78,17 +77,17 @@ internal data class PaneShortcutCatalogItem(
 private val PaneShortcutCatalog = listOf(
     PaneShortcutCatalogItem(
         id = "capability",
-        title = "能力中心",
-        subtitle = "Skills 市场 · MCP 服务 · 插件与连接器",
-        keywords = "能力 skill skills mcp 插件 市场 连接器 capability",
+        title = "扩展中心",
+        subtitle = "Skills · MCP · 连接 · 插件",
+        keywords = "扩展 能力 skill skills mcp 插件 市场 连接器 capability",
         icon = Icons.Rounded.Inventory2,
         route = AppRoute.CapabilityCenter,
     ),
     PaneShortcutCatalogItem(
         id = "automation",
-        title = "自动任务",
-        subtitle = "定时计划 · 条件触发 · 后台任务编排",
-        keywords = "自动任务 定时 计划 触发 自动化 task automation cron",
+        title = "自动任务与建议",
+        subtitle = "定时计划 · 条件触发 · 早晚报",
+        keywords = "自动任务 定时 计划 触发 自动化 建议 早晚报 task automation cron",
         icon = Icons.Rounded.Schedule,
         route = AppRoute.TaskCenter,
     ),
@@ -150,9 +149,9 @@ private val PaneShortcutCatalog = listOf(
     ),
     PaneShortcutCatalogItem(
         id = "workspace",
-        title = "项目与工作空间",
-        subtitle = "项目目录绑定 · 独立沙盒文件",
-        keywords = "项目 工作空间 文件夹 目录 workspace project",
+        title = "文件与归档",
+        subtitle = "工作区文件 · 会话归档与清理",
+        keywords = "项目 工作空间 文件夹 目录 归档 workspace project archive",
         icon = Icons.Rounded.FolderOpen,
         route = AppRoute.Workspace,
     ),
@@ -165,12 +164,12 @@ private val PaneShortcutCatalog = listOf(
         route = AppRoute.Terminal,
     ),
     PaneShortcutCatalogItem(
-        id = "tools",
-        title = "工具与权限",
-        subtitle = "工具开关 · 设备与系统级授权",
-        keywords = "工具 权限 无障碍 悬浮窗 tools permission",
-        icon = Icons.Rounded.Build,
-        route = AppRoute.Tools,
+        id = "permissions",
+        title = "权限与安全",
+        subtitle = "审批策略 · 系统通道 · 工具边界",
+        keywords = "权限 安全 审批 授权 工具 无障碍 悬浮窗 边界 security approval tools permission",
+        icon = Icons.Rounded.VerifiedUser,
+        route = AppRoute.Permissions,
     ),
     PaneShortcutCatalogItem(
         id = "backup",
@@ -179,14 +178,6 @@ private val PaneShortcutCatalog = listOf(
         keywords = "备份 恢复 导出 导入 backup restore",
         icon = Icons.Rounded.Backup,
         route = AppRoute.DataBackup,
-    ),
-    PaneShortcutCatalogItem(
-        id = "permissions",
-        title = "安全与审批权限",
-        subtitle = "执行授权策略与工具边界",
-        keywords = "安全 审批 授权 权限 security approval",
-        icon = Icons.Rounded.Security,
-        route = AppRoute.Permissions,
     ),
     PaneShortcutCatalogItem(
         id = "settings",

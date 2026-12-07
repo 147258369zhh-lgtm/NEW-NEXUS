@@ -12,7 +12,9 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import io.github.mangi.nexo.config.Prefs
+import io.github.mangi.nexo.hook.HookCircuitGuards
 import io.github.libxposed.api.XposedModule
+import io.github.zhh_lgtm.nexo.kernel.api.HookModuleId
 import java.util.concurrent.atomic.AtomicInteger
 
 internal object HotwordSelfHealHooks {
@@ -62,10 +64,12 @@ internal object HotwordSelfHealHooks {
                 Boolean::class.javaPrimitiveType!!
             )
             if (screenTurnedOffMethod != null) {
-                hooks.intercept(
+                hooks.interceptGuarded(
+                    moduleId = HookModuleId.VIRTUAL_DISPLAY_UNLOCK,
                     id = "system.hotword-screen-off",
                     executable = screenTurnedOffMethod,
-                    description = "PhoneWindowManager.screenTurnedOff"
+                    description = "PhoneWindowManager.screenTurnedOff",
+                    guard = HookCircuitGuards.hotwordScreenOff,
                 ) { chain ->
                     val displayId = chain.getArg(0) as? Int ?: -1
                     val result = chain.proceed()
@@ -89,10 +93,12 @@ internal object HotwordSelfHealHooks {
                 Int::class.javaPrimitiveType!!
             )
             if (screenTurnedOnMethod != null) {
-                hooks.intercept(
+                hooks.interceptGuarded(
+                    moduleId = HookModuleId.VIRTUAL_DISPLAY_UNLOCK,
                     id = "system.hotword-screen-on",
                     executable = screenTurnedOnMethod,
-                    description = "PhoneWindowManager.screenTurnedOn"
+                    description = "PhoneWindowManager.screenTurnedOn",
+                    guard = HookCircuitGuards.hotwordScreenOn,
                 ) { chain ->
                     val displayId = chain.getArg(0) as? Int ?: -1
                     val result = chain.proceed()

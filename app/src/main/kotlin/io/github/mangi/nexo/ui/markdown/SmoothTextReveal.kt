@@ -165,7 +165,7 @@ internal class SmoothTextRevealCoordinator {
                     elapsedSeconds = elapsedSeconds,
                     totalBacklog = totalBacklog,
                 )
-                val newlyStarted = mutableSetOf<RevealBlockKey>()
+                var newlyStarted: MutableSet<RevealBlockKey>? = null
                 // 块结束后剩余的推进量继续用于下一块，避免短段落把追赶速度限制为每帧一块。
                 for (record in records.values) {
                     if (remainingAdvance <= 0f) break
@@ -175,10 +175,13 @@ internal class SmoothTextRevealCoordinator {
                     val advance = remainingAdvance.coerceAtMost(pending)
                     record.progress = (record.progress + advance).coerceAtMost(record.targetCount)
                     remainingAdvance -= advance
-                    if (record.key !in startedState.value) newlyStarted += record.key
+                    if (record.key !in startedState.value) {
+                        (newlyStarted ?: mutableSetOf<RevealBlockKey>().also { newlyStarted = it }) += record.key
+                    }
                     record.node?.onRevealDataChanged()
                 }
-                if (newlyStarted.isNotEmpty()) startedState.value = startedState.value + newlyStarted
+                val added = newlyStarted
+                if (added != null && added.isNotEmpty()) startedState.value = startedState.value + added
                 updateDrainedState()
             }
         }
@@ -295,10 +298,12 @@ internal class SmoothTextRevealNode(
     private var state: SmoothTextRevealState,
 ) : Modifier.Node(), DrawModifierNode, LayoutModifierNode {
     private val alphaPaint = Paint()
+    private val reusableFullPath = Path()
     private var cachedLayoutResult: TextLayoutResult? = null
     private var cachedFullCount = -1
     private var cachedFullPath: Path? = null
     private var cachedNextPath: Path? = null
+    private var cachedNextLayerBounds: Rect? = null
     private var cachedVisibleHeight = -1
 
     override fun onAttach() {
@@ -359,18 +364,23 @@ internal class SmoothTextRevealNode(
         }
 
         val partialAlpha = (snapshot.progress - fullCount).coerceIn(0f, 1f)
-        if (partialAlpha > 0f) {
+        if (partialAlpha > 0.04f) {
             cachedNextPath?.let { path ->
-                clipPath(path) {
-                    alphaPaint.alpha = partialAlpha
-                    drawContext.canvas.saveLayer(
-                        Rect(Offset.Zero, size),
-                        alphaPaint,
-                    )
-                    try {
-                        contentScope.drawContent()
-                    } finally {
-                        drawContext.canvas.restore()
+                if (partialAlpha >= 0.96f) {
+                    clipPath(path) { contentScope.drawContent() }
+                } else {
+                    val layerBounds = cachedNextLayerBounds ?: Rect(Offset.Zero, size)
+                    clipPath(path) {
+                        alphaPaint.alpha = partialAlpha
+                        drawContext.canvas.saveLayer(
+                            layerBounds,
+                            alphaPaint,
+                        )
+                        try {
+                            contentScope.drawContent()
+                        } finally {
+                            drawContext.canvas.restore()
+                        }
                     }
                 }
             }
@@ -381,28 +391,21 @@ internal class SmoothTextRevealNode(
         val sameLayout = cachedLayoutResult === snapshot.layoutResult
         if (sameLayout && cachedFullCount == fullCount) return
 
-        if (sameLayout && fullCount == cachedFullCount + 1) {
-            val completedPath = cachedNextPath
-            if (completedPath != null) {
-                val accumulatedPath = cachedFullPath ?: Path()
-                accumulatedPath.addPath(completedPath)
-                cachedFullPath = accumulatedPath
-            }
-            cachedFullCount = fullCount
-            cachedNextPath = nextGraphemePath(snapshot, fullCount)
-            return
-        }
-
         cachedLayoutResult = snapshot.layoutResult
         cachedFullCount = fullCount
-        val textLength = snapshot.layoutResult.layoutInput.text.length
+        val layoutResult = snapshot.layoutResult
+        val textLength = layoutResult.layoutInput.text.length
         val fullEnd = snapshot.boundaries[fullCount].coerceIn(0, textLength)
         cachedFullPath = if (fullEnd > 0) {
-            snapshot.layoutResult.revealPath(0, fullEnd)
+            layoutResult.populateFullRevealPath(fullEnd, reusableFullPath)
+            reusableFullPath
         } else {
             null
         }
-        cachedNextPath = nextGraphemePath(snapshot, fullCount)
+        val nextPath = nextGraphemePath(snapshot, fullCount)
+        val nextBounds = nextPath?.getBounds()?.takeIf { !it.isEmpty }
+        cachedNextPath = if (nextBounds != null) nextPath else null
+        cachedNextLayerBounds = nextBounds?.inflate(2f)
     }
 
     private fun nextGraphemePath(
@@ -426,6 +429,8 @@ internal class SmoothTextRevealNode(
         cachedFullCount = -1
         cachedFullPath = null
         cachedNextPath = null
+        cachedNextLayerBounds = null
+        reusableFullPath.reset()
     }
 }
 
@@ -481,6 +486,31 @@ internal fun mathRevealBoundaries(text: String, ranges: List<IntRange>): IntArra
         boundaries += range.last + 1
     }
     return boundaries.distinct().sorted().toIntArray()
+}
+
+/**
+ * 多行段落已完全显现的前置行合并为单个矩形，仅对当前末尾行查询字形路径：
+ * 既保持 O(1) 构造耗时，又把 Skia clipPath 轮廓数从数百个字素框压缩到 2 个。
+ */
+private fun TextLayoutResult.populateFullRevealPath(fullEnd: Int, target: Path) {
+    target.reset()
+    val textLength = layoutInput.text.length
+    if (fullEnd <= 0 || textLength <= 0 || lineCount <= 0) return
+    val lastLine = getLineForOffset((fullEnd - 1).coerceIn(0, textLength - 1))
+    if (lastLine > 0 && getLineBottom(lastLine - 1) <= getLineTop(lastLine) + 0.5f) {
+        val top = minOf(0f, getLineTop(0))
+        val completedBottom = minOf(getLineBottom(lastLine - 1), getLineTop(lastLine))
+        val width = size.width.toFloat()
+        if (width > 0f && completedBottom > top) {
+            target.addRect(Rect(-4f, top, width + 4f, completedBottom))
+        }
+        val lineStart = getLineStart(lastLine).coerceIn(0, fullEnd)
+        if (fullEnd > lineStart) {
+            target.addPath(revealPath(lineStart, fullEnd))
+        }
+        return
+    }
+    target.addPath(revealPath(0, fullEnd))
 }
 
 private fun TextLayoutResult.revealPath(start: Int, end: Int): Path = getPathForRange(start, end).apply {

@@ -5,17 +5,25 @@ import android.app.AlertDialog
 import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.Uri
 import android.provider.MediaStore
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.MimeTypeMap
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -24,6 +32,7 @@ import io.github.mangi.nexo.agent.browser.AgentBrowserSession
 import io.github.mangi.nexo.agent.browser.BrowserInteractionPolicy
 import io.github.mangi.nexo.agent.browser.BrowserUserInteractionHost
 import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -44,6 +53,19 @@ internal class BrowserInteractionController(
     private var pendingPermissionAction: (() -> Unit)? = null
     private var permissionCancellation: (() -> Unit)? = null
     private var qrInFlight = false
+    private var customView: View? = null
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var customViewContainer: FrameLayout? = null
+
+    private val customViewBackCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            hideCustomView()
+        }
+    }
+
+    init {
+        activity.onBackPressedDispatcher.addCallback(activity, customViewBackCallback)
+    }
 
     private val filePicker = activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         filePickerInFlight = false
@@ -239,11 +261,86 @@ internal class BrowserInteractionController(
     }
 
     override fun cancelPageRequests() {
+        hideCustomView()
         cancelMediaPermission()
         dismissDialog()
         finishFile(null)
         pendingPermissionAction = null
         permissionCancellation = null
+    }
+
+    override fun openExternalScheme(url: String) {
+        if (!windowAvailable()) return
+        val scheme = url.substringBefore(':', missingDelimiterValue = "").lowercase(Locale.ROOT)
+        if (scheme != "tel" && scheme != "mailto") return
+        runCatching {
+            val target = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            activity.startActivity(Intent.createChooser(target, null))
+        }.onFailure {
+            toast(R.string.browser_no_external_app)
+        }
+    }
+
+    override fun showCustomView(view: View, callback: WebChromeClient.CustomViewCallback) {
+        if (!windowAvailable()) {
+            runCatching { callback.onCustomViewHidden() }
+            return
+        }
+        if (customView != null) hideCustomView()
+        val decor = activity.window?.decorView as? ViewGroup ?: run {
+            runCatching { callback.onCustomViewHidden() }
+            return
+        }
+        val container = FrameLayout(activity).apply {
+            setBackgroundColor(Color.BLACK)
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            addView(
+                view,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
+            )
+        }
+        decor.addView(container)
+        customView = view
+        customViewCallback = callback
+        customViewContainer = container
+        customViewBackCallback.isEnabled = true
+        runCatching {
+            WindowCompat.getInsetsController(activity.window, decor).apply {
+                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                hide(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
+    override fun hideCustomView() {
+        val view = customView
+        val container = customViewContainer
+        val callback = customViewCallback
+        customView = null
+        customViewContainer = null
+        customViewCallback = null
+        customViewBackCallback.isEnabled = false
+        if (view != null && container != null) {
+            runCatching { container.removeView(view) }
+        }
+        if (container != null) {
+            runCatching { (container.parent as? ViewGroup)?.removeView(container) }
+        }
+        if (view != null || container != null) {
+            runCatching {
+                activity.window?.let { window ->
+                    WindowCompat.getInsetsController(window, window.decorView)
+                        .show(WindowInsetsCompat.Type.systemBars())
+                }
+            }
+        }
+        runCatching { callback?.onCustomViewHidden() }
     }
 
     fun showQrOptions() {
@@ -279,7 +376,7 @@ internal class BrowserInteractionController(
             .setMessage(value.take(8192))
             .setNegativeButton(R.string.action_cancel, null)
         if (address != null) builder.setPositiveButton(R.string.browser_qr_open) { _, _ ->
-            activity.lifecycleScope.launch(Dispatchers.IO) { session.navigateFromUser(activity.applicationContext, address) }
+            session.loadUrlFromUser(activity.applicationContext, address)
         }
         dialog = builder.show()
     }

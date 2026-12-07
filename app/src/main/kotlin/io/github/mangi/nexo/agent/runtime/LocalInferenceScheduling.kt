@@ -66,6 +66,58 @@ internal class LocalInferenceScheduler(private val pressure: () -> ResourcePress
         }
     }
 
+    suspend fun <T> executeSuspend(
+        controller: AgentRunController,
+        workload: WorkloadType,
+        modelId: String? = null,
+        block: suspend () -> T,
+    ): T {
+        val ticket = lock.withLock {
+            check(modelId == null || modelId !in stopping) { "LOCAL_MODEL_STOPPING" }
+            Ticket(controller, workload, ++sequence, modelId).also { queue += it; changed.signalAll() }
+        }
+        val cancellation = controller.register { signal() }
+        val pause = controller.observePause { signal() }
+        try {
+            var acquired = false
+            while (!acquired) {
+                var preempt: AgentRunController? = null
+                lock.withLock {
+                    controller.throwIfStopped()
+                    if (!ResourcePriorityPolicy.mayContinue(workload, pressure())) throw yieldFailure()
+                    val next = queue.filterNot { it.controller.isPaused || it.controller.isCancelled }
+                        .minWithOrNull(compareBy<Ticket> { it.workload.ordinal }.thenBy { it.order })
+                    if (active == null && next === ticket) {
+                        queue.remove(ticket); active = ticket; acquired = true
+                    } else {
+                        val running = active
+                        if (running != null && !running.controller.isCancelled &&
+                            running.workload in setOf(WorkloadType.NIGHTLY_CONSOLIDATION, WorkloadType.MODEL_WARMUP) &&
+                            ResourcePriorityPolicy.shouldYield(running.workload, workload)
+                        ) {
+                            preempt = running.controller
+                        }
+                    }
+                }
+                if (preempt != null) {
+                    preempt.abort(yieldFailure())
+                } else if (!acquired) {
+                    delay(50L)
+                }
+            }
+            controller.awaitIfPaused()
+            return block()
+        } finally {
+            cancellation.close()
+            pause.close()
+            lock.withLock {
+                queue.remove(ticket)
+                if (active === ticket) active = null
+                changed.signalAll()
+            }
+        }
+    }
+
     fun pressureChanged() {
         val owner = lock.withLock { active?.takeIf { !ResourcePriorityPolicy.mayContinue(it.workload, pressure()) }?.controller }
         owner?.abort(yieldFailure()); signal()
@@ -121,6 +173,8 @@ internal object LocalInferenceScheduling {
     fun foregroundBusy() = scheduler.foregroundBusy()
 
     fun <T> execute(controller: AgentRunController, modelId: String? = null, block: () -> T): T = scheduler.execute(controller, workload(controller), modelId, block)
+    suspend fun <T> executeSuspend(controller: AgentRunController, modelId: String? = null, block: suspend () -> T): T =
+        scheduler.executeSuspend(controller, workload(controller), modelId, block)
     fun stopModel(modelId: String): AutoCloseable = scheduler.stopModel(modelId)
 
     suspend fun <T> warmUp(modelId: String, automatic: Boolean, block: suspend () -> T): T = coroutineScope {
@@ -131,12 +185,18 @@ internal object LocalInferenceScheduling {
         try {
             withContext(Dispatchers.IO) {
                 val parentContext = currentCoroutineContext()
-                scheduler.execute(controller, if (automatic) WorkloadType.MODEL_WARMUP else WorkloadType.USER_TASK, modelId) {
+                scheduler.executeSuspend(controller, if (automatic) WorkloadType.MODEL_WARMUP else WorkloadType.USER_TASK, modelId) {
                     val owner = Job(parentContext.job)
                     val binding = controller.register { owner.cancel() }
-                    try { runBlocking(owner) { block() }.also { controller.throwIfStopped() } }
-                    catch (failure: CancellationException) { controller.throwIfStopped(); throw failure }
-                    finally { binding.close(); owner.cancel() }
+                    try {
+                        withContext(owner) { block() }.also { controller.throwIfStopped() }
+                    } catch (failure: CancellationException) {
+                        controller.throwIfStopped()
+                        throw failure
+                    } finally {
+                        binding.close()
+                        owner.cancel()
+                    }
                 }
             }
         } catch (failure: AgentRunCancelledException) {
@@ -155,7 +215,13 @@ internal object LocalInferenceScheduling {
         val memory = ActivityManager.MemoryInfo()
         context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(memory)
         val power = context.getSystemService(PowerManager::class.java)
-        return ResourcePressure(memory.lowMemory, power?.isPowerSaveMode == true,
+        val lowMemory = io.github.mangi.nexo.agent.model.NexoLocalEngines.isLowMemoryInfo(
+            lowMemory = memory.lowMemory,
+            availMem = memory.availMem,
+            totalMem = memory.totalMem,
+            threshold = memory.threshold,
+        )
+        return ResourcePressure(lowMemory, power?.isPowerSaveMode == true,
             (power?.currentThermalStatus ?: 0) >= PowerManager.THERMAL_STATUS_SEVERE)
     }
 }

@@ -1,15 +1,21 @@
 package io.github.mangi.nexo.agent.terminal
 
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.Paths
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class LinuxFileExplorerTest {
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
-    private val rootfsDir = File("/data/user/0/com.example.app/files/terminal/alpine/rootfs")
+    private val rootfsDir = File("/data/user/0/com.example.app/files/terminal/debian/rootfs")
 
     @Test
     fun resolveHostPathNormalizesRootAndBlank() {
@@ -99,5 +105,65 @@ class LinuxFileExplorerTest {
             """.trimIndent(),
         )
         assertEquals(listOf("abc", "zzz", "aaa", "bbb"), entries.map { it.name })
+    }
+
+    @Test
+    fun resolveHostPathMapsChrootWorkspaceInputsAndSharedMountsDirectly() {
+        val workspaceDir = tempFolder.newFolder("host-workspace")
+        val inputsDir = tempFolder.newFolder("host-inputs")
+        val sharedDl = tempFolder.newFolder("shared-dl")
+        val mounts = listOf(SharedFolderMount(name = "dl", sourcePath = sharedDl.path))
+
+        assertEquals(
+            workspaceDir.path,
+            LinuxFileExplorer.resolveHostPath(rootfsDir, "/workspace", workspaceDir, inputsDir, mounts),
+        )
+        assertEquals(
+            File(workspaceDir, "reports/summary.md").path,
+            LinuxFileExplorer.resolveHostPath(rootfsDir, "/workspace/reports/summary.md", workspaceDir, inputsDir, mounts),
+        )
+        assertEquals(
+            File(inputsDir, "notes.txt").path,
+            LinuxFileExplorer.resolveHostPath(rootfsDir, "/nexo-inputs/notes.txt", workspaceDir, inputsDir, mounts),
+        )
+        assertEquals(
+            File(sharedDl, "photo.jpg").path,
+            LinuxFileExplorer.resolveHostPath(rootfsDir, "/workspace/mounts/dl/photo.jpg", workspaceDir, inputsDir, mounts),
+        )
+    }
+
+    @Test
+    fun resolveHostPathResolvesGuestAbsoluteSymlinksRelativeToRootfs() {
+        val rootfs = tempFolder.newFolder("rootfs")
+        val usrBin = File(rootfs, "usr/bin").apply { mkdirs() }
+        val nodeDir = File(rootfs, "opt/nexo/node/v26/bin").apply { mkdirs() }
+        File(nodeDir, "node").writeText("#!/bin/sh\n")
+        File(rootfs, "usr/local/bin").mkdirs()
+
+        val symlinksSupported = runCatching {
+            Files.createSymbolicLink(File(rootfs, "bin").toPath(), Paths.get("/usr/bin"))
+            Files.createSymbolicLink(File(rootfs, "usr/local/bin/node").toPath(), Paths.get("/opt/nexo/node/v26/bin/node"))
+            Files.createSymbolicLink(File(rootfs, "sdcard").toPath(), Paths.get("/storage/emulated/0"))
+            Files.createSymbolicLink(File(rootfs, "loopA").toPath(), Paths.get("/loopB"))
+            Files.createSymbolicLink(File(rootfs, "loopB").toPath(), Paths.get("/loopA"))
+            true
+        }.getOrDefault(false)
+        if (!symlinksSupported) return
+
+        assertEquals(
+            File(usrBin, "sh").path,
+            LinuxFileExplorer.resolveHostPath(rootfs, "/bin/sh", workspaceDir = null, inputsDir = null, sharedMounts = emptyList()),
+        )
+        assertEquals(
+            File(nodeDir, "node").path,
+            LinuxFileExplorer.resolveHostPath(rootfs, "/usr/local/bin/node", workspaceDir = null, inputsDir = null, sharedMounts = emptyList()),
+        )
+        assertEquals(
+            File("/storage/emulated/0/Download").path,
+            LinuxFileExplorer.resolveHostPath(rootfs, "/sdcard/Download", workspaceDir = null, inputsDir = null, sharedMounts = emptyList()),
+        )
+        assertNull(
+            LinuxFileExplorer.resolveHostPath(rootfs, "/loopA", workspaceDir = null, inputsDir = null, sharedMounts = emptyList()),
+        )
     }
 }

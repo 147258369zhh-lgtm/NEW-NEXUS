@@ -10,6 +10,7 @@ import io.github.mangi.nexo.agent.model.AgentFileReferenceKind
 import io.github.mangi.nexo.agent.model.AgentFileReferencePromptCodec
 import io.github.mangi.nexo.data.db.NexoDatabase
 import io.github.mangi.nexo.fork.meeting.MeetingRepository
+import io.github.mangi.nexo.storage.MediaArtifactStore
 import io.github.zhh_lgtm.nexo.application.api.ArtifactRecord
 import io.github.zhh_lgtm.nexo.application.api.ArtifactStatus
 import java.io.File
@@ -173,20 +174,26 @@ internal object SubjectFilesRepository {
     }
     private fun admitImage(context: Context, type: String, id: String, reference: String, index: Int) {
         if (reference.isBlank()) return
-        val path = if (reference.startsWith("data:image/", true)) {
-            val encoded = reference.substringAfter("base64,", "")
-            if (encoded.isBlank() || encoded.length > 48 * 1024 * 1024) return
-            val directory = File(context.filesDir, "subject-input-images")
-            check(directory.isDirectory || directory.mkdirs()) { "无法保存输入图片" }
-            val target = AtomicFile(File(directory, digest(reference) + ".image"))
-            if (!target.baseFile.isFile) {
-                val bytes = Base64.decode(encoded, Base64.DEFAULT)
-                require(bytes.isNotEmpty() && bytes.size <= 32 * 1024 * 1024)
-                val output = target.startWrite()
-                try { output.write(bytes); target.finishWrite(output) } catch (failure: Throwable) { target.failWrite(output); throw failure }
+        val path = when {
+            MediaArtifactStore.isMediaRef(reference) -> {
+                MediaArtifactStore.resolveToFile(context, reference)?.path ?: return
             }
-            target.baseFile.path
-        } else reference
+            reference.startsWith("data:image/", true) -> {
+                val encoded = reference.substringAfter("base64,", "")
+                if (encoded.isBlank() || encoded.length > 48 * 1024 * 1024) return
+                val directory = File(context.filesDir, "subject-input-images")
+                check(directory.isDirectory || directory.mkdirs()) { "无法保存输入图片" }
+                val target = AtomicFile(File(directory, digest(reference) + ".image"))
+                if (!target.baseFile.isFile) {
+                    val bytes = Base64.decode(encoded, Base64.DEFAULT)
+                    require(bytes.isNotEmpty() && bytes.size <= 32 * 1024 * 1024)
+                    val output = target.startWrite()
+                    try { output.write(bytes); target.finishWrite(output) } catch (failure: Throwable) { target.failWrite(output); throw failure }
+                }
+                target.baseFile.path
+            }
+            else -> reference
+        }
         admit(context, type, id, path, "输入图片 ${index + 1}")
     }
 

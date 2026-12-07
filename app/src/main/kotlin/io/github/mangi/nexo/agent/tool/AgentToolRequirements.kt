@@ -11,6 +11,8 @@ import io.github.mangi.nexo.agent.model.AgentTerminalToolCatalog
 import io.github.mangi.nexo.agent.model.AgentFileToolCatalog
 import io.github.mangi.nexo.agent.model.AgentPhoneToolCatalog
 import io.github.mangi.nexo.agent.context.PersonalSearchTools
+import io.github.mangi.nexo.agent.device.privileged.NexoPrivilegedServerClient
+import io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbRuntime
 
 /** 展示、模型目录与执行边界共同使用的本地工具能力合同。未登记的工具不能发布。 */
 internal object AgentToolRequirements {
@@ -32,6 +34,7 @@ internal object AgentToolRequirements {
             "set_alarm", "set_timer", "device_status", "inspect_app", "media_control", "set_volume",
             "search_notification_history", "recent_app_activity", "app_usage_summary",
             "get_current_location", "get_device_environment", "memory_get", "memory_write",
+            "knowledge_search", "knowledge_read_section", "knowledge_table_query", "knowledge_table_upsert",
             "voice_synthesize", "download_media", "cloud_document", "cloud_media",
             "character_memory_get", "character_memory_write",
             "skills_list", "skills_read", "skills_read_resource", "skills_list_curated", "skills_prepare_runtime",
@@ -140,6 +143,15 @@ internal object AgentToolRequirements {
 
     fun supportsWirelessAdbFallback(name: String): Boolean = find(name)?.wirelessAdbFallback == true
 
+    /** Tools that can execute via Tier 1 Root / NexoPrivilegedServer or Tier 2 Wireless ADB when Accessibility is down. */
+    fun supportsPrivilegedFallback(name: String): Boolean = supportsWirelessAdbFallback(name)
+
+    fun supportsPrivilegedPaste(
+        rootAvailable: Boolean,
+        privilegedServerAvailable: Boolean = NexoPrivilegedServerClient.default().currentHealth().isAvailableForRpc,
+        wirelessAdbAvailable: Boolean = WirelessAdbRuntime.isLastKnownAvailable(),
+    ): Boolean = rootAvailable || privilegedServerAvailable || wirelessAdbAvailable
+
     fun requiresGuiControl(name: String?): Boolean = name?.let(::find)?.gui == true
 
     fun requiresGuiControl(name: String?, arguments: JSONObject): Boolean =
@@ -151,29 +163,42 @@ internal object AgentToolRequirements {
 
     fun hasForegroundIntentFallback(name: String?): Boolean = name == "set_alarm" || name == "set_timer"
 
-    fun rootDenied(name: String, arguments: JSONObject, rootAvailable: Boolean): Boolean {
+    fun rootDenied(
+        name: String,
+        arguments: JSONObject,
+        rootAvailable: Boolean,
+        privilegedServerAvailable: Boolean = NexoPrivilegedServerClient.default().currentHealth().isAvailableForRpc,
+        wirelessAdbAvailable: Boolean = WirelessAdbRuntime.isLastKnownAvailable(),
+    ): Boolean {
         if (rootAvailable) return false
         if (rootRequirement(name) == RootRequirement.REQUIRED) return true
         return when (name) {
-            "press_key" -> arguments.optString("button").equals("PASTE", ignoreCase = true)
+            "press_key" -> arguments.optString("button").equals("PASTE", ignoreCase = true) &&
+                !supportsPrivilegedPaste(rootAvailable, privilegedServerAvailable, wirelessAdbAvailable)
             else -> false
         }
     }
 
     /** 复制后收窄，不能修改下一轮或另一个 run 共用的原始 Schema。 */
-    fun project(tools: JSONArray, rootAvailable: Boolean): JSONArray = JSONArray().also { result ->
+    fun project(
+        tools: JSONArray,
+        rootAvailable: Boolean,
+        privilegedServerAvailable: Boolean = NexoPrivilegedServerClient.default().currentHealth().isAvailableForRpc,
+        wirelessAdbAvailable: Boolean = WirelessAdbRuntime.isLastKnownAvailable(),
+    ): JSONArray = JSONArray().also { result ->
+        val pasteSupported = supportsPrivilegedPaste(rootAvailable, privilegedServerAvailable, wirelessAdbAvailable)
         for (index in 0 until tools.length()) {
             val original = tools.getJSONObject(index)
             val name = original.getJSONObject("function").getString("name")
             val requirement = rootRequirement(name)
             if (!rootAvailable && requirement == RootRequirement.REQUIRED) continue
             val tool = JSONObject(original.toString())
-            if (!rootAvailable) projectUnprivileged(tool.getJSONObject("function"))
+            if (!rootAvailable) projectUnprivileged(tool.getJSONObject("function"), allowPaste = pasteSupported)
             result.put(tool)
         }
     }
 
-    private fun projectUnprivileged(function: JSONObject) {
+    private fun projectUnprivileged(function: JSONObject, allowPaste: Boolean) {
         val properties = function.getJSONObject("parameters").optJSONObject("properties")
         if (function.getString("name") in AgentFileToolCatalog.names + AgentTerminalToolCatalog.names) {
             properties?.optJSONObject("identity")?.put("enum", JSONArray().put("user"))
@@ -182,15 +207,17 @@ internal object AgentToolRequirements {
         when (function.getString("name")) {
             "read_image" -> properties?.getJSONObject("path")?.put("description",
                 "当前应用有权读取的绝对图片路径、file URI 或已授权的 content URI。")
-            "press_key" -> properties?.getJSONObject("button")?.let { button ->
-                val values = button.getJSONArray("enum")
-                button.put("enum", JSONArray().also { allowed ->
-                    for (i in 0 until values.length()) {
-                        val value = values.getString(i)
-                        if (!value.equals("PASTE", ignoreCase = true)) allowed.put(value)
-                    }
-                })
-                button.put("description", "无障碍支持的系统按键；输入文本请使用 type_text。")
+            "press_key" -> if (!allowPaste) {
+                properties?.getJSONObject("button")?.let { button ->
+                    val values = button.getJSONArray("enum")
+                    button.put("enum", JSONArray().also { allowed ->
+                        for (i in 0 until values.length()) {
+                            val value = values.getString(i)
+                            if (!value.equals("PASTE", ignoreCase = true)) allowed.put(value)
+                        }
+                    })
+                    button.put("description", "无障碍支持的系统按键；输入文本请使用 type_text。")
+                }
             }
             "search_personal_orders" -> function.put("description",
                 "从用户已授权保存的通知历史检索外卖、购物、快递、票券和出行订单。")

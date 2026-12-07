@@ -103,6 +103,43 @@ class PromptInjectionBatchATest {
     }
 
     @Test
+    fun developerDepthAndUserPrefixSlotsInjectAtExactPositions() {
+        val resolved = ResolvedPromptInjection(
+            developerText = "DEV_RULE",
+            userPrefixText = "USER_PRE",
+            depthInjections = listOf(ResolvedDepthInjection(depth = 2, content = "DEPTH_2_RULE")),
+            postHistoryText = "POST_RULE",
+            assistantPrefillText = "PREFILL_TEXT",
+            rawModeActive = true,
+        )
+        val (messages) = AgentPromptBuilder.buildInitialMessages(
+            config = modelConfig(supportsTools = false),
+            prompt = "当前消息",
+            images = emptyList(),
+            history = listOf(
+                AgentModelClient.ConversationMessage(role = "user", content = "第一轮问"),
+                AgentModelClient.ConversationMessage(role = "assistant", content = "第一轮答"),
+                AgentModelClient.ConversationMessage(role = "user", content = "第二轮问"),
+                AgentModelClient.ConversationMessage(role = "assistant", content = "第二轮答"),
+            ),
+            skillContext = SkillContext.EMPTY,
+            memoryContext = AgentMemoryContext.DISABLED,
+            promptInjection = resolved,
+            simpleChat = true,
+        )
+        val list = (0 until messages.length()).map(messages::getJSONObject)
+        assertTrue(list.any { it.getString("role") == "developer" && it.getString("content") == "DEV_RULE" })
+        val depthIdx = list.indexOfFirst { it.optString("content") == "DEPTH_2_RULE" }
+        val secondAssistantIdx = list.indexOfFirst { it.optString("content") == "第二轮答" }
+        val currentIdx = list.indexOfFirst { it.optString("content").contains("当前消息") }
+        assertTrue(depthIdx in 1 until secondAssistantIdx)
+        assertTrue(list[depthIdx].optBoolean(PROMPT_INJECTION_MARKER))
+        assertTrue(list[currentIdx].optString("content").startsWith("USER_PRE"))
+        assertEquals("assistant", list.last().getString("role"))
+        assertEquals("PREFILL_TEXT", list.last().getString("content"))
+    }
+
+    @Test
     fun simpleModeWorkflowPolicyDeniesAllToolsAndHostedRead() {
         val policy = WorkflowRunPolicy(
             mode = RunMode.SIMPLE,
@@ -125,7 +162,7 @@ class PromptInjectionBatchATest {
     fun memoryCategoryTogglesGatePreferenceDecisionAndProcedureCapture() = runBlocking {
         val app = RuntimeEnvironment.getApplication()
         LearningDatabase.closeForTests()
-        app.deleteDatabase("nexo_learning.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(app)
         io.github.mangi.nexo.data.datastore.SettingsDataStore.init(app)
         io.github.mangi.nexo.data.datastore.SettingsDataStore.setMemoryEnabled(true)
         AgentMemoryRepository.resetForTests(app)

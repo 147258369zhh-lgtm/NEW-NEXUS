@@ -83,6 +83,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import io.github.mangi.nexo.fork.tasks.AgentScheduleKind
 import io.github.mangi.nexo.fork.tasks.AutomationTriggers
 import io.github.mangi.nexo.ui.app.LocalAppearanceSettings
+import io.github.mangi.nexo.ui.components.NexoFieldCaption
 import io.github.mangi.nexo.ui.components.NexoHapticEvent
 import io.github.mangi.nexo.ui.components.NexoSculptedIcon
 import io.github.mangi.nexo.ui.components.NexoSettingsSliderPreference
@@ -757,7 +758,8 @@ internal fun AutomationAdvancedNumber(
                         input.toIntOrNull()?.takeIf { it in range }?.let(onChange)
                     }
                 },
-                label = "精确输入 (${range.first} ~ ${range.last})",
+                label = "精确输入",
+                supportingText = "范围 ${range.first} ~ ${range.last}",
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
@@ -1031,24 +1033,9 @@ internal fun AutomationLocationSelectorCard(
             )
         }
         AnimatedVisibility(visible = showManualFields) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                NexoTextField(
-                    value = latitude,
-                    onValueChange = { applyUserLocationChange(it, longitude, radiusMeters) },
-                    label = "纬度 (Latitude)",
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-                NexoTextField(
-                    value = longitude,
-                    onValueChange = { applyUserLocationChange(latitude, it, radiusMeters) },
-                    label = "经度 (Longitude)",
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                NexoTextField(value = latitude, onValueChange = { applyUserLocationChange(it, longitude, radiusMeters) }, label = "纬度", singleLine = true, modifier = Modifier.weight(1f))
+                NexoTextField(value = longitude, onValueChange = { applyUserLocationChange(latitude, it, radiusMeters) }, label = "经度", singleLine = true, modifier = Modifier.weight(1f))
             }
         }
     }
@@ -1257,36 +1244,39 @@ private fun AutomationInteractiveMapSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             // 1. 搜索栏与当前定位按钮
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                NexoTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    label = "搜索地点、城市或输入 纬度,经度",
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .nexoControlSurface(cornerRadius = 12.dp, accent = accent, selected = true)
-                        .clickable(onClick = ::searchAddress),
-                    contentAlignment = Alignment.Center,
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Rounded.Search, contentDescription = "搜索地点", tint = accent, modifier = Modifier.size(19.dp))
+                    NexoTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        label = "搜索地点或坐标",
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .nexoControlSurface(cornerRadius = 12.dp, accent = accent, selected = true)
+                            .clickable(onClick = ::searchAddress),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Search, contentDescription = "搜索地点", tint = accent, modifier = Modifier.size(19.dp))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .nexoControlSurface(cornerRadius = 12.dp, accent = accent)
+                            .clickable(onClick = ::locateCurrentDevice),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.MyLocation, contentDescription = "定位当前位置", tint = accent, modifier = Modifier.size(19.dp))
+                    }
                 }
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .nexoControlSurface(cornerRadius = 12.dp, accent = accent)
-                        .clickable(onClick = ::locateCurrentDevice),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Rounded.MyLocation, contentDescription = "定位当前位置", tint = accent, modifier = Modifier.size(19.dp))
-                }
+                NexoFieldCaption("支持搜索地点、城市或输入 纬度,经度")
             }
 
             // 2. 城市快捷锚点 + 地图模式切换

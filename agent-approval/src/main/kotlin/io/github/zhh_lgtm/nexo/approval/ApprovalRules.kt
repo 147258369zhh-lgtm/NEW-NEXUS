@@ -1,26 +1,42 @@
 package io.github.zhh_lgtm.nexo.approval
 
 import io.github.zhh_lgtm.nexo.kernel.api.EffectClass
+import io.github.zhh_lgtm.nexo.kernel.api.PolicyDecision
+import io.github.zhh_lgtm.nexo.kernel.api.PolicyOrigin
+import io.github.zhh_lgtm.nexo.kernel.api.PolicyRequest
+import io.github.zhh_lgtm.nexo.kernel.api.PolicyRisk
 import org.json.JSONObject
 
+/**
+ * Thin delegating facade over [PolicyEngine] and [HardRedLineDetector] (pure Kotlin).
+ * Generic parameter substrings (`budget`/`price`/`amount`/`currency`/`credits`) never trigger financial red lines.
+ */
 object ApprovalRules {
-    /** True routes to the selected approver: an independent reviewer or the real user. */
     fun requiresManualApproval(
         mode: AgentPermissionMode,
         effect: EffectClass,
         toolName: String,
         arguments: JSONObject,
         protectedRootRequest: Boolean = false,
+        protectedPackages: Set<String> = emptySet(),
+        explicitUserIntentText: String = "",
+        origin: PolicyOrigin = PolicyOrigin.LOCAL_USER,
     ): Boolean {
-        if (effect == EffectClass.READ) return false
-        return when (mode) {
-            AgentPermissionMode.FULL_ACCESS -> false
-            // Root identity lets a reversible file write, copy or move reach paths the user
-            // cannot otherwise touch, so it is reviewed in both approval tiers.
-            AgentPermissionMode.SMART_APPROVAL,
-            AgentPermissionMode.MANUAL_APPROVAL -> protectedRootRequest || effect in APPROVAL_EFFECTS ||
-                isFinancialRequest(toolName, arguments)
-        }
+        val risk = PolicyRisk.fromEffectClass(effect)
+        val request = PolicyRequest(
+            origin = origin,
+            actionName = toolName.ifBlank { "unknown" },
+            risk = risk,
+            effectClass = effect,
+            target = extractTarget(arguments),
+            argumentsSummary = arguments.toString(),
+            targetPackage = extractPackage(arguments),
+            buttonOrControlLabel = extractButtonLabel(arguments),
+            protectedPackages = protectedPackages,
+            explicitUserIntentText = explicitUserIntentText,
+            isProtectedRoot = protectedRootRequest,
+        )
+        return PolicyEngine.evaluate(request, mode) is PolicyDecision.AskUser
     }
 
     fun requiresManualAppControl(
@@ -29,19 +45,33 @@ object ApprovalRules {
         isConfirm: Boolean,
         capabilityId: String,
         arguments: JSONObject,
+        protectedPackages: Set<String> = emptySet(),
+        explicitUserIntentText: String = "",
+        origin: PolicyOrigin = PolicyOrigin.LOCAL_USER,
     ): Boolean {
         if (!isWrite && !isConfirm) return false
-        return when (mode) {
-            AgentPermissionMode.FULL_ACCESS -> false
-            AgentPermissionMode.SMART_APPROVAL -> isConfirm || isFinancialRequest(capabilityId, arguments)
-            AgentPermissionMode.MANUAL_APPROVAL -> isConfirm || isWrite
-        }
+        val risk = if (isConfirm) PolicyRisk.HIGH_RISK_IRREVERSIBLE else PolicyRisk.STANDARD_WRITE
+        val effect = if (isConfirm) EffectClass.HIGH_RISK else EffectClass.REVERSIBLE_WRITE
+        val request = PolicyRequest(
+            origin = origin,
+            actionName = capabilityId.ifBlank { "nexo_control" },
+            risk = risk,
+            effectClass = effect,
+            target = extractTarget(arguments),
+            argumentsSummary = arguments.toString(),
+            targetPackage = extractPackage(arguments),
+            buttonOrControlLabel = extractButtonLabel(arguments),
+            protectedPackages = protectedPackages,
+            explicitUserIntentText = explicitUserIntentText,
+        )
+        return PolicyEngine.evaluate(request, mode) is PolicyDecision.AskUser
     }
 
-    fun isFinancialRequest(toolName: String, arguments: JSONObject): Boolean {
-        val haystack = (toolName + " " + arguments.toString()).lowercase()
-        return FINANCIAL_MARKERS.any(haystack::contains)
-    }
+    fun isFinancialRequest(
+        toolName: String,
+        arguments: JSONObject,
+        protectedPackages: Set<String> = emptySet(),
+    ): Boolean = HardRedLineDetector.isFinancialAction(toolName, arguments, protectedPackages)
 
     fun isRootRequest(toolName: String, arguments: JSONObject): Boolean =
         "root" in toolName.lowercase() || arguments.optString("identity").equals("root", ignoreCase = true)
@@ -49,15 +79,18 @@ object ApprovalRules {
     fun isSecurityBoundaryRequest(toolName: String): Boolean =
         SECURITY_MARKERS.any { it in toolName.lowercase() }
 
-    private val FINANCIAL_MARKERS = listOf(
-        "payment", "purchase", "checkout", "billing", "budget", "price", "recharge",
-        "transfer", "subscription", "amount", "currency", "credits",
-        "支付", "付款", "购买", "下单", "收银", "充值", "余额", "转账", "预算", "费用", "金额", "订阅",
-    )
+    private fun extractPackage(arguments: JSONObject): String? =
+        listOf("package", "packageName", "package_name", "app_package", "target_package")
+            .firstNotNullOfOrNull { key -> arguments.optString(key).trim().takeIf { it.isNotEmpty() } }
+
+    private fun extractButtonLabel(arguments: JSONObject): String? =
+        listOf("button", "button_label", "label", "control_label", "text", "target_text")
+            .firstNotNullOfOrNull { key -> arguments.optString(key).trim().takeIf { it.isNotEmpty() } }
+
+    private fun extractTarget(arguments: JSONObject): String =
+        listOf("path", "target", "url", "package", "packageName", "package_name", "command")
+            .firstNotNullOfOrNull { key -> arguments.optString(key).trim().takeIf { it.isNotEmpty() } }
+            .orEmpty()
+
     private val SECURITY_MARKERS = listOf("permission", "approval", "credential", "authentication", "security")
-    private val APPROVAL_EFFECTS = setOf(
-        EffectClass.DESTRUCTIVE,
-        EffectClass.EXTERNAL_SIDE_EFFECT,
-        EffectClass.HIGH_RISK,
-    )
 }

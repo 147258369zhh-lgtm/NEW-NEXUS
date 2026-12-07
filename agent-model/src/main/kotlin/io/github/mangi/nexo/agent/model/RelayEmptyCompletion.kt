@@ -21,7 +21,7 @@ object RelayEmptyCompletion {
             endpoint in setOf(EndpointKind.ANTHROPIC_MESSAGES, EndpointKind.RESPONSES)
     }
 
-    internal fun hasBusinessOutput(event: ProviderEvent): Boolean = when (event) {
+    @PublishedApi internal fun hasBusinessOutput(event: ProviderEvent): Boolean = when (event) {
         is ProviderEvent.BlockStart -> event.kind == AssistantBlockKind.TOOL_CALL
         is ProviderEvent.BlockDelta -> event.delta.isNotBlank()
         is ProviderEvent.BlockEnd -> event.content.isNotBlank()

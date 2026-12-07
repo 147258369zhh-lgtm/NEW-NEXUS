@@ -214,7 +214,9 @@ internal class ChatAttachmentActions(
         val path = uri.lastPathSegment ?: uri.path.orEmpty()
         val extension = path.substringAfterLast('.', "").lowercase()
         if (extension in SHARED_IMAGE_EXTENSIONS) return true
-        return isSingleUri && intentMimeType?.startsWith("image/", ignoreCase = true) == true
+        // Support multi-image shares (ACTION_SEND_MULTIPLE) when the sender specifies image/* MIME
+        // even if the individual content URI omits an extension or returns octet-stream.
+        return intentMimeType?.startsWith("image/", ignoreCase = true) == true && (isSingleUri || resolverType == null || resolverType == "application/octet-stream")
     }
 
     private fun resolveSharedFileUri(

@@ -82,7 +82,25 @@ data class AgentMessageUi(
     val searchSuggestionsHtml: List<String> = emptyList(),
     /** Structured live content from Chat, Meeting or Host; content remains the durable fallback. */
     val contentParts: List<ContentPart> = emptyList(),
-) : AgentChatMessageUi
+    /** Total elapsed generation time for this reply in milliseconds. */
+    val durationMs: Long? = null,
+    /** Time from request start to first visible text token in milliseconds. */
+    val firstTextMs: Long? = null,
+    /** Optional model identifier/display name that produced this reply. */
+    val modelName: String? = null,
+) : AgentChatMessageUi {
+    /** Average output speed (tokens/sec), preferring decode duration when valid. */
+    val tokensPerSec: Double?
+        get() {
+            val out = usage?.outputTokens?.takeIf { it > 0 } ?: return null
+            val total = durationMs?.takeIf { it > 0L } ?: return null
+            val decodeMs = firstTextMs
+                ?.takeIf { it in 1L until total && (total - it) >= 200L }
+                ?.let { total - it }
+                ?: total
+            return (out * 1000.0) / decodeMs.toDouble()
+        }
+}
 
 enum class SystemNoticeCode(val wireValue: String) {
     Stopped("stopped"),

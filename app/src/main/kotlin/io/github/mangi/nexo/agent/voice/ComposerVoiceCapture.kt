@@ -23,9 +23,12 @@ internal class ComposerVoiceCapture(context: Context) {
     private val interrupted = AtomicBoolean(false)
     private val capture = scope.async(start = CoroutineStart.LAZY) {
         try {
-            val lease = SpeechAudioLease(context) { interrupted.set(true); recorder.cancel() }
+            val lease = SpeechAudioLease(
+                context = context,
+                interruptOnBecomingNoisy = false,
+            ) { interrupted.set(true); recorder.cancel() }
             try {
-                lease.acquire(playback = false)
+                lease.acquire(playback = false, requestFocus = true)
                 Result.success(coroutineScope {
                     val pcm = async { collectSpeechPcm(recorder.frames) }
                     recorder.record({}, { mutableLevel.value = it })

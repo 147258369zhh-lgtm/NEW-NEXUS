@@ -4,19 +4,17 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.data.model.ProviderAuthModes
+import io.github.mangi.nexo.ui.components.NexoDialogActionSpec
+import io.github.mangi.nexo.ui.components.NexoEqualButtonRow
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Text
-import io.github.mangi.nexo.ui.components.NexoTextButton as TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -70,30 +68,40 @@ internal fun ProviderAccountControls(
                 )
             }
         }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        val actions = buildList {
             if (state.isBusy) {
                 if (prompt != null) {
-                    TextButton(text = "打开浏览器", onClick = onOpenBrowser, modifier = Modifier.weight(1f))
+                    add(NexoDialogActionSpec(text = "打开浏览器", primary = true, onClick = onOpenBrowser))
                 }
-                if (state.phase in setOf(ProviderLoginPhase.Saving, ProviderLoginPhase.Authorizing, ProviderLoginPhase.SyncingModels, ProviderLoginPhase.AwaitingProbe, ProviderLoginPhase.Probing)) {
-                    TextButton(text = "取消", onClick = onCancel, modifier = Modifier.weight(1f))
+                if (state.phase in setOf(
+                        ProviderLoginPhase.Saving,
+                        ProviderLoginPhase.Authorizing,
+                        ProviderLoginPhase.SyncingModels,
+                        ProviderLoginPhase.AwaitingProbe,
+                        ProviderLoginPhase.Probing,
+                    )
+                ) {
+                    add(NexoDialogActionSpec(text = "取消", onClick = onCancel))
                 }
             } else {
                 if (needsLogin) {
-                    TextButton(
-                        text = if (loggedIn) "重新授权" else "使用 $brand 登录",
-                        enabled = enabled,
-                        onClick = onLogin,
-                        modifier = Modifier.weight(1f),
+                    add(
+                        NexoDialogActionSpec(
+                            text = if (loggedIn) "重新授权" else "使用 $brand 登录",
+                            enabled = enabled,
+                            primary = true,
+                            onClick = onLogin,
+                        ),
                     )
                 } else if (authMode == ProviderAuthModes.OPENAI_CHATGPT) {
-                    TextButton(text = "管理用量", enabled = enabled, onClick = onManageUsage, modifier = Modifier.weight(1f))
+                    add(NexoDialogActionSpec(text = "管理用量", enabled = enabled, onClick = onManageUsage))
                 }
                 if (loggedIn) {
-                    TextButton(text = "退出登录", enabled = enabled, onClick = onDisconnect, modifier = Modifier.weight(1f))
+                    add(NexoDialogActionSpec(text = "退出登录", enabled = enabled, onClick = onDisconnect))
                 }
             }
         }
+        NexoEqualButtonRow(actions = actions, buttonHeight = 44.dp)
     }
 }
 

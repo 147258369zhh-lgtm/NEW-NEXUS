@@ -71,6 +71,9 @@ import io.github.mangi.nexo.ui.components.NexoGlassIconButton
 import io.github.mangi.nexo.ui.components.NexoSculptedIcon
 import io.github.mangi.nexo.ui.components.NexoSettingsTheme
 import io.github.mangi.nexo.ui.components.NexoWindowBottomSheet
+import io.github.mangi.nexo.ui.components.UnifiedCollapsedModelPickerContent
+import io.github.mangi.nexo.ui.components.UnifiedModelPickerCatalog
+import io.github.mangi.nexo.ui.components.UnifiedModelSpecialOption
 import io.github.mangi.nexo.ui.components.nexoPressScale
 import io.github.mangi.nexo.ui.components.nexoControlSurface
 import io.github.mangi.nexo.ui.components.nexoFieldSurface
@@ -258,9 +261,9 @@ internal fun MeetingRoomCreateDialog(
     var workflowId by rememberSaveable { mutableStateOf<String?>(null) }
     val roomTemplates by remember(context) { MeetingRepository.rooms(context) }.collectAsStateWithLifecycle(initialValue = emptyList())
 
-    LaunchedEffect(Unit) {
-        runCatching { MeetingRoomCreationBridge.loadOptions(context) }
-            .onSuccess { loaded ->
+    LaunchedEffect(context) {
+        try {
+            MeetingRoomCreationBridge.optionsFlow(context).collect { loaded ->
                 options = loaded
                 val availableNames = loaded.profiles.mapTo(hashSetOf()) { it.name }
                 val restored = selectionInitialized
@@ -279,10 +282,12 @@ internal fun MeetingRoomCreateDialog(
                 selectModels(restoredModels)
                 loading = false
             }
-            .onFailure { throwable ->
-                loading = false
-                error = throwable.message ?: createFailedMessage
-            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (throwable: Throwable) {
+            loading = false
+            error = throwable.message ?: createFailedMessage
+        }
     }
 
     val loadedOptions = options
@@ -384,7 +389,7 @@ internal fun MeetingRoomCreateDialog(
                         if (!loading && loadedOptions != null) {
                             ArrowPreference(
                                 title = selectedWorkflow?.title ?: "选择会议用途",
-                                summary = selectedWorkflow?.description ?: presetNote ?: "12 种协作流程 · 阶段、材料共享与结束规则",
+                                summary = selectedWorkflow?.description ?: presetNote ?: "${MeetingWorkflowCatalog.CURATED_TEMPLATES.size} 种精选协作流程 · 阶段、材料共享与结束规则",
                                 enabled = !creating && !templateLoading,
                                 onClick = { showPresets = true },
                             )
@@ -590,7 +595,7 @@ internal fun MeetingRoomCreateDialog(
                             },
                         )
                     }
-                    items(MeetingWorkflowCatalog.all, key = { it.id }) { workflow ->
+                    items(MeetingWorkflowCatalog.CURATED_TEMPLATES, key = { it.id }) { workflow ->
                         ModelOptionRow(
                             title = "${workflow.id} · ${workflow.title}",
                             subtitle = workflow.description,
@@ -708,40 +713,34 @@ internal fun MeetingRoomCreateDialog(
     if (target != null) {
         val health by ProviderConnectionHealthStore.modelRecords.collectAsStateWithLifecycle()
         LaunchedEffect(context) { withContext(Dispatchers.IO) { ProviderConnectionHealthStore.observe(context) } }
-        WindowDialog(
+        val usableModels = loadedOptions?.models.orEmpty()
+        val modelByKey = remember(usableModels) { usableModels.associateBy { it.providerId to it.modelId } }
+        val pickerGroups = remember(usableModels, health) {
+            UnifiedModelPickerCatalog.fromMeetingOptions(usableModels, health)
+        }
+        NexoWindowBottomSheet(
             show = true,
             title = stringResource(R.string.meeting_room_choose_model, target),
             onDismissRequest = { modelTarget = null },
         ) {
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                item(key = "profile_default") {
-                    ModelOptionRow(
+            NexoSettingsTheme {
+                UnifiedCollapsedModelPickerContent(
+                    groups = pickerGroups,
+                    selectedProviderId = modelOverrides[target]?.providerId,
+                    selectedModelId = modelOverrides[target]?.modelId,
+                    specialOption = UnifiedModelSpecialOption(
                         title = "自动分配并固定模型",
                         subtitle = "优先专属绑定，按能力、上下文与成员间模型差异选择",
                         selected = modelOverrides[target] == null,
-                        onClick = {
-                            selectModels(modelOverrides - target)
-                            modelTarget = null
-                        },
-                    )
-                }
-                items(loadedOptions?.catalogModels.orEmpty(), key = { "model:${it.providerId.length}:${it.providerId}${it.modelId}" }) { model ->
-                    val checked = health[ModelHealthKey(model.providerId, model.modelId)]?.takeIf { it.wireModelId == model.modelName }
-                    ModelOptionRow(
-                        title = model.displayName.ifBlank { model.modelName },
-                        subtitle = model.providerName + " · " + modelCatalogDetails(model.source, model.capabilities,
-                            modelHealthLabel(checked), model.selectionIssue),
-                        selected = modelOverrides[target]?.let { it.providerId == model.providerId && it.modelId == model.modelId } == true,
-                        enabled = model.selectionIssue == null,
-                        onClick = {
-                            selectModels(modelOverrides + (target to model))
-                            modelTarget = null
-                        },
-                    )
-                }
+                        onClick = { selectModels(modelOverrides - target); modelTarget = null },
+                    ),
+                    horizontalPadding = 0.dp,
+                    modifier = Modifier.heightIn(max = 520.dp),
+                    onSelect = { item ->
+                        modelByKey[item.providerId to item.id]?.let { selectModels(modelOverrides + (target to it)) }
+                        modelTarget = null
+                    },
+                )
             }
         }
     }

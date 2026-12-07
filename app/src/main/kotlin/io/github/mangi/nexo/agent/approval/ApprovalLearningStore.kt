@@ -5,6 +5,7 @@ import android.content.Context
 import io.github.mangi.nexo.agent.control.SettingsControlSnapshots
 import io.github.mangi.nexo.agent.runtime.DeviceExecutionTrace
 import io.github.zhh_lgtm.nexo.kernel.api.EffectClass
+import io.github.zhh_lgtm.nexo.kernel.api.HardRedLine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
@@ -23,6 +24,23 @@ internal data class ActionScope(
         .put("arguments", argumentsDigest).put("learnable", learnable).put("target", targetLabel)
         .put("recipient_digest", recipientDigest)
     val key: String get() = SettingsControlSnapshots.hash(json())
+
+    companion object {
+        fun fromJson(raw: String): ActionScope? = runCatching {
+            if (raw.isBlank()) return null
+            val obj = JSONObject(raw)
+            val tool = obj.optString("tool").takeIf(String::isNotBlank) ?: return null
+            val host = obj.optString("host").takeIf(String::isNotBlank) ?: "native-android"
+            val schema = obj.optString("schema")
+            val effect = EffectClass.valueOf(obj.optString("effect"))
+            val project = obj.optString("project")
+            val args = obj.optString("arguments")
+            val learnable = obj.optBoolean("learnable", false)
+            val target = obj.optString("target")
+            val recipient = obj.optString("recipient_digest").takeIf { it.isNotBlank() && it != "null" }
+            ActionScope(tool, host, schema, effect, project, args, learnable, target, recipient)
+        }.getOrNull()
+    }
 }
 
 internal data class ApprovalPreference(
@@ -68,12 +86,21 @@ internal class ApprovalLearningStore(context: Context) {
 
     /** Called only by the visible local confirmation host's successful button resolution. */
     internal fun recordLocalUserDecision(
-        scope: ActionScope, approved: Boolean, runId: String, requestId: String, callId: String? = null,
+        scope: ActionScope,
+        approved: Boolean,
+        runId: String,
+        requestId: String,
+        callId: String? = null,
+        redLine: HardRedLine? = null,
     ) = synchronized(lock) {
         val now = System.currentTimeMillis()
         appendAuditLocked(JSONObject().put("type", "local_user_decision").put("run_id", runId)
-            .linkToolCall(callId).put("request_id", requestId).put("scope", scope.json()).put("approved", approved).put("at", now))
-        if (!scope.learnable || !learningEnabled()) return@synchronized
+            .linkToolCall(callId).put("request_id", requestId).put("scope", scope.json())
+            .put("approved", approved)
+            .put("red_line", redLine?.wireValue ?: JSONObject.NULL)
+            .put("at", now))
+        // Option B invariant: Hard red lines NEVER enter automatic preference learning.
+        if (redLine != null || !scope.learnable || !learningEnabled()) return@synchronized
         val key = scope.key
         val all = rows()
         val entries = (0 until all.length()).mapNotNull { all.optJSONObject(it) }.toMutableList()
@@ -190,10 +217,41 @@ internal class ApprovalLearningStore(context: Context) {
             .put("valid_until", validUntil).put("at", System.currentTimeMillis()))
         id
     }
-    fun auditDecision(scope: ActionScope, runId: String, decision: String, reason: String,
-        parameters: JSONObject? = null, callId: String? = null) = synchronized(lock) {
+    fun auditDecision(
+        scope: ActionScope,
+        runId: String,
+        decision: String,
+        reason: String,
+        parameters: JSONObject? = null,
+        callId: String? = null,
+        redLine: HardRedLine? = null,
+    ) = synchronized(lock) {
         appendAuditLocked(JSONObject().put("type", "decision").put("run_id", runId).put("scope", scope.json())
             .linkToolCall(callId).put("decision", decision).put("reason", protectedReason(reason, parameters))
+            .put("red_line", redLine?.wireValue ?: JSONObject.NULL)
+            .put("at", System.currentTimeMillis()))
+    }
+
+    fun auditUnifiedPolicy(
+        origin: String,
+        action: String,
+        decision: String,
+        reasonCode: String,
+        runId: String? = null,
+        actor: String? = null,
+        target: String? = null,
+        redLine: HardRedLine? = null,
+    ) = synchronized(lock) {
+        appendAuditLocked(JSONObject()
+            .put("type", "unified_policy_decision")
+            .put("origin", origin)
+            .put("action", action)
+            .put("decision", decision)
+            .put("reason_code", reasonCode)
+            .put("run_id", runId ?: JSONObject.NULL)
+            .put("actor", actor ?: JSONObject.NULL)
+            .put("target", target ?: JSONObject.NULL)
+            .put("red_line", redLine?.wireValue ?: JSONObject.NULL)
             .put("at", System.currentTimeMillis()))
     }
     fun executionResult(

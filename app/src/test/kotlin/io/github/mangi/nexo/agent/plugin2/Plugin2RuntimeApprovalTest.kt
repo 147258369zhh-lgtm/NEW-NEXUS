@@ -3,6 +3,7 @@ package io.github.mangi.nexo.agent.plugin2
 import android.Manifest
 import android.app.Application
 import io.github.mangi.nexo.agent.approval.ApprovalAuditJournal
+import io.github.mangi.nexo.data.datastore.SettingsDataStore
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -62,7 +63,9 @@ class Plugin2RuntimeApprovalTest {
     }
 
     @Test fun privateFileBridgesHonorTheSameGrantAndRevocation() = runBlocking {
-        val manager = Plugin2RuntimeManager.get(RuntimeEnvironment.getApplication())
+        val app = RuntimeEnvironment.getApplication()
+        SettingsDataStore.init(app)
+        val manager = Plugin2RuntimeManager.get(app)
         val source = temp.newFolder()
         File(source, "plugin.json").writeText(manifestJson().put("id", "fixture.file-grant").toString())
         File(source, "index.js").writeText("function main() { return {}; }")
@@ -78,26 +81,31 @@ class Plugin2RuntimeApprovalTest {
             "files.writeBase64" to JSONObject(binaryPath.toString()).put("base64", "Zml4dHVyZQ=="),
             "files.readBase64" to binaryPath,
         )
-        val stale = record.copy(updatedAt = record.updatedAt - 1)
-        val staleResult = runCatching {
-            manager.capabilityBroker.dispatch(record.id, "files.writeBase64", calls[5].second, stale)
-        }.exceptionOrNull()
-        assertEquals("PLUGIN2_INSTALLATION_CHANGED", (staleResult as? Plugin2InvocationDenied)?.code)
+        MiniAppPolicyAdapter.approvalPromptForTests = { _, _, _, _ -> true }
+        try {
+            val stale = record.copy(updatedAt = record.updatedAt - 1)
+            val staleResult = runCatching {
+                manager.capabilityBroker.dispatch(record.id, "files.writeBase64", calls[5].second, stale)
+            }.exceptionOrNull()
+            assertEquals("PLUGIN2_INSTALLATION_CHANGED", (staleResult as? Plugin2InvocationDenied)?.code)
 
-        // Older manifests receive their existing default private-file grant.
-        for ((method, params) in calls) {
-            assertTrue(manager.invokeHostBridge(record.id, method, params, record).getBoolean("ok"))
+            // Older manifests receive their existing default private-file grant.
+            for ((method, params) in calls) {
+                assertTrue(manager.invokeHostBridge(record.id, method, params, record).getBoolean("ok"))
+            }
+            manager.invokeHostBridge(record.id, "fs.write", calls.first().second, record)
+            manager.permissionStore.setGrant(record.id, MiniAppPermissions.FILES_PRIVATE, false)
+            for ((method, params) in calls) {
+                val failure = runCatching { manager.invokeHostBridge(record.id, method, params, record) }.exceptionOrNull()
+                assertEquals(method, "PLUGIN2_PERMISSION_NOT_GRANTED", (failure as? Plugin2InvocationDenied)?.code)
+            }
+            assertEquals("fixture", File(manager.store.dataDirFor(record.id), "proof.txt").readText())
+            manager.permissionStore.setGrant(record.id, MiniAppPermissions.FILES_PRIVATE, true)
+            assertTrue(manager.invokeHostBridge(record.id, "fs.read", plainPath, record)
+                .getJSONObject("result").getBoolean("exists"))
+        } finally {
+            MiniAppPolicyAdapter.approvalPromptForTests = null
         }
-        manager.invokeHostBridge(record.id, "fs.write", calls.first().second, record)
-        manager.permissionStore.setGrant(record.id, MiniAppPermissions.FILES_PRIVATE, false)
-        for ((method, params) in calls) {
-            val failure = runCatching { manager.invokeHostBridge(record.id, method, params, record) }.exceptionOrNull()
-            assertEquals(method, "PLUGIN2_PERMISSION_NOT_GRANTED", (failure as? Plugin2InvocationDenied)?.code)
-        }
-        assertEquals("fixture", File(manager.store.dataDirFor(record.id), "proof.txt").readText())
-        manager.permissionStore.setGrant(record.id, MiniAppPermissions.FILES_PRIVATE, true)
-        assertTrue(manager.invokeHostBridge(record.id, "fs.read", plainPath, record)
-            .getJSONObject("result").getBoolean("exists"))
     }
 
     @Test fun miniAppMustDeclarePrivateFileAccess() = runBlocking {

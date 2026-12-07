@@ -282,6 +282,7 @@ class VertexGenerateContentStream(
             outputTokens = combinedOutput,
             reasoningTokens = thoughtTokens,
             cachedTokens = token("cachedContentTokenCount", usage.cachedTokens),
+            billingBasis = io.github.mangi.nexo.agent.runtime.AgentBillingTokens.OPENAI,
         )
     }
 

@@ -2,12 +2,16 @@ package io.github.mangi.nexo.agent.virtualdisplay
 
 import android.os.Binder
 import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.os.Process
 import android.view.Display
 import android.view.Surface
 import io.github.mangi.nexo.agent.accessibility.AccessibilityProtectionProtocol
+import io.github.mangi.nexo.agent.device.privileged.ClipboardWriteOutcome
+import io.github.mangi.nexo.agent.device.privileged.executeClipboardPaste
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.UUID
@@ -203,6 +207,7 @@ internal object VirtualDisplayCommandMain {
         } catch (_: Throwable) {
             // 宿主关闭管道或取消任务
         } finally {
+            shutdownClipboardThread()
             runCatching { virtualDisplay.release() }
             runCatching { surface.release() }
         }
@@ -348,37 +353,62 @@ internal object VirtualDisplayCommandMain {
         injectInputEvent(up, displayId)
     }
 
+    private val clipboardLock = Any()
+    @Volatile private var clipboardThread: HandlerThread? = null
+    @Volatile private var clipboardHandler: Handler? = null
+
+    private fun ensureClipboardHandler(): Handler = synchronized(clipboardLock) {
+        clipboardHandler?.takeIf { clipboardThread?.isAlive == true }?.let { return it }
+        val thread = HandlerThread("NexoVdClipboard").apply {
+            isDaemon = true
+            start()
+        }
+        val looper = thread.looper ?: throw UnsupportedOperationException("Clipboard HandlerThread looper unavailable")
+        clipboardThread = thread
+        Handler(looper).also { clipboardHandler = it }
+    }
+
+    private fun shutdownClipboardThread() {
+        synchronized(clipboardLock) {
+            val thread = clipboardThread
+            clipboardThread = null
+            clipboardHandler = null
+            runCatching { thread?.quitSafely() }
+        }
+    }
+
     private fun pasteUtf8ViaClipboard(displayId: Int, text: String) {
         val systemContext = runCatching {
             val at = Class.forName("android.app.ActivityThread")
             val t = at.getMethod("systemMain").invoke(null)
             at.getMethod("getSystemContext").invoke(t) as android.content.Context
         }.getOrNull() ?: throw UnsupportedOperationException("System context unavailable")
-        val handler = android.os.Handler(Looper.getMainLooper())
-        val clipboard = systemContext.getSystemService(android.content.ClipboardManager::class.java)
-            ?: throw UnsupportedOperationException("Clipboard unavailable")
-        var previousClip: android.content.ClipData? = null
-        val setLatch = java.util.concurrent.CountDownLatch(1)
-        var clipErr: Throwable? = null
-        handler.post {
-            runCatching {
-                previousClip = clipboard.primaryClip
+        val handler = ensureClipboardHandler()
+        var resolvedClipboard: android.content.ClipboardManager? = null
+        executeClipboardPaste(
+            postOnClipboardThread = { action -> handler.post(action) },
+            writeClipboard = {
+                val clipboard = resolvedClipboard
+                    ?: systemContext.getSystemService(android.content.ClipboardManager::class.java)
+                    ?: throw UnsupportedOperationException("Clipboard unavailable")
+                resolvedClipboard = clipboard
+                val previous = runCatching { clipboard.primaryClip }.getOrNull()
                 clipboard.setPrimaryClip(android.content.ClipData.newPlainText("nexo_vd", text))
-            }.onFailure { clipErr = it }
-            setLatch.countDown()
-        }
-        setLatch.await(1_500, java.util.concurrent.TimeUnit.MILLISECONDS)
-        clipErr?.let { throw it }
-        try {
-            Thread.sleep(45L)
-            injectKeyDirect(displayId, android.view.KeyEvent.KEYCODE_PASTE, 0)
-            Thread.sleep(60L)
-        } finally {
-            val saved = previousClip
-            if (saved != null) {
-                handler.post { runCatching { clipboard.setPrimaryClip(saved) } }
-            }
-        }
+                val verified = runCatching {
+                    val current = clipboard.primaryClip
+                    current == null || current.itemCount <= 0 || current.getItemAt(0)?.text?.toString() == text
+                }.getOrDefault(true)
+                ClipboardWriteOutcome(
+                    succeeded = verified,
+                    previousClip = previous,
+                    errorMessage = if (verified) "" else "Clipboard verification mismatch",
+                )
+            },
+            restoreClipboard = { saved ->
+                if (saved != null) resolvedClipboard?.setPrimaryClip(saved)
+            },
+            injectPasteKey = { injectKeyDirect(displayId, android.view.KeyEvent.KEYCODE_PASTE, 0) },
+        )
     }
 
     private fun queryTopPackageOnDisplay(displayId: Int): String? = runCatching {

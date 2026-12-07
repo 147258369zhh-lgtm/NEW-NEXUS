@@ -23,7 +23,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import top.yukonga.miuix.kmp.basic.HorizontalDivider
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalNexoThemeTokens
+import io.github.zhh_lgtm.nexo.ui.foundation.NexoHairlineDivider
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -164,7 +165,8 @@ fun LazyListScope.automationEditorBasicsItems(
 
 @Composable
 private fun AutomationEditorHeader(state: AutomationEditorHeaderState, chrome: AutomationEditorChrome) {
-    chrome.Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+    val spacing = LocalNexoThemeTokens.current.spacing
+    chrome.Card(Modifier.fillMaxWidth().padding(horizontal = spacing.pageHorizontal, vertical = 8.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -202,10 +204,11 @@ fun AutomationEditorSectionCard(
     trailing: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    chrome.Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+    val spacing = LocalNexoThemeTokens.current.spacing
+    chrome.Card(Modifier.fillMaxWidth().padding(horizontal = spacing.pageHorizontal, vertical = 6.dp)) {
         Column {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 13.dp, bottom = 11.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = spacing.rowHorizontal, end = spacing.rowHorizontal, top = 13.dp, bottom = 11.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -218,7 +221,7 @@ fun AutomationEditorSectionCard(
                 )
                 trailing?.let { chrome.StatusPill(it) }
             }
-            HorizontalDivider(color = MiuixTheme.colorScheme.dividerLine.copy(alpha = .55f))
+            NexoHairlineDivider(startInset = spacing.rowHorizontal, endInset = spacing.rowHorizontal)
             Column(Modifier.fillMaxWidth().padding(vertical = 5.dp), content = content)
         }
     }

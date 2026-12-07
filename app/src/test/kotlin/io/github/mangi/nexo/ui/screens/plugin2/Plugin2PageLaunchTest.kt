@@ -53,4 +53,15 @@ class Plugin2PageLaunchTest {
             "WEBVIEW_ERR" to "Uncaught Error: fixture (assets/main.js:13)",
         ), logged)
     }
+
+    @Test fun fileChooserAcceptTypesNormalizeExtensionsAndWildcards() {
+        assertEquals(listOf("*/*"), normalizeFileChooserMimeTypes(null).toList())
+        assertEquals(listOf("*/*"), normalizeFileChooserMimeTypes(emptyArray()).toList())
+        assertEquals(listOf("image/*"), normalizeFileChooserMimeTypes(arrayOf("image/*")).toList())
+        assertEquals(
+            listOf("image/png", "image/jpeg"),
+            normalizeFileChooserMimeTypes(arrayOf(".png,.jpg")).toList(),
+        )
+        assertEquals(listOf("*/*"), normalizeFileChooserMimeTypes(arrayOf("image/*", "*/*")).toList())
+    }
 }

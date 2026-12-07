@@ -6,6 +6,8 @@ import io.github.mangi.nexo.agent.model.ChatHistoryPrivacy
 import io.github.mangi.nexo.agent.model.AgentConversationToolCatalog
 import io.github.mangi.nexo.agent.runtime.AgentRunController
 import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -13,13 +15,14 @@ import org.json.JSONObject
 internal class ConversationHistoryTool(
     private val allowPrivateHistory: () -> Boolean = { false },
     private val onPrivateRead: () -> Unit = {},
-    private val loader: () -> List<AgentModelClient.ConversationMessage>,
+    private val loader: suspend () -> List<AgentModelClient.ConversationMessage>,
 ) : AgentModelClient.ToolExecutor {
+    private val readMutex = Mutex()
     private var readSnapshot: List<AgentModelClient.ConversationMessage>? = null
     private var snapshotAllowsPrivate = false
 
     companion object {
-        fun forRun(runId: String, controller: AgentRunController, loader: () -> List<AgentModelClient.ConversationMessage>) =
+        fun forRun(runId: String, controller: AgentRunController, loader: suspend () -> List<AgentModelClient.ConversationMessage>) =
             ConversationHistoryTool(allowPrivateHistory = {
                 val invocation = RuntimeInvocationScope.toolInvocation
                 invocation?.embeddedModel == true && invocation.toolName == AgentConversationToolCatalog.READ_HISTORY &&
@@ -27,8 +30,7 @@ internal class ConversationHistoryTool(
             }, onPrivateRead = controller::requireOnDeviceProcessing, loader = loader)
     }
 
-    @Synchronized
-    override fun execute(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
+    override suspend fun execute(toolCall: AgentModelClient.ToolCall): AgentModelClient.ToolResult = readMutex.withLock {
         val args = JSONObject(toolCall.argumentsJson)
         val query = args.optString("query")
         require(query.length <= 500)
@@ -72,7 +74,7 @@ internal class ConversationHistoryTool(
             index++
             offset = 0
         }
-        return AgentModelClient.ToolResult(JSONObject()
+        return@withLock AgentModelClient.ToolResult(JSONObject()
             .put("ok", true).put("total_messages", history.size).put("entries", entries)
             .put("has_more", index < history.size)
             .put("next_message_index", index).put("next_offset", offset).toString())

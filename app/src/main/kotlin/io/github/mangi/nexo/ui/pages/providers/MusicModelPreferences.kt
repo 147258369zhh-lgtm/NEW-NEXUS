@@ -3,7 +3,7 @@ package io.github.mangi.nexo.ui.pages.providers
 import android.widget.Toast
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -24,14 +24,17 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun MusicModelPreferences(entries: List<ModelSettingsOption>) {
-    val settings by remember { CloudToolsSettingsRepository.settingsFlow() }.collectAsState(initial = null)
+    val settings by remember { CloudToolsSettingsRepository.settingsFlow() }.collectAsStateWithLifecycle(initialValue = null)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var saving by remember { mutableStateOf(false) }
     val bindings = entries.map { ImageModelBinding(it.providerId, it.modelId) }
     val selected = settings?.defaultMusicGeneration
     val missing = selected != null && selected !in bindings
-    val labels = listOf(stringResource(R.string.provider_music_unset)) +
+    val disabledByPolicy = entries.isNotEmpty() && settings != null &&
+        (settings?.enabled != true || settings?.routes?.get(OnlineMusicGeneration.OPERATION)?.enabled == false)
+    val emptyLabel = if (entries.isEmpty() && !missing) "未配置" else stringResource(R.string.provider_music_unset)
+    val labels = listOf(emptyLabel) +
         entries.map { "${it.modelName} · ${it.providerName}" } +
         if (missing) listOf(stringResource(R.string.provider_music_missing)) else emptyList()
     ProviderSection(title = stringResource(R.string.provider_music_models)) {
@@ -40,12 +43,7 @@ internal fun MusicModelPreferences(entries: List<ModelSettingsOption>) {
                 items = labels,
                 selectedIndex = if (missing) labels.lastIndex else bindings.indexOf(selected) + 1,
                 title = stringResource(R.string.provider_music_default),
-                summary = stringResource(when {
-                    entries.isEmpty() -> R.string.provider_music_add
-                    settings?.enabled != true || settings?.routes?.get(OnlineMusicGeneration.OPERATION)?.enabled == false ->
-                        R.string.provider_music_policy_disabled
-                    else -> R.string.provider_music_selected_summary
-                }),
+                summary = if (disabledByPolicy) "已关闭" else null,
                 enabled = settings != null && !saving && (entries.isNotEmpty() || missing),
                 modifier = Modifier.fillMaxWidth(),
                 maxHeight = 320.dp,

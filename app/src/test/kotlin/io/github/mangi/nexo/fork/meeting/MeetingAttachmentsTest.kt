@@ -31,8 +31,8 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.LEGACY)
 class MeetingAttachmentsTest {
     private val context: Context get() = RuntimeEnvironment.getApplication()
-    @Before fun setup() { MeetingDatabase.closeForTests(); context.deleteDatabase("nexo_meeting.db") }
-    @After fun cleanup() { MeetingDatabase.closeForTests(); context.deleteDatabase("nexo_meeting.db") }
+    @Before fun setup() { MeetingDatabase.closeForTests(); io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context) }
+    @After fun cleanup() { MeetingDatabase.closeForTests(); io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context) }
     private suspend fun room() = MeetingRepository.createRoom(context, "Attachments", MeetingParticipantDraft("lead", "Lead", "host"), emptyList())
     private fun attachments() = ConversationAttachments(
         images = listOf(PendingImageUi("image", File(context.filesDir, "picture.image").toURI().toString(),

@@ -1,8 +1,6 @@
 package io.github.mangi.nexo.agent.subagent
 
-import android.os.SystemClock
 import io.github.mangi.nexo.agent.memory.AgentMemoryContext
-import io.github.mangi.nexo.agent.capability.NexoCapabilityDirectory
 import io.github.mangi.nexo.agent.capability.NexoLazyToolCatalog
 import io.github.mangi.nexo.agent.capability.NexoToolDiscoveryCatalog
 import io.github.mangi.nexo.agent.capability.NexoCapabilityPolicyAdapter
@@ -28,6 +26,7 @@ import io.github.mangi.nexo.agent.skill.SkillContext
 import io.github.mangi.nexo.agent.terminal.TerminalExecutionContext
 import io.github.mangi.nexo.agent.tool.AgentToolCapabilities
 import io.github.mangi.nexo.data.model.ReasoningEffort
+import io.github.mangi.nexo.data.repository.AgentRuntimeLimitsStore
 import io.github.mangi.nexo.data.repository.ResolvedSubagentConfig
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -41,7 +40,7 @@ internal class SubagentExecutor(
     private val conversationKey: String,
     private val parentController: AgentRunController,
     private val promptScope: PromptRunScope = PromptRunScope(),
-    private val configProvider: (
+    private val configProvider: suspend (
         profileName: String,
         explicitProviderId: String?,
         explicitModelId: String?,
@@ -52,7 +51,7 @@ internal class SubagentExecutor(
     private val baseToolExecutor: AgentModelClient.ToolExecutor,
     private val skillContext: SkillContext,
     private val memoryContext: AgentMemoryContext,
-    private val memoryContextForTask: (String, Int?) -> AgentMemoryContext = { _, _ -> memoryContext },
+    private val memoryContextForTask: suspend (String, Int?) -> AgentMemoryContext = { _, _ -> memoryContext },
     private val mcpTools: JSONArray,
     private val executionContext: TerminalExecutionContext?,
     private val onProgress: (AgentEvent.SubagentProgress) -> Unit,
@@ -62,7 +61,7 @@ internal class SubagentExecutor(
     private val currentToolPolicy: () -> io.github.zhh_lgtm.nexo.toolpermissions.AgentToolPolicy = { inheritedToolPolicy },
     private val capabilityDirectory: io.github.zhh_lgtm.nexo.application.api.CapabilityDirectory? = null,
     private val toolAvailable: (String) -> Boolean = { true },
-    private val authorizeChildTool: (AgentModelClient.ToolCall, AgentRunController) -> AgentModelClient.ToolResult? = { _, _ -> null },
+    private val authorizeChildTool: suspend (AgentModelClient.ToolCall, AgentRunController) -> AgentModelClient.ToolResult? = { _, _ -> null },
     private val recordRejectedChildTool: (AgentModelClient.ToolCall, AgentRunController) -> Unit = { _, _ -> },
     private val childExecutionFactory: (String,String,RunBudget,AgentRunController) -> NexoExecutionRecorder? = { _,_,_,_ -> null },
     private val allowHighRiskTools: Boolean = true,
@@ -73,7 +72,7 @@ internal class SubagentExecutor(
 
     fun latestSnapshotJson(toolCallId: String): String? = latestSnapshots[toolCallId]
 
-    fun execute(
+    suspend fun execute(
         parentRound: Int,
         toolCall: AgentModelClient.ToolCall,
     ): AgentModelClient.ToolResult {
@@ -185,13 +184,22 @@ internal class SubagentExecutor(
         }.getOrElse { throwable ->
             SubagentSessionStore.releaseRunning(conversationKey, subagentId)
             controllerBinding.close()
+            if (throwable is kotlinx.coroutines.CancellationException || throwable is AgentRunCancelledException) {
+                throw throwable
+            }
+            if (parentController.isCancelled) {
+                parentController.throwIfCancelled()
+            }
             return errorResult("SUBAGENT_CONFIG_ERROR", throwable.message ?: "无法加载 Subagent 模型配置")
         }
         val profile = baseProfile.withRuntimeToolPolicy(
             toolsOverride = resolved.toolsOverride,
             additionalDisallowedTools = resolved.disallowedTools,
         ).withRequestedTools(explicitTools.takeIf { isResume && hasExplicitTools })
-        val resolvedConfig = resolved.config
+        val resolvedConfig = resolved.config.let { cfg ->
+            if (cfg.contextWindow != null) cfg
+            else cfg.copy(contextWindow = AgentRuntimeLimitsStore.current().subagentDefaultContextTokens)
+        }
         val modelLabel = resolvedConfig.modelDisplayName.ifBlank { resolvedConfig.model }
         val tracker = StepTracker(
             subagentId = subagentId,
@@ -233,9 +241,9 @@ internal class SubagentExecutor(
         var extensions: AgentRunExtensions = AgentRunExtensions.NONE
         fun childPolicy() = io.github.mangi.nexo.agent.runtime.OnDeviceToolBoundary.restrict(currentToolPolicy(), childController)
         lateinit var childToolExecutor: AgentModelClient.ToolExecutor
-        childToolExecutor = AgentModelClient.ToolExecutor { subCall -> RuntimeInvocationScope.withController(childController) {
-            RuntimeInvocationScope.withNestedTools(childToolExecutor) {
-            childController.throwIfCancelled()
+        childToolExecutor = AgentModelClient.ToolExecutor { subCall -> RuntimeInvocationScope.withControllerSuspend(childController) {
+            RuntimeInvocationScope.withNestedToolsSuspend(childToolExecutor) {
+            childController.awaitIfPaused()
             if (!profile.isToolAllowed(subCall.name) || !childPolicy().isAllowed(subCall.name)) {
                 extensions.permissionChecked(subCall, false)
                 recordRejectedChildTool(subCall, childController)
@@ -324,19 +332,13 @@ internal class SubagentExecutor(
                     ) },
                 )
             }
-            extensions = extensionsFactory(childController, AgentModelClient.ToolExecutor { call ->
-                io.github.mangi.nexo.agent.packages.PackageHookToolReceipts.execute(call, childToolExecutor) { event ->
-                    childExecution?.record(event)
-                    metric?.accept(event)
-                    publishSnapshot(force = tracker.onChildEvent(event))
-                }
-            }, subagentConfig.model)
-            val response = AgentModelClient.complete(
+            extensions = extensionsFactory(childController, childToolExecutor, subagentConfig.model)
+            val response = AgentModelClient.completeSuspend(
                 config = subagentConfig,
                 provider = providerFactory(subagentConfig),
                 prompt = prompt,
                 toolExecutor = AgentModelClient.ToolExecutor { call ->
-                    extensions.executeTool(call) { childToolExecutor.execute(call) }
+                    extensions.executeToolSuspend(call) { childToolExecutor.execute(call) }
                 },
                 extensions = extensions,
                 history = replayHistory,
@@ -406,6 +408,43 @@ internal class SubagentExecutor(
                     .toString(),
                 command = latestSnapshots[toolCall.id],
             )
+        } catch (suspended: io.github.zhh_lgtm.nexo.kernel.api.RunSuspendedForApprovalException) {
+            SubagentSessionStore.releaseRunning(conversationKey, subagentId)
+            val childRunIdValue = childExecution?.request?.runId?.value ?: operationId
+            val rootRunId = parentController.executionIdentity?.runId
+                ?: childExecution?.request?.parentRunId
+                ?: suspended.request.runId
+            val enrichedSummary = runCatching {
+                JSONObject(suspended.request.summaryJson.ifBlank { "{}" })
+            }.getOrDefault(JSONObject())
+                .put("child_run_id", childRunIdValue)
+                .put("subagent_id", subagentId)
+                .put("subagent_type", profile.name)
+                .put("subagent_tool_call_id", toolCall.id)
+                .toString()
+            val linkedRequest = suspended.request.copy(
+                runId = rootRunId,
+                summaryJson = enrichedSummary,
+            )
+            // Transition childExecution cleanly to WAITING_FOR_APPROVAL so it is never stranded RUNNING.
+            runCatching {
+                childExecution?.suspendForApproval(suspended.request, childTranscript, childContext)
+            }
+            // Ensure the durable PendingApprovalEntity points at the root parentRunId with child metadata.
+            runCatching {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val appCtx = io.github.mangi.nexo.agent.runtime.AgentAppContext.resolve() ?: return@withContext
+                    val dao = io.github.mangi.nexo.storage.NexoRunDatabase.get(appCtx).pendingApprovalDao()
+                    dao.find(linkedRequest.approvalId)?.let { existing ->
+                        if (existing.runId != rootRunId.value || existing.summaryJson != enrichedSummary) {
+                            dao.upsert(existing.copy(runId = rootRunId.value, summaryJson = enrichedSummary))
+                        }
+                    }
+                }
+            }
+            tracker.markCancelled(tracker.partialOutput())
+            publishSnapshot(force = true)
+            throw io.github.zhh_lgtm.nexo.kernel.api.RunSuspendedForApprovalException(linkedRequest)
         } catch (throwable: Throwable) {
             val partial = (throwable as? AgentModelExecutionException)?.let { ex ->
                 val partialHistory = priorHistory +
@@ -419,8 +458,13 @@ internal class SubagentExecutor(
                 tracker.partialOutput()
             }
 
+            val rootCause = (throwable as? AgentModelExecutionException)?.cause ?: throwable
             val cancelled = parentController.abortFailure == null && childController.abortFailure == null && (
-                parentController.isCancelled || childController.isCancelled || throwable is AgentRunCancelledException)
+                parentController.isCancelled ||
+                    childController.isCancelled ||
+                    rootCause is AgentRunCancelledException ||
+                    rootCause is kotlinx.coroutines.CancellationException
+                )
             val errorMessage = if (cancelled) {
                 "已停止"
             } else {
@@ -439,6 +483,9 @@ internal class SubagentExecutor(
 
             if (parentController.isCancelled) {
                 parentController.throwIfCancelled()
+            }
+            if (rootCause is kotlinx.coroutines.CancellationException) {
+                throw rootCause
             }
 
             AgentModelClient.ToolResult(

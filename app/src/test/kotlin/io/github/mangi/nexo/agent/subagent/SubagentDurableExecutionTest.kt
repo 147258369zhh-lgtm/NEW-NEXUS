@@ -31,7 +31,7 @@ import kotlinx.coroutines.flow.first
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[36],application=Application::class)
 class SubagentDurableExecutionTest {
-    @Test fun resumedChildOfCloudParentFiltersItsSessionAndTheConversationHistoryTool() {
+    @Test fun resumedChildOfCloudParentFiltersItsSessionAndTheConversationHistoryTool() = runBlocking {
         Prefs.initLocal(RuntimeEnvironment.getApplication())
         val key = "child-history-privacy"
         val parent = AgentRunController()
@@ -70,7 +70,7 @@ class SubagentDurableExecutionTest {
         assertEquals(prior, session.history.take(prior.size))
     }
 
-    @Test fun childExtensionsAreOwnedByTheChildAndCannotUseItsNativeExecutorToEscapeTheProfile() {
+    @Test fun childExtensionsAreOwnedByTheChildAndCannotUseItsNativeExecutorToEscapeTheProfile() = runBlocking {
         Prefs.initLocal(RuntimeEnvironment.getApplication())
         val parent = AgentRunController()
         var denied = ""; var closed = false; var intercepted = 0
@@ -81,7 +81,7 @@ class SubagentDurableExecutionTest {
             skillContext = SkillContext.EMPTY, memoryContext = AgentMemoryContext.DISABLED, mcpTools = JSONArray(), executionContext = null,
             onProgress = {}, providerFactory = { provider() }, extensionsFactory = { child, native, _ ->
                 assertNotSame(parent, child)
-                val rejected = native.execute(AgentModelClient.ToolCall("hook-write", "write_file", "{\"path\":\"no\",\"content\":\"no\"}"))
+                val rejected = runBlocking { native.execute(AgentModelClient.ToolCall("hook-write", "write_file", "{\"path\":\"no\",\"content\":\"no\"}")) }
                 denied = JSONObject(rejected.content).getString("code")
                 object : AgentRunExtensions {
                     override fun intercept(call: AgentModelClient.ToolCall): AgentModelClient.ToolResult? { intercepted++; return null }
@@ -93,7 +93,7 @@ class SubagentDurableExecutionTest {
         assertTrue(result.content, JSONObject(result.content).getBoolean("ok"))
         assertEquals("SUBAGENT_TOOL_FORBIDDEN", denied); assertTrue(intercepted > 0); assertTrue(closed)
     }
-    @Test fun aNestedPackageCannotUseTheParentExecutorToBypassTheActualChildProfile() {
+    @Test fun aNestedPackageCannotUseTheParentExecutorToBypassTheActualChildProfile() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         Prefs.initLocal(context)
         var executions = 0
@@ -198,7 +198,7 @@ class SubagentDurableExecutionTest {
                 }, providerFactory = { provider() },
             )
             val execution = async(Dispatchers.Default) {
-                RuntimeInvocationScope.withController(parentController) {
+                RuntimeInvocationScope.withControllerSuspend(parentController) {
                     executor.execute(1, AgentModelClient.ToolCall("spawn-approval", "subagent", JSONObject()
                         .put("subagent_type", "explore").put("prompt", "fixture").put("description", "fixture").toString()))
                 }
@@ -227,7 +227,7 @@ class SubagentDurableExecutionTest {
         }
     }
 
-    @Test fun actualChildLoopHasIndependentRunItemsCheckpointAndParentLink() {
+    @Test fun actualChildLoopHasIndependentRunItemsCheckpointAndParentLink() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         Prefs.initLocal(context)
         NexoExecutionStore(context).use { store ->
@@ -258,7 +258,7 @@ class SubagentDurableExecutionTest {
                     audit.rejected(requireNotNull(child.executionIdentity).runId.value, child, call)
                 },
                 extensionsFactory = { _, native, _ ->
-                    val blocked = native.execute(AgentModelClient.ToolCall("blocked", "write_file", "{}"))
+                    val blocked = runBlocking { native.execute(AgentModelClient.ToolCall("blocked", "write_file", "{}")) }
                     assertEquals("SUBAGENT_TOOL_FORBIDDEN", JSONObject(blocked.content).optString("code"))
                     AgentRunExtensions.NONE
                 },
@@ -307,7 +307,7 @@ class SubagentDurableExecutionTest {
         }
     }
 
-    @Test fun childCannotExceedTheParentsSharedToolAllowanceAndPreservesBudgetFailure() {
+    @Test fun childCannotExceedTheParentsSharedToolAllowanceAndPreservesBudgetFailure() = runBlocking {
         Prefs.initLocal(RuntimeEnvironment.getApplication())
         NexoExecutionStore(RuntimeEnvironment.getApplication()).use { store ->
             val budget=RunBudget(hardRounds=8,hardToolCalls=1,hardDurationMs=60_000)
@@ -328,9 +328,9 @@ class SubagentDurableExecutionTest {
                 childExecutionFactory={operation,session,childBudget,child->api.openChild(parent.runId,operation,session,childBudget,child)},
                 providerFactory={provider()},
             )
-            val failure=assertThrows(AgentModelFailure::class.java) { executor.execute(1,
+            val failure=assertThrows(AgentModelFailure::class.java) { runBlocking { executor.execute(1,
                 AgentModelClient.ToolCall("spawn","subagent",JSONObject().put("subagent_type","explore")
-                    .put("prompt","fixture").put("description","fixture").toString())) }
+                    .put("prompt","fixture").put("description","fixture").toString())) } }
             assertEquals("RUN_BUDGET_EXCEEDED_TOOL_CALLS",failure.code)
             assertFalse(executed)
             assertFalse(controller.isUserCancelled)
@@ -338,7 +338,7 @@ class SubagentDurableExecutionTest {
         }
     }
 
-    @Test fun childResponseBasedOnOldTaskCannotStartItsToolAfterParentCorrection() {
+    @Test fun childResponseBasedOnOldTaskCannotStartItsToolAfterParentCorrection() = runBlocking {
         Prefs.initLocal(RuntimeEnvironment.getApplication())
         val parent = AgentRunController()
         var dispatched = 0

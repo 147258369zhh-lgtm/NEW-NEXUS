@@ -14,15 +14,6 @@ internal sealed interface AgentEvent {
         TOOL_CALL,
     }
 
-    data class PluginUiFrame(val packageId: String, val digest: String, val moduleId: String, val sequence: Int,
-        val documentJson: String) : AgentEvent {
-        init {
-            require(packageId.matches(Regex("[A-Za-z0-9][A-Za-z0-9_.-]{0,95}")) && digest.matches(Regex("[a-f0-9]{64}")))
-            require(moduleId.length in 1..128 && sequence in 1..128 && documentJson.toByteArray(Charsets.UTF_8).size <= 60 * 1024)
-        }
-        override fun toLogLine() = "plugin_ui_frame sequence=$sequence chars=${documentJson.length}"
-    }
-
     data class AccessibilityWaiting(val outage: Int, val phase: AccessibilityWaitPhase) : AgentEvent {
         override fun toLogLine(): String = "accessibility_wait outage=$outage phase=${phase.wireValue}"
     }

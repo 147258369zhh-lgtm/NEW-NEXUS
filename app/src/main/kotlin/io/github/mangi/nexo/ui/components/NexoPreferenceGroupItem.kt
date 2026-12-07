@@ -19,7 +19,7 @@ import io.github.mangi.nexo.data.model.AppearanceDividerInset
 import io.github.mangi.nexo.data.model.AppearanceGlassStyle
 import io.github.mangi.nexo.ui.app.LocalAppearanceSettings
 import io.github.mangi.nexo.ui.app.LocalNexoDesignTokens
-import top.yukonga.miuix.kmp.basic.CardDefaults
+import io.github.mangi.nexo.ui.app.LocalNexoThemeTokens
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -29,26 +29,25 @@ internal fun NexoPreferenceGroupItem(
     isFirst: Boolean,
     isLast: Boolean,
     modifier: Modifier = Modifier,
+    hasLeadingIcon: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
     val settings = LocalNexoSettingsVisuals.current
     val tokens = LocalNexoDesignTokens.current
-    val appearance = LocalAppearanceSettings.current.normalized()
+    val themeTokens = LocalNexoThemeTokens.current
+    val appearance = LocalAppearanceSettings.current
     val opacityMul = appearance.glassOpacityMultiplier
-    val glass = tokens.skin.isGlass
-    val clear = glass && tokens.glassStyle == AppearanceGlassStyle.CLEAR
-    val dark = colors.surface.luminance() < 0.42f
-    val radius = (if (glass) 22.dp else 14.dp).scaledNexoCorner(tokens.cornerRadiusScale)
+    val glass = themeTokens.isGlass
+    val clear = glass && themeTokens.glassStyle == AppearanceGlassStyle.CLEAR
+    val dark = themeTokens.isDark
+    val radius = themeTokens.radius.card
     val classicAlpha = if (opacityMul >= 0.99f) 1f else opacityMul.coerceIn(0.20f, 1f)
     val surfaceColor = when {
-        glass -> if (dark) {
-            Color(0xFF1A1C24).copy(alpha = ((if (clear) 0.34f else 0.62f) * opacityMul).coerceIn(0.06f, 0.94f))
-        } else {
-            Color.White.copy(alpha = ((if (clear) 0.44f else 0.72f) * opacityMul).coerceIn(0.08f, 0.95f))
-        }
+        glass -> themeTokens.surface.card
+        dark && appearance.pureBlackEnabled -> Color(0xFF14161D).copy(alpha = classicAlpha)
         settings -> settingsCardColor().copy(alpha = classicAlpha)
-        else -> colors.surfaceContainer.copy(alpha = classicAlpha)
+        else -> themeTokens.surface.card.copy(alpha = classicAlpha)
     }
     val edgeColor = when {
         !glass && tokens.borderIntensity <= 1.05f -> Color.Transparent
@@ -58,18 +57,15 @@ internal fun NexoPreferenceGroupItem(
             alpha = ((if (glass) (if (clear) 0.68f else 0.56f) else 0.06f) * tokens.borderIntensity).coerceIn(0f, 0.95f),
         )
     }
-    val dividerScale = appearance.dividerAlphaScale.coerceIn(0f, 1.8f)
-    val baseDividerAlpha = when {
-        glass && dark -> 0.08f
-        glass -> 0.06f
-        dark -> 0.10f
-        else -> 0.07f
-    }
-    val dividerColor = (if (dark) Color.White else if (glass) Color(0xFF0F172A) else Color.Black)
-        .copy(alpha = (baseDividerAlpha * dividerScale).coerceIn(0f, 0.38f))
+    val dividerColor = themeTokens.border.dividerColor
     val dividerInsetMode = appearance.dividerInsetMode
-    val dividerThickness = appearance.dividerThicknessDp.coerceIn(0.3f, 1.5f).dp
-    val horizontalMargin = appearance.cardHorizontalMarginDp.coerceIn(8f, 24f).dp
+    val dividerThickness = themeTokens.border.dividerThickness
+    val horizontalMargin = themeTokens.spacing.pageHorizontal
+    val dividerStartInset = resolveSettingsDividerStartInset(
+        insetMode = dividerInsetMode,
+        hasIcon = hasLeadingIcon,
+        iconSizeDp = appearance.iconSizeDp,
+    )
     val shape = remember(isFirst, isLast, radius) {
         if (isFirst || isLast) {
             NexoSmoothShape(
@@ -115,8 +111,8 @@ internal fun NexoPreferenceGroupItem(
                             drawLine(edgeColor, Offset(radius.toPx(), size.height - strokePx * 0.5f), Offset((size.width - radius.toPx()).coerceAtLeast(0f), size.height - strokePx * 0.5f), strokePx)
                         }
                     }
-                    if ((settings || glass) && !isFirst && dividerInsetMode != AppearanceDividerInset.HIDDEN && dividerColor.alpha > 0.004f) {
-                        val startX = if (dividerInsetMode == AppearanceDividerInset.FULL_BLEED) 16.dp.toPx() else 54.dp.toPx()
+                    if ((settings || glass) && !isFirst && dividerInsetMode != AppearanceDividerInset.HIDDEN && dividerColor.alpha > 0.002f) {
+                        val startX = dividerStartInset.toPx()
                         drawLine(
                             dividerColor,
                             Offset(startX, 0f),

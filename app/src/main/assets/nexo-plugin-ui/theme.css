@@ -1,33 +1,62 @@
 :root {
   color-scheme: light dark;
-  --nexo-bg: #f6f7f9;
+  --nexo-bg: #f5f6f8;
   --nexo-surface: #ffffff;
-  --nexo-surface-2: #eff1f5;
-  --nexo-border: rgba(15, 23, 42, 0.10);
-  --nexo-text: #0f172a;
+  --nexo-surface-2: #f0f2f6;
+  --nexo-border: rgba(15, 23, 42, 0.08);
+  --nexo-text: #111827;
   --nexo-muted: #64748b;
   --nexo-primary: #2563eb;
+  --nexo-accent: var(--nexo-primary);
   --nexo-primary-fg: #ffffff;
   --nexo-success: #16a34a;
   --nexo-warning: #d97706;
   --nexo-error: #dc2626;
-  --nexo-radius: 16px;
+  --nexo-safe-top: env(safe-area-inset-top, 0px);
+  --nexo-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --nexo-radius: 18px;
+  --nexo-radius-sm: 12px;
+  --nexo-radius-lg: 24px;
+  --nexo-hairline: 0.5px;
+  --nexo-skin: classic;
+  --nexo-glass-blur: 0px;
+  --nexo-glass-bg: rgba(255, 255, 255, 0.56);
+  --nexo-glass-border: rgba(255, 255, 255, 0.72);
+  --nexo-glass-opacity: 1;
+  --nexo-glass-highlight: rgba(255, 255, 255, 0.86);
+  --nexo-glass-saturate: 1.35;
+  --nexo-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --nexo-bg: #0f1115;
-    --nexo-surface: #181b21;
-    --nexo-surface-2: #222630;
-    --nexo-border: rgba(255, 255, 255, 0.10);
-    --nexo-text: #f1f5f9;
-    --nexo-muted: #94a3b8;
-    --nexo-primary: #60a5fa;
-    --nexo-primary-fg: #0b1220;
+    --nexo-bg: #0d0f14;
+    --nexo-surface: #171921;
+    --nexo-surface-2: #222632;
+    --nexo-border: rgba(255, 255, 255, 0.09);
+    --nexo-text: #f2f5fa;
+    --nexo-muted: #9aa4b2;
+    --nexo-primary: #5b8cff;
+    --nexo-accent: var(--nexo-primary);
+    --nexo-primary-fg: #ffffff;
     --nexo-success: #4ade80;
     --nexo-warning: #fbbf24;
     --nexo-error: #f87171;
+    --nexo-glass-bg: rgba(22, 26, 36, 0.56);
+    --nexo-glass-border: rgba(255, 255, 255, 0.16);
+    --nexo-glass-highlight: rgba(255, 255, 255, 0.24);
+    --nexo-shadow: 0 4px 16px rgba(0, 0, 0, 0.34);
   }
+}
+
+:root[data-nexo-skin="liquid_glass"] .nexo-glass,
+:root[data-nexo-skin="liquid_glass"] .nexo-card,
+:root[data-nexo-skin="liquid_glass"] .nexo-surface {
+  background: var(--nexo-glass-bg);
+  border-color: var(--nexo-glass-border);
+  box-shadow: inset 0 0.5px 0 var(--nexo-glass-highlight), var(--nexo-shadow);
+  backdrop-filter: blur(var(--nexo-glass-blur)) saturate(var(--nexo-glass-saturate, 1.35));
+  -webkit-backdrop-filter: blur(var(--nexo-glass-blur)) saturate(var(--nexo-glass-saturate, 1.35));
 }
 
 * { box-sizing: border-box; }
@@ -36,7 +65,9 @@ html, body {
   padding: 0;
   background: var(--nexo-bg);
   color: var(--nexo-text);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 180ms ease, color 180ms ease;
 }

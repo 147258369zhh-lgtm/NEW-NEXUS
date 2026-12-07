@@ -24,14 +24,16 @@ internal object AutomationSetupChecks {
 
     suspend fun inspect(context: Context, title: String, prompt: String, spec: AutomationSpec,
         kind: AgentTaskRunKind, target: String, hasMemory: (String) -> Boolean): List<Issue> = buildList {
-        if (title.isBlank() || prompt.isBlank()) add(Issue.MissingInput)
-        if (kind == AgentTaskRunKind.CHAT || kind == AgentTaskRunKind.MAINTENANCE) {
+        val pureDeterministic = spec.isPureDeterministic()
+        if (title.isBlank() || (!pureDeterministic && prompt.isBlank())) add(Issue.MissingInput)
+        if ((kind == AgentTaskRunKind.CHAT || kind == AgentTaskRunKind.MAINTENANCE) && !pureDeterministic) {
             val targets = if (spec.steps.isEmpty()) listOf(target to prompt) else spec.steps
                 .filter { it.kind == WorkflowStepKind.AGENT || it.kind == WorkflowStepKind.SKILL }
                 .map { it.target.ifBlank { "default" } to (prompt + "\n" + it.prompt) }
             for ((profile, taskPrompt) in targets.distinct()) {
                 try {
-                    val config = RuntimeConfigRepository.currentRuntimeConfig() ?: AgentModelClient.loadConfig()
+                    val config = io.github.mangi.nexo.application.model.NexoModelCatalog.currentPrimaryRuntimeConfig()
+                        ?: AgentModelClient.loadConfig()
                     val tokens = ContextBudgetPolicy.estimateTextTokens(taskPrompt) + ContextBudgetPolicy.estimateTextTokens(config.systemPrompt)
                     val resolved = RuntimeConfigRepository.automationRuntimeConfig(config, profileName = profile, estimatedInputTokens = tokens)
                     with(AgentModelClient) { resolved.config.validate() }

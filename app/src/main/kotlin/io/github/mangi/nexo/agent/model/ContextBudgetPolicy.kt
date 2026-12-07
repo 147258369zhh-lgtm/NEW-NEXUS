@@ -1,5 +1,6 @@
 package io.github.mangi.nexo.agent.model
 
+import io.github.mangi.nexo.data.repository.AgentRuntimeLimitsStore
 import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
@@ -43,14 +44,15 @@ internal object ContextBudgetPolicy {
         ).coerceAtMost(minOf(MAX_OUTPUT_RESERVE_TOKENS, maxOf(1, window / 4)))
         val safetyReserve = maxOf(minOf(512, window / 8), window / 25)
         val usable = (window - outputReserve - safetyReserve).coerceAtLeast(1)
+        val thresholdPercent = AgentRuntimeLimitsStore.current().compactionThresholdPercent
         return ContextBudget(
             contextWindow = window,
             outputReserveTokens = outputReserve,
             safetyReserveTokens = safetyReserve,
             usableInputTokens = usable,
-            // Use the model's declared window for the normal 70% trigger, while
+            // Use the configured threshold % (default 70%) of the model's declared window, while
             // never asking the provider for more input than the safe usable limit.
-            triggerInputTokens = minOf((usable.toLong() * 99 / 100).toInt(), maxOf(1, (window.toLong() * 70 / 100).toInt())),
+            triggerInputTokens = minOf((usable.toLong() * 99 / 100).toInt(), maxOf(1, (window.toLong() * thresholdPercent / 100).toInt())),
             // A summary request must itself fit in a small local window. The previous fixed
             // 3K floor could make every 4K-window compaction overflow before it started.
             summaryInputTokens = ((usable.toLong() * 2) / 3).toInt().coerceIn(

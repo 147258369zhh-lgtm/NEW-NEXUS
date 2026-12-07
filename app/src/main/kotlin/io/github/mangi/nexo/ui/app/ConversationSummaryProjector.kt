@@ -3,7 +3,7 @@ package io.github.mangi.nexo.ui.app
 import android.content.Context
 import android.text.format.DateFormat
 import io.github.mangi.nexo.R
-import io.github.mangi.nexo.data.db.ConversationBranchEntity
+import io.github.mangi.nexo.application.conversation.ConversationBranchLink
 import io.github.mangi.nexo.agent.model.AgentFileReferencePolicy
 import io.github.mangi.nexo.agent.model.AgentFileReferencePromptCodec
 import io.github.mangi.nexo.agent.runtime.GuiControlStatus
@@ -44,7 +44,7 @@ internal class ConversationSummaryProjector(private val appContext: Context) {
         conversationPinnedIds: Set<String>,
         conversationMessageActivity: Map<String, Long>,
         conversationExtensions: ConversationExtensionSnapshot,
-        conversationBranches: Map<String, ConversationBranchEntity>,
+        conversationBranches: Map<String, ConversationBranchLink>,
         runStore: AgentRunStore,
         noticeText: (SystemNoticeCode) -> String,
     ): List<ConversationSummaryUi> {

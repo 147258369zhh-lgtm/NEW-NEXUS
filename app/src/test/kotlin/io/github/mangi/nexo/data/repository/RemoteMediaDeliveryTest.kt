@@ -17,6 +17,7 @@ import java.net.InetSocketAddress
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -119,7 +120,7 @@ class RemoteMediaDeliveryTest {
         } finally { server.stop(0) }
     }
 
-    @Test fun explicitMcpResourceReadUsesProtocolMethodAndArchivesReturnedBytesWithNativeMediaMime() {
+    @Test fun explicitMcpResourceReadUsesProtocolMethodAndArchivesReturnedBytesWithNativeMediaMime(): Unit = runBlocking {
         McpServerRepository.init(context)
         val method = AtomicReference<String>()
         val bytes = byteArrayOf(1, 2, 3, 4)
@@ -141,7 +142,7 @@ class RemoteMediaDeliveryTest {
             val reader = McpRunSnapshot.resourceReader(setting, null)
             McpToolExecutor(McpRunSnapshot(listOf(reader)), available = { true }).use { executor ->
                 val call = AgentModelClient.ToolCall("resource", reader.modelName, "{\"uri\":\"memory://generated/clip\"}")
-                val result = RuntimeInvocationScope.withController(owner()) {
+                val result = RuntimeInvocationScope.withControllerSuspend(owner()) {
                     RunArtifactCapture.externalResult(context, call, executor.execute(call), "meeting", "room")
                 }
                 assertEquals(result.content, "resources/read", method.get())

@@ -60,6 +60,7 @@ internal object Plugin2UiSlots {
     const val CHAT_HEADER_MENU = "chat.header.menu"
     const val CHAT_WELCOME = "chat.welcome"
     const val CHAT_COMPOSER_BAR = "chat.composer.bar"
+    const val CHAT_MESSAGE_FOOTER = "chat.message.footer"
     const val HOME_CARD = "home.card"
     const val CHAT_SESSION_MENU = "chat.session.menu"
     const val WORKSPACE_TOOLS = "workspace.tools"
@@ -68,7 +69,7 @@ internal object Plugin2UiSlots {
     val ALL = setOf(
         SETTINGS_GENERAL, SETTINGS_AI, SETTINGS_ENVIRONMENT, SETTINGS_PERMISSIONS,
         SETTINGS_DATA, SETTINGS_HELP, DRAWER_FOOTER, CHAT_HEADER_MENU,
-        CHAT_WELCOME, CHAT_COMPOSER_BAR, HOME_CARD, CHAT_SESSION_MENU,
+        CHAT_WELCOME, CHAT_COMPOSER_BAR, CHAT_MESSAGE_FOOTER, HOME_CARD, CHAT_SESSION_MENU,
         WORKSPACE_TOOLS, BACKUP_DATA,
     )
 }
@@ -91,13 +92,63 @@ internal object Plugin2HookEvents {
     const val PLUGIN_ENABLED = "plugin.enabled"
     const val PLUGIN_DISABLED = "plugin.disabled"
     const val PLUGIN_UNINSTALLED = "plugin.uninstalled"
+    const val SCHEDULE_FIRED = "schedule.fired"
+    const val SYSTEM_EVENT = "system.event"
 
     val TRANSFORM = setOf(AGENT_TOOL_BEFORE, AGENT_TOOL_AFTER, AGENT_HTTP_BEFORE)
     val ALL = setOf(
         APP_STARTED, AGENT_RUN_STARTED, AGENT_RUN_FINISHED,
         AGENT_TOOL_BEFORE, AGENT_TOOL_AFTER, AGENT_HTTP_BEFORE,
         PLUGIN_INSTALLED, PLUGIN_ENABLED, PLUGIN_DISABLED, PLUGIN_UNINSTALLED,
+        SCHEDULE_FIRED, SYSTEM_EVENT,
     )
+}
+
+internal data class Plugin2NetworkDeclaration(
+    val allowedDomains: List<String> = emptyList(),
+)
+
+internal data class Plugin2TriggerRef(
+    val id: String,
+    val event: String,
+    val handler: String,
+    val cron: String? = null,
+)
+
+internal data class Plugin2WatcherRef(
+    val id: String,
+    val handler: String,
+    val intervalMinutes: Int = DEFAULT_INTERVAL_MINUTES,
+    val event: String? = null,
+    val emitProposal: Boolean = false,
+    val title: String = "",
+) {
+    companion object {
+        const val MIN_INTERVAL_MINUTES: Int = 15
+        const val MAX_INTERVAL_MINUTES: Int = 7 * 24 * 60
+        const val DEFAULT_INTERVAL_MINUTES: Int = 60
+        val ALLOWED_EVENTS: Set<String> = setOf(
+            "schedule",
+            "app.started",
+            "notification",
+            Plugin2HookEvents.SCHEDULE_FIRED,
+            Plugin2HookEvents.SYSTEM_EVENT,
+        )
+        val HANDLER_PATTERN: Regex = Regex("^[A-Za-z_][A-Za-z0-9_.-]{0,127}$")
+    }
+}
+
+internal data class Plugin2RequirementsRef(
+    val linuxProfiles: List<String> = emptyList(),
+    val minMemoryMb: Int? = null,
+) {
+    val isEmpty: Boolean
+        get() = linuxProfiles.isEmpty() && minMemoryMb == null
+
+    companion object {
+        val PROFILE_ID_PATTERN: Regex = Regex("^[a-z0-9][a-z0-9_-]{0,63}$")
+        const val MAX_MEMORY_MB: Int = 65_536
+    }
 }
 
 internal data class Plugin2RuntimeRef(
@@ -251,14 +302,32 @@ internal object MiniAppPermissions {
     const val FILES_EXPORT = "files.export"
     const val FILES_IMPORT = "files.import"
     const val MODELS_GENERATE = "models.generate"
+    const val MODELS_EMBED = "models.embed"
     const val TOOLS_INVOKE = "tools.invoke"
     const val NOTIFY = "notify"
     const val MICROPHONE = "microphone"
     const val CAMERA = "camera"
+    const val NETWORK_FETCH = "network.fetch"
+    const val WORKSPACE_TOOLS = "workspace.tools"
+    const val SPEECH_ASR = "speech.asr"
+    const val SPEECH_TTS = "speech.tts"
+    const val BUS_CALL = "bus.call"
+    const val LOCATION = "location"
+    const val MEDIA_READ = "media_read"
+    const val SCREEN_CAPTURE = "screen_capture"
+    const val CLIPBOARD = "clipboard"
 
-    val ALL = setOf(STORAGE, FILES_PRIVATE, FILES_EXPORT, FILES_IMPORT, MODELS_GENERATE, TOOLS_INVOKE, NOTIFY, MICROPHONE, CAMERA)
+    val ALL = setOf(
+        STORAGE, FILES_PRIVATE, FILES_EXPORT, FILES_IMPORT, MODELS_GENERATE, MODELS_EMBED,
+        TOOLS_INVOKE, NOTIFY, MICROPHONE, CAMERA, NETWORK_FETCH, WORKSPACE_TOOLS,
+        SPEECH_ASR, SPEECH_TTS, BUS_CALL, LOCATION, MEDIA_READ, SCREEN_CAPTURE, CLIPBOARD,
+    )
     val DEFAULT_GRANTED = setOf(STORAGE, FILES_PRIVATE, NOTIFY)
-    val EXPLICIT_CONSENT_REQUIRED = setOf(FILES_EXPORT, FILES_IMPORT, MODELS_GENERATE, TOOLS_INVOKE, MICROPHONE, CAMERA)
+    val EXPLICIT_CONSENT_REQUIRED = setOf(
+        FILES_EXPORT, FILES_IMPORT, MODELS_GENERATE, MODELS_EMBED, TOOLS_INVOKE,
+        MICROPHONE, CAMERA, NETWORK_FETCH, WORKSPACE_TOOLS, SPEECH_ASR, SPEECH_TTS, BUS_CALL, LOCATION,
+        MEDIA_READ, SCREEN_CAPTURE, CLIPBOARD,
+    )
     val FORBIDDEN_HOST_PRIVILEGES = setOf(
         "root", "shell", "adb", "accessibility", "device_control", "gui_control", "host_db", "system_settings",
     )
@@ -269,10 +338,20 @@ internal object MiniAppPermissions {
         FILES_EXPORT -> "导出文件到设备"
         FILES_IMPORT -> "从设备导入文件"
         MODELS_GENERATE -> "调用宿主 AI 模型"
+        MODELS_EMBED -> "文本向量计算"
         TOOLS_INVOKE -> "调用已授权插件工具"
-        NOTIFY -> "应用内提示"
+        NOTIFY -> "应用通知与提示"
         MICROPHONE -> "使用麦克风"
         CAMERA -> "使用摄像头"
+        NETWORK_FETCH -> "受控声明式网络访问"
+        WORKSPACE_TOOLS -> "受控工作区与对象句柄"
+        SPEECH_ASR -> "语音转写 (ASR)"
+        SPEECH_TTS -> "语音合成 (TTS)"
+        BUS_CALL -> "调用能力总线工具"
+        LOCATION -> "获取设备定位"
+        MEDIA_READ -> "读取相册与截图"
+        SCREEN_CAPTURE -> "截取应用画面"
+        CLIPBOARD -> "访问系统剪贴板"
         else -> permission
     }
 }
@@ -326,9 +405,22 @@ internal data class Plugin2Manifest(
     val login: Plugin2LoginDeclaration? = null,
     val appType: String = "tool",
     val miniApp: MiniAppDeclaration? = null,
+    val network: Plugin2NetworkDeclaration = Plugin2NetworkDeclaration(),
+    val triggers: List<Plugin2TriggerRef> = emptyList(),
+    val watchers: List<Plugin2WatcherRef> = emptyList(),
+    val requires: Plugin2RequirementsRef = Plugin2RequirementsRef(),
+    val permissions: List<String> = emptyList(),
 ) {
     val isMiniApp: Boolean
         get() = appType == "mini_app" || miniApp != null
+
+    val isLiveSpace: Boolean
+        get() = runtime?.resident == true || watchers.isNotEmpty()
+
+    fun declaredPermissions(): List<String> = buildList {
+        miniApp?.permissions?.let(::addAll)
+        addAll(permissions)
+    }.distinct()
 
     fun primaryEntryPage(): String? =
         miniApp?.entry?.takeIf { it.isNotBlank() }
@@ -337,6 +429,9 @@ internal data class Plugin2Manifest(
 
     fun requiresApprovalForUiOrPrivileged(): Boolean =
         login != null ||
+            network.allowedDomains.isNotEmpty() ||
+            triggers.isNotEmpty() ||
+            watchers.isNotEmpty() ||
             contributes.screens.isNotEmpty() ||
             (contributes.styleTokens != null && !contributes.styleTokens.isEmpty) ||
             contributes.uiEntries.isNotEmpty() ||
@@ -344,11 +439,15 @@ internal data class Plugin2Manifest(
             contributes.providers.isNotEmpty() ||
             contributes.hooks.isNotEmpty() ||
             runtime != null ||
-            miniApp?.permissions?.any { it in MiniAppPermissions.EXPLICIT_CONSENT_REQUIRED } == true
+            declaredPermissions().any { it in MiniAppPermissions.EXPLICIT_CONSENT_REQUIRED }
 
     fun coversApprovalScopeOf(next: Plugin2Manifest): Boolean =
         (next.runtime == null || runtime == next.runtime) &&
             (next.login == null || login == next.login) &&
+            network.allowedDomains.containsAll(next.network.allowedDomains) &&
+            triggers.containsAll(next.triggers) &&
+            watchers.containsAll(next.watchers) &&
+            requires.linuxProfiles.containsAll(next.requires.linuxProfiles) &&
             (next.contributes.configPage == null || contributes.configPage == next.contributes.configPage) &&
             (next.contributes.styleTokens == null || contributes.styleTokens == next.contributes.styleTokens) &&
             contributes.providers.containsAll(next.contributes.providers) &&
@@ -357,16 +456,22 @@ internal data class Plugin2Manifest(
             contributes.commands.containsAll(next.contributes.commands) &&
             contributes.screens.containsAll(next.contributes.screens) &&
             contributes.uiEntries.containsAll(next.contributes.uiEntries) &&
-            next.miniApp?.permissions.orEmpty().filter { it in MiniAppPermissions.EXPLICIT_CONSENT_REQUIRED }
-                .all { it in miniApp?.permissions.orEmpty() }
+            next.declaredPermissions().filter { it in MiniAppPermissions.EXPLICIT_CONSENT_REQUIRED }
+                .all { it in declaredPermissions() }
 
     fun permissionSummaryLines(): List<String> = buildList {
         if (miniApp != null) {
             add("独立 Mini App（${if (miniApp.displayMode == "immersive") "全屏自由界面" else "标准页"}）")
-            miniApp.permissions.forEach { perm ->
-                add(MiniAppPermissions.labelFor(perm))
-            }
         }
+        declaredPermissions().forEach { perm ->
+            add(MiniAppPermissions.labelFor(perm))
+        }
+        if (network.allowedDomains.isNotEmpty()) {
+            add("声明外网白名单（${network.allowedDomains.joinToString(", ")}）")
+        }
+        if (triggers.isNotEmpty()) add("声明 ${triggers.size} 项定时/系统事件触发器")
+        if (watchers.isNotEmpty()) add("定时刷新（${watchers.size} 项 Watcher）")
+        if (requires.linuxProfiles.isNotEmpty()) add("依赖 Linux 环境包（${requires.linuxProfiles.joinToString(", ")}）")
         if (runtime != null) add("独立${runtime.type}进程${if (runtime.resident) "（常驻服务）" else ""}")
         if (contributes.tools.isNotEmpty()) add("提供 ${contributes.tools.size} 个 AI 工具")
         if (contributes.commands.isNotEmpty()) add("注册 ${contributes.commands.size} 个 / 斜杠命令")
@@ -397,6 +502,25 @@ internal object Plugin2ManifestParser {
 
     fun isValidId(value: String): Boolean = ID_PATTERN.matches(value)
 
+    fun safeJsonDepth(raw: String, max: Int): Boolean {
+        var depth = 0
+        var quoted = false
+        var escaped = false
+        for (ch in raw) {
+            if (quoted) {
+                if (escaped) escaped = false
+                else if (ch == '\\') escaped = true
+                else if (ch == '"') quoted = false
+            } else when (ch) {
+                '"' -> quoted = true
+                '{', '[' -> if (++depth > max) return false
+                '}', ']' -> if (--depth < 0) return false
+                '\'', '#', ';', '=' -> return false // Reject org.json's relaxed non-JSON syntax outside strings.
+            }
+        }
+        return depth == 0 && !quoted
+    }
+
     fun unknownStyleTokens(root: JSONObject): List<String> =
         root.optJSONObject("contributes")?.optJSONObject("styleTokens")?.keys()?.asSequence()
             ?.filterNot(STYLE_TOKEN_KEYS::contains)?.sorted()?.toList().orEmpty()
@@ -420,8 +544,12 @@ internal object Plugin2ManifestParser {
         val enginesPluginApi = root.optJSONObject("engines")?.optString("pluginApi", "^1.0.0")?.trim().orEmpty().ifBlank { "^1.0.0" }
 
         val runtime = root.optJSONObject("runtime")?.let { rt ->
-            val type = rt.getString("type").trim().lowercase()
-            require(type in Plugin2RuntimeTypes.ALL) { "不支持的 runtime.type：$type" }
+            val rawType = rt.getString("type").trim().lowercase()
+            val type = when (rawType) {
+                "node", "nodejs" -> Plugin2RuntimeTypes.JAVASCRIPT
+                else -> rawType
+            }
+            require(type in Plugin2RuntimeTypes.ALL) { "不支持的 runtime.type：$rawType" }
             val entry = rt.getString("entry").trim()
             require(entry.isNotEmpty()) { "runtime.entry 不能为空" }
             val cmdArr = rt.optJSONArray("command")
@@ -454,8 +582,8 @@ internal object Plugin2ManifestParser {
                     "tools[$i].inputSchema 必须是包内相对路径字符串，例如 dist/schema.json"
                 }
                 val export = obj.optJSONObject("export")?.let(Plugin2ToolExport::parse)
-                require(!obj.has("export") || (export != null && runtime?.type == Plugin2RuntimeTypes.QUICKJS)) {
-                    "tools[$i].export 需要 QuickJS 运行时及有效的契约声明"
+                require(!obj.has("export") || (export != null && runtime?.type in Plugin2RuntimeTypes.ALL)) {
+                    "tools[$i].export 需要有效运行时（QuickJS / Python / Node）及契约声明"
                 }
                 Plugin2ToolRef(
                     id = obj.getString("id").trim(),
@@ -649,7 +777,98 @@ internal object Plugin2ManifestParser {
         val appType = root.optString("appType").trim().lowercase().ifBlank {
             if (miniApp != null) "mini_app" else "tool"
         }
-        require(!contributes.isEmpty || miniApp != null) { "contributes 至少要有一项有效贡献，或声明 miniApp" }
+        val network = root.optJSONObject("network")?.let { net ->
+            val arr = net.optJSONArray("allowedDomains") ?: JSONArray()
+            val domains = (0 until arr.length()).map { i ->
+                val rawDomain = arr.optString(i).trim()
+                val normalized = io.github.zhh_lgtm.nexo.kernel.api.PluginRuntimeFence.normalizeDomainPattern(rawDomain)
+                require(normalized != null) { "network.allowedDomains[$i] 域名格式无效：$rawDomain" }
+                normalized
+            }.distinct()
+            Plugin2NetworkDeclaration(allowedDomains = domains)
+        } ?: Plugin2NetworkDeclaration()
+        val triggers = (root.optJSONArray("triggers") ?: c.optJSONArray("triggers") ?: JSONArray()).let { arr ->
+            require(arr.length() <= 16) { "每个插件最多声明 16 条 triggers" }
+            (0 until arr.length()).map { i ->
+                val obj = arr.getJSONObject(i)
+                val event = obj.getString("event").trim()
+                require(event in Plugin2HookEvents.ALL) { "triggers[$i].event 不受支持：$event" }
+                val handler = obj.getString("handler").trim()
+                require(handler.isNotEmpty()) { "triggers[$i].handler 不能为空" }
+                Plugin2TriggerRef(
+                    id = obj.optString("id", "trigger_$i").trim().ifBlank { "trigger_$i" },
+                    event = event,
+                    handler = handler,
+                    cron = obj.optString("cron").trim().takeIf(String::isNotEmpty),
+                )
+            }
+        }
+        val watchers = (root.optJSONArray("watchers") ?: c.optJSONArray("watchers") ?: JSONArray()).let { arr ->
+            require(arr.length() <= 8) { "每个插件最多声明 8 条 watchers" }
+            val seenIds = mutableSetOf<String>()
+            (0 until arr.length()).map { i ->
+                val obj = arr.getJSONObject(i)
+                val watcherId = obj.optString("id", "watcher_$i").trim().ifBlank { "watcher_$i" }
+                require(seenIds.add(watcherId)) { "watchers[$i].id 重复：$watcherId" }
+                val handler = obj.optString("handler").trim()
+                require(
+                    handler.isNotEmpty() &&
+                        Plugin2WatcherRef.HANDLER_PATTERN.matches(handler) &&
+                        !handler.contains(".."),
+                ) { "watchers[$i].handler 格式无效：$handler" }
+                val rawInterval = if (obj.has("intervalMinutes") && !obj.isNull("intervalMinutes")) {
+                    obj.getInt("intervalMinutes")
+                } else {
+                    Plugin2WatcherRef.DEFAULT_INTERVAL_MINUTES
+                }
+                val clampedInterval = rawInterval.coerceIn(
+                    Plugin2WatcherRef.MIN_INTERVAL_MINUTES,
+                    Plugin2WatcherRef.MAX_INTERVAL_MINUTES,
+                )
+                val rawEvent = obj.optString("event").trim().takeIf(String::isNotEmpty)
+                if (rawEvent != null) {
+                    require(rawEvent in Plugin2WatcherRef.ALLOWED_EVENTS) {
+                        "watchers[$i].event 不受支持：$rawEvent"
+                    }
+                }
+                val title = Plugin2LocalizedText.parse(obj.opt("title")).resolve().ifBlank { watcherId }
+                Plugin2WatcherRef(
+                    id = watcherId,
+                    handler = handler,
+                    intervalMinutes = clampedInterval,
+                    event = rawEvent,
+                    emitProposal = obj.optBoolean("emitProposal", false),
+                    title = title,
+                )
+            }
+        }
+        val requires = root.optJSONObject("requires")?.let { req ->
+            val profilesArr = req.optJSONArray("linuxProfiles") ?: JSONArray()
+            require(profilesArr.length() <= 16) { "requires.linuxProfiles 最多声明 16 项" }
+            val profiles = (0 until profilesArr.length()).map { i ->
+                val raw = profilesArr.optString(i).trim().lowercase()
+                require(Plugin2RequirementsRef.PROFILE_ID_PATTERN.matches(raw)) {
+                    "requires.linuxProfiles[$i] 格式无效：$raw"
+                }
+                raw
+            }.distinct()
+            val minMemoryMb = if (req.has("minMemoryMb") && !req.isNull("minMemoryMb")) {
+                val mem = req.getInt("minMemoryMb")
+                require(mem in 1..Plugin2RequirementsRef.MAX_MEMORY_MB) {
+                    "requires.minMemoryMb 超出范围 (1..${Plugin2RequirementsRef.MAX_MEMORY_MB})：$mem"
+                }
+                mem
+            } else null
+            Plugin2RequirementsRef(linuxProfiles = profiles, minMemoryMb = minMemoryMb)
+        } ?: Plugin2RequirementsRef()
+        val rootPermissions = (root.optJSONArray("permissions") ?: JSONArray()).let { arr ->
+            (0 until arr.length()).mapNotNull { i ->
+                arr.optString(i).trim().takeIf(String::isNotEmpty)
+            }.distinct()
+        }
+        require(!contributes.isEmpty || miniApp != null || triggers.isNotEmpty() || watchers.isNotEmpty()) {
+            "contributes 至少要有一项有效贡献，或声明 miniApp / triggers / watchers"
+        }
         return Plugin2Manifest(
             manifestVersion = manifestVersion,
             id = id,
@@ -666,6 +885,11 @@ internal object Plugin2ManifestParser {
             login = if (root.has("login")) Plugin2LoginDeclaration.parse(root.getJSONObject("login")) else null,
             appType = appType,
             miniApp = miniApp,
+            network = network,
+            triggers = triggers,
+            watchers = watchers,
+            requires = requires,
+            permissions = rootPermissions,
         )
     }
 }

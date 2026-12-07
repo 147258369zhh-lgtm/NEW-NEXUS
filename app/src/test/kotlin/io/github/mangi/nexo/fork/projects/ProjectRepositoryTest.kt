@@ -24,12 +24,12 @@ class ProjectRepositoryTest {
     @Before fun setUp() {
         context = RuntimeEnvironment.getApplication()
         ProjectDatabase.closeForTests()
-        context.deleteDatabase("nexo_projects.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
     }
 
     @After fun tearDown() {
         ProjectDatabase.closeForTests()
-        context.deleteDatabase("nexo_projects.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
     }
 
     @Test fun projectCanBindAndReplaceConversationOrMeetingSubjects() = runBlocking {

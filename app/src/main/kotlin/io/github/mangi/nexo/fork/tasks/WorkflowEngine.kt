@@ -16,6 +16,8 @@ internal class WorkflowEngine(
     private val persistCheckpoint: suspend (WorkflowCheckpoint) -> Unit = { },
     private val clock: () -> Long = System::currentTimeMillis,
     private val acknowledge: suspend (AgentTaskExecutionResult) -> Unit = { },
+    private val deterministicExecutor: (suspend (WorkflowStep, String, String, JSONObject) -> DeterministicStepOutcome)? = null,
+    private val triggerPayload: JSONObject = JSONObject(),
 ) {
     suspend fun run(
         spec: AutomationSpec,
@@ -50,11 +52,18 @@ internal class WorkflowEngine(
                     ensureActive()
                     val step = spec.steps[index]
                     if (step.kind == WorkflowStepKind.CONDITION) {
-                        val evaluation = step.conditions.evaluate(state())
+                        val evaluation = DeterministicConditionEvaluator.evaluate(
+                            condition = step.conditions,
+                            state = state(),
+                            triggerPayload = triggerPayload,
+                            nowEpochMs = clock(),
+                        )
                         journal(
                             "BRANCH",
                             JSONObject().put("step", step.id).put("matched", evaluation.matched)
-                                .put("reason", if (evaluation.matched) "" else evaluation.reason.orEmpty()),
+                                .put("reason", if (evaluation.matched) "" else evaluation.reason.orEmpty())
+                                .put("elapsedMs", evaluation.elapsedMs)
+                                .put("tokensUsed", 0),
                         )
                         val target = if (evaluation.matched) index + 1 else index + 1 + step.skipOnFalse
                         if (target > spec.steps.size) {
@@ -83,12 +92,18 @@ internal class WorkflowEngine(
                         // WHILE is a pre-iteration gate. It is a pure state read, so a resumed
                         // iteration may recheck it without repeating a settled step.
                         if (step.loopMode == WorkflowLoopMode.WHILE) {
-                            val gate = step.conditions.evaluate(state())
+                            val gate = DeterministicConditionEvaluator.evaluate(
+                                condition = step.conditions,
+                                state = state(),
+                                triggerPayload = triggerPayload,
+                                nowEpochMs = clock(),
+                            )
                             if (!gate.matched) {
                                 journal(
                                     "LOOP_FINISHED",
                                     JSONObject().put("step", step.id).put("iteration", iteration)
-                                        .put("mode", step.loopMode.name).put("reason", gate.reason.orEmpty()),
+                                        .put("mode", step.loopMode.name).put("reason", gate.reason.orEmpty())
+                                        .put("elapsedMs", gate.elapsedMs).put("tokensUsed", 0),
                                 )
                                 index += 1
                                 nextIteration = 1
@@ -186,15 +201,49 @@ internal class WorkflowEngine(
                         }
                         var attempt = 0
                         var outcome: AgentTaskExecutionResult
+                        var stepElapsedMs = 0L
+                        var stepTokensUsed = 0
+                        var stepPolicyTag = ""
+                        var stepApprovalId: String? = null
                         while (true) {
+                            val stepStartNanos = System.nanoTime()
                             outcome = try {
                                 withTimeout(step.timeoutSeconds * 1000L) {
                                     when (renderedStep.kind) {
                                         WorkflowStepKind.NOTIFY -> {
-                                            // Prior output is data, never a template source of its own.
                                             val text = renderedStep.prompt.ifBlank { previous.take(2000) }
-                                            notify(renderedStep.title, text)
-                                            AgentTaskExecutionResult.Succeeded("notification")
+                                            if (deterministicExecutor != null) {
+                                                val det = deterministicExecutor(renderedStep, previous, "$runId:${step.id}:$iteration:$attempt", triggerPayload)
+                                                stepElapsedMs = det.elapsedMs
+                                                stepTokensUsed = det.tokensUsed
+                                                stepPolicyTag = det.policyDecisionTag
+                                                stepApprovalId = det.approvalId
+                                                det.result
+                                            } else {
+                                                notify(renderedStep.title, text)
+                                                stepElapsedMs = ((System.nanoTime() - stepStartNanos).coerceAtLeast(0L)) / 1_000_000L
+                                                stepTokensUsed = 0
+                                                AgentTaskExecutionResult.Succeeded("notification", text)
+                                            }
+                                        }
+                                        WorkflowStepKind.CLI,
+                                        WorkflowStepKind.CAPABILITY,
+                                        WorkflowStepKind.PLUGIN2,
+                                        -> {
+                                            val detExec = deterministicExecutor
+                                            if (detExec != null) {
+                                                val det = detExec(renderedStep, previous, "$runId:${step.id}:$iteration:$attempt", triggerPayload)
+                                                stepElapsedMs = det.elapsedMs
+                                                stepTokensUsed = det.tokensUsed
+                                                stepPolicyTag = det.policyDecisionTag
+                                                stepApprovalId = det.approvalId
+                                                det.result
+                                            } else {
+                                                AgentTaskExecutionResult.Failed(
+                                                    "DETERMINISTIC_EXECUTOR_UNAVAILABLE",
+                                                    "缺少确定性步骤执行器，无法运行 ${renderedStep.kind.name}",
+                                                )
+                                            }
                                         }
                                         else -> agent(
                                             renderedStep,
@@ -204,11 +253,14 @@ internal class WorkflowEngine(
                                                 .put("variables", JSONObject(variables.toSortedMap()))
                                                 .toString(),
                                             "$runId:${step.id}:$iteration:$attempt",
-                                        )
+                                        ).also {
+                                            stepElapsedMs = ((System.nanoTime() - stepStartNanos).coerceAtLeast(0L)) / 1_000_000L
+                                        }
                                     }
                                 }
                             } catch (_: TimeoutCancellationException) {
                                 currentCoroutineContext().ensureActive()
+                                stepElapsedMs = ((System.nanoTime() - stepStartNanos).coerceAtLeast(0L)) / 1_000_000L
                                 AgentTaskExecutionResult.Failed("STEP_TIMEOUT", "步骤超时，结果未确认，未自动重放")
                             }
                             if (outcome !is AgentTaskExecutionResult.Failed || !outcome.retryable || attempt >= step.retries) break
@@ -219,7 +271,13 @@ internal class WorkflowEngine(
                         journal(
                             "STEP_FINISHED",
                             JSONObject().put("step", step.id).put("iteration", iteration)
-                                .put("title", step.title).put("success", outcome is AgentTaskExecutionResult.Succeeded)
+                                .put("title", step.title)
+                                .put("kind", step.kind.name)
+                                .put("deterministic", step.kind.isDeterministic)
+                                .put("tokensUsed", if (step.kind.isDeterministic) 0 else stepTokensUsed)
+                                .put("elapsedMs", stepElapsedMs)
+                                .put("policyTag", stepPolicyTag)
+                                .put("success", outcome is AgentTaskExecutionResult.Succeeded)
                                 .put("code", (outcome as? AgentTaskExecutionResult.Failed)?.code.orEmpty()),
                         )
                         when (outcome) {
@@ -233,6 +291,24 @@ internal class WorkflowEngine(
                                     .put("code", outcome.code).put("message", outcome.message).toString()
                                 variables[step.id] = previous
                             }
+                            is AgentTaskExecutionResult.AuthRequired -> {
+                                // Policy suspension occurred before executing any side effect; reset stepStarted
+                                // and store pendingApprovalId so approving in Inbox resumes cleanly.
+                                val approvalId = outcome.approvalId ?: stepApprovalId
+                                if (step.kind.isDeterministic || approvalId != null) {
+                                    checkpoint = checkpoint.copy(
+                                        nextStepIndex = index,
+                                        nextIteration = iteration,
+                                        previous = previous,
+                                        variables = variables.toMap(),
+                                        waitUntil = null,
+                                        stepStarted = false,
+                                        pendingApprovalId = approvalId,
+                                    )
+                                    persistCheckpoint(checkpoint)
+                                }
+                                return@withTimeout outcome
+                            }
                             else -> return@withTimeout outcome
                         }
                         val advanced = loopAdvance(step, index, iteration, previous, variables, runtimeStartedAt)
@@ -243,6 +319,7 @@ internal class WorkflowEngine(
                             waitUntil = null,
                             stepStarted = false,
                             definitionFingerprint = checkpoint.definitionFingerprint,
+                            pendingApprovalId = null,
                         )
                         persistCheckpoint(checkpoint)
                         try {
@@ -264,6 +341,7 @@ internal class WorkflowEngine(
                     waitUntil = null,
                     stepStarted = false,
                     definitionFingerprint = checkpoint.definitionFingerprint,
+                    pendingApprovalId = null,
                 )
                 persistCheckpoint(checkpoint)
                 AgentTaskExecutionResult.Succeeded(runId, previous)
@@ -302,12 +380,18 @@ internal class WorkflowEngine(
         workflowStartedAt: Long,
     ): WorkflowCheckpoint {
         if (step.loopMode == WorkflowLoopMode.UNTIL) {
-            val stop = step.conditions.evaluate(state())
+            val stop = DeterministicConditionEvaluator.evaluate(
+                condition = step.conditions,
+                state = state(),
+                triggerPayload = triggerPayload,
+                nowEpochMs = clock(),
+            )
             if (stop.matched) {
                 journal(
                     "LOOP_FINISHED",
                     JSONObject().put("step", step.id).put("iteration", iteration)
-                        .put("mode", step.loopMode.name).put("reason", ""),
+                        .put("mode", step.loopMode.name).put("reason", "")
+                        .put("elapsedMs", stop.elapsedMs).put("tokensUsed", 0),
                 )
                 return WorkflowCheckpoint(
                     nextStepIndex = index + 1,

@@ -18,12 +18,15 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -32,14 +35,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.AbsoluteAlignment
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -64,6 +70,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+private val CompactPaneProfileIds = setOf("omni", "aurora")
+
 private object ConversationPaneMetrics {
     val PaneMaxWidth = 340.dp
     val PaneWidthFraction = 0.84f
@@ -87,6 +95,7 @@ internal fun ConversationSidePaneScaffold(
     onConversationRename: (ConversationSummaryUi) -> Unit,
     onConversationExport: (ConversationSummaryUi) -> Unit,
     onConversationDelete: (ConversationSummaryUi) -> Unit,
+    onConversationSwipeDelete: (String) -> Unit,
     onConversationArchive: (ConversationSummaryUi) -> Unit,
     onConversationRestore: (ConversationSummaryUi) -> Unit,
     onConversationMoveToFolder: (ConversationSummaryUi) -> Unit,
@@ -115,12 +124,12 @@ internal fun ConversationSidePaneScaffold(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    val sceneLifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val sceneLifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.CREATED)
     val navigationEventState = rememberNavigationEventState(NavigationEventInfo.None)
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val density = LocalDensity.current
-        val compactPane = io.github.mangi.nexo.ui.app.LocalNexoPresentationProfile.current.id in setOf("omni", "aurora")
+        val compactPane = io.github.mangi.nexo.ui.app.LocalNexoPresentationProfile.current.id in CompactPaneProfileIds
         val paneWidth = if (compactPane) minOf(maxWidth * 0.9f, 304.dp) else
             minOf(maxWidth * ConversationPaneMetrics.PaneWidthFraction, ConversationPaneMetrics.PaneMaxWidth)
         val paneWidthPx = with(density) { paneWidth.toPx() }
@@ -232,57 +241,78 @@ internal fun ConversationSidePaneScaffold(
             onBackCompleted = closePane,
         )
 
+        val glassDrawerEnabled = io.github.mangi.nexo.ui.app.LocalNexoDesignTokens.current.skin.isGlass &&
+            rememberGlassRenderPolicy().sampleBackdrop
+        val drawerBackdrop = if (glassDrawerEnabled) top.yukonga.miuix.kmp.blur.rememberLayerBackdrop() else null
+
         Box(
             modifier = Modifier.fillMaxSize()
                 .clipToBounds()
-                .background(conversationPaneContainerColor())
+                .background(if (glassDrawerEnabled) MiuixTheme.colorScheme.background else conversationPaneContainerColor())
                 .pointerInput(backHandlerEnabled, visible, paneWidthPx, sceneLifecycleState) {
                     if (visible || !backHandlerEnabled || sceneLifecycleState != Lifecycle.State.RESUMED) {
                         return@pointerInput
                     }
                     val edgeWidthPx = size.width * HomeSwipeGesturePolicy.LEFT_EDGE_END_FRACTION
                     val openThresholdPx = with(density) { 40.dp.toPx() }
+                    val flickVelocityPx = with(density) { 360.dp.toPx() }
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         if (down.position.x > edgeWidthPx) return@awaitEachGesture
                         // 顶部 40% 专用于会话/会议室切换，统一列表只响应底部 60%。
                         if (down.position.y < size.height * 0.40f) return@awaitEachGesture
+                        val velocityTracker = VelocityTracker()
+                        velocityTracker.addPosition(down.uptimeMillis, down.position)
+                        val slop = viewConfiguration.touchSlop
                         var opening = false
-                        val active = awaitHorizontalTouchSlopOrCancellation(down.id) { change, overSlop ->
-                            if (overSlop > 0f) {
-                                opening = true
-                                paneDragState.dispatchRawDelta(overSlop)
-                                change.consume()
-                            }
-                        } ?: return@awaitEachGesture
-                        if (!opening) return@awaitEachGesture
                         var cancelled = true
                         try {
                             while (true) {
                                 val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == active.id } ?: break
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                 if (change.isConsumed) break
-                                val delta = change.positionChange().x
-                                if (delta != 0f) {
-                                    paneDragState.dispatchRawDelta(delta)
-                                    change.consume()
-                                }
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
                                 if (!change.pressed) {
                                     cancelled = false
                                     break
                                 }
+                                if (!opening) {
+                                    val totalDx = change.position.x - down.position.x
+                                    val totalDy = change.position.y - down.position.y
+                                    if (kotlin.math.abs(totalDy) > slop && kotlin.math.abs(totalDy) >= kotlin.math.abs(totalDx)) {
+                                        return@awaitEachGesture
+                                    }
+                                    if (totalDx > slop && totalDx > kotlin.math.abs(totalDy) * 1.4f) {
+                                        opening = true
+                                        paneDragState.dispatchRawDelta(totalDx)
+                                        change.consume()
+                                    }
+                                } else {
+                                    val delta = change.positionChange().x
+                                    if (delta != 0f) {
+                                        paneDragState.dispatchRawDelta(delta)
+                                    }
+                                    change.consume()
+                                }
                             }
                         } finally {
-                            val shouldOpen = !cancelled && paneDragState.offset >= openThresholdPx
-                            if (shouldOpen) {
-                                currentHapticFeedback.performHapticFeedback(HapticFeedbackType.GestureEnd)
-                                currentOnOpen()
-                            }
-                            scope.launch {
-                                paneDragState.animateTo(
-                                    if (shouldOpen) ConversationPaneAnchor.Open else ConversationPaneAnchor.Closed,
-                                    settleAnimation,
-                                )
+                            if (opening) {
+                                val velocityX = velocityTracker.calculateVelocity().x
+                                val shouldOpen = !cancelled && (
+                                    velocityX >= flickVelocityPx ||
+                                        (velocityX > -flickVelocityPx && paneDragState.offset >= openThresholdPx)
+                                    )
+                                if (shouldOpen) {
+                                    currentHapticFeedback.performHapticFeedback(HapticFeedbackType.GestureEnd)
+                                    currentOnOpen()
+                                } else if (!currentVisible) {
+                                    scope.launch {
+                                        paneDragState.animateTo(
+                                            ConversationPaneAnchor.Closed,
+                                            settleAnimation,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -308,57 +338,84 @@ internal fun ConversationSidePaneScaffold(
                     // opened by tap or drag, then retain its state and list position across closes.
                     if (panelComposed || visible || isRevealed) {
                         SideEffect { panelComposed = true }
-                        ConversationPanePanel(
-                            state = state,
-                            width = paneWidth,
-                            listState = panelListState,
-                            onSearchChange = onSearchChange,
-                            onConversationSelected = onConversationSelected,
-                            onConversationTogglePin = onConversationTogglePin,
-                            onConversationRename = onConversationRename,
-                            onConversationExport = onConversationExport,
-                            onConversationDelete = onConversationDelete,
-                            onConversationArchive = onConversationArchive,
-                            onConversationRestore = onConversationRestore,
-                            onConversationMoveToFolder = onConversationMoveToFolder,
-                            onConversationDropToFolder = onConversationDropToFolder,
-                            onPanePlacement = onPanePlacement,
-                            onOpenMeetingRoom = onOpenMeetingRoom,
-                            onMeetingRoomRename = onMeetingRoomRename,
-                            onMeetingRoomTogglePin = onMeetingRoomTogglePin,
-                            onMeetingRoomExport = onMeetingRoomExport,
-                            onMeetingRoomDelete = onMeetingRoomDelete,
-                            onMeetingRoomArchiveChange = onMeetingRoomArchiveChange,
-                            onCreateFolder = onCreateFolder,
-                            onRenameFolder = onRenameFolder,
-                            onArchiveViewChange = onArchiveViewChange,
-                            onPaneModeChange = onPaneModeChange,
-                            meetingArchiveViewOpen = meetingArchiveViewOpen,
-                            onMeetingArchiveViewChange = onMeetingArchiveViewChange,
-                            onOpenSettings = onOpenSettings,
-                            onOpenModelProviders = onOpenModelProviders,
-                            onOpenTools = onOpenTools,
-                            onOpenSkills = onOpenSkills,
-                            onOpenCharacters = onOpenCharacters,
-                            onOpenPermissions = onOpenPermissions,
-                            showMeetingsByDefault = showMeetingsByDefault,
-                            activeMeetingRoomId = activeMeetingRoomId,
-                            activityAnimationEnabled = isRevealed,
-                            modifier = Modifier
-                                .focusProperties { onEnter = { if (!isRevealed) cancelFocusChange() } }
-                                .focusGroup()
-                                .then(if (!isRevealed) Modifier.clearAndSetSemantics {} else Modifier),
-                        )
+                        val drawerDark = MiuixTheme.colorScheme.surface.luminance() < 0.42f
+                        Box(modifier = Modifier.width(paneWidth).fillMaxHeight()) {
+                            if (glassDrawerEnabled && drawerBackdrop != null) {
+                                NexoGlassBackdrop(
+                                    modifier = Modifier.matchParentSize(),
+                                    backdrop = drawerBackdrop,
+                                    cornerRadius = 0.dp,
+                                    refract = false,
+                                    intensity = 1.06f,
+                                    scaleCorner = false,
+                                )
+                            }
+                            CompositionLocalProvider(LocalNexoBackdrop provides drawerBackdrop) {
+                                ConversationPanePanel(
+                                    state = state,
+                                    width = paneWidth,
+                                    listState = panelListState,
+                                    onSearchChange = onSearchChange,
+                                    onConversationSelected = onConversationSelected,
+                                    onConversationTogglePin = onConversationTogglePin,
+                                    onConversationRename = onConversationRename,
+                                    onConversationExport = onConversationExport,
+                                    onConversationDelete = onConversationDelete,
+                                    onConversationSwipeDelete = onConversationSwipeDelete,
+                                    onConversationArchive = onConversationArchive,
+                                    onConversationRestore = onConversationRestore,
+                                    onConversationMoveToFolder = onConversationMoveToFolder,
+                                    onConversationDropToFolder = onConversationDropToFolder,
+                                    onPanePlacement = onPanePlacement,
+                                    onOpenMeetingRoom = onOpenMeetingRoom,
+                                    onMeetingRoomRename = onMeetingRoomRename,
+                                    onMeetingRoomTogglePin = onMeetingRoomTogglePin,
+                                    onMeetingRoomExport = onMeetingRoomExport,
+                                    onMeetingRoomDelete = onMeetingRoomDelete,
+                                    onMeetingRoomArchiveChange = onMeetingRoomArchiveChange,
+                                    onCreateFolder = onCreateFolder,
+                                    onRenameFolder = onRenameFolder,
+                                    onArchiveViewChange = onArchiveViewChange,
+                                    onPaneModeChange = onPaneModeChange,
+                                    meetingArchiveViewOpen = meetingArchiveViewOpen,
+                                    onMeetingArchiveViewChange = onMeetingArchiveViewChange,
+                                    onOpenSettings = onOpenSettings,
+                                    onOpenModelProviders = onOpenModelProviders,
+                                    onOpenTools = onOpenTools,
+                                    onOpenSkills = onOpenSkills,
+                                    onOpenCharacters = onOpenCharacters,
+                                    onOpenPermissions = onOpenPermissions,
+                                    showMeetingsByDefault = showMeetingsByDefault,
+                                    activeMeetingRoomId = activeMeetingRoomId,
+                                    activityAnimationEnabled = isRevealed,
+                                    modifier = Modifier
+                                        .focusProperties { onEnter = { if (!isRevealed) cancelFocusChange() } }
+                                        .focusGroup()
+                                        .then(if (!isRevealed) Modifier.clearAndSetSemantics {} else Modifier),
+                                )
+                            }
+                            if (glassDrawerEnabled && drawerBackdrop != null) {
+                                Box(
+                                    Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .width(0.75.dp)
+                                        .fillMaxHeight()
+                                        .background(if (drawerDark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.72f)),
+                                )
+                            }
+                        }
                     } else {
                         Box(Modifier.fillMaxSize())
                     }
+                    // 主舞台层：玻璃模式下稳定挂载 backdrop 采集（绝不在展开瞬间动态增删 Modifier 导致整屏层重建抖动），
+                    // 且保持主内容静止在 (0, 0)，避免背景采样坐标与侧栏实时模糊错位抖动。
                     Box(
                         modifier = Modifier.fillMaxSize()
-                            .drawWithContent {
-                                drawContent()
-                                val progress = conversationPaneMotion(paneDragState.offset, paneWidthPx).progress
-                                drawRect(Color.Black, alpha = ConversationPaneMetrics.ChatScrimAlpha * progress)
-                            }
+                            .then(
+                                if (glassDrawerEnabled && drawerBackdrop != null) {
+                                    Modifier.captureForTopBar(drawerBackdrop)
+                                } else Modifier,
+                            )
                             .background(MiuixTheme.colorScheme.background),
                     ) {
                         Box(
@@ -371,17 +428,30 @@ internal fun ConversationSidePaneScaffold(
                         ) {
                             content()
                         }
-                        if (isRevealed) {
-                            Box(
-                                modifier = Modifier.fillMaxSize().clickable(
-                                    interactionSource = null,
-                                    indication = null,
-                                    onClickLabel = stringResource(R.string.action_close),
-                                    onClick = closePane,
-                                ),
-                            )
-                        }
                     }
+                    // 独立压暗与点按关闭遮罩层：位于主舞台之上、侧栏之下，不污染 backdrop 采集层，
+                    // 避免动画每帧更新压暗透明度时触发整屏重录与模糊闪烁。
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val progress = conversationPaneMotion(paneDragState.offset, paneWidthPx).progress
+                                alpha = if (progress > 0.001f) ConversationPaneMetrics.ChatScrimAlpha * progress else 0f
+                            }
+                            .background(Color.Black)
+                            .then(
+                                if (isRevealed) {
+                                    Modifier.clickable(
+                                        interactionSource = null,
+                                        indication = null,
+                                        onClickLabel = stringResource(R.string.action_close),
+                                        onClick = closePane,
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                    )
                 },
             ) { measurables, constraints ->
                 val panel = androidx.core.os.trace("Nexo/measure side pane") {
@@ -390,12 +460,28 @@ internal fun ConversationSidePaneScaffold(
                 val page = androidx.core.os.trace("Nexo/measure home content") {
                     measurables[1].measure(Constraints.fixed(constraints.maxWidth, constraints.maxHeight))
                 }
+                val scrim = measurables[2].measure(Constraints.fixed(constraints.maxWidth, constraints.maxHeight))
                 layout(constraints.maxWidth, constraints.maxHeight) {
-                    // 物理左侧是会话区；不随 RTL 改变两个槽位的关系。
                     val motion = conversationPaneMotion(paneDragState.offset, paneWidthPx)
-                    val offset = motion.foregroundOffset.roundToInt()
-                    panel.placeWithLayer(offset - panel.width, 0)
-                    page.placeWithLayer(offset, 0)
+                    val offsetF = motion.foregroundOffset
+                    if (glassDrawerEnabled) {
+                        // 玻璃皮肤下主舞台纹丝不动，侧栏通过浮点 GPU translationX 顺滑浮掠其上，彻底消除多帧抖动。
+                        page.place(0, 0, zIndex = 0f)
+                        scrim.place(0, 0, zIndex = 0.5f)
+                        panel.placeWithLayer(0, 0, zIndex = 1f) {
+                            translationX = offsetF - panel.width
+                        }
+                    } else {
+                        panel.placeWithLayer(0, 0, zIndex = 0f) {
+                            translationX = offsetF - panel.width
+                        }
+                        page.placeWithLayer(0, 0, zIndex = 0.5f) {
+                            translationX = offsetF
+                        }
+                        scrim.placeWithLayer(0, 0, zIndex = 0.75f) {
+                            translationX = offsetF
+                        }
+                    }
                 }
             }
         }

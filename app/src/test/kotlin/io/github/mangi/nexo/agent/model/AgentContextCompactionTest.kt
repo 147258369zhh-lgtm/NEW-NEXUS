@@ -3,6 +3,7 @@ package io.github.mangi.nexo.agent.model
 import io.github.mangi.nexo.agent.runtime.AgentEvent
 import io.github.mangi.nexo.agent.runtime.AgentRunController
 import io.github.mangi.nexo.agent.runtime.AgentTokenUsage
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -76,13 +77,13 @@ class AgentContextCompactionTest {
             compactionConfig = config.copy(model = "summary-model"),
             compactionProvider = provider { _, _ -> throw kotlinx.coroutines.CancellationException("cancelled") })
 
-        assertThrows(kotlinx.coroutines.CancellationException::class.java) { session.compact(force = true, final = true) }
+        assertThrows(kotlinx.coroutines.CancellationException::class.java) { runBlocking { session.compact(force = true, final = true) } }
         assertEquals(0, fallbackRequests)
         assertEquals(original, messages.toString())
         assertNull(session.snapshot())
     }
 
-    @Test fun cancelledFinalCheckpointDoesNotPublishFallbackSnapshot() {
+    @Test fun cancelledFinalCheckpointDoesNotPublishFallbackSnapshot() = runBlocking {
         val messages = jsonHistory()
         var checkpoints = 0
         val session = AgentContextSession(config, messages, 1, "cancel-checkpoint",
@@ -91,11 +92,11 @@ class AgentContextCompactionTest {
 
         session.compact(force = true)
         val originalSnapshot = session.snapshot()
-        assertThrows(kotlinx.coroutines.CancellationException::class.java) { session.compact(final = true) }
+        assertThrows(kotlinx.coroutines.CancellationException::class.java) { runBlocking { session.compact(final = true) } }
         assertSame(originalSnapshot, session.snapshot())
     }
 
-    @Test fun failedProviderEstimateFallsBackToLocalBudget() {
+    @Test fun failedProviderEstimateFallsBackToLocalBudget() = runBlocking {
         val messages = JSONArray().put(JSONObject().put("role", "system").put("content", "规则"))
             .put(AgentConversationCodec.userTextMessage("旧任务"))
             .put(JSONObject().put("role", "assistant").put("content", "历史".repeat(8_000)))
@@ -131,11 +132,11 @@ class AgentContextCompactionTest {
         }
         val session = AgentContextSession(config.copy(contextWindow = 16_000), messages, 0, "cancel",
             fixture, AgentRunController(), { emptySet() }, {}, {})
-        assertThrows(kotlinx.coroutines.CancellationException::class.java) { session.compact() }
+        assertThrows(kotlinx.coroutines.CancellationException::class.java) { runBlocking { session.compact() } }
         assertEquals(original, messages.toString())
     }
 
-    @Test fun shortMediumAndLongWindowsBoundEverySummaryRequestIncludingGiantEscapedMessages() {
+    @Test fun shortMediumAndLongWindowsBoundEverySummaryRequestIncludingGiantEscapedMessages() = runBlocking {
         for (window in listOf(4_096, 16_384, 128_000)) {
             val original = JSONArray().put(JSONObject().put("role", "system").put("content", "规则"))
                 .put(AgentConversationCodec.userTextMessage("旧任务"))
@@ -154,7 +155,7 @@ class AgentContextCompactionTest {
         }
     }
 
-    @Test fun automaticCompactionIncludesSystemAndToolsWhenUsageUnderstatesTheRequest() {
+    @Test fun automaticCompactionIncludesSystemAndToolsWhenUsageUnderstatesTheRequest() = runBlocking {
         val original = JSONArray().put(JSONObject().put("role", "system").put("content", "规则".repeat(2_000)))
             .put(AgentConversationCodec.userTextMessage("旧任务"))
             .put(JSONObject().put("role", "assistant").put("content", "历史".repeat(4_000)))
@@ -168,7 +169,7 @@ class AgentContextCompactionTest {
         assertNotNull(session.snapshot())
     }
 
-    @Test fun finalCompactionKeepsLatestCompletedRequestAndAnswerTogether() {
+    @Test fun finalCompactionKeepsLatestCompletedRequestAndAnswerTogether() = runBlocking {
         val original = jsonHistory().put(AgentConversationCodec.userTextMessage("最新已执行任务"))
             .put(JSONObject().put("role", "assistant").put("content", "最新执行结果已经完成"))
         val result = AgentContextCompactor(config, provider { _, _ -> response("历史任务均已完成。") },
@@ -198,7 +199,7 @@ class AgentContextCompactionTest {
         assertTrue(events.filterIsInstance<AgentEvent.ContextCompaction>().isEmpty())
     }
 
-    @Test fun anOversizedFirstCompletedAnswerStillCompactsWhileKeepingItsRequestBeforeTheSummary() {
+    @Test fun anOversizedFirstCompletedAnswerStillCompactsWhileKeepingItsRequestBeforeTheSummary() = runBlocking {
         val original = JSONArray().put(AgentConversationCodec.userTextMessage("已完成的首次任务"))
             .put(JSONObject().put("role", "assistant").put("content", "完整结果".repeat(5_000)))
         var summaries = 0
@@ -216,7 +217,7 @@ class AgentContextCompactionTest {
     }
 
     @Test
-    fun automaticCompactionSkipsAnOversizedFirstPromptButExplicitCompactionStillFails() {
+    fun automaticCompactionSkipsAnOversizedFirstPromptButExplicitCompactionStillFails() = runBlocking {
         val events = mutableListOf<AgentEvent>()
         val context = AgentContextSession(
             config = config.copy(contextWindow = 16_000),
@@ -228,13 +229,13 @@ class AgentContextCompactionTest {
         )
         context.compact()
         assertTrue(events.isEmpty())
-        val failure = assertThrows(AgentModelFailure::class.java) { context.compact(force = true) }
+        val failure = assertThrows(AgentModelFailure::class.java) { runBlocking { context.compact(force = true) } }
         assertEquals("CONTEXT_NOT_COMPACTABLE", failure.code)
         assertTrue(events.filterIsInstance<AgentEvent.ContextCompaction>().any { it.phase == "failed" })
     }
 
     @Test
-    fun independentCompactionModelFailureFallsBackToTheChatModel() {
+    fun independentCompactionModelFailureFallsBackToTheChatModel() = runBlocking {
         val messages = jsonHistory()
         var primaryRequests = 0
         var summaryRequests = 0
@@ -262,7 +263,7 @@ class AgentContextCompactionTest {
         assertTrue(compactor.summaryFallbackUsed)
     }
 
-    @Test fun sensitiveHistoryCompactsWithSelectedModelAndNeverUsesSummaryModel() {
+    @Test fun sensitiveHistoryCompactsWithSelectedModelAndNeverUsesSummaryModel() = runBlocking {
         val messages = jsonHistory()
         val tag = io.github.mangi.nexo.agent.runtime.RunDataBoundary.HISTORY_ORIGINS
         messages.getJSONObject(2).put(tag, JSONArray().put("WEB_CONTENT").put("SENSITIVE_RESULT"))
@@ -291,7 +292,7 @@ class AgentContextCompactionTest {
     }
 
     @Test
-    fun automaticScreenContentIsNotCopiedIntoCompactionInput() {
+    fun automaticScreenContentIsNotCopiedIntoCompactionInput() = runBlocking {
         val messages = jsonHistory()
         val user = AgentConversationCodec.userTextMessage("保留最新问题")
         AssistantScreenContextProjection.attach(user, "PRIVATE_AUTOMATIC_SCREEN_CONTENT")
@@ -406,7 +407,7 @@ class AgentContextCompactionTest {
         val session = AgentContextSession(config, original, 1, "operation", provider { _, _ ->
             response("半截摘要", "length")
         }, AgentRunController(), { emptySet() }, {}, { fail("不应提交快照") })
-        assertThrows(AgentModelFailure::class.java) { session.compact(force = true) }
+        assertThrows(AgentModelFailure::class.java) { runBlocking { session.compact(force = true) } }
         assertEquals(before, original.toString())
         assertNull(session.snapshot())
     }
@@ -421,14 +422,14 @@ class AgentContextCompactionTest {
                 if (cancel) controller.cancel()
                 response("有界摘要")
             }, controller, { emptySet() }, {}, { throw IllegalStateException("fixture storage failure") })
-            assertThrows(Exception::class.java) { session.compact(force = true) }
+            assertThrows(Exception::class.java) { runBlocking { session.compact(force = true) } }
             assertEquals(before, original.toString())
             assertNull(session.snapshot())
         }
     }
 
     @Test
-    fun summaryInputRedactsSensitiveToolsAndOpaqueReasoningAndImages() {
+    fun summaryInputRedactsSensitiveToolsAndOpaqueReasoningAndImages() = runBlocking {
         val messages = JSONArray().put(JSONObject().put("role", "system").put("content", "规则"))
         messages.put(AgentConversationCodec.userTextMessage("旧任务"))
         val assistant = JSONObject().put("role", "assistant").put("content", "读取结果")
@@ -492,7 +493,7 @@ class AgentContextCompactionTest {
         }, AgentRunController(), { emptySet() }, {}, { fail("不应提交快照") })
 
         val failure = assertThrows(AgentModelFailure::class.java) {
-            session.compact(force = true)
+            runBlocking { session.compact(force = true) }
         }
         assertEquals("ANTHROPIC_THINKING_CONTEXT_LOCKED", failure.code)
         assertEquals(original, messages.toString())
@@ -500,7 +501,7 @@ class AgentContextCompactionTest {
     }
 
     @Test
-    fun compactionDropsCompletedAnthropicSignaturesAfterChangingPrefix() {
+    fun compactionDropsCompletedAnthropicSignaturesAfterChangingPrefix() = runBlocking {
         val messages = jsonHistory()
         messages.put(AgentConversationCodec.userTextMessage("已完成的工具任务"))
         val assistant = JSONObject().put("role", "assistant").put("content", "读取中")
@@ -575,16 +576,16 @@ class AgentContextCompactionTest {
     }
 
     @Test
-    fun summaryChunksIncludeAllCompletedHistory() {
-        var requests = 0
-        val seen = mutableListOf<String>()
+    fun summaryChunksIncludeAllCompletedHistory() = runBlocking {
+        val requests = java.util.concurrent.atomic.AtomicInteger(0)
+        val seen = java.util.concurrent.CopyOnWriteArrayList<String>()
         val result = AgentContextCompactor(config, provider { request, _ ->
-            requests++
+            requests.incrementAndGet()
             val historyText = request.messages.getJSONObject(1).getString("content")
             seen += historyText
             response("之前的工作已完成。")
         }, AgentRunController()).compact(jsonHistory(), 1, emptySet())
-        assertTrue(requests >= 1)
+        assertTrue(requests.get() >= 1)
         for (turn in 1..4) assertTrue(seen.any { it.contains("问题 $turn") })
         assertTrue(result.toString().contains("问题 6"))
     }
@@ -606,6 +607,30 @@ class AgentContextCompactionTest {
         assertNotNull(result.contextSnapshot)
         assertEquals(finalText, result.contextSnapshot!!.messages.last().content)
         assertEquals(finalText, result.transcript.last().content)
+    }
+
+    @Test
+    fun compactedLeadingSummaryUsesUserRoleAndBuildsValidAnthropicRequest() = runBlocking {
+        val original = jsonHistory()
+        val compacted = AgentContextCompactor(
+            config = config,
+            provider = provider { _, _ -> response("此前 5 轮任务已完成。") },
+            controller = AgentRunController(),
+        ).compact(original, 1, emptySet())
+
+        val firstNonSystem = compacted.getJSONObject(1)
+        assertTrue(firstNonSystem.optBoolean("_nexo_context_summary"))
+        assertEquals("user", firstNonSystem.getString("role"))
+        assertFalse(AgentConversationCodec.isActualUserInput(firstNonSystem))
+
+        val anthropicBody = AnthropicMessagesRequest.build(
+            options = AnthropicMessagesRequestOptions("claude-sonnet-4-5"),
+            messages = compacted,
+            tools = JSONArray(),
+        )
+        val builtMessages = anthropicBody.getJSONArray("messages")
+        assertTrue(builtMessages.length() >= 1)
+        assertEquals("user", builtMessages.getJSONObject(0).getString("role"))
     }
 
     private fun history() = (1..6).flatMap { turn -> listOf(

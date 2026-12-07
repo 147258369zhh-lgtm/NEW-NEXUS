@@ -7,7 +7,7 @@ import io.github.zhh_lgtm.nexo.metrics.AgentCostSummary
 import io.github.zhh_lgtm.nexo.metrics.AgentTokenCost
 import io.github.mangi.nexo.agent.runtime.AgentCnyExchangeStore
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import java.math.BigDecimal
 import java.text.NumberFormat
@@ -22,7 +22,7 @@ internal fun metricMoney(amount: BigDecimal): String {
 
 @Composable
 internal fun metricCostLabel(cost: AgentTokenCost, recordId: String? = null): String {
-    val revision by AgentCnyExchangeStore.revision.collectAsState()
+    val revision by AgentCnyExchangeStore.revision.collectAsStateWithLifecycle()
     val context = LocalContext.current.applicationContext
     val cny = androidx.compose.runtime.remember(cost, recordId, revision) {
         AgentCnyExchangeStore.convert(context, cost, recordId)
@@ -36,7 +36,7 @@ internal fun AgentTokenCostSummary(summary: AgentCostSummary) {
     Text(stringResource(R.string.metrics_cost_title), style = MiuixTheme.textStyles.body1)
     if (summary.currencies.isEmpty()) Text(stringResource(R.string.metrics_cost_unknown), style = MiuixTheme.textStyles.body2)
     val context = LocalContext.current.applicationContext
-    val revision by AgentCnyExchangeStore.revision.collectAsState()
+    val revision by AgentCnyExchangeStore.revision.collectAsStateWithLifecycle()
     val converted = androidx.compose.runtime.remember(summary, revision) {
         summary.currencies.map { AgentCnyExchangeStore.convert(context, AgentTokenCost(it.currency, it.amount,
             summary.completeModels == summary.totalModels && summary.totalModels > 0)) }

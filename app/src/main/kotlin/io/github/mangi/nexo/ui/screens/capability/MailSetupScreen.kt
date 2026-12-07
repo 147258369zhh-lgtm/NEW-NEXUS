@@ -116,7 +116,7 @@ internal fun MailSetupScreen(preset: MailPreset, onBack: () -> Unit) {
     }
     MiuixScaffoldPage(title = preset.name, compactTitle = true, onBack = ::back, actions = {
         if (authorizationJob != null) {
-            NexoTextButton("取消", onClick = { authorizationJob?.cancel(); message = null })
+            NexoCompactAction("取消", onClick = { authorizationJob?.cancel(); message = null })
         } else if (isOutlook) {
             NexoCompactAction(if (account == null) "设备授权" else "重新授权", selected = true,
                 enabled = !busy && email.isNotBlank() && OutlookDeviceAuthorization.validClientId(outlookClientId.trim()),
@@ -150,8 +150,8 @@ internal fun MailSetupScreen(preset: MailPreset, onBack: () -> Unit) {
                     NexoTextField(email, { email = it.take(254) }, label = "邮箱地址", singleLine = true,
                         enabled = !busy, modifier = Modifier.fillMaxWidth())
                     if (isOutlook && registeredOutlookId == null) {
-                        NexoTextField(outlookClientId, { outlookClientId = it.take(64) }, label = "Microsoft Entra 应用客户端 ID",
-                            singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
+                        NexoTextField(outlookClientId, { outlookClientId = it.take(64) }, label = "应用客户端 ID",
+                            supportingText = "Microsoft Entra 应用客户端 ID", singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
                     } else if (!isOutlook) {
                         if (preset.login.size > 1) DialogChoicePreference("授权方式", login.label, preset.login.map { it.label },
                             preset.login.indexOf(login)) { if (!busy) { login = preset.login[it]; credential = "" } }

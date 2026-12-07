@@ -104,11 +104,18 @@ internal object AgentAccessibilityHealth {
         initialized = true
     }
 
+    /** Local-only history read for `:accessibility` process; never calls back over Binder. */
+    @Synchronized
+    fun localHistory(context: Context): AccessibilityConnectionHistory {
+        initialize(context)
+        return history.value
+    }
+
     @Synchronized
     fun snapshot(context: Context): AccessibilityHealthSnapshot {
         initialize(context)
         val connected = AgentAccessibilityBridge.isAvailable(context)
-        val resolvedHistory = if (AgentAccessibilityService.current() != null) {
+        val resolvedHistory = if (AgentAccessibilityService.current() != null || isAccessibilityProcess(context)) {
             history.value
         } else {
             AgentAccessibilityBridge.healthHistory(context) ?: history.value
@@ -117,6 +124,11 @@ internal object AgentAccessibilityHealth {
             status = classify(connected, configured(context)),
             history = resolvedHistory,
         )
+    }
+
+    private fun isAccessibilityProcess(context: Context): Boolean {
+        val proc = runCatching { android.app.Application.getProcessName() }.getOrNull().orEmpty()
+        return proc.endsWith(":accessibility") || proc == "${context.packageName}:accessibility"
     }
 
     private fun preferences(context: Context) = context.applicationContext

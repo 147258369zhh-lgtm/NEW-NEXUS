@@ -208,7 +208,7 @@ class RootShellTerminalControllerTest {
         val marker = TerminalExecutionProbe.marker()
         assertEquals("", TerminalExecutionProbe.extract(marker.take(10), marker, "user", TerminalEnvironment.ANDROID).text)
         val text = "$marker:begin\nuid=0\nprovider=sh\ncommand=sh\n$marker:end\nhello"
-        val parsed = TerminalExecutionProbe.extract(text, marker, "user", TerminalEnvironment.ALPINE)
+        val parsed = TerminalExecutionProbe.extract(text, marker, "user", TerminalEnvironment.DEBIAN)
         assertEquals("hello", parsed.text)
         assertEquals("guest", parsed.runtime!!.getString("uid_scope"))
         assertEquals("user", parsed.runtime.getString("host_identity"))
@@ -240,7 +240,7 @@ class RootShellTerminalControllerTest {
         val rootfs = temporaryFolder.newFolder("ready-rootfs")
         File(rootfs, "bin").mkdirs()
         File(rootfs, "bin/busybox").writeText("busybox")
-        File(rootfs, AlpineEnvironmentPaths.READY_MARKER).writeText("version=3.24.1\n")
+        File(rootfs, LinuxEnvironmentPaths.READY_MARKER).writeText("version=13\n")
         val readyController = RootShellTerminalController(
             logger = NoopLogger,
             linuxRootfsPath = rootfs.absolutePath,

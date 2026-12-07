@@ -10,6 +10,7 @@ import io.github.mangi.nexo.agent.terminal.TerminalPrivateStorage
 import io.github.mangi.nexo.data.model.*
 import io.github.zhh_lgtm.nexo.application.api.InMemoryCapabilityDirectory
 import io.github.zhh_lgtm.nexo.kernel.api.*
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -71,7 +72,7 @@ class ExternalArtifactCaptureTest {
             assertEquals(1, NexoArtifactLedger(context).forSubject("conversation", "chat").size)
         } finally { pool.shutdownNow() }
     }
-    @Test fun actualApiBinaryResponseKeepsItsBytesAndTheExistingHostRecordsAndSharesTheFile() {
+    @Test fun actualApiBinaryResponseKeepsItsBytesAndTheExistingHostRecordsAndSharesTheFile(): Unit = runBlocking {
         val bytes = byteArrayOf(0x25, 0x50, 0x44, 0x46, 0, -1, 12)
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             createContext("/report") { exchange ->
@@ -90,12 +91,12 @@ class ExternalArtifactCaptureTest {
             val snapshot = ApiConnectorSnapshot(listOf(ApiConnectorRunTool("api_report", stored, stored.activeActions.single())))
             val schemas = JSONArray().also(snapshot::appendModelTools)
             val binding = RunHostBinding(HostId("external-files"), listOf(ToolDescriptor("api_report", "api", "Report", "Report", "schema://report",
-                effectClass = EffectClass.READ, replayPolicy = ReplayPolicy.AUTOMATIC, timeoutMs = 10_000, hostKind = HostKind.CONNECTOR)), schemas, ApiToolExecutor(context, snapshot))
+                effectClass = EffectClass.READ, replayPolicy = ReplayPolicy.AUTOMATIC, timeoutMs = 10_000, hostKind = HostKind.CONNECTOR)), schemas, ApiToolExecutor(context, snapshot, allowPrivateEndpoints = true))
             NexoRunHosts(InMemoryCapabilityDirectory(emptyList()), listOf(binding), captureResult = { call, result ->
                 RunArtifactCapture.externalResult(context, call, result, "conversation", "original-chat")
             }).use { host ->
                 val call = AgentModelClient.ToolCall("download-report", "api_report", "{}")
-                val result = RuntimeInvocationScope.withController(owner()) { host.execute(call) }
+                val result = RuntimeInvocationScope.withControllerSuspend(owner()) { host.execute(call) }
                 val json = JSONObject(result.content)
                 assertTrue(json.toString(), json.getBoolean("ok")); assertTrue(result.files.isEmpty())
                 val saved = NexoArtifactLedger(context).forSubject("conversation", "original-chat").single()
@@ -107,7 +108,7 @@ class ExternalArtifactCaptureTest {
             }
         } finally { server.stop(0) }
     }
-    @Test fun realMcpEmbeddedResourceBecomesALocalFileButAnUnfetchedRemoteLinkDoesNot() {
+    @Test fun realMcpEmbeddedResourceBecomesALocalFileButAnUnfetchedRemoteLinkDoesNot(): Unit = runBlocking {
         McpServerRepository.init(context)
         val bytes = "MCP report body".toByteArray()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
@@ -138,7 +139,7 @@ class ExternalArtifactCaptureTest {
             val setting = McpServerSetting("mcp-files", "Files", "http://127.0.0.1:${server.address.port}/mcp", lastProtocolVersion = McpProtocolMode.LATEST)
             McpToolExecutor(McpRunSnapshot(listOf(McpRunTool("mcp_report", setting, definition, null))), available = { true }).use { executor ->
                 val call = AgentModelClient.ToolCall("mcp-download", "mcp_report", "{}")
-                val result = RuntimeInvocationScope.withController(owner()) {
+                val result = RuntimeInvocationScope.withControllerSuspend(owner()) {
                     RunArtifactCapture.externalResult(context, call, executor.execute(call), "meeting", "meeting-original")
                 }
                 assertTrue(result.content, JSONObject(result.content).getBoolean("ok"))

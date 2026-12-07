@@ -30,7 +30,7 @@ class AutomationPresentationTest {
 
     @Test fun centerAndWorkflowEditorUseExistingTheme() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
-        AgentTaskDatabase.closeForTests(); context.deleteDatabase("nexo_task.db")
+        AgentTaskDatabase.closeForTests(); io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         val db = AgentTaskDatabase.get(context)
         AutomationRepository(db).save(null, "早间行业报告", "获取行业信息并整理报告保存到文件夹", AutomationSpec(listOf(
             WorkflowStep("research", WorkflowStepKind.AGENT, "收集并核对资料", prompt = "搜索公开资料并标注来源"),
@@ -50,7 +50,7 @@ class AutomationPresentationTest {
     @Test @Config(qualifiers = "zh-rCN-w320dp-h720dp-xhdpi")
     fun candidatesAndPermissionsRemainReadableWithLargeDarkText() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
-        LearningDatabase.closeForTests(); context.deleteDatabase("nexo_learning.db")
+        LearningDatabase.closeForTests(); io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         val dao = LearningDatabase.get(context).skillEvolutionDao()
         val recipe = SkillRecipe("auto-demo", "global", "整理项目周报", "核对资料来源，生成带有核对步骤的项目周报。",
             "# 整理项目周报\n\n## 适用场景\n同类项目周报。\n\n## 执行步骤\n1. 读取授权资料并检查来源。\n2. 保存报告并重新读取核对。", "read_file\nwrite_file", state = "review", updatedAt = 1)
@@ -66,7 +66,7 @@ class AutomationPresentationTest {
             assertTrue(p.texts().contains("写入文件"))
         }
         Panel(dark = true, fontScale = 1.3f) { BoundaryToolsScreen {} }.use { p ->
-            p.await { p.texts().contains("全局工具范围") }; p.capture("tool-boundaries-narrow-dark")
+            p.await { p.texts().contains("工具权限") }; p.capture("tool-boundaries-narrow-dark")
         }
         LearningDatabase.closeForTests()
     }

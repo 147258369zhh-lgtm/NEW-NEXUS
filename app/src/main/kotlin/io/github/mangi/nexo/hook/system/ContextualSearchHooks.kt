@@ -7,10 +7,12 @@ import io.github.mangi.nexo.core.ModuleConfig
 import io.github.mangi.nexo.core.ModuleLogger
 
 import io.github.mangi.nexo.config.Prefs
+import io.github.mangi.nexo.hook.HookCircuitGuards
 import android.content.Context
 import android.os.Binder
 import android.os.IBinder
 import io.github.libxposed.api.XposedModule
+import io.github.zhh_lgtm.nexo.kernel.api.HookModuleId
 
 internal object ContextualSearchHooks {
 
@@ -42,7 +44,13 @@ internal object ContextualSearchHooks {
             hooks.skipped("system.contextual-search-config", "SystemServer.deviceHasConfigString", "未提供 Contextual Search 资源启动条件，保留尾段补启动")
             return
         }
-        hooks.intercept("system.contextual-search-config", method, "SystemServer.deviceHasConfigString") { chain ->
+        hooks.interceptGuarded(
+            moduleId = HookModuleId.VIRTUAL_DISPLAY_UNLOCK,
+            id = "system.contextual-search-config",
+            executable = method,
+            description = "SystemServer.deviceHasConfigString",
+            guard = HookCircuitGuards.contextualSearch,
+        ) { chain ->
             if (chain.getArg(1) == resourceId) true else chain.proceed()
         }
     }
@@ -77,10 +85,12 @@ internal object ContextualSearchHooks {
             startOtherServicesMethod,
             "SystemServer.startOtherServices(TimingsTraceAndSlog)"
         )
-        hooks.intercept(
+        hooks.interceptGuarded(
+            moduleId = HookModuleId.VIRTUAL_DISPLAY_UNLOCK,
             id = "system.contextual-search-bootstrap",
             executable = startOtherServicesMethod,
-            description = "SystemServer.startOtherServices"
+            description = "SystemServer.startOtherServices",
+            guard = HookCircuitGuards.contextualSearch,
         ) { chain ->
             val result = chain.proceed()
             ensureContextualSearchService(module, logger, classLoader, chain.getThisObject(), "startOtherServices")
@@ -103,10 +113,12 @@ internal object ContextualSearchHooks {
             return
         }
 
-        hooks.intercept(
+        hooks.interceptGuarded(
+            moduleId = HookModuleId.VIRTUAL_DISPLAY_UNLOCK,
             id = "system.contextual-search-package",
             executable = method,
-            description = "ContextualSearchManagerService.getContextualSearchPackageName"
+            description = "ContextualSearchManagerService.getContextualSearchPackageName",
+            guard = HookCircuitGuards.contextualSearch,
         ) { ModuleConfig.GOOGLE_PACKAGE }
     }
 
@@ -125,10 +137,12 @@ internal object ContextualSearchHooks {
             return
         }
 
-        hooks.intercept(
+        hooks.interceptGuarded(
+            moduleId = HookModuleId.VIRTUAL_DISPLAY_UNLOCK,
             id = "system.contextual-search-permission",
             executable = method,
-            description = "ContextualSearchManagerService.enforcePermission"
+            description = "ContextualSearchManagerService.enforcePermission",
+            guard = HookCircuitGuards.contextualSearch,
         ) { chain ->
             val functionName = chain.getArg(0) as? String
             if (functionName == "startContextualSearch" && isAllowedContextualSearchUid(chain.getThisObject())) {

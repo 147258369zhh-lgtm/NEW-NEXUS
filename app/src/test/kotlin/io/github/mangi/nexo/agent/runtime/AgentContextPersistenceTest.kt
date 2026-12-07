@@ -6,10 +6,12 @@ import io.github.mangi.nexo.agent.model.AgentContextSnapshot
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.data.db.NexoDatabase
 import io.github.mangi.nexo.data.repository.NexoExecutionStore
+import io.github.mangi.nexo.storage.DatabaseRegistry
 import io.github.zhh_lgtm.nexo.kernel.api.HostId
 import io.github.zhh_lgtm.nexo.kernel.api.RunMode
 import io.github.zhh_lgtm.nexo.kernel.api.RunRequest
 import io.github.zhh_lgtm.nexo.kernel.api.RunSource
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -27,18 +29,16 @@ class AgentContextPersistenceTest {
 
     @Before fun setup() {
         context = RuntimeEnvironment.getApplication()
-        NexoDatabase.closeForTests()
-        context.deleteDatabase("nexo.db")
+        DatabaseRegistry.deleteAllForTests(context)
     }
 
-    @After fun close() {
+    @After fun close() = runBlocking {
         AgentRunArchiveStore.remove(context, "context-persist")
-        NexoDatabase.closeForTests()
-        context.deleteDatabase("nexo.db")
+        DatabaseRegistry.deleteAllForTests(context)
     }
 
     @Test
-    fun committedSnapshotSurvivesDatabaseReopenAndOutboxAcknowledgement() {
+    fun committedSnapshotSurvivesDatabaseReopenAndOutboxAcknowledgement() = runBlocking {
         val request = AgentRuntimeWire.RunRequest(
             "context-persist", "", AgentModelClient.ModelConfig(
                 baseUrl = "https://example.invalid", apiKey = "fixture", model = "fixture", systemPrompt = ""),
@@ -53,7 +53,7 @@ class AgentContextPersistenceTest {
         AgentRunCheckpointStore.saveContext(context, request.runId, snapshot)
         val event = AgentEvent.ContextCompaction("op", "completed", 30_000, 2_000)
         AgentRunCheckpointStore.append(context, request.runId, 0, event)
-        NexoDatabase.closeForTests()
+        DatabaseRegistry.closeAllForTests(context)
         val checkpoint = AgentRunCheckpointStore.list(context).single()
         assertEquals(snapshot, checkpoint.contextSnapshot)
         assertEquals(AgentRuntimeWire.OP_COMPACT, checkpoint.operation)
@@ -63,7 +63,7 @@ class AgentContextPersistenceTest {
         val completed = AgentRuntimeWire.CompletedRun(request.handoff!!, result, System.currentTimeMillis())
         assertTrue(AgentRuntimeResultStore.add(context, completed))
         AgentRunArchiveStore.add(context, AgentRunArchiveStore.ArchivedRun(completed.handoff, listOf(event), result, completed.createdAt))
-        NexoDatabase.closeForTests()
+        DatabaseRegistry.closeAllForTests(context)
         assertEquals(result, AgentRuntimeResultStore.list(context).single().result)
         assertEquals(result, AgentRunArchiveStore.list(context).single().result)
         AgentRuntimeResultStore.remove(context, request.runId)
@@ -73,7 +73,7 @@ class AgentContextPersistenceTest {
     }
 
     @Test
-    fun committedTerminalReceiptRecoversWithoutPreviousRoomWrite() {
+    fun committedTerminalReceiptRecoversWithoutPreviousRoomWrite() = runBlocking {
         val runId = "terminal-" + java.util.UUID.randomUUID()
         val ledger = NexoExecutionStore.get(context)
         val handoff = AgentRuntimeWire.EntryHandoff(runId, AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE, "owner")
@@ -94,7 +94,7 @@ class AgentContextPersistenceTest {
 
             assertEquals(runId, AgentRuntimeResultStore.pendingPage(context).single().result.runId)
             assertNull(AgentPendingTerminalReceipt.read(context, runId))
-            NexoDatabase.closeForTests()
+            DatabaseRegistry.closeAllForTests(context)
             assertEquals(recovered, AgentRuntimeResultStore.readOwned(context, runId, handoff.payload))
             AgentRuntimeResultStore.remove(context, runId, handoff.source)
             assertTrue(AgentRuntimeResultStore.pendingPage(context).isEmpty())

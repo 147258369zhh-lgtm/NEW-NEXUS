@@ -14,12 +14,16 @@ import io.github.mangi.nexo.agent.accessibility.RootAccessibilityRecovery
 import io.github.mangi.nexo.agent.accessibility.RootAccessibilityRecoveryStatus
 import io.github.mangi.nexo.agent.device.DeviceLocationProvider
 import io.github.mangi.nexo.agent.device.DeviceRuntimeSnapshot
+import io.github.mangi.nexo.agent.device.privileged.NexoPrivilegedServerClient
 import io.github.mangi.nexo.agent.device.wirelessadb.WirelessAdbRuntime
 import io.github.mangi.nexo.agent.device.RootAccess
 import io.github.mangi.nexo.agent.permission.AgentPermissionPolicy
 import io.github.mangi.nexo.agent.permission.NexoAndroidPermissionRegistry
 import io.github.zhh_lgtm.nexo.approval.AgentPermissionMode
+import io.github.zhh_lgtm.nexo.kernel.api.PrivilegedServerHealth
+import io.github.zhh_lgtm.nexo.kernel.api.PrivilegedTier
 import io.github.mangi.nexo.ui.model.DeviceRuntimeUi
+import io.github.mangi.nexo.ui.model.PrivilegedControlUi
 import io.github.mangi.nexo.ui.model.RootAccessibilityRecoveryUi
 import io.github.mangi.nexo.ui.model.PermissionHealthItemUi
 import io.github.mangi.nexo.ui.model.PermissionHealthUiState
@@ -63,6 +67,11 @@ internal class PermissionHealthStore(
         scope.launch {
             AgentPermissionPolicy.modeFlow().collectLatest { mode ->
                 permissionMode = mode
+                refreshPermissionHealth()
+            }
+        }
+        scope.launch {
+            NexoPrivilegedServerClient.default().health.collectLatest {
                 refreshPermissionHealth()
             }
         }
@@ -189,6 +198,28 @@ internal class PermissionHealthStore(
     }
 }
 
+/** Runtime permissions already represented by dedicated top-level capability items. */
+internal val DEDUPED_RUNTIME_PERMISSIONS: Set<String> = setOf(
+    Manifest.permission.RECORD_AUDIO,
+    Manifest.permission.ACCESS_FINE_LOCATION,
+    Manifest.permission.ACCESS_COARSE_LOCATION,
+    Manifest.permission.READ_CALENDAR,
+    Manifest.permission.WRITE_CALENDAR,
+    Manifest.permission.POST_NOTIFICATIONS,
+)
+
+private fun PermissionStatusUi.sortPriority(): Int = when (this) {
+    PermissionStatusUi.Missing -> 0
+    PermissionStatusUi.Warning -> 1
+    PermissionStatusUi.Disabled -> 2
+    PermissionStatusUi.Available -> 3
+}
+
+internal fun List<PermissionHealthItemUi>.sortedByActionPriority(): List<PermissionHealthItemUi> =
+    withIndex()
+        .sortedWith(compareBy<IndexedValue<PermissionHealthItemUi>>({ it.value.status.sortPriority() }, { it.index }))
+        .map { it.value }
+
 private fun buildPermissionHealthState(
     context: Context, permissionMode: AgentPermissionMode, runtime: DeviceRuntimeSnapshot,
 ): PermissionHealthUiState {
@@ -202,10 +233,174 @@ private fun buildPermissionHealthState(
     val locationAccess = DeviceLocationProvider.accessState(context)
     val notificationHistoryEnabled = io.github.mangi.nexo.agent.device.AgentNotificationHistoryService.isEnabled(context)
     val usageAccessEnabled = io.github.mangi.nexo.agent.tool.AgentPersonalContextTools.hasUsageAccess(context)
+    val exactAlarmGranted = NexoAndroidPermissionRegistry.isExactAlarmGranted(context)
+    val writeSettingsGranted = NexoAndroidPermissionRegistry.isWriteSettingsGranted(context)
+    val allFilesGranted = NexoAndroidPermissionRegistry.isAllFilesGranted()
     val recovery = RootAccessibilityRecovery.state.value
+    val accessibilityItem = accessibilityPermissionHealthItem(context).let { raw ->
+        raw.copy(
+            summary = when (raw.status) {
+                PermissionStatusUi.Warning -> "服务已断开"
+                else -> ""
+            },
+            requiredForCore = true,
+        )
+    }
+    val localNetworkItem = localNetworkPermissionHealthItem(context)?.copy(
+        summary = "",
+        requiredForCore = true,
+    )
+    val privilegedClient = NexoPrivilegedServerClient.default()
+    val privilegedControl = buildPrivilegedControlUi(
+        health = runtime.privilegedServer,
+        activeTier = privilegedClient.activeTier(context),
+        rootGranted = rootEnabled,
+        rootRevoked = privilegedClient.isTierRevoked(PrivilegedTier.TIER_1_ROOT),
+        wirelessAdbReady = runtime.wirelessAdb.paired && runtime.wirelessAdb.enabled,
+        wirelessAdbRevoked = privilegedClient.isTierRevoked(PrivilegedTier.TIER_2_WIRELESS_ADB),
+        accessibilityAvailable = accessibilityItem.status == PermissionStatusUi.Available,
+    )
+
+    val coreItems = listOfNotNull(
+        PermissionHealthItemUi(
+            id = "background",
+            title = context.getString(R.string.state_background_running_permission_dde21b),
+            summary = "",
+            status = if (backgroundRunningEnabled) PermissionStatusUi.Available else PermissionStatusUi.Missing,
+            primaryActionLabel = if (backgroundRunningEnabled) null else context.getString(R.string.state_ui_to_open_13ec17),
+            requiredForCore = true,
+        ),
+        PermissionHealthItemUi(
+            id = "overlay",
+            title = context.getString(R.string.state_floating_window_permissions_076b77),
+            summary = "",
+            status = if (overlayEnabled) PermissionStatusUi.Available else PermissionStatusUi.Missing,
+            primaryActionLabel = if (overlayEnabled) null else context.getString(R.string.state_ui_to_authorize_762ec4),
+            requiredForCore = true,
+        ),
+        PermissionHealthItemUi(
+            id = "notifications",
+            title = context.getString(R.string.capability_notifications_title),
+            summary = "",
+            status = if (notificationsEnabled) PermissionStatusUi.Available else PermissionStatusUi.Disabled,
+            primaryActionLabel = if (notificationsEnabled) null else context.getString(R.string.state_ui_to_open_13ec17),
+            requiredForCore = true,
+        ),
+        PermissionHealthItemUi(
+            id = "exact_alarm",
+            title = "精确闹钟",
+            summary = "",
+            status = if (exactAlarmGranted) PermissionStatusUi.Available else PermissionStatusUi.Missing,
+            primaryActionLabel = if (exactAlarmGranted) null else context.getString(R.string.state_ui_to_open_13ec17),
+            requiredForCore = true,
+        ),
+        accessibilityItem,
+        localNetworkItem,
+    ).sortedByActionPriority()
+
+    val commonCapabilityItems = listOf(
+        PermissionHealthItemUi(
+            id = "microphone",
+            title = context.getString(R.string.compat_microphone_title),
+            summary = "",
+            status = if (microphoneEnabled) PermissionStatusUi.Available else PermissionStatusUi.Missing,
+            primaryActionLabel = if (microphoneEnabled) null else context.getString(R.string.state_ui_to_authorize_762ec4),
+            requiredForCore = false,
+        ),
+        PermissionHealthItemUi(
+            id = "location",
+            title = context.getString(R.string.state_location_permissions_b53f9c),
+            summary = when (locationAccess) {
+                DeviceLocationProvider.AccessState.FOREGROUND_ONLY -> "仅前台可用"
+                DeviceLocationProvider.AccessState.DISABLED -> "定位服务未开"
+                else -> ""
+            },
+            status = when (locationAccess) {
+                DeviceLocationProvider.AccessState.DENIED -> PermissionStatusUi.Missing
+                DeviceLocationProvider.AccessState.FOREGROUND_ONLY -> PermissionStatusUi.Warning
+                DeviceLocationProvider.AccessState.DISABLED -> PermissionStatusUi.Disabled
+                DeviceLocationProvider.AccessState.AVAILABLE -> PermissionStatusUi.Available
+            },
+            primaryActionLabel = when (locationAccess) {
+                DeviceLocationProvider.AccessState.DENIED -> context.getString(R.string.state_ui_to_authorize_762ec4)
+                DeviceLocationProvider.AccessState.FOREGROUND_ONLY -> context.getString(R.string.state_ui_go_to_settings_1f2998)
+                DeviceLocationProvider.AccessState.DISABLED -> context.getString(R.string.state_ui_to_open_13ec17)
+                DeviceLocationProvider.AccessState.AVAILABLE -> null
+            },
+            requiredForCore = false,
+        ),
+        PermissionHealthItemUi(
+            id = "calendar",
+            title = "日历访问",
+            summary = "",
+            status = if (calendarGranted) PermissionStatusUi.Available else PermissionStatusUi.Missing,
+            primaryActionLabel = if (calendarGranted) null else "授权",
+            requiredForCore = false,
+        ),
+        PermissionHealthItemUi(
+            id = "all_files",
+            title = "所有文件访问",
+            summary = "",
+            status = if (allFilesGranted) PermissionStatusUi.Available else PermissionStatusUi.Missing,
+            primaryActionLabel = if (allFilesGranted) null else "设置",
+            requiredForCore = false,
+        ),
+        PermissionHealthItemUi(
+            id = "usage_access",
+            title = context.getString(R.string.state_usage_access_20f1f8),
+            summary = "",
+            status = if (usageAccessEnabled) PermissionStatusUi.Available else PermissionStatusUi.Missing,
+            primaryActionLabel = if (usageAccessEnabled) null else context.getString(R.string.state_ui_to_authorize_762ec4),
+            requiredForCore = false,
+        ),
+        PermissionHealthItemUi(
+            id = "notification_history",
+            title = context.getString(R.string.state_notice_of_use_rights_1ae29a),
+            summary = "",
+            status = if (notificationHistoryEnabled) PermissionStatusUi.Available else PermissionStatusUi.Missing,
+            primaryActionLabel = if (notificationHistoryEnabled) null else context.getString(R.string.state_ui_to_authorize_762ec4),
+            requiredForCore = false,
+        ),
+        PermissionHealthItemUi(
+            id = "app_list",
+            title = context.getString(R.string.state_application_list_reading_135f16),
+            summary = "",
+            status = if (appListEnabled) PermissionStatusUi.Available else PermissionStatusUi.Missing,
+            primaryActionLabel = if (appListEnabled) null else context.getString(R.string.state_ui_to_open_13ec17),
+            requiredForCore = false,
+        ),
+        notificationPolicyPermissionHealthItem(
+            context.getSystemService(android.app.NotificationManager::class.java)
+                ?.isNotificationPolicyAccessGranted == true,
+        ),
+        PermissionHealthItemUi(
+            id = "write_settings",
+            title = "修改系统设置",
+            summary = "",
+            status = if (writeSettingsGranted) PermissionStatusUi.Available else PermissionStatusUi.Missing,
+            primaryActionLabel = if (writeSettingsGranted) null else "设置",
+            requiredForCore = false,
+        ),
+    ).sortedByActionPriority()
+
+    val advancedRuntimeItems = NexoAndroidPermissionRegistry.individualRuntimeSpecs
+        .filterNot { it.permission in DEDUPED_RUNTIME_PERMISSIONS }
+        .map { spec ->
+            val granted = NexoAndroidPermissionRegistry.isGranted(context, spec.permission)
+            PermissionHealthItemUi(
+                id = "${NexoAndroidPermissionRegistry.INDIVIDUAL_PERMISSION_PREFIX}${spec.permission}",
+                title = spec.title,
+                summary = "",
+                status = if (granted) PermissionStatusUi.Available else PermissionStatusUi.Missing,
+                primaryActionLabel = if (granted) null else "授权",
+                requiredForCore = false,
+            )
+        }
+        .sortedByActionPriority()
 
     return PermissionHealthUiState(
         agentPermissionMode = permissionMode,
+        privilegedControl = privilegedControl,
         rootAccessibilityRecovery = RootAccessibilityRecoveryUi(
             enabled = recovery.enabled,
             canToggle = rootEnabled || recovery.enabled,
@@ -239,145 +434,40 @@ private fun buildPermissionHealthState(
                 runtime.targetSdkInt,
             ),
         ),
-        items = listOfNotNull(
-            PermissionHealthItemUi(
-                id = "background",
-                title = context.getString(R.string.state_background_running_permission_dde21b),
-                summary = "",
-                status = if (backgroundRunningEnabled) PermissionStatusUi.Available else PermissionStatusUi.Missing,
-                primaryActionLabel = if (backgroundRunningEnabled) null else context.getString(R.string.state_ui_to_open_13ec17),
-            ),
-            PermissionHealthItemUi(
-                id = "overlay",
-                title = context.getString(R.string.state_floating_window_permissions_076b77),
-                summary = "",
-                status = if (overlayEnabled) PermissionStatusUi.Available else PermissionStatusUi.Missing,
-                primaryActionLabel = if (overlayEnabled) null else context.getString(R.string.state_ui_to_authorize_762ec4),
-            ),
-            PermissionHealthItemUi(
-                id = "app_list",
-                title = context.getString(R.string.state_application_list_reading_135f16),
-                summary = "",
-                status = if (appListEnabled) PermissionStatusUi.Available else PermissionStatusUi.Missing,
-                primaryActionLabel = if (appListEnabled) null else context.getString(R.string.state_ui_to_open_13ec17),
-            ),
-            localNetworkPermissionHealthItem(context),
-            PermissionHealthItemUi(
-                id = "microphone",
-                title = context.getString(R.string.compat_microphone_title),
-                summary = context.getString(R.string.compat_microphone_summary),
-                status = if (microphoneEnabled) PermissionStatusUi.Available else PermissionStatusUi.Missing,
-                primaryActionLabel = context.getString(R.string.state_ui_go_to_settings_1f2998),
-            ),
-            PermissionHealthItemUi(
-                id = "calendar", title = "日历访问", summary = "读取日程并创建、修改事件与提醒；未授权时只在已有 Root 授权下使用增强通道。",
-                status = if (calendarGranted) PermissionStatusUi.Available else PermissionStatusUi.Missing,
-                primaryActionLabel = if (calendarGranted) null else "授权",
-            ),
-            notificationPolicyPermissionHealthItem(
-                context.getSystemService(android.app.NotificationManager::class.java)
-                    ?.isNotificationPolicyAccessGranted == true,
-            ),
-            PermissionHealthItemUi(
-                id = "location",
-                title = context.getString(R.string.state_location_permissions_b53f9c),
-                summary = when (locationAccess) {
-                    DeviceLocationProvider.AccessState.DENIED -> context.getString(R.string.state_ui_used_to_understand_the_location_of_mobile_phones_af52e9)
-                    DeviceLocationProvider.AccessState.FOREGROUND_ONLY -> context.getString(R.string.capability_location_foreground)
-                    DeviceLocationProvider.AccessState.DISABLED -> context.getString(R.string.state_ui_system_location_service_is_turned_off_3902e7)
-                    DeviceLocationProvider.AccessState.AVAILABLE -> context.getString(R.string.state_ui_only_read_when_the_agent_calls_the_tool_8cf77b)
-                },
-                status = when (locationAccess) {
-                    DeviceLocationProvider.AccessState.DENIED -> PermissionStatusUi.Missing
-                    DeviceLocationProvider.AccessState.FOREGROUND_ONLY -> PermissionStatusUi.Warning
-                    DeviceLocationProvider.AccessState.DISABLED -> PermissionStatusUi.Disabled
-                    DeviceLocationProvider.AccessState.AVAILABLE -> PermissionStatusUi.Available
-                },
-                primaryActionLabel = when (locationAccess) {
-                    DeviceLocationProvider.AccessState.DENIED -> context.getString(R.string.state_ui_to_authorize_762ec4)
-                    DeviceLocationProvider.AccessState.FOREGROUND_ONLY -> context.getString(R.string.state_ui_go_to_settings_1f2998)
-                    DeviceLocationProvider.AccessState.DISABLED -> context.getString(R.string.state_ui_to_open_13ec17)
-                    DeviceLocationProvider.AccessState.AVAILABLE -> null
-                },
-            ),
-            PermissionHealthItemUi(
-                id = "notification_history",
-                title = context.getString(R.string.state_notice_of_use_rights_1ae29a),
-                summary = if (notificationHistoryEnabled) {
-                    context.getString(R.string.state_ui_natively_bounded_storage_of_last_7_days_of_notif_ca7f01)
-                } else {
-                    context.getString(R.string.state_ui_start_logging_searchable_notification_history_af_b36af6)
-                },
-                status = if (notificationHistoryEnabled) PermissionStatusUi.Available else PermissionStatusUi.Missing,
-                primaryActionLabel = if (notificationHistoryEnabled) null else context.getString(R.string.state_ui_to_authorize_762ec4),
-            ),
-            PermissionHealthItemUi(
-                id = "usage_access",
-                title = context.getString(R.string.state_usage_access_20f1f8),
-                summary = context.getString(R.string.state_used_to_read_recently_opened_applications_and_foregr_73e796),
-                status = if (usageAccessEnabled) PermissionStatusUi.Available else PermissionStatusUi.Missing,
-                primaryActionLabel = if (usageAccessEnabled) null else context.getString(R.string.state_ui_to_authorize_762ec4),
-            ),
-            accessibilityPermissionHealthItem(context),
-            PermissionHealthItemUi(
-                id = "write_settings",
-                title = "修改系统设置",
-                summary = "允许亮度、息屏时间和系统开关工具在获得用户授权后写入系统设置。",
-                status = if (NexoAndroidPermissionRegistry.isWriteSettingsGranted(context)) PermissionStatusUi.Available else PermissionStatusUi.Missing,
-                primaryActionLabel = if (NexoAndroidPermissionRegistry.isWriteSettingsGranted(context)) null else "设置",
-                requiredForCore = false,
-            ),
-            PermissionHealthItemUi(
-                id = "exact_alarm",
-                title = "精确闹钟",
-                summary = "允许日程和提醒工具在系统休眠时按用户设定的时间触发。",
-                status = if (NexoAndroidPermissionRegistry.isExactAlarmGranted(context)) PermissionStatusUi.Available else PermissionStatusUi.Missing,
-                primaryActionLabel = if (NexoAndroidPermissionRegistry.isExactAlarmGranted(context)) null else "设置",
-                requiredForCore = false,
-            ),
-            PermissionHealthItemUi(
-                id = "all_files",
-                title = "所有文件访问",
-                summary = "仅用于用户明确选择的电脑式文件工具；SAF 仍是默认安全入口。",
-                status = if (NexoAndroidPermissionRegistry.isAllFilesGranted()) PermissionStatusUi.Available else PermissionStatusUi.Missing,
-                primaryActionLabel = if (NexoAndroidPermissionRegistry.isAllFilesGranted()) null else "设置",
-                requiredForCore = false,
-            ),
-            PermissionHealthItemUi(
-                id = "notifications",
-                title = context.getString(R.string.capability_notifications_title),
-                summary = context.getString(R.string.capability_notifications_summary),
-                status = if (notificationsEnabled) PermissionStatusUi.Available else PermissionStatusUi.Disabled,
-                primaryActionLabel = context.getString(R.string.state_ui_go_to_settings_1f2998),
-            ),
-            PermissionHealthItemUi(
-                id = "root",
-                title = context.getString(R.string.capability_enhancements),
-                summary = runtime.root.description(context) + "\n" + context.getString(R.string.capability_optional_root),
-                status = if (rootEnabled) PermissionStatusUi.Available else PermissionStatusUi.Disabled,
-                primaryActionLabel = if (rootEnabled) null else context.getString(R.string.state_ui_to_open_13ec17),
-                requiredForCore = false,
-            ),
-        ) + NexoAndroidPermissionRegistry.individualRuntimeSpecs.map { spec ->
-            val granted = NexoAndroidPermissionRegistry.isGranted(context, spec.permission)
-            PermissionHealthItemUi(
-                id = "${NexoAndroidPermissionRegistry.INDIVIDUAL_PERMISSION_PREFIX}${spec.permission}",
-                title = spec.title,
-                summary = spec.summary,
-                status = if (granted) PermissionStatusUi.Available else PermissionStatusUi.Missing,
-                primaryActionLabel = if (granted) null else "授权",
-                requiredForCore = false,
-            )
-        }
+        items = coreItems + commonCapabilityItems + advancedRuntimeItems,
     )
 }
+
+internal fun buildPrivilegedControlUi(
+    health: PrivilegedServerHealth,
+    activeTier: PrivilegedTier,
+    rootGranted: Boolean,
+    rootRevoked: Boolean,
+    wirelessAdbReady: Boolean,
+    wirelessAdbRevoked: Boolean,
+    accessibilityAvailable: Boolean,
+): PrivilegedControlUi = PrivilegedControlUi(
+    activeTier = activeTier,
+    serverState = health.state,
+    serverTier = health.tier,
+    lastError = health.lastError,
+    rootGranted = rootGranted,
+    rootRevoked = rootRevoked || health.isTierRevoked(PrivilegedTier.TIER_1_ROOT),
+    wirelessAdbReady = wirelessAdbReady,
+    wirelessAdbRevoked = wirelessAdbRevoked || health.isTierRevoked(PrivilegedTier.TIER_2_WIRELESS_ADB),
+    accessibilityAvailable = accessibilityAvailable,
+    uid = health.uid,
+    pid = health.pid,
+    transport = health.transport,
+)
 
 internal fun notificationPolicyPermissionHealthItem(granted: Boolean) = PermissionHealthItemUi(
     id = "notification_policy",
     title = "勿扰访问",
-    summary = "允许普通权限下切换静音、振动和响铃模式。",
+    summary = "",
     status = if (granted) PermissionStatusUi.Available else PermissionStatusUi.Missing,
     primaryActionLabel = if (granted) null else "设置",
+    requiredForCore = false,
 )
 
 private fun isIgnoringBatteryOptimizations(context: Context): Boolean {

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="im_gateway_section_title">遠端 IM 閘道</string>
+    <string name="im_gateway_enable_title">IM 遠端控制</string>
+    <string name="im_gateway_state_on">已開啟</string>
+    <string name="im_gateway_state_off">已關閉</string>
+    <string name="im_gateway_channel_feishu">飛書</string>
+    <string name="im_gateway_channel_telegram">Telegram</string>
+    <string name="im_gateway_channel_webhook">Webhook</string>
+    <string name="im_gateway_allowlist_title">允許發送者</string>
+    <string name="im_gateway_allowlist_count">白名單 %1$d 人</string>
+    <string name="im_gateway_allowlist_empty">未設定白名單</string>
+    <string name="im_gateway_manage">管理</string>
+    <string name="im_gateway_relay_title">跨裝置產物中繼</string>
+    <string name="im_gateway_relay_summary_on">已開啟校驗</string>
+    <string name="im_gateway_relay_summary_off">未開啟</string>
+    <string name="im_gateway_dialog_title">白名單與金鑰</string>
+    <string name="im_gateway_sender_label">發送者 ID</string>
+    <string name="im_gateway_secret_label">驗簽金鑰</string>
+    <string name="im_gateway_secret_saved">金鑰已設定</string>
+    <string name="im_gateway_secret_unset">未設定金鑰</string>
+    <string name="im_gateway_add">新增</string>
+    <string name="im_gateway_remove">移除</string>
+    <string name="im_gateway_save">儲存</string>
+    <string name="im_gateway_close">關閉</string>
+    <string name="im_gateway_save_failed">儲存失敗</string>
+</resources>

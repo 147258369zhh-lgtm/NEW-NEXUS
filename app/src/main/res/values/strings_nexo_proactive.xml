@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="proactive_section_title">Proactive Inbox</string>
+    <string name="proactive_settings_toggle">Settings</string>
+    <string name="proactive_settings_collapse">Collapse</string>
+    <string name="proactive_empty_hint">No pending proposals</string>
+    <string name="proactive_action_scan">Digest now</string>
+    <string name="proactive_action_execute">Run</string>
+    <string name="proactive_action_snooze">Later</string>
+    <string name="proactive_action_dismiss">Dismiss</string>
+    <string name="proactive_toggle_enabled">Proactive Agent</string>
+    <string name="proactive_toggle_morning_digest">Morning Digest</string>
+    <string name="proactive_toggle_evening_digest">Evening Digest</string>
+    <string name="proactive_toggle_quiet_hours">Quiet Hours</string>
+    <string name="proactive_toggle_screenshot">Screenshot Sensing</string>
+    <string name="proactive_toggle_screenshot_summary">On-device only</string>
+    <string name="proactive_reset_demotions">Reset Muted Types</string>
+    <string name="proactive_permission_images_denied">Photo access needed</string>
+    <string name="proactive_scan_triggered">Refreshing digest</string>
+    <string name="proactive_snoozed_toast">Snoozed for 1 hour</string>
+    <string name="proactive_dismissed_toast">Dismissed</string>
+    <string name="proactive_demotions_reset_toast">Muted types reset</string>
+</resources>

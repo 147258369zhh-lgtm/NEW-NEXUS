@@ -67,7 +67,7 @@ class MemoryLearningPresentationTest {
     }
     @Test fun memoryHomeOpensAllFourLayersEvenWhenEmpty() = runBlocking {
         panel("memory-layers") { AgentMemoryScreen(AgentMemoryUiState(isLoading = false), {}) }.use { p ->
-            val layers = listOf("个人记忆", "项目记忆", "工作记忆", "知识与经验")
+            val layers = listOf("个人长期记忆", "项目记忆", "情景与事件", "工作与经验")
             p.await { p.texts().containsAll(layers + "分层记忆") }
             assertTrue(p.texts().none { it in listOf("记忆库", "文档", "策略") })
             p.capture("memory-workspace-home")
@@ -153,16 +153,16 @@ class MemoryLearningPresentationTest {
         val body = "汇报使用 Markdown，先列结论再列核对结果。"
         writeMemory(repo, topic, body)
         panel("memory-import") { AgentMemoryScreen(AgentMemoryUiState(isLoading = false), {}) }.use { p ->
-            p.click("个人记忆")
+            p.click("个人长期记忆")
             p.await { "编辑笔记" in p.descriptions() }
             p.click("变更时间线")
             p.assertInlineNote(topic, body)
             p.clickDescription("导入笔记")
-            p.assertMainPage("导入记忆", previousTitle = "个人记忆")
+            p.assertMainPage("导入记忆", previousTitle = "个人长期记忆")
             p.await { "选择 Markdown 文件" in p.texts() }
             assertTrue(p.texts().none { it == topic || it == body })
             p.memoryBack()
-            p.assertMainPage("个人记忆", previousTitle = "导入记忆")
+            p.assertMainPage("个人长期记忆", previousTitle = "导入记忆")
             p.assertInlineNote(topic, body)
         }
     }
@@ -176,14 +176,14 @@ class MemoryLearningPresentationTest {
         val old = writeMemory(repo, topic, previous)
         writeMemory(repo, topic, current, expectedVersion = old.id)
         panel("memory-large", fontScale = 1.3f) { AgentMemoryScreen(AgentMemoryUiState(isLoading = false), {}) }.use { p ->
-            p.click("个人记忆")
+            p.click("个人长期记忆")
             p.await { current in p.texts() && "编辑笔记" in p.descriptions() }
             assertFalse("The old body must not appear in the Markdown reader", previous in p.texts())
             p.click("变更时间线")
             p.assertInlineNote(topic, current)
             p.await { p.texts().any { it.startsWith("修订版本 · ") } }
             p.clickDescription("历史与管理")
-            p.assertMainPage("记忆详情", previousTitle = "个人记忆")
+            p.assertMainPage("记忆详情", previousTitle = "个人长期记忆")
             p.await { "历史版本" in p.texts() }
             assertFalse("Previous revisions must start collapsed", previous in p.texts())
             p.scrollUntil("历史版本", requireVisible = true)
@@ -193,7 +193,7 @@ class MemoryLearningPresentationTest {
             p.click("收起历史版本")
             p.await { "历史版本" in p.texts() && previous !in p.texts() }
             p.memoryBack()
-            p.assertMainPage("个人记忆", previousTitle = "记忆详情")
+            p.assertMainPage("个人长期记忆", previousTitle = "记忆详情")
             p.assertInlineNote(topic, current)
             p.scrollUntil(previous, requireVisible = true)
             p.await { p.texts().any { it.startsWith("新增版本 · ") } }
@@ -226,9 +226,9 @@ class MemoryLearningPresentationTest {
         val otherLayers = listOf(projectTitle, projectBody, workingTitle, workingBody, experienceTitle, experienceBody)
 
         panel("memory-layer") { AgentMemoryScreen(AgentMemoryUiState(isLoading = false), {}) }.use { p ->
-            p.click("个人记忆")
+            p.click("个人长期记忆")
             p.assertMarkdownReader(titles.last(), latestBody)
-            p.assertMainPage("个人记忆", previousTitle = "分层记忆")
+            p.assertMainPage("个人长期记忆", previousTitle = "分层记忆")
             assertTrue("Other layers leaked into the Markdown reader", p.texts().none { it in otherLayers })
             p.clickDescription("编辑笔记")
             p.await { p.hasSetTextAction() && "Markdown 正文" in p.texts() }
@@ -238,7 +238,7 @@ class MemoryLearningPresentationTest {
             // Swipe the reader itself, not the tabs or the scope-filter row.
             p.swipeReaderLeft(latestBody)
             p.assertInlineNote(titles.last(), latestBody)
-            p.assertMainPage("个人记忆", previousTitle = "记忆详情")
+            p.assertMainPage("个人长期记忆", previousTitle = "记忆详情")
             assertTrue("Other layers leaked into the timeline", p.texts().none { it in otherLayers })
             p.scrollUntil(bodies.first(), requireVisible = true)
             p.assertInlineNote(titles.first(), bodies.first())
@@ -277,7 +277,7 @@ class MemoryLearningPresentationTest {
             assertTrue("The project reader must exclude inactive entries and experience notes",
                 p.texts().none { it in listOf(expiredTitle, archivedTitle, experienceTitle) })
             p.memoryBack()
-            p.click("知识与经验")
+            p.click("工作与经验")
             p.assertMarkdownReader(experienceTitle, experienceBody)
             assertTrue("Project notes must not leak into experience", projectTitle !in p.texts())
             p.click("变更时间线")
@@ -329,26 +329,48 @@ class MemoryLearningPresentationTest {
         Panel(skin = AppearanceSkin.LIQUID_GLASS) { AgentMemoryScreen(AgentMemoryUiState(isLoading = false), {}) }.use { p ->
             p.await { "分层记忆" in p.texts() }
             p.capture("memory-workspace-clear")
-            p.click("个人记忆")
+            p.click("个人长期记忆")
             p.assertMarkdownReader(topic, body)
-            p.assertMainPage("个人记忆", previousTitle = "分层记忆")
+            p.assertMainPage("个人长期记忆", previousTitle = "分层记忆")
             p.capture("memory-notebook-clear")
             p.swipeReaderLeft(body)
             p.assertInlineNote(topic, body)
-            p.assertMainPage("个人记忆", previousTitle = "记忆详情")
+            p.assertMainPage("个人长期记忆", previousTitle = "记忆详情")
             p.capture("memory-note-cards-clear")
             p.memoryBack()
             p.assertMemoryHome()
-            p.click("自学 Skill")
+            p.scrollUntil("Skill 进化与版本")
+            assertTrue("Skill evolution entry should be accessible from Memory Home", "Skill 进化与版本" in p.texts())
+        }
+        Panel(skin = AppearanceSkin.LIQUID_GLASS) {
+            io.github.mangi.nexo.ui.screens.skills.MemorySkillEvolutionScreen(onBack = {})
+        }.use { p ->
             p.await { recipe.title in p.texts() }
             p.capture("memory-skill-list-clear")
             p.click(recipe.title)
-            p.assertMainPage("Skill 详情", previousTitle = "自学 Skill")
+            p.assertMainPage("Skill 详情", previousTitle = "Skill 进化与版本")
             p.await { "版本记录" in p.texts() && "v1" in p.texts() }
             p.capture("memory-skill-detail-clear")
             p.click("v1")
             p.await { "版本 v1" in p.texts() && "检查输出是否齐全。" in p.texts() }
         }
+    }
+
+    @Test fun coalaWorkspaceLayerClassifierSeparatesAllFourCognitiveTiers() {
+        fun entry(scope: String, layer: String, domain: String = "", tier: String = "") =
+            io.github.mangi.nexo.agent.memory.MemoryEntry(
+                id = "e1", scope = scope, layer = layer, topic = "主题", content = "正文内容",
+                evidence = "用户原话", source = "fixture", fingerprint = "fp",
+                status = "active", createdAt = 1L, updatedAt = 1L, tier = tier, domain = domain,
+            )
+        assertEquals(MemoryWorkspaceLayer.Personal, entry("global", "core", domain = "user", tier = "l0_core").workspaceLayer())
+        assertEquals(MemoryWorkspaceLayer.Personal, entry("global", "long_term", domain = "knowledge").workspaceLayer())
+        assertEquals(MemoryWorkspaceLayer.Episodic, entry("global", "episodic", domain = "event", tier = "l3_event").workspaceLayer())
+        assertEquals(MemoryWorkspaceLayer.Episodic, entry("global", "other", tier = "l3_event").workspaceLayer())
+        assertEquals(MemoryWorkspaceLayer.Project, entry("project:nexo", "project", domain = "project").workspaceLayer())
+        assertEquals(MemoryWorkspaceLayer.Project, entry("global", "project", domain = "project").workspaceLayer())
+        assertEquals(MemoryWorkspaceLayer.Working, entry("conversation:c1", "working", tier = "l3_event").workspaceLayer())
+        assertEquals(MemoryWorkspaceLayer.Working, entry("project:nexo", "experience", domain = "experience").workspaceLayer())
     }
 
     private suspend fun writeMemory(
@@ -363,7 +385,7 @@ class MemoryLearningPresentationTest {
 
     private fun Panel.assertMemoryHome() {
         assertMainPage("记忆与自学习", previousTitle = "变更时间线")
-        assertTrue("Back must return to the workspace layer menu", texts().containsAll(listOf("分层记忆", "个人记忆")))
+        assertTrue("Back must return to the workspace layer menu", texts().containsAll(listOf("分层记忆", "个人长期记忆")))
         assertFalse("The Markdown tab must not remain on Home", "Markdown" in texts())
     }
 

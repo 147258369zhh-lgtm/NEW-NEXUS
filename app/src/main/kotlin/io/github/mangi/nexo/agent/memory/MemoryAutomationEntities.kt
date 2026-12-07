@@ -12,7 +12,16 @@ import io.github.zhh_lgtm.nexo.memory.MemoryTier
 import kotlinx.serialization.Serializable
 
 @Serializable
-@Entity(tableName = "memory_entries", indices = [Index("scope"), Index("status"), Index("fingerprint")])
+@Entity(
+    tableName = "memory_entries",
+    indices = [
+        Index("scope"),
+        Index("status"),
+        Index("fingerprint"),
+        Index(value = ["scope", "status", "updatedAt"]),
+        Index(value = ["status", "updatedAt"]),
+    ],
+)
 data class MemoryEntry(
     @PrimaryKey override val id: String,
     override val scope: String,
@@ -123,7 +132,14 @@ internal data class MemoryEmbeddingRow(
     }
 }
 
-@Entity(tableName = "memory_jobs", indices = [Index("status"), Index("createdAt")])
+@Entity(
+    tableName = "memory_jobs",
+    indices = [
+        Index("status"),
+        Index("createdAt"),
+        Index(value = ["status", "createdAt"]),
+    ],
+)
 internal data class MemoryJob(
     @PrimaryKey val id: String,
     val source: String,

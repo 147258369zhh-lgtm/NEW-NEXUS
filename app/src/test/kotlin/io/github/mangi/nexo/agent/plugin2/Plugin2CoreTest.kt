@@ -207,13 +207,14 @@ class Plugin2CoreTest {
 
         val report = Plugin2Validator.validateDirectory(dir, devRoot)
         assertTrue(report.errors.toString(), report.ok)
-        assertEquals(6, report.warnings.size)
+        assertEquals(7, report.warnings.size)
         for (asset in listOf("nexo.js", "nexo-ui.js", "theme.css", "ui.css")) {
             assertTrue(report.warnings.any { it.endsWith("/__nexo/$asset") })
         }
+        assertTrue(report.warnings.any { it.contains("example.invalid") && it.contains("network.allowedDomains") })
         assertTrue(report.warnings.any { it.contains("extraToken") })
         assertTrue(report.warnings.any { it.contains("renamed") && it.contains("demo.validation") })
-        assertEquals(5, Plugin2Validator.validateDirectory(dir).warnings.size)
+        assertEquals(6, Plugin2Validator.validateDirectory(dir).warnings.size)
     }
 
     private fun writeManifest(dir: File, contributes: String): JSONObject {

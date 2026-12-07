@@ -26,7 +26,7 @@ internal object ModelRepository {
 
     /** Automatic discovery only adds previously unknown models; existing user settings stay intact. */
     suspend fun addDiscoveredCatalog(catalog: RemoteModelCatalog): Int = withContext(Dispatchers.IO) {
-        ProviderRepository.mutationMutex.withLock {
+        val addedCount = ProviderRepository.mutationMutex.withLock {
             val provider = requireNotNull(ProviderRepository.providerById(catalog.connection.id))
             require(provider.authMode == ProviderAuthModes.API_KEY && catalog.matches(provider)) { "服务商连接已变更" }
             val existing = provider.models.mapTo(mutableSetOf()) { it.modelId.normalizedModelId() }
@@ -38,6 +38,8 @@ internal object ModelRepository {
             if (additions.isNotEmpty()) ProviderRepository.replaceModels(provider.id, provider.models + additions)
             additions.size
         }
+        if (addedCount > 0) ProviderRepository.repairSelection()
+        addedCount
     }
     fun modelsByProviderFlow(providerId: String): Flow<List<Model>> =
         allModelsByProviderFlow(providerId).map { models ->
@@ -58,52 +60,59 @@ internal object ModelRepository {
             ?.sortedBy { it.sortOrder }
             .orEmpty()
 
-    suspend fun saveModel(providerId: String, draft: Model): Model = ProviderRepository.mutationMutex.withLock {
-        val models = currentModels(providerId)
-        val modelId = draft.modelId.trim()
-        val displayName = draft.displayName.trim()
-        require(modelId.isNotEmpty()) { "Model ID 不能为空" }
-        require(displayName.isNotEmpty()) { "展示名称不能为空" }
-        require(draft.contextWindowOverride == null || draft.contextWindowOverride > 0) {
-            "上下文长度必须是正整数"
-        }
-        require(
-            models.none { existing ->
-                existing.id != draft.id && existing.modelId.trim().equals(modelId, ignoreCase = true)
+    suspend fun saveModel(providerId: String, draft: Model): Model {
+        var shouldRepair = false
+        val saved = ProviderRepository.mutationMutex.withLock {
+            val models = currentModels(providerId)
+            val modelId = draft.modelId.trim()
+            val displayName = draft.displayName.trim()
+            require(modelId.isNotEmpty()) { "Model ID 不能为空" }
+            require(displayName.isNotEmpty()) { "展示名称不能为空" }
+            require(draft.contextWindowOverride == null || draft.contextWindowOverride > 0) {
+                "上下文长度必须是正整数"
             }
-        ) { "Model ID 已存在" }
+            require(
+                models.none { existing ->
+                    existing.id != draft.id && existing.modelId.trim().equals(modelId, ignoreCase = true)
+                }
+            ) { "Model ID 已存在" }
 
-        val existing = models.firstOrNull { it.id == draft.id }
-        val saved = if (existing == null) {
-            draft.withNewChatDefaults().copy(
-                id = draft.id.ifBlank(::newId),
-                modelId = modelId,
-                displayName = displayName,
-                isBuiltIn = false,
-                sortOrder = (models.maxOfOrNull { it.sortOrder } ?: -1) + 1,
-                source = draft.source,
-            )
-        } else {
-            draft.copy(
-                id = existing.id,
-                modelId = modelId,
-                displayName = displayName,
-                isBuiltIn = existing.isBuiltIn,
-                sortOrder = existing.sortOrder,
-                source = existing.source,
-                createdAt = existing.createdAt,
-            )
-        }
-        ProviderRepository.replaceModels(
-            providerId,
-            models.filterNot { it.id == saved.id } + saved,
-        )
-        if (existing != null && existing.copy(displayName = saved.displayName) != saved) {
-            withContext(Dispatchers.IO) {
-                ProviderConnectionHealthStore.clearModel(SettingsDataStore.applicationContext(), providerId, saved.id)
+            val existing = models.firstOrNull { it.id == draft.id }
+            val result = if (existing == null) {
+                draft.withNewChatDefaults().copy(
+                    id = draft.id.ifBlank(::newId),
+                    modelId = modelId,
+                    displayName = displayName,
+                    isBuiltIn = false,
+                    sortOrder = (models.maxOfOrNull { it.sortOrder } ?: -1) + 1,
+                    source = draft.source,
+                )
+            } else {
+                draft.copy(
+                    id = existing.id,
+                    modelId = modelId,
+                    displayName = displayName,
+                    isBuiltIn = existing.isBuiltIn,
+                    sortOrder = existing.sortOrder,
+                    source = existing.source,
+                    createdAt = existing.createdAt,
+                )
             }
+            ProviderRepository.replaceModels(
+                providerId,
+                models.filterNot { it.id == result.id } + result,
+            )
+            if (existing != null && existing.copy(displayName = result.displayName) != result) {
+                withContext(Dispatchers.IO) {
+                    ProviderConnectionHealthStore.clearModel(SettingsDataStore.applicationContext(), providerId, result.id)
+                }
+            }
+            shouldRepair = (existing == null && result.isEnabled) ||
+                (existing != null && existing.isEnabled != result.isEnabled)
+            result
         }
-        saved
+        if (shouldRepair) ProviderRepository.repairSelection()
+        return saved
     }
 
     suspend fun deleteModel(providerId: String, modelId: String) {

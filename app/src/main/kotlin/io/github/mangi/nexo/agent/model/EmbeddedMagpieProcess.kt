@@ -48,14 +48,14 @@ internal object EmbeddedMagpieProcess {
             !EmbeddedMagpieConnection.validEndpoint(base) || !EmbeddedMagpieConnection.validKey(config.apiKey) ||
             !EmbeddedMagpieConnection.validModel(config.model) || config.customHeaders.isNotEmpty() ||
             config.customBody.isNotEmpty() || config.extraBodyJson.isNotBlank()
-        ) throw unavailable("喜鹊内核需要 HTTPS API 地址、API Key 和有效模型；不支持自定义请求头或请求体。")
+        ) throw unavailable("网关内核需要 HTTPS API 地址、API Key 和有效模型；不支持自定义请求头或请求体。")
         val context = SettingsDataStore.applicationContext()
         val binary = File(context.applicationInfo.nativeLibraryDir, "libnexo_magpie_exec.so")
-        if (!binary.isFile || !binary.canExecute()) throw unavailable("当前安装包缺少可执行的喜鹊内核。")
+        if (!binary.isFile || !binary.canExecute()) throw unavailable("当前安装包缺少可执行的网关内核。")
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12)
         while (!slots.tryAcquire(100, TimeUnit.MILLISECONDS)) {
             controller.throwIfCancelled()
-            if (System.nanoTime() >= deadline) throw unavailable("喜鹊内核正在处理其他请求，请稍后重试。")
+            if (System.nanoTime() >= deadline) throw unavailable("网关内核正在处理其他请求，请稍后重试。")
         }
         try {
             controller.throwIfCancelled()
@@ -64,7 +64,7 @@ internal object EmbeddedMagpieProcess {
             val dir = try {
                 java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "magpie-").toFile()
             } catch (_: IOException) {
-                throw unavailable("无法初始化喜鹊内核的私有工作目录。")
+                throw unavailable("无法初始化网关内核的私有工作目录。")
             }
             val capability = randomCapability()
             val process: Process = try {
@@ -83,7 +83,7 @@ internal object EmbeddedMagpieProcess {
                     }.start()
             } catch (_: IOException) {
                 dir.deleteRecursively()
-                throw unavailable("无法启动喜鹊内核，请检查安装包与设备架构。")
+                throw unavailable("无法启动网关内核，请检查安装包与设备架构。")
             }
             val binding = controller.register { process.destroyForcibly() }
             try {
@@ -99,15 +99,15 @@ internal object EmbeddedMagpieProcess {
                 val line = try {
                     hello.get(8, TimeUnit.SECONDS)
                 } catch (_: TimeoutException) {
-                    throw unavailable("喜鹊内核启动超时。")
+                    throw unavailable("网关内核启动超时。")
                 } catch (_: ExecutionException) {
-                    throw unavailable("喜鹊内核在启动时退出或未完成握手。")
+                    throw unavailable("网关内核在启动时退出或未完成握手。")
                 } finally {
                     hello.cancel(true)
                 }
                 controller.throwIfCancelled()
                 val port = EmbeddedMagpieConnection.portFromHandshake(line)
-                    ?: throw unavailable("喜鹊内核握手失败或版本不匹配。")
+                    ?: throw unavailable("网关内核握手失败或版本不匹配。")
                 return consume(Session(port, capability))
             } catch (failure: Exception) {
                 controller.throwIfCancelled()
@@ -131,16 +131,16 @@ internal object EmbeddedMagpieProcess {
         val lookup = try {
             dns.submit<List<String>> { Dns.SYSTEM.lookup(host).mapNotNull { it.hostAddress }.distinct().take(32) }
         } catch (_: java.util.concurrent.RejectedExecutionException) {
-            throw unavailable("喜鹊内核正在解析其他服务商地址，请稍后重试。")
+            throw unavailable("网关内核正在解析其他服务商地址，请稍后重试。")
         }
         val binding = controller.register { lookup.cancel(true) }
         try {
             return lookup.get(8, TimeUnit.SECONDS).takeIf { it.isNotEmpty() }
-                ?: throw unavailable("喜鹊内核无法解析服务商地址。")
+                ?: throw unavailable("网关内核无法解析服务商地址。")
         } catch (_: ExecutionException) {
-            throw unavailable("喜鹊内核无法解析服务商地址。")
+            throw unavailable("网关内核无法解析服务商地址。")
         } catch (_: TimeoutException) {
-            throw unavailable("喜鹊内核解析服务商地址超时。")
+            throw unavailable("网关内核解析服务商地址超时。")
         } catch (cancelled: java.util.concurrent.CancellationException) {
             controller.throwIfCancelled()
             throw cancelled

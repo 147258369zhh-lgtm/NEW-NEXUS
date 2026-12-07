@@ -55,7 +55,10 @@ private fun McpServerSetting.toInstalledConnection(now: Long): McpInstalledConne
         activeToolCount = activeTools.size,
         toolCount = tools.size,
         endpointLabel = if (stdio) stdioCommand else url,
-        stdioExecutionLabel = if (stdio) mcpExecutionLabel(executionTarget, linuxBackend) else null,
+        stdioExecutionLabel = if (stdio) {
+            val env = mcpExecutionLabel(executionTarget, linuxBackend)
+            if (enabled) "$env · 温会话" else env
+        } else null,
     )
 }
 

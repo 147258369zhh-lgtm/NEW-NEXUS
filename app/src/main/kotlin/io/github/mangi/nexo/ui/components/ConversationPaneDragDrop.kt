@@ -10,6 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -93,8 +94,10 @@ internal class PaneDragSession {
 internal data class PaneDropArea(val destination: PaneDropDestination, val bounds: Rect)
 
 internal val LocalPaneDrag = staticCompositionLocalOf<PaneDragSession?> { null }
-internal val LocalPaneDestinations = staticCompositionLocalOf<Map<ConversationSubject, PaneDropDestination>> { emptyMap() }
+internal val LocalPaneDestinations = compositionLocalOf<Map<ConversationSubject, PaneDropDestination>> { emptyMap() }
 private const val PaneDragLabel = "nexo-pane-item"
+
+private class PaneBoundsHolder(var value: Rect = Rect.Zero)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -145,15 +148,17 @@ private suspend fun AwaitPointerEventScope.awaitPaneTapRelease(down: PointerInpu
 @Composable
 internal fun Modifier.paneDropTarget(destination: PaneDropDestination): Modifier {
     val session = LocalPaneDrag.current ?: return this
-    var bounds by remember { mutableStateOf(Rect.Zero) }
+    // 坐标由滚动与侧栏推移动态更新，绝不能写入 Snapshot State，否则每帧滚动都会触发全部行重组。
+    val boundsHolder = remember { PaneBoundsHolder() }
     val targetKey = remember { Any() }
     val currentDestination by rememberUpdatedState(destination)
     val accent = MiuixTheme.colorScheme.primary
-    SideEffect { session.targets[targetKey] = PaneDropArea(destination, bounds) }
+    SideEffect { session.targets[targetKey] = PaneDropArea(destination, boundsHolder.value) }
     DisposableEffect(session, targetKey) { onDispose { session.targets.remove(targetKey) } }
     return onGloballyPositioned {
-        bounds = it.boundsInRoot()
-        session.targets[targetKey] = PaneDropArea(currentDestination, bounds)
+        val rect = it.boundsInRoot()
+        boundsHolder.value = rect
+        session.targets[targetKey] = PaneDropArea(currentDestination, rect)
     }
         .drawWithContent {
             drawContent()

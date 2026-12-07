@@ -9,6 +9,7 @@ import io.github.zhh_lgtm.nexo.voice.VoiceBargeInDetector
 import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
@@ -94,118 +95,119 @@ internal class SpeechBargeInMonitor(private val context: Context,
             }
             try { Thread.sleep(10) } catch (_: InterruptedException) { return }
         }
-        try { kotlinx.coroutines.runBlocking { BackgroundWakeWordRuntime.yieldMicrophone() } }
-        catch (_: Exception) {
-            CAPTURING.set(false)
-            postArmed(onArmed, BargeInMonitorStatus(false, reason = "唤醒麦克风尚未释放")); return
-        }
-        val audio = createRecord()
-        if (audio == null) {
-            CAPTURING.set(false)
-            postArmed(onArmed, BargeInMonitorStatus(canHearUser = false, reason = "麦克风不可用"))
-            return
-        }
-        record = audio
-        val attached = mutableListOf<AudioEffect>()
-        val names = mutableListOf<String>()
-        var frameIndex = 0
-        var captureError: Throwable? = null
+        var commModeEntered = false
         try {
-            if (stopping) return
-            if (audio.state != AudioRecord.STATE_INITIALIZED) {
-                postArmed(onArmed, BargeInMonitorStatus(canHearUser = false, reason = "麦克风初始化失败"))
+            enterCommunicationMode(context)
+            commModeEntered = true
+            val audio = createRecord()
+            if (audio == null) {
+                postArmed(onArmed, BargeInMonitorStatus(canHearUser = false, reason = "麦克风不可用"))
                 return
             }
-            val session = runCatching { audio.audioSessionId }.getOrDefault(0)
-            if (session != 0) {
-                attach(AcousticEchoCanceler.create(session), "AEC", attached, names)
-                attach(NoiseSuppressor.create(session), "NS", attached, names)
-                attach(AutomaticGainControl.create(session), "AGC", attached, names)
-            }
-            // AEC 是自动打断的前提；缺了它宁可只保留手动打断。
-            if (requireEchoCancellation && names.none { it == "AEC" } && !conservativeWithoutEcho) {
+            record = audio
+            val attached = mutableListOf<AudioEffect>()
+            val names = mutableListOf<String>()
+            var frameIndex = 0
+            var captureError: Throwable? = null
+            try {
+                if (stopping) return
+                if (audio.state != AudioRecord.STATE_INITIALIZED) {
+                    postArmed(onArmed, BargeInMonitorStatus(canHearUser = false, reason = "麦克风初始化失败"))
+                    return
+                }
+                val session = runCatching { audio.audioSessionId }.getOrDefault(0)
+                if (session != 0) {
+                    attach(AcousticEchoCanceler.create(session), "AEC", attached, names)
+                    attach(NoiseSuppressor.create(session), "NS", attached, names)
+                    attach(AutomaticGainControl.create(session), "AGC", attached, names)
+                }
+                // AEC 是自动打断的前提；缺了它宁可只保留手动打断。
+                if (requireEchoCancellation && names.none { it == "AEC" } && !conservativeWithoutEcho) {
+                    postArmed(
+                        onArmed,
+                        BargeInMonitorStatus(
+                            canHearUser = false,
+                            effects = names.joinToString("+"),
+                            reason = "设备未提供回声消除",
+                        ),
+                    )
+                    return
+                }
+                audio.startRecording()
+                if (audio.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                    postArmed(onArmed, BargeInMonitorStatus(canHearUser = false, reason = "麦克风被占用"))
+                    return
+                }
+                detector.reset(SystemClock.elapsedRealtime())
+                conservativeDetector.reset(SystemClock.elapsedRealtime())
                 postArmed(
                     onArmed,
-                    BargeInMonitorStatus(
-                        canHearUser = false,
-                        effects = names.joinToString("+"),
-                        reason = "设备未提供回声消除",
-                    ),
+                    BargeInMonitorStatus(canHearUser = true, effects = names.joinToString("+"),
+                        reason = if (requireEchoCancellation && names.none { it == "AEC" }) "使用增强门槛，设备未提供回声消除" else null),
                 )
-                return
-            }
-            audio.startRecording()
-            if (audio.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-                postArmed(onArmed, BargeInMonitorStatus(canHearUser = false, reason = "麦克风被占用"))
-                return
-            }
-            detector.reset(SystemClock.elapsedRealtime())
-            conservativeDetector.reset(SystemClock.elapsedRealtime())
-            postArmed(
-                onArmed,
-                BargeInMonitorStatus(canHearUser = true, effects = names.joinToString("+"),
-                    reason = if (requireEchoCancellation && names.none { it == "AEC" }) "使用增强门槛，设备未提供回声消除" else null),
-            )
-            val frame = ByteArray(FRAME_BYTES)
-            var speech = false
-            var silentAt = -1L
-            var playing = playbackActive()
-            var triggerDeadline = Long.MAX_VALUE
-            while (!stopping) {
-                val count = audio.read(frame, 0, frame.size)
-                if (count <= 0) {
-                    if (stopping) break
-                    throw IllegalStateException("Microphone capture stopped")
-                }
-                if (count % 2 != 0) throw IllegalStateException("Unaligned microphone PCM")
-                onPcm?.invoke(frame.copyOf(count))
-                synchronized(handoffLock) {
-                    val bytes = frame.copyOf(count)
-                    val capture = handoff
-                    if (capture == null) preroll.add(bytes) else capture.offer(bytes)
-                }
-                val rms = rms(frame, count)
-                // 50 帧/秒的电平不必逐帧推给界面，三帧一次足够顺滑。
-                if (frameIndex++ % LEVEL_STRIDE == 0) postLevel(onLevel, rms)
-                val now = SystemClock.elapsedRealtime()
-                if (triggered && !continuousEdges) {
-                    if (handoff == null && now >= triggerDeadline) break
-                    continue
-                }
-                val currentPlayback = playbackActive()
-                if (continuousEdges && currentPlayback != playing && !speech) { detector.reset(now); conservativeDetector.reset(now) }
-                playing = currentPlayback
-                if (continuousEdges && speech) {
-                    if (rms >= .006f) silentAt = -1 else if (silentAt < 0) silentAt = now
-                    val silenceMs = continuousSilenceMs()
-                    if (silenceMs > 0 && silentAt >= 0 && now - silentAt >= silenceMs.coerceAtLeast(600)) {
-                        speech = false; silentAt = -1; detector.reset(now); conservativeDetector.reset(now)
-                        mainHandler.post { if (!stopping) onSpeechEnded() }
+                val frame = ByteArray(FRAME_BYTES)
+                var speech = false
+                var silentAt = -1L
+                var playing = playbackActive()
+                var triggerDeadline = Long.MAX_VALUE
+                while (!stopping) {
+                    val count = audio.read(frame, 0, frame.size)
+                    if (count <= 0) {
+                        if (stopping) break
+                        throw IllegalStateException("Microphone capture stopped")
                     }
-                } else if ((if (conservativeWithoutEcho && playing && names.none { it == "AEC" }) conservativeDetector else detector).observe(rms, now)) {
-                    AndroidAgentLogger.info("Nexo speech barge-in detected: rms=$rms")
-                    triggered = true
-                    triggerDeadline = now + 1_000
-                    mainHandler.post { if (!stopping) onTriggered() }
-                    if (continuousEdges) { speech = true; silentAt = -1 }
+                    if (count % 2 != 0) throw IllegalStateException("Unaligned microphone PCM")
+                    onPcm?.invoke(frame.copyOf(count))
+                    synchronized(handoffLock) {
+                        val bytes = frame.copyOf(count)
+                        val capture = handoff
+                        if (capture == null) preroll.add(bytes) else capture.offer(bytes)
+                    }
+                    val rms = rms(frame, count)
+                    // 50 帧/秒的电平不必逐帧推给界面，三帧一次足够顺滑。
+                    if (frameIndex++ % LEVEL_STRIDE == 0) postLevel(onLevel, rms)
+                    val now = SystemClock.elapsedRealtime()
+                    if (triggered && !continuousEdges) {
+                        if (handoff == null && now >= triggerDeadline) break
+                        continue
+                    }
+                    val currentPlayback = playbackActive()
+                    if (continuousEdges && currentPlayback != playing && !speech) { detector.reset(now); conservativeDetector.reset(now) }
+                    playing = currentPlayback
+                    if (continuousEdges && speech) {
+                        if (rms >= .006f) silentAt = -1 else if (silentAt < 0) silentAt = now
+                        val silenceMs = continuousSilenceMs()
+                        if (silenceMs > 0 && silentAt >= 0 && now - silentAt >= silenceMs.coerceAtLeast(600)) {
+                            speech = false; silentAt = -1; detector.reset(now); conservativeDetector.reset(now)
+                            mainHandler.post { if (!stopping) onSpeechEnded() }
+                        }
+                    } else if ((if (conservativeWithoutEcho && playing && names.none { it == "AEC" }) conservativeDetector else detector).observe(rms, now)) {
+                        AndroidAgentLogger.info("Nexo speech barge-in detected: rms=$rms")
+                        triggered = true
+                        triggerDeadline = now + 1_000
+                        mainHandler.post { if (!stopping) onTriggered() }
+                        if (continuousEdges) { speech = true; silentAt = -1 }
+                    }
                 }
-            }
-        } catch (failure: Throwable) {
-            if (!stopping) captureError = failure
-            if (!stopping) mainHandler.post { if (!stopping) onFailure(failure.javaClass.simpleName) }
-            AndroidAgentLogger.warnThrottled("nexo_speech_barge_in_failed") {
-                "Nexo speech barge-in monitor failed: type=${failure.javaClass.simpleName}"
+            } catch (failure: Throwable) {
+                if (!stopping) captureError = failure
+                if (!stopping) mainHandler.post { if (!stopping) onFailure(failure.javaClass.simpleName) }
+                AndroidAgentLogger.warnThrottled("nexo_speech_barge_in_failed") {
+                    "Nexo speech barge-in monitor failed: type=${failure.javaClass.simpleName}"
+                }
+            } finally {
+                attached.forEach { effect -> runCatching { effect.release() } }
+                runCatching { audio.stop() }
+                runCatching { audio.release() }
+                if (record === audio) record = null
+                synchronized(handoffLock) {
+                    stopping = true
+                    handoff?.sourceClosed(captureError)
+                    preroll.drain()
+                }
             }
         } finally {
-            attached.forEach { effect -> runCatching { effect.release() } }
-            runCatching { audio.stop() }
-            runCatching { audio.release() }
-            if (record === audio) record = null
-            synchronized(handoffLock) {
-                stopping = true
-                handoff?.sourceClosed(captureError)
-                preroll.drain()
-            }
+            if (commModeEntered) leaveCommunicationMode(context)
             CAPTURING.set(false)
         }
     }
@@ -265,6 +267,40 @@ internal class SpeechBargeInMonitor(private val context: Context,
     }
 
     companion object {
+        private val communicationModeLock = Any()
+        private var communicationModeDepth = 0
+        private var savedAudioMode: Int = AudioManager.MODE_NORMAL
+        @Volatile private var communicationModeActive = false
+
+        internal val isCommunicationCaptureActive: Boolean get() = communicationModeActive
+
+        internal fun enterCommunicationMode(context: Context) {
+            synchronized(communicationModeLock) {
+                if (communicationModeDepth == 0) {
+                    val manager = (context.applicationContext ?: context).getSystemService(AudioManager::class.java)
+                    val current = runCatching { manager?.mode }.getOrNull() ?: AudioManager.MODE_NORMAL
+                    savedAudioMode = if (current == AudioManager.MODE_IN_COMMUNICATION) AudioManager.MODE_NORMAL else current
+                    runCatching { manager?.mode = AudioManager.MODE_IN_COMMUNICATION }
+                }
+                communicationModeDepth++
+                communicationModeActive = true
+            }
+        }
+
+        internal fun leaveCommunicationMode(context: Context) {
+            synchronized(communicationModeLock) {
+                if (communicationModeDepth <= 0) return
+                communicationModeDepth--
+                if (communicationModeDepth == 0) {
+                    communicationModeActive = false
+                    val manager = (context.applicationContext ?: context).getSystemService(AudioManager::class.java)
+                    val restoreTo = if (savedAudioMode == AudioManager.MODE_IN_COMMUNICATION) AudioManager.MODE_NORMAL else savedAudioMode
+                    runCatching { manager?.mode = restoreTo }
+                    savedAudioMode = AudioManager.MODE_NORMAL
+                }
+            }
+        }
+
         internal suspend fun awaitCaptureReleased(timeoutMs: Long = 1_200) {
             kotlinx.coroutines.withTimeout(timeoutMs) {
                 while (CAPTURING.get()) kotlinx.coroutines.delay(10)

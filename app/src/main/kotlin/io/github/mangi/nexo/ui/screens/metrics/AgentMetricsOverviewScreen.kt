@@ -9,6 +9,7 @@ import io.github.zhh_lgtm.nexo.metrics.MetricModel
 import io.github.zhh_lgtm.nexo.metrics.MetricOverview
 import io.github.zhh_lgtm.nexo.metrics.MetricRun
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -33,10 +34,8 @@ import io.github.mangi.nexo.data.repository.ProviderRepository
 import io.github.mangi.nexo.ui.components.*
 import io.github.mangi.nexo.ui.metrics.FailureAttributionCard
 import io.github.mangi.nexo.ui.metrics.ModelEfficiencyComparisonCard
-import io.github.mangi.nexo.ui.metrics.UnifiedKpiSummaryCard
 import io.github.mangi.nexo.ui.metrics.aggregateFailureAttributions
 import io.github.mangi.nexo.ui.metrics.aggregateModelEfficiency
-import io.github.mangi.nexo.ui.metrics.buildUnifiedKpiSummary
 import java.text.DateFormat
 import java.text.NumberFormat
 import java.time.LocalDate
@@ -85,14 +84,23 @@ internal fun AgentMetricsScreen(onBack: () -> Unit, onOpenRun: (String) -> Unit,
     var selectedWindowStart by rememberSaveable { mutableStateOf<Long?>(null) }
     var selectedWindowEnd by rememberSaveable { mutableStateOf<Long?>(null) }
     var filtersOpen by remember { mutableStateOf(false) }
+    var managementOpen by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    var trendTokenMode by rememberSaveable { mutableStateOf(true) }
-    LaunchedEffect(selectedTab) { if (selectedTab !in 0..2) selectedTab = 0 }
-    val overviewListState = rememberLazyListState()
-    val historyListState = rememberLazyListState()
-    val managementListState = rememberLazyListState()
+    var focusedHeatmapWindow by remember(period, source, model, provider, status) {
+        mutableStateOf<Triple<Long, Long, String>?>(null)
+    }
+    var runsExpanded by rememberSaveable { mutableStateOf(true) }
+    var runSearch by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(selectedTab) { if (selectedTab !in 0..3) selectedTab = 0 }
+    val costActivityListState = rememberLazyListState()
+    val modelEffListState = rememberLazyListState()
+    val taskRunListState = rememberLazyListState()
+    val runDetailListState = rememberLazyListState()
+    val dailyRollups by remember(context, reload) {
+        RunMetricsActions.dailyRollups(context).catch { emit(emptyList()) }
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val allLabel = stringResource(R.string.metrics_filter_all)
     val statuses = listOf(AgentMetricStatus.RUNNING, AgentMetricStatus.SUCCEEDED, AgentMetricStatus.FAILED, AgentMetricStatus.CANCELLED, AgentMetricStatus.INTERRUPTED, AgentMetricStatus.LEGACY)
     val today = LocalDate.now()
@@ -134,7 +142,7 @@ internal fun AgentMetricsScreen(onBack: () -> Unit, onOpenRun: (String) -> Unit,
     }
     LaunchedEffect(source, model, provider, status) { selectedDay = null; selectedEndDay = null; selectedWindowStart = null; selectedWindowEnd = null }
     val activeFilters = listOf(source, model, provider, status).count { it != null }
-    val modelRequestStatistics = if (selectedTab == 0) {
+    val modelRequestStatistics = run {
         val samples by remember(context, reload) {
             RunMetricsActions.queries(context).modelRequestSamples().catch { emit(emptyList()) }
         }.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -149,9 +157,9 @@ internal fun AgentMetricsScreen(onBack: () -> Unit, onOpenRun: (String) -> Unit,
             }
         }
         requestStats?.takeIf { projectionReady && it.first == filters }?.second.orEmpty()
-    } else emptyList()
+    }
 
-    val phaseStats = if (selectedTab == 0 && !invalidCustom) {
+    val phaseStats = if (selectedTab == 2 && !invalidCustom) {
         val zone = java.time.ZoneId.systemDefault()
         val start = when (period) {
             0 -> today
@@ -169,7 +177,7 @@ internal fun AgentMetricsScreen(onBack: () -> Unit, onOpenRun: (String) -> Unit,
     } else emptyList()
 
     val localSamples by remember(context, reload) {
-        RunMetricsActions.localModelSamples(context, limit = 200).catch { emit(emptyList()) }
+        RunMetricsActions.localModelSamples(context, limit = 1000).catch { emit(emptyList()) }
     }.collectAsStateWithLifecycle(initialValue = emptyList())
     val liveLocalRuntime by RunMetricsActions.liveLocalRuntime().collectAsStateWithLifecycle()
     val filteredLocalSamples = remember(localSamples, ids, projectionReady) {
@@ -181,25 +189,102 @@ internal fun AgentMetricsScreen(onBack: () -> Unit, onOpenRun: (String) -> Unit,
     val modelEfficiencyRows = remember(selectedModels, modelRequestStatistics) {
         aggregateModelEfficiency(selectedModels, modelRequestStatistics)
     }
+    val exchangeRev by AgentCnyExchangeStore.revision.collectAsStateWithLifecycle()
+    val precomputedCosts by produceState(
+        initialValue = Triple(emptyMap<String, String>(), emptyMap<Int, Double>(), emptyList<ModelCostRankRow>()),
+        filtered, modelsByRun, timeline, selectedModels, providerNames, exchangeRev,
+    ) {
+        value = withContext(Dispatchers.IO) {
+            val appCtx = context.applicationContext
+            val costLabels = hashMapOf<String, String>()
+            val costNums = hashMapOf<String, Double>()
+            for (run in filtered) {
+                val runModels = modelsByRun[run.recordId].orEmpty()
+                if (runModels.isEmpty()) continue
+                val est = runCatching { AgentCnyExchangeStore.estimate(appCtx, runModels) }.getOrNull()
+                if (est?.amount != null) {
+                    costLabels[run.recordId] = cnyAmountText(est.amount!!) + if (est.complete) "" else " · 部分"
+                    costNums[run.recordId] = est.amount!!.toDouble()
+                }
+            }
+            val zone = java.time.ZoneId.systemDefault()
+            val bucketCosts = hashMapOf<Int, Double>()
+            timeline.buckets.forEachIndexed { idx, bucket ->
+                val bStart = bucket.start.atZone(zone).toInstant().toEpochMilli()
+                val bEnd = bucket.endExclusive.atZone(zone).toInstant().toEpochMilli()
+                var sum = 0.0
+                for (run in filtered) {
+                    if (metricRunStartedInWindow(run, bStart, bEnd)) {
+                        sum += costNums[run.recordId] ?: 0.0
+                    }
+                }
+                if (sum > 0.0) bucketCosts[idx] = sum
+            }
+            val rank = computeModelCostRanking(appCtx, selectedModels, providerNames)
+            Triple(costLabels, bucketCosts, rank)
+        }
+    }
+    val runCostLabels = precomputedCosts.first
+    val bucketCostCny = precomputedCosts.second
+    val modelCostRanking = precomputedCosts.third
+    val cacheSavingsCny by produceState(0.0, selectedModels, exchangeRev) {
+        value = withContext(Dispatchers.IO) { estimateCacheSavingsCny(context.applicationContext, selectedModels) }
+    }
+    val todayFallbackCny = remember(filtered, runCostLabels, today) {
+        var total = 0.0
+        for (run in filtered) {
+            val d = AgentMetricsActivity.knownDate(run.startedAt)
+            if (d == today) {
+                val models = modelsByRun[run.recordId].orEmpty()
+                val est = runCatching { AgentCnyExchangeStore.estimate(context.applicationContext, models) }.getOrNull()
+                total += est?.amount?.toDouble() ?: 0.0
+            }
+        }
+        total
+    }
+    val monthFallbackCny = remember(filtered, runCostLabels, today) {
+        val firstOfMonth = today.withDayOfMonth(1)
+        var total = 0.0
+        for (run in filtered) {
+            val d = AgentMetricsActivity.knownDate(run.startedAt)
+            if (d != null && !d.isBefore(firstOfMonth)) {
+                val models = modelsByRun[run.recordId].orEmpty()
+                val est = runCatching { AgentCnyExchangeStore.estimate(context.applicationContext, models) }.getOrNull()
+                total += est?.amount?.toDouble() ?: 0.0
+            }
+        }
+        total
+    }
+    val searchedShown = remember(shown, runSearch, providerNames) {
+        val needle = runSearch.trim()
+        if (needle.isEmpty()) shown
+        else shown.filter { run ->
+            run.modelName.contains(needle, ignoreCase = true) ||
+                run.modelId.contains(needle, ignoreCase = true) ||
+                (providerNames[run.providerId] ?: run.providerId).contains(needle, ignoreCase = true) ||
+                run.source.contains(needle, ignoreCase = true) ||
+                run.operation.contains(needle, ignoreCase = true)
+        }
+    }
 
     MiuixScaffoldPage(title = stringResource(R.string.route_agent_metrics), onBack = onBack,
         listState = when (selectedTab) {
-            1 -> historyListState
-            2 -> managementListState
-            else -> overviewListState
+            1 -> modelEffListState
+            2 -> taskRunListState
+            3 -> runDetailListState
+            else -> costActivityListState
         },
         aboveContent = {
             NexoSegmentedTabs(
-                tabs = listOf(
-                    "全局概览", "运行记录", "计价与管理",
-                ),
-                selectedTabIndex = selectedTab.coerceIn(0, 2),
+                tabs = listOf("费用活动", "模型效能", "工具运行", "运行明细"),
+                selectedTabIndex = selectedTab.coerceIn(0, 3),
                 onTabSelected = { selectedTab = it },
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
         },
         actions = {
             IconButton(onClick = { filtersOpen = true }) { Icon(Icons.Rounded.Tune, contentDescription = "筛选运行记录") }
+            IconButton(onClick = { managementOpen = true }) { Icon(Icons.Rounded.Settings, contentDescription = "计价与统计管理") }
         },
         overlay = {
             WindowDialog(show = filtersOpen, title = "筛选", onDismissRequest = { filtersOpen = false }) {
@@ -225,17 +310,34 @@ internal fun AgentMetricsScreen(onBack: () -> Unit, onOpenRun: (String) -> Unit,
                         status = statuses.getOrNull(it - 1)
                     }
                     if (period == 3) {
+                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            NexoCompactAction("本月", onClick = {
+                                customStartText = today.withDayOfMonth(1).toString()
+                                customEndText = today.toString()
+                            })
+                            NexoCompactAction("上月", onClick = {
+                                val prev = today.minusMonths(1)
+                                customStartText = prev.withDayOfMonth(1).toString()
+                                customEndText = prev.withDayOfMonth(prev.lengthOfMonth()).toString()
+                            })
+                            NexoCompactAction("近90天", onClick = {
+                                customStartText = today.minusDays(89).toString()
+                                customEndText = today.toString()
+                            })
+                        }
                         TextField(
                             value = customStartText,
                             onValueChange = { customStartText = it.take(10); selectedDay = null; selectedEndDay = null; selectedWindowStart = null; selectedWindowEnd = null },
-                            label = "开始日期（YYYY-MM-DD）",
+                            label = "开始日期",
+                            supportingText = "格式 YYYY-MM-DD",
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         TextField(
                             value = customEndText,
                             onValueChange = { customEndText = it.take(10); selectedDay = null; selectedEndDay = null; selectedWindowStart = null; selectedWindowEnd = null },
-                            label = "结束日期（YYYY-MM-DD）",
+                            label = "结束日期",
+                            supportingText = "格式 YYYY-MM-DD",
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -253,6 +355,41 @@ internal fun AgentMetricsScreen(onBack: () -> Unit, onOpenRun: (String) -> Unit,
                     period = 4; customStartText = ""; customEndText = ""; selectedDay = null; selectedEndDay = null; selectedWindowStart = null; selectedWindowEnd = null
                 }, onConfirm = { filtersOpen = false })
             }
+            WindowDialog(show = managementOpen, title = "计价与统计管理", onDismissRequest = { managementOpen = false }) {
+                Column(
+                    modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    NexoSettingsCard {
+                        ArrowPreference(
+                            title = "模型计价",
+                            summary = "设置单价后用于新运行的费用估算",
+                            startAction = { PreferenceIcon(Icons.Rounded.Payments) },
+                            onClick = {
+                                managementOpen = false
+                                onOpenPrices()
+                            },
+                        )
+                        AgentCnyRateControls()
+                        AgentMetricsExportControls(remember(filtered) { filtered.map { it.recordId } }, enabled = projectionReady && !clearing)
+                        ArrowPreference(
+                            title = "清除已完成记录",
+                            enabled = !clearing && data.hasCompleted,
+                            onClick = {
+                                managementOpen = false
+                                confirmClear = true
+                            },
+                        )
+                    }
+                    Text(
+                        stringResource(R.string.metrics_retention_note),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                        style = MiuixTheme.textStyles.footnote2,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+                MiuixDialogActions(confirmText = "完成", onCancel = { managementOpen = false }, onConfirm = { managementOpen = false })
+            }
             WindowDialog(show = confirmClear, title = "清除已完成记录", summary = stringResource(R.string.metrics_clear_note), onDismissRequest = { if (!clearing) confirmClear = false }) {
                 MiuixDialogActions(confirmText = "清除", destructive = true, confirmEnabled = !clearing, cancelEnabled = !clearing, onCancel = { confirmClear = false }, onConfirm = {
                     clearing = true
@@ -265,24 +402,23 @@ internal fun AgentMetricsScreen(onBack: () -> Unit, onOpenRun: (String) -> Unit,
                 })
             }
         }) {
-        if (selectedTab != 2) {
-            item("range") {
-                MetricsRangeSelector(period) { period = it; selectedDay = null; selectedEndDay = null; selectedWindowStart = null; selectedWindowEnd = null }
-                if (period == 3) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            customStart?.toString() ?: "未设置开始日期",
-                            Modifier.weight(1f), style = MiuixTheme.textStyles.footnote1,
-                            color = if (customStartText.isNotBlank() && customStart == null) MiuixTheme.colorScheme.error
-                            else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
-                        Text(
-                            customEnd?.toString() ?: "未设置结束日期",
-                            Modifier.weight(1f), style = MiuixTheme.textStyles.footnote1,
-                            color = if (customEndText.isNotBlank() && customEnd == null) MiuixTheme.colorScheme.error
-                            else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
-                    }
+        item("scope_and_range") {
+            SmallTitle("全局统计 · 全部模型与任务")
+            MetricsRangeSelector(period) { period = it; selectedDay = null; selectedEndDay = null; selectedWindowStart = null; selectedWindowEnd = null }
+            if (period == 3) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        customStart?.toString() ?: "未设置开始日期",
+                        Modifier.weight(1f), style = MiuixTheme.textStyles.footnote1,
+                        color = if (customStartText.isNotBlank() && customStart == null) MiuixTheme.colorScheme.error
+                        else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                    Text(
+                        customEnd?.toString() ?: "未设置结束日期",
+                        Modifier.weight(1f), style = MiuixTheme.textStyles.footnote1,
+                        color = if (customEndText.isNotBlank() && customEnd == null) MiuixTheme.colorScheme.error
+                        else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
                 }
             }
         }
@@ -292,38 +428,103 @@ internal fun AgentMetricsScreen(onBack: () -> Unit, onOpenRun: (String) -> Unit,
             if (activeFilters > 0) ArrowPreference(title = "已启用 $activeFilters 项筛选", onClick = { filtersOpen = true })
         }
         if (selectedTab == 0) {
-            item("unified_kpi_summary") {
-                val kpi = remember(filtered, usages) { buildUnifiedKpiSummary(filtered, usages) }
-                val costText = if (projectionReady) CnyMetricCostText(selectedModels) else null
-                UnifiedKpiSummaryCard(
-                    summary = kpi,
-                    costLabel = costText,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                )
-            }
-            item("unified_overview_deck") {
-                AgentUnifiedOverviewDeck(
+            item("model_cost_hero") {
+                AgentModelCostHeroCard(
                     records = filtered,
                     models = selectedModels,
                     metrics = usages,
-                    approvalMetrics = approvalUsages,
                     costAvailable = projectionReady,
                 )
             }
-            if (failureAttributions.isNotEmpty()) {
-                item("failure_attribution") {
-                    FailureAttributionCard(
-                        items = failureAttributions,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                    )
+            item("budget_card") {
+                AgentMetricsBudgetCard(
+                    rollups = dailyRollups,
+                    todayFallbackCny = todayFallbackCny,
+                    monthFallbackCny = monthFallbackCny,
+                    cacheSavingsCny = cacheSavingsCny,
+                    onOpenPrices = onOpenPrices,
+                )
+            }
+            item("upstream_balances") {
+                UpstreamBalancesDeck(
+                    providers = providerSettings,
+                    onFilterProvider = { chosen ->
+                        provider = chosen
+                        model = null
+                    },
+                )
+            }
+            item("activity_heatmap") {
+                SmallTitle("运行活动")
+                AgentMetricsHeatmap(
+                    timeline = timeline,
+                    tokenMode = false,
+                    bucketCostCny = bucketCostCny,
+                    onFocusBucket = { start, end, label ->
+                        focusedHeatmapWindow = Triple(start, end, label)
+                    },
+                    onClearFocus = {
+                        focusedHeatmapWindow = null
+                    },
+                ) { start, end ->
+                    selectedWindowStart = start
+                    selectedWindowEnd = end
+                    runsExpanded = true
+                    selectedTab = 3
                 }
             }
+            item("token_trend") {
+                SmallTitle("Token 趋势")
+                val focused = focusedHeatmapWindow
+                val trendTimeline = remember(timeline, filtered, modelsByRun, focused) {
+                    if (focused == null) {
+                        timeline
+                    } else {
+                        val usagesByRun = modelsByRun.mapValues { (_, entries) -> entries.map { it.metrics } }
+                        bucketSliceTimeline(filtered, usagesByRun, focused.first, focused.second)
+                    }
+                }
+                AgentAdaptiveTrendCard(
+                    timeline = trendTimeline,
+                    tokenMode = true,
+                    focusLabel = focused?.third,
+                    onClearFocus = focused?.let { { focusedHeatmapWindow = null } },
+                    onSelectWindow = { start, end ->
+                        selectedWindowStart = start; selectedWindowEnd = end; runsExpanded = true; selectedTab = 3
+                    },
+                )
+            }
+            item("model_cost_breakdown") {
+                ModelCostBreakdownCard(rows = modelCostRanking, onOpenPrices = onOpenPrices)
+            }
+        }
+        if (selectedTab == 1) {
             if (modelEfficiencyRows.isNotEmpty()) {
                 item("model_efficiency") {
                     ModelEfficiencyComparisonCard(
                         rows = modelEfficiencyRows,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     )
+                }
+            }
+            item("model_distribution") {
+                SmallTitle("模型分布与耗时")
+                Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AgentMetricDistributionCard("模型 Token 分布", modelDistribution)
+                }
+            }
+            item("request_timing") {
+                val timing = remember(timingSummaries, ids, provider, model) {
+                    timingSummaries.filter { it.recordId in ids && (provider == null || it.providerId == provider) && (model == null || "${it.providerId}:${it.modelId}" == model) }
+                }
+                AgentRequestTimingCard(timing)
+            }
+            if (modelRequestStatistics.isNotEmpty()) {
+                item("model_request_statistics_title") { SmallTitle("模型请求明细") }
+                items(modelRequestStatistics, key = {
+                    "model-request:${it.key.providerId.length}:${it.key.providerId}${it.key.modelId}"
+                }) { stats ->
+                    AgentModelRequestStatisticsCard(stats, providerName(stats.key.providerId))
                 }
             }
             item("local_runtime_monitoring") {
@@ -334,80 +535,96 @@ internal fun AgentMetricsScreen(onBack: () -> Unit, onOpenRun: (String) -> Unit,
                     showSampleList = true,
                 )
             }
-            item("request_timing") {
-                val timing = remember(timingSummaries, ids, provider, model) {
-                    timingSummaries.filter { it.recordId in ids && (provider == null || it.providerId == provider) && (model == null || "${it.providerId}:${it.modelId}" == model) }
+        }
+        if (selectedTab == 2) {
+            item("task_run_summary") {
+                AgentTaskRunSummaryDeck(
+                    records = filtered,
+                    metrics = usages,
+                    approvalMetrics = approvalUsages,
+                )
+            }
+            if (failureAttributions.isNotEmpty()) {
+                item("failure_attribution") {
+                    FailureAttributionCard(
+                        items = failureAttributions,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
                 }
-                AgentRequestTimingCard(timing)
             }
             if (phaseStats.isNotEmpty() && activeFilters == 0) item("phase_timing") {
                 AgentRuntimePhaseCard(phaseStats)
             }
-            item("switchable_trend_and_heatmap") {
-                SmallTitle("趋势与活跃分布")
-                NexoSegmentedTabs(
-                    tabs = listOf("Token 统计", "运行频次"),
-                    selectedTabIndex = if (trendTokenMode) 0 else 1,
-                    onTabSelected = { trendTokenMode = (it == 0) },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                )
-                AgentAdaptiveTrendCard(timeline, tokenMode = trendTokenMode, onSelectWindow = { start, end ->
-                    selectedWindowStart = start; selectedWindowEnd = end; selectedTab = 1
-                })
-                AgentMetricsHeatmap(timeline, tokenMode = trendTokenMode) { start, end ->
-                    selectedWindowStart = start; selectedWindowEnd = end; selectedTab = 1
-                }
-            }
-            item("distribution") {
-                SmallTitle("使用分布")
-                Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    AgentMetricDistributionCard("模型 Token 分布", modelDistribution)
+            item("source_distribution") {
+                SmallTitle("来源分布")
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                     AgentMetricDistributionCard("来源 Token 分布", sourceDistribution)
                 }
             }
-            if (modelRequestStatistics.isNotEmpty()) {
-                item("model_request_statistics_title") { SmallTitle("模型请求表现") }
-                items(modelRequestStatistics, key = {
-                    "model-request:${it.key.providerId.length}:${it.key.providerId}${it.key.modelId}"
-                }) { stats ->
-                    AgentModelRequestStatisticsCard(stats, providerName(stats.key.providerId))
+        }
+        if (selectedTab == 3) {
+            val windowLabel = if (selectedWindowStart != null && selectedWindowEnd != null) {
+                val format = java.time.format.DateTimeFormatter.ofPattern("M/d HH:mm")
+                val zone = java.time.ZoneId.systemDefault()
+                "${java.time.Instant.ofEpochMilli(selectedWindowStart!!).atZone(zone).format(format)} — ${java.time.Instant.ofEpochMilli(selectedWindowEnd!!).atZone(zone).format(format)}"
+            } else day?.let { if (endDay == day) it.toString() else "$it — $endDay" }
+            item("runs_search_header") {
+                val succeededCount = searchedShown.count { it.status == AgentMetricStatus.SUCCEEDED }
+                val failedCount = searchedShown.count { it.status == AgentMetricStatus.FAILED }
+                NexoSettingsCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "运行明细 (${searchedShown.size})",
+                                    style = MiuixTheme.textStyles.body1,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = (windowLabel?.let { "$it · " }.orEmpty()) + "成功 $succeededCount · 失败 $failedCount",
+                                    style = MiuixTheme.textStyles.footnote2,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                )
+                            }
+                            if (windowLabel != null) {
+                                NexoCompactAction(
+                                    text = "全部日期",
+                                    onClick = {
+                                        selectedDay = null
+                                        selectedEndDay = null
+                                        selectedWindowStart = null
+                                        selectedWindowEnd = null
+                                    },
+                                )
+                            }
+                        }
+                        TextField(
+                            value = runSearch,
+                            onValueChange = { runSearch = it.take(64) },
+                            label = "搜索模型、服务商或来源",
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
-        }
-        if (selectedTab == 1) {
-            item("history") {
-                SmallTitle(if(selectedWindowStart != null && selectedWindowEnd != null) {
-                    val format = java.time.format.DateTimeFormatter.ofPattern("M/d HH:mm")
-                    val zone = java.time.ZoneId.systemDefault()
-                    "${java.time.Instant.ofEpochMilli(selectedWindowStart!!).atZone(zone).format(format)} — ${java.time.Instant.ofEpochMilli(selectedWindowEnd!!).atZone(zone).format(format)} · ${shown.size} 次运行"
-                } else day?.let { "${if (endDay == day) it.toString() else "$it — $endDay"} · ${shown.size} 次运行" } ?: "运行记录 · ${shown.size}")
-                if (day != null || selectedWindowStart != null) ArrowPreference(title = "查看全部日期", onClick = { selectedDay = null; selectedEndDay = null; selectedWindowStart = null; selectedWindowEnd = null })
+            if (searchedShown.isEmpty() && projectionReady) item("empty") {
+                Text("暂无符合条件的记录", Modifier.padding(horizontal = 24.dp, vertical = 12.dp), style = MiuixTheme.textStyles.body2)
             }
-            if (shown.isEmpty() && projectionReady) item("empty") {
-                Text("暂无符合条件的记录", Modifier.padding(horizontal = 24.dp, vertical = 16.dp), style = MiuixTheme.textStyles.body2)
-            }
-            items(shown, key = { it.recordId }) { record ->
+            items(searchedShown, key = { it.recordId }) { record ->
                 val runModels = modelsByRun[record.recordId].orEmpty()
                 AgentRunMetricsCard(
                     record = record,
                     models = runModels,
                     providerName = runModels.firstOrNull()?.providerId?.let(::providerName).orEmpty(),
-                    costLabel = "",
+                    costLabel = runCostLabels[record.recordId] ?: if (runModels.isEmpty()) "费用未知" else "—",
                     onClick = { onOpenRun(record.recordId) },
                     modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp),
                 )
-            }
-        }
-        if (selectedTab == 2) {
-            item("management") {
-                SmallTitle("统计管理")
-                NexoSettingsCard(Modifier.padding(horizontal = 16.dp)) {
-                    ArrowPreference(title = "模型计价", summary = "设置单价后用于新运行的费用估算", startAction = { PreferenceIcon(Icons.Rounded.Payments) }, onClick = onOpenPrices)
-                    AgentCnyRateControls()
-                    AgentMetricsExportControls(remember(filtered) { filtered.map { it.recordId } }, enabled = projectionReady && !clearing)
-                    ArrowPreference(title = "清除已完成记录", enabled = !clearing && data.hasCompleted, onClick = { confirmClear = true })
-                }
-                Text(stringResource(R.string.metrics_retention_note), Modifier.padding(horizontal = 24.dp, vertical = 10.dp), style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
             }
         }
     }
@@ -564,7 +781,20 @@ private fun MetricsRangeSelector(selected: Int, onSelected: (Int) -> Unit) {
 private val metricSourceResources = intArrayOf(R.string.metrics_source_chat, R.string.metrics_source_meeting,
     R.string.metrics_source_voice, R.string.metrics_source_schedule, R.string.metrics_source_legacy, R.string.metrics_source_external)
 
-@Composable internal fun metricSourceLabel(source: String): String = stringResource(metricSourceResource(source))
+@Composable internal fun metricSourceLabel(source: String): String = when (source.trim().lowercase()) {
+    "utility" -> "后台辅助"
+    "a2a", "a2a_inbound", "a2a_outbound" -> "A2A 协作"
+    "direct_media", "media" -> "直接媒体生成"
+    "memory_extraction", "memory" -> "记忆自动提取"
+    "skill_evolution", "skill" -> "技能演化"
+    "notepad_organize", "notebook" -> "记事本整理"
+    "proactive", "proactive_digest" -> "主动助手"
+    "plugin", "plugin2" -> "插件运行"
+    "subagent" -> "子智能体"
+    "goal", "goal_mode" -> "目标模式"
+    "plan", "plan_mode" -> "计划模式"
+    else -> stringResource(metricSourceResource(source))
+}
 
 private fun metricSourceResource(source: String): Int = when (source) {
     AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE -> R.string.metrics_source_chat

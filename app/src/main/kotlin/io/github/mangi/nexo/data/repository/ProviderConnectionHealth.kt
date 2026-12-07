@@ -2,13 +2,8 @@ package io.github.mangi.nexo.data.repository
 
 import android.content.Context
 import android.content.SharedPreferences
-import io.github.mangi.nexo.agent.model.AgentModelFailure
-import io.github.mangi.nexo.agent.model.AssistantStopReason
-import io.github.mangi.nexo.agent.model.ProviderClientFactory
-import io.github.mangi.nexo.agent.model.ProviderRequest
-import io.github.mangi.nexo.agent.model.ProviderRequestPurpose
-import io.github.mangi.nexo.agent.runtime.AgentRunCancelledException
-import io.github.mangi.nexo.agent.runtime.AgentRunController
+import io.github.mangi.nexo.agent.model.*
+import io.github.mangi.nexo.agent.runtime.*
 import io.github.mangi.nexo.data.model.Model
 import io.github.mangi.nexo.data.model.ModelSource
 import io.github.mangi.nexo.data.model.ProviderAuthException
@@ -207,7 +202,7 @@ internal object ProviderConnectionProbe {
     /** Explicit model probe; only for text-capable models and never fans out to other models. */
     suspend fun test(context: Context, provider: ProviderSetting, model: Model): Result<ProviderProbeResult> {
         val account = withContext(Dispatchers.IO) { currentAccount(provider) }
-        val result = testText(provider, model)
+        val result = testText(context, provider, model)
         recordIfCurrent(context, provider, model, account, result)
         return result
     }
@@ -216,7 +211,7 @@ internal object ProviderConnectionProbe {
     suspend fun testDraft(provider: ProviderSetting): Result<ProviderProbeResult> {
         val model = provider.models.firstOrNull { provider.chatSelectionIssue(it) == null }
             ?: return Result.failure(IllegalStateException("请先添加并启用文本对话模型"))
-        return testText(provider, model)
+        return testText(null, provider, model)
     }
 
     suspend fun testCatalog(context: Context, provider: ProviderSetting): Result<RemoteModelCatalog> {
@@ -267,7 +262,7 @@ internal object ProviderConnectionProbe {
             }
         }
 
-    private suspend fun testText(provider: ProviderSetting, model: Model): Result<ProviderProbeResult> {
+    private suspend fun testText(context: Context?, provider: ProviderSetting, model: Model): Result<ProviderProbeResult> {
         provider.chatSelectionIssue(model)?.let { return Result.failure(IllegalArgumentException(it)) }
         return withTimeoutOrNull(30_000L) {
             withContext(Dispatchers.IO) {
@@ -287,12 +282,30 @@ internal object ProviderConnectionProbe {
                             thinkingEnabled = if (canDisableThinking) false else baseConfig.thinkingEnabled,
                         )
                         val messages = JSONArray().put(JSONObject().put("role", "user").put("content", "Reply only: OK"))
+                        val startedNs = System.nanoTime()
+                        var usage: AgentTokenUsage? = null
                         val response = ProviderClientFactory.getClient(config).complete(
                             ProviderRequest(config, messages, JSONArray(), purpose = ProviderRequestPurpose.CHAT,
                                 budgetOutputTokenCeiling = 512), controller,
+                        ) { event ->
+                            if (event is ProviderEvent.Usage) {
+                                usage = usage?.mergeCumulative(event.usage) ?: event.usage
+                            }
+                        }
+                        val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
+                        val ok = response.stopReason != AssistantStopReason.CONTENT_FILTER &&
+                            (response.assistantMessage.opt("content") as? String)?.isNotBlank() == true
+                        AgentRunMetricsStore.recordUtilityModelUsage(
+                            operation = "connection_probe",
+                            providerId = provider.id,
+                            modelId = model.id,
+                            modelName = model.displayName.ifBlank { model.modelId },
+                            usage = usage,
+                            durationMs = elapsedMs,
+                            succeeded = ok,
+                            context = context,
                         )
-                        check(response.stopReason != AssistantStopReason.CONTENT_FILTER &&
-                            (response.assistantMessage.opt("content") as? String)?.isNotBlank() == true) { "未收到文本响应" }
+                        check(ok) { "未收到文本响应" }
                         Result.success(ProviderProbeResult(model.id, "文本调用验证成功"))
                     } catch (cancelled: CancellationException) {
                         pending.cancel(cancelled)

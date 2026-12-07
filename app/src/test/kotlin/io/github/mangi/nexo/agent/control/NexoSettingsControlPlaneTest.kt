@@ -34,13 +34,13 @@ class NexoSettingsControlPlaneTest {
         SettingsDataStore.setSpeechSettings(SpeechSettings())
     }
 
-    @Test fun actualButlerToolReadsAndUpdatesArchiveWithoutCreatingDirectoryAuthorization() {
+    @Test fun actualButlerToolReadsAndUpdatesArchiveWithoutCreatingDirectoryAuthorization() = runBlocking {
         val id = FileArchiveSettingsControlProvider.ID
         val prefs = context.getSharedPreferences("generated_files_archive", android.content.Context.MODE_PRIVATE)
         // Model an existing directory setting whose system grant has been revoked.
         prefs.edit().putString("tree", "content://com.android.externalstorage.documents/tree/primary%3APrivate")
             .putBoolean("enabled", true).commit()
-        fun tool(action: String, enabled: Boolean? = null) = JSONObject(NexoAppControlTool.execute(context,
+        suspend fun tool(action: String, enabled: Boolean? = null) = JSONObject(NexoAppControlTool.execute(context,
             JSONObject().put("action", action).put("id", id).apply {
                 if (enabled != null) put("parameters", JSONObject().put("enabled", enabled))
             }))
@@ -97,12 +97,12 @@ class NexoSettingsControlPlaneTest {
         assertEquals(2, plane.audit().count { it.getString("operation") == "execute" })
     }
 
-    @Test fun actualAgentToolCarriesItsRunIdentityAndCanUndoItsOwnChange() {
+    @Test fun actualAgentToolCarriesItsRunIdentityAndCanUndoItsOwnChange() = runBlocking {
         NexoExecutionStore(context).use { store ->
             val request = RunRequest(RunId("settings-agent"), RunSource.CHAT, RunMode.CHAT, HostId("native-android"))
             val recorder = NexoExecutionRecorder(store, request); val controller = AgentRunController()
             recorder.bindController(controller); recorder.start()
-            val changed = RuntimeInvocationScope.withController(controller) {
+            val changed = RuntimeInvocationScope.withControllerSuspend(controller) {
                 JSONObject(NexoAppControlTool.execute(context, JSONObject().put("action", "execute")
                     .put("id", "settings.memory.enabled").put("parameters", JSONObject().put("enabled", false))))
             }
@@ -110,7 +110,7 @@ class NexoSettingsControlPlaneTest {
             val audit = NexoAppControlAuditStore(context).find(changed.getString("auditId"))!!
             assertEquals("settings-agent", audit.getString("sourceRunId"))
             assertEquals(SettingsActorKind.LOCAL_AGENT.name, audit.getString("actor"))
-            val undo = RuntimeInvocationScope.withController(controller) {
+            val undo = RuntimeInvocationScope.withControllerSuspend(controller) {
                 JSONObject(NexoAppControlTool.execute(context, JSONObject().put("action", "undo").put("auditId", changed.getString("auditId"))))
             }
             assertTrue(undo.toString(), undo.getBoolean("ok"))

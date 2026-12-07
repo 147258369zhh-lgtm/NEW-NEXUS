@@ -10,9 +10,8 @@ class LocalModelCatalogContentTest {
         val light = candidate("light", LocalCatalogTier.LIGHT)
         val large = candidate("large", LocalCatalogTier.LARGE)
         val medium = candidate("medium", LocalCatalogTier.HIGH)
-        val keyword = candidate("keyword", LocalCatalogTier.LIGHT, LocalCatalogKind.ASR, setOf("audio"), setOf("keyword"))
-        val speaker = candidate("speaker", LocalCatalogTier.LIGHT, LocalCatalogKind.ASR, setOf("audio"), setOf("speaker_embedding"))
-        val rows = listOf(vision, light, large, medium, keyword, speaker)
+        val asr = candidate("asr", LocalCatalogTier.LIGHT, LocalCatalogKind.ASR, setOf("audio"), setOf("text"))
+        val rows = listOf(vision, light, large, medium, asr)
 
         assertEquals(
             listOf(LocalCatalogTier.LIGHT to listOf("light"), LocalCatalogTier.HIGH to listOf("vision", "medium"),
@@ -20,7 +19,7 @@ class LocalModelCatalogContentTest {
             groupLocalCatalog(rows, LocalCatalogKind.TEXT).map { it.tier to it.rows.map(LocalCatalogCandidate::id) },
         )
         assertEquals(listOf(LocalCatalogGroup(null, listOf(vision))), groupLocalCatalog(rows, LocalCatalogKind.VISION))
-        assertEquals(listOf(LocalCatalogGroup(null, listOf(keyword, speaker))), groupLocalCatalog(rows, LocalCatalogKind.ASR))
+        assertEquals(listOf(LocalCatalogGroup(null, listOf(asr))), groupLocalCatalog(rows, LocalCatalogKind.ASR))
         assertEquals(emptyList<LocalCatalogGroup>(), groupLocalCatalog(rows, LocalCatalogKind.EMBEDDING))
     }
 

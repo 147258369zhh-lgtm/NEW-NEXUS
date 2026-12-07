@@ -22,6 +22,11 @@ import kotlinx.serialization.json.Json
 internal object CloudToolsSettingsRepository {
     private const val CREDENTIAL_PROFILE = "nexo-cloud-tools-v1"
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val cacheGenerationCounter = java.util.concurrent.atomic.AtomicLong(0L)
+
+    internal fun cacheGeneration(): Long = cacheGenerationCounter.get()
+
+    internal fun bumpCacheGeneration(): Long = cacheGenerationCounter.incrementAndGet()
 
     fun settingsFlow(): Flow<CloudToolsSettings> = SettingsDataStore.cloudToolsSettingsFlow()
 
@@ -39,6 +44,7 @@ internal object CloudToolsSettingsRepository {
             defaultVideoGeneration = current.defaultVideoGeneration,
             defaultImageToVideo = current.defaultImageToVideo,
         ) }
+        bumpCacheGeneration()
     }
 
     suspend fun disableOnlineImage(expected: io.github.mangi.nexo.data.model.OnlineImageGenerationConfig) {
@@ -46,6 +52,7 @@ internal object CloudToolsSettingsRepository {
             check(current.onlineImage == expected) { "图片接口设置已变更，请重新打开" }
             current.copy(onlineImage = current.onlineImage.copy(enabled = false))
         }
+        bumpCacheGeneration()
     }
 
     suspend fun setDefaultImageModel(edit: Boolean, binding: ImageModelBinding?) {
@@ -57,6 +64,7 @@ internal object CloudToolsSettingsRepository {
         SettingsDataStore.updateCloudToolsSettings { current ->
             if (edit) current.copy(defaultImageEditing = binding) else current.copy(defaultImageGeneration = binding)
         }
+        bumpCacheGeneration()
     }
 
     suspend fun setDefaultMusicModel(binding: ImageModelBinding?) {
@@ -69,6 +77,7 @@ internal object CloudToolsSettingsRepository {
                 defaultMusicGeneration = binding,
             )
         }
+        bumpCacheGeneration()
     }
 
     suspend fun setDefaultVideoModel(fromImage: Boolean, binding: VideoModelBinding?) {
@@ -80,6 +89,7 @@ internal object CloudToolsSettingsRepository {
             if (fromImage) current.copy(enabled = enabled, defaultImageToVideo = binding)
             else current.copy(enabled = enabled, defaultVideoGeneration = binding)
         }
+        bumpCacheGeneration()
     }
 
     suspend fun credentials(context: Context): CloudToolsCredentials = withContext(Dispatchers.IO) {
@@ -94,6 +104,7 @@ internal object CloudToolsSettingsRepository {
 
     suspend fun saveCredentials(context: Context, credentials: CloudToolsCredentials) = withContext(Dispatchers.IO) {
         McpSecretStore(context).setBearerToken(CREDENTIAL_PROFILE, json.encodeToString(credentials))
+        bumpCacheGeneration()
     }
 
     /** Availability and execution both see this same effective credential snapshot. */

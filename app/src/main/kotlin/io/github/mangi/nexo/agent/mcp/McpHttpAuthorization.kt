@@ -25,10 +25,13 @@ internal class McpHttpAuthorization private constructor(
     private val bearerToken: String?,
     private val credential: McpCredential?,
 ) {
-    fun applyTo(builder: Request.Builder): Request.Builder = builder.apply {
-        url(if (credential is McpCredential.UrlKey) {
-            endpoint.newBuilder().addQueryParameter(credential.parameterName, credential.value).build()
-        } else endpoint)
+    val endpointUrl: HttpUrl get() = endpoint
+
+    fun applyTo(builder: Request.Builder, overrideUrl: HttpUrl? = null): Request.Builder = builder.apply {
+        val baseUrl = overrideUrl ?: endpoint
+        url(if (credential is McpCredential.UrlKey && baseUrl.queryParameter(credential.parameterName) == null) {
+            baseUrl.newBuilder().addQueryParameter(credential.parameterName, credential.value).build()
+        } else baseUrl)
         bearerToken?.let { header("Authorization", "Bearer $it") }
         if (credential is McpCredential.Headers) credential.headers.forEach { (name, value) -> header(name, value) }
     }

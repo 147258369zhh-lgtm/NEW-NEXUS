@@ -31,20 +31,90 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 
+/** Bounded LRU replay/conflict detector for LiteRT host run IDs. */
+internal class LiteRtSeenRunCache(private val maxEntries: Int = 256) {
+    private val lock = Any()
+    private val entries = LinkedHashMap<String, String>(maxEntries + 1, 0.75f, true)
+
+    init {
+        require(maxEntries >= 1)
+    }
+
+    fun admit(requestId: String, requestDigest: String, isActive: (String) -> Boolean = { false }) {
+        synchronized(lock) {
+            val previous = entries[requestId]
+            check(previous == null) {
+                if (previous == requestDigest) "LITERT_RUN_NO_REPLAY" else "LITERT_RUN_ID_CONFLICT"
+            }
+            entries[requestId] = requestDigest
+            while (entries.size > maxEntries) {
+                val eldest = entries.entries.firstOrNull { !isActive(it.key) } ?: break
+                entries.remove(eldest.key)
+            }
+        }
+    }
+
+    fun contains(requestId: String): Boolean = synchronized(lock) { entries.containsKey(requestId) }
+    fun size(): Int = synchronized(lock) { entries.size }
+}
+
 /** Owns all LiteRT-LM Engine/Conversation/JNI objects in the same-UID private :litert process. */
 class LiteRtHostService : Service() {
-    private data class EngineSlot(val engine: Engine, val speculationMode: SpeculativeDecodingMode)
-    private data class ConversationSlot(val engineId: String, val value: Conversation)
+    private class EngineSlot(val engine: Engine, val speculationMode: SpeculativeDecodingMode) {
+        val lifecycleLock = ReentrantReadWriteLock()
+        @Volatile var closed = false
+    }
+
+    private class ConversationSlot(val engineId: String, val value: Conversation) {
+        val lifecycleLock = ReentrantReadWriteLock()
+        @Volatile var closed = false
+    }
+
     private val engines = ConcurrentHashMap<String, EngineSlot>()
     private val conversations = ConcurrentHashMap<String, ConversationSlot>()
     private val activeRuns = ConcurrentHashMap<String, String>()
     private val canceledRuns = ConcurrentHashMap.newKeySet<String>()
-    private val seenRuns = ConcurrentHashMap<String, String>()
+    private val seenRuns = LiteRtSeenRunCache(MAX_SEEN_RUNS)
+
+    private fun closeConversationInternal(conversationId: String) {
+        val slot = conversations.remove(conversationId) ?: return
+        // Signal cancel under read lock first so any in-flight generate() unwinds promptly.
+        slot.lifecycleLock.read {
+            if (!slot.closed) runCatching { slot.value.cancelProcess() }
+        }
+        slot.lifecycleLock.write {
+            if (!slot.closed) {
+                slot.closed = true
+                runCatching { slot.value.close() }
+            }
+        }
+    }
+
+    private fun closeEngineInternal(engineId: String) {
+        val slot = engines.remove(engineId)
+        conversations.entries.filter { it.value.engineId == engineId }.forEach { (id, _) ->
+            closeConversationInternal(id)
+        }
+        if (slot == null) return
+        slot.lifecycleLock.write {
+            slot.closed = true
+            // Sweep any conversation created concurrently before write lock was acquired.
+            // Lock order is strictly EngineSlot -> ConversationSlot.
+            conversations.entries.filter { it.value.engineId == engineId }.forEach { (id, _) ->
+                closeConversationInternal(id)
+            }
+            runCatching { slot.engine.close() }
+        }
+    }
+
     private val host = object : ILiteRtHost.Stub() {
         private fun checkCaller() = check(Binder.getCallingUid() == applicationInfo.uid) { "LITERT_HOST_CALLER_DENIED" }
         override fun pid(): Int { checkCaller(); return Process.myPid() }
@@ -137,31 +207,34 @@ class LiteRtHostService : Service() {
                 speculativeDecodingConfig = SpeculativeDecodingConfig(mode),
             )
             val thinking = if (thinkingEnabled) ThinkingConfig(true, thinkingBudget) else ThinkingConfig(false)
-            var actualMode = requestedMode
-            var fallback = false
-            val conversation = try {
-                slot.engine.createConversation(conversationConfig(actualMode, thinking))
-            } catch (failure: LiteRtLmJniException) {
-                if (actualMode != SpeculativeDecodingMode.OFF) {
-                    actualMode = SpeculativeDecodingMode.OFF
-                    fallback = true
-                    try {
-                        slot.engine.createConversation(conversationConfig(actualMode, thinking))
-                    } catch (fallbackFailure: LiteRtLmJniException) {
+            return slot.lifecycleLock.read {
+                check(!slot.closed) { "LITERT_ENGINE_HANDLE_INVALID" }
+                var actualMode = requestedMode
+                var fallback = false
+                val conversation = try {
+                    slot.engine.createConversation(conversationConfig(actualMode, thinking))
+                } catch (failure: LiteRtLmJniException) {
+                    if (actualMode != SpeculativeDecodingMode.OFF) {
+                        actualMode = SpeculativeDecodingMode.OFF
+                        fallback = true
+                        try {
+                            slot.engine.createConversation(conversationConfig(actualMode, thinking))
+                        } catch (fallbackFailure: LiteRtLmJniException) {
+                            fallback = true
+                            slot.engine.createConversation(conversationConfig(actualMode, null))
+                        }
+                    } else {
                         fallback = true
                         slot.engine.createConversation(conversationConfig(actualMode, null))
                     }
-                } else {
-                    fallback = true
-                    slot.engine.createConversation(conversationConfig(actualMode, null))
                 }
-            }
-            val conversationId = UUID.randomUUID().toString()
-            conversations[conversationId] = ConversationSlot(engineId, conversation)
-            return Bundle().apply {
-                putString("conversationId", conversationId)
-                putBoolean("thinkingConfigFallback", fallback)
-                putString("speculationMode", actualMode.name)
+                val conversationId = UUID.randomUUID().toString()
+                conversations[conversationId] = ConversationSlot(engineId, conversation)
+                Bundle().apply {
+                    putString("conversationId", conversationId)
+                    putBoolean("thinkingConfigFallback", fallback)
+                    putString("speculationMode", actualMode.name)
+                }
             }
         }
 
@@ -169,52 +242,64 @@ class LiteRtHostService : Service() {
             prompt: SharedMemory, config: Bundle, events: ILiteRtEvents): Bundle {
             checkCaller()
             require(requestId.isNotBlank() && requestDigest.matches(Regex("[a-f0-9]{64}"))) { "LITERT_RUN_ID_INVALID" }
-            // Main-process LiteRtRunJournal verifies the full payload digest; this host enforces request-ID single use within its lifetime.
-            val previous = seenRuns.putIfAbsent(requestId, requestDigest)
-            check(previous == null) { if (previous == requestDigest) "LITERT_RUN_NO_REPLAY" else "LITERT_RUN_ID_CONFLICT" }
-            if (seenRuns.size > MAX_SEEN_RUNS) {
-                seenRuns.remove(requestId, requestDigest)
-                error("LITERT_HOST_RUN_CAPACITY")
-            }
+            // Main-process LiteRtRunJournal verifies the full payload digest; this host enforces bounded LRU single-use IDs.
+            seenRuns.admit(requestId, requestDigest) { activeRuns.containsKey(it) }
             val slot = requireNotNull(conversations[conversationId]) { "LITERT_CONVERSATION_HANDLE_INVALID" }
+            val engineSlot = requireNotNull(engines[slot.engineId]) { "LITERT_ENGINE_HANDLE_INVALID" }
             check(activeRuns.putIfAbsent(requestId, conversationId) == null) { "LITERT_RUN_ALREADY_ACTIVE" }
-            val conversation = slot.value
             try {
-                check(!canceledRuns.remove(requestId)) { "LITERT_RUN_CANCELED" }
-                val turns = LiteRtHostPayload.decode(prompt)
-                require(turns.length() == 1 && turns.getJSONObject(0).getString("role") == "user") {
-                    "LITERT_PROMPT_INVALID"
-                }
-                val turn = turns.getJSONObject(0)
-                val message = messageForTurn(turn)
-                val outputTokens = config.getInt("maxOutputTokens", 512).coerceIn(1, 65_536)
-                val thinkingEnabled = config.getBoolean("thinkingEnabled", false)
-                val thinking = if (thinkingEnabled) ThinkingConfig(true, config.getInt("thinkingBudgetTokens", 2048))
-                    else ThinkingConfig(false)
-                val timeoutMs = config.getLong("timeoutMs", 0L).coerceIn(0L, 60_000L)
-                suspend fun stream() {
-                    conversation.sendMessageAsync(
-                        message,
-                        mapOf("enable_thinking" to thinkingEnabled),
-                        maxOutputToken = outputTokens,
-                        thinkingConfig = thinking,
-                    ).buffer(Channel.UNLIMITED).collect { response ->
-                        if (canceledRuns.contains(requestId)) {
-                            runCatching { conversation.cancelProcess() }
-                            throw LiteRtHostCanceledException()
+                // Strict lock order: EngineSlot.read -> ConversationSlot.read.
+                return engineSlot.lifecycleLock.read {
+                    check(!engineSlot.closed) { "LITERT_ENGINE_HANDLE_INVALID" }
+                    slot.lifecycleLock.read {
+                        check(!slot.closed) { "LITERT_CONVERSATION_HANDLE_INVALID" }
+                        val conversation = slot.value
+                        check(!canceledRuns.remove(requestId)) { "LITERT_RUN_CANCELED" }
+                        val turns = LiteRtHostPayload.decode(prompt)
+                        require(turns.length() == 1 && turns.getJSONObject(0).getString("role") == "user") {
+                            "LITERT_PROMPT_INVALID"
                         }
-                        val delta = liteRtStreamDelta(response.contents)
-                        if (delta.isNotEmpty() && !events.delta(requestId, delta)) throw LiteRtHostCanceledException()
+                        val turn = turns.getJSONObject(0)
+                        val message = messageForTurn(turn)
+                        val outputTokens = config.getInt("maxOutputTokens", 512).coerceIn(1, 65_536)
+                        val thinkingEnabled = config.getBoolean("thinkingEnabled", false)
+                        val thinking = if (thinkingEnabled) ThinkingConfig(true, config.getInt("thinkingBudgetTokens", 2048))
+                            else ThinkingConfig(false)
+                        val timeoutMs = config.getLong("timeoutMs", 0L).coerceIn(0L, 60_000L)
+                        suspend fun stream() {
+                            conversation.sendMessageAsync(
+                                message,
+                                mapOf("enable_thinking" to thinkingEnabled),
+                                maxOutputToken = outputTokens,
+                                thinkingConfig = thinking,
+                            ).buffer(Channel.UNLIMITED).collect { response ->
+                                if (canceledRuns.contains(requestId)) {
+                                    runCatching { conversation.cancelProcess() }
+                                    throw LiteRtHostCanceledException()
+                                }
+                                val delta = liteRtStreamDelta(response.contents)
+                                if (delta.isNotEmpty() && !events.delta(requestId, delta)) throw LiteRtHostCanceledException()
+                            }
+                        }
+                        try {
+                            runBlocking { if (timeoutMs == 0L) stream() else withTimeout(timeoutMs) { stream() } }
+                            check(!canceledRuns.contains(requestId)) { "LITERT_RUN_CANCELED" }
+                        } catch (failure: LiteRtHostCanceledException) {
+                            runCatching { conversation.cancelProcess() }
+                            throw IllegalStateException("LITERT_RUN_CANCELED", failure)
+                        } catch (failure: Throwable) {
+                            runCatching { conversation.cancelProcess() }
+                            if (canceledRuns.contains(requestId) || failure.message?.contains("LITERT_RUN_CANCELED") == true) {
+                                throw IllegalStateException("LITERT_RUN_CANCELED", failure)
+                            }
+                            throw IllegalStateException("LITERT_GENERATE_FAILED: ${failure.message.orEmpty()}", failure)
+                        }
+                        Bundle().apply {
+                            putString("requestId", requestId)
+                            putInt("tokenCount", runCatching { conversation.getTokenCount() }.getOrDefault(-1))
+                        }
                     }
                 }
-                try {
-                    runBlocking { if (timeoutMs == 0L) stream() else withTimeout(timeoutMs) { stream() } }
-                    check(!canceledRuns.contains(requestId)) { "LITERT_RUN_CANCELED" }
-                } catch (failure: Throwable) {
-                    runCatching { conversation.cancelProcess() }
-                    throw IllegalStateException("LITERT_GENERATE_FAILED: ${failure.message.orEmpty()}", failure)
-                }
-                return Bundle().apply { putString("requestId", requestId); putInt("tokenCount", runCatching { conversation.getTokenCount() }.getOrDefault(-1)) }
             } finally {
                 activeRuns.remove(requestId, conversationId)
                 canceledRuns.remove(requestId)
@@ -224,47 +309,61 @@ class LiteRtHostService : Service() {
         override fun cancel(requestId: String) {
             if (Binder.getCallingUid() != applicationInfo.uid) return
             val id = activeRuns[requestId]
-            if (id == null && seenRuns.containsKey(requestId)) return
+            if (id == null && seenRuns.contains(requestId)) return
             // A one-way cancel can arrive just before generate. Retain a bounded set of
             // pending cancellations so a dropped/late cancel cannot grow the host indefinitely.
             if (id != null || canceledRuns.size < MAX_PENDING_CANCELS) canceledRuns.add(requestId)
-            if (id != null) conversations[id]?.value?.let { conversation -> runCatching { conversation.cancelProcess() } }
+            if (id != null) {
+                conversations[id]?.let { slot ->
+                    slot.lifecycleLock.read {
+                        if (!slot.closed) runCatching { slot.value.cancelProcess() }
+                    }
+                }
+            }
         }
 
         override fun tokenCount(conversationId: String): Int {
             checkCaller()
-            return requireNotNull(conversations[conversationId]) { "LITERT_CONVERSATION_HANDLE_INVALID" }.value.getTokenCount()
+            val slot = requireNotNull(conversations[conversationId]) { "LITERT_CONVERSATION_HANDLE_INVALID" }
+            val engineSlot = requireNotNull(engines[slot.engineId]) { "LITERT_ENGINE_HANDLE_INVALID" }
+            return engineSlot.lifecycleLock.read {
+                check(!engineSlot.closed) { "LITERT_ENGINE_HANDLE_INVALID" }
+                slot.lifecycleLock.read {
+                    check(!slot.closed) { "LITERT_CONVERSATION_HANDLE_INVALID" }
+                    slot.value.getTokenCount()
+                }
+            }
         }
 
         override fun benchmark(conversationId: String): Bundle {
             checkCaller()
-            val info = benchmarkInfo(requireNotNull(conversations[conversationId]) { "LITERT_CONVERSATION_HANDLE_INVALID" }.value)
-            return info.toBundle()
+            val slot = requireNotNull(conversations[conversationId]) { "LITERT_CONVERSATION_HANDLE_INVALID" }
+            val engineSlot = requireNotNull(engines[slot.engineId]) { "LITERT_ENGINE_HANDLE_INVALID" }
+            return engineSlot.lifecycleLock.read {
+                check(!engineSlot.closed) { "LITERT_ENGINE_HANDLE_INVALID" }
+                slot.lifecycleLock.read {
+                    check(!slot.closed) { "LITERT_CONVERSATION_HANDLE_INVALID" }
+                    benchmarkInfo(slot.value).toBundle()
+                }
+            }
         }
 
         override fun closeConversation(conversationId: String) {
             checkCaller()
-            conversations.remove(conversationId)?.value?.let { value ->
-                runCatching { value.cancelProcess() }
-                runCatching { value.close() }
-            }
+            closeConversationInternal(conversationId)
         }
 
         override fun closeEngine(engineId: String) {
             checkCaller()
-            conversations.entries.filter { it.value.engineId == engineId }.forEach { (id, _) -> closeConversation(id) }
-            engines.remove(engineId)?.engine?.let { runCatching { it.close() } }
+            closeEngineInternal(engineId)
         }
     }
 
     override fun onBind(intent: Intent) = host.asBinder()
 
     override fun onDestroy() {
-        conversations.keys.toList().forEach { id ->
-            conversations.remove(id)?.value?.let { runCatching { it.cancelProcess() }; runCatching { it.close() } }
-        }
-        engines.values.forEach { runCatching { it.engine.close() } }
-        engines.clear()
+        engines.keys.toList().forEach(::closeEngineInternal)
+        conversations.keys.toList().forEach(::closeConversationInternal)
         super.onDestroy()
     }
 
@@ -325,7 +424,7 @@ class LiteRtHostService : Service() {
         ?: error("LITERT_CONFIG_${key}_REQUIRED")
 
     companion object {
-        private const val MAX_SEEN_RUNS = 8_192
+        private const val MAX_SEEN_RUNS = 256
         private const val MAX_PENDING_CANCELS = 256
     }
 

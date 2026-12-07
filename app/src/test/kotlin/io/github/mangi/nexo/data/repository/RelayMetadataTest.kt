@@ -64,4 +64,16 @@ class RelayMetadataTest {
         assertNull(rates["custom"])
         assertNull(rates["gpt-4o-unknown"])
     }
+
+    @Test fun balanceValuesRoundToAtMostTwoDecimals() {
+        assertEquals("12.35", RelayAccountInfo.formatBalanceMaxTwoDecimals("12.3456"))
+        assertEquals("12.3", RelayAccountInfo.formatBalanceMaxTwoDecimals("12.3000"))
+        assertEquals("12", RelayAccountInfo.formatBalanceMaxTwoDecimals("12.004"))
+        assertEquals("0", RelayAccountInfo.formatBalanceMaxTwoDecimals("0.004"))
+        val response = JSONObject("""{"mode":"unrestricted","isValid":true,"balance":18.98765,"unit":"USD","usage":{"total":{"requests":123,"actual_cost":3.4567}}}""")
+        val summary = checkNotNull(RelayAccountInfo.parse(response, sub2 = true))
+        assertEquals(listOf(RelayAccountInfo.Field("钱包余额", "18.99 USD")), summary.balances)
+        assertTrue(summary.usage.contains(RelayAccountInfo.Field("累计请求", "123")))
+        assertTrue(summary.usage.contains(RelayAccountInfo.Field(RelayAccountInfo.ACTUAL_COST_LABEL, "3.46 USD")))
+    }
 }

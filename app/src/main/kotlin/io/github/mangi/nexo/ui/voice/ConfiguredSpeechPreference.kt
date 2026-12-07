@@ -1,6 +1,7 @@
 package io.github.mangi.nexo.ui.voice
 
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import io.github.mangi.nexo.application.capability.ConfiguredCapabilities
@@ -17,9 +18,9 @@ import io.github.mangi.nexo.agent.voice.localSpeechKind
 internal fun ConfiguredSpeechPreference(settings: SpeechSettings, synthesis: Boolean, title: String,
     summary: String? = null, enabled: Boolean = true, includeSetup: Boolean = false, onSelect: (ConfiguredCapabilities.SpeechChoice) -> Unit) {
     val context = LocalContext.current.applicationContext
-    val providers by remember { ProviderRepository.providersFlow() }.collectAsState(initial = emptyList())
-    val cloud by remember { CloudToolsSettingsRepository.settingsFlow() }.collectAsState(initial = null)
-    val revision by ServiceConnectionsRepository.changes.collectAsState()
+    val providers by remember { ProviderRepository.providersFlow() }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val cloud by remember { CloudToolsSettingsRepository.settingsFlow() }.collectAsStateWithLifecycle(initialValue = null)
+    val revision by ServiceConnectionsRepository.changes.collectAsStateWithLifecycle()
     val models by rememberLocalModelRecords()
     val hasLocal = remember(models, synthesis) { models.any {
         localSpeechKind(it) == if (synthesis) LocalSpeechKind.TTS else LocalSpeechKind.ASR

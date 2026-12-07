@@ -8,12 +8,13 @@ import android.os.PowerManager
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import androidx.room.withTransaction
+import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.agent.runtime.AgentRunController
+import io.github.mangi.nexo.application.model.BackgroundLightSubtask
+import io.github.mangi.nexo.application.model.NexoModelCatalog
 import io.github.mangi.nexo.data.repository.AgentMemoryRepository
 import io.github.zhh_lgtm.nexo.memory.AgentMemoryScope
 import io.github.mangi.nexo.data.repository.NexoBackupOperations
-import io.github.mangi.nexo.data.repository.RuntimeConfigRepository
-import io.github.mangi.nexo.data.model.ModelRolePurpose
 import io.github.mangi.nexo.fork.learning.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
@@ -24,8 +25,12 @@ internal object MemoryAutomationCapture {
     val activeRuns = AtomicInteger(0)
     data class ExplicitReceipt(val message: String)
     private const val RECEIPT_PREFIX = "显式记忆 · "
+    private const val COALESCE_WINDOW_MS = 30L * 60_000L
+    private const val COALESCE_MAX_CHARS = 3_600
+
     suspend fun capture(context: Context, runId: String, source: String, text: String, scopes: List<AgentMemoryScope>,
-        allowExplicitNote: Boolean = true, confirmedConclusion: String? = null, humanTurn: String = text): ExplicitReceipt? {
+        allowExplicitNote: Boolean = true, confirmedConclusion: String? = null, humanTurn: String = text,
+        recentContext: String? = null): ExplicitReceipt? {
         val s = MemoryAutomationSettingsStore.read(context)
         val memoryEnabled = AgentMemoryRepository.isEnabled()
         val allowsAutomatic = s.extractMemory && memoryEnabled
@@ -98,17 +103,36 @@ internal object MemoryAutomationCapture {
             return null
         }
         if (allowsAutomatic && allowExplicitNote && !direct && shouldEnqueueAutomaticTurn(humanTurn)) {
-            val cleanText = humanTurn.trim().take(4000)
-            if (MemoryAutomationPolicy.allowed(cleanText) &&
-                !MemoryAutomationPolicy.sensitive(cleanText) &&
-                !MemoryAutomationPolicy.attemptsContextOverride(cleanText)
+            val cleanTurn = humanTurn.trim().take(2400)
+            val safeRecent = recentContext?.trim()?.take(900)?.takeIf {
+                it.isNotEmpty() &&
+                    MemoryAutomationPolicy.allowed(it) &&
+                    !MemoryAutomationPolicy.sensitive(it) &&
+                    !MemoryAutomationPolicy.attemptsContextOverride(it)
+            }
+            val turnPayload = if (safeRecent != null) {
+                "【近期对话参考】\n$safeRecent\n\n【本轮用户原话】\n$cleanTurn".take(3200)
+            } else {
+                cleanTurn
+            }
+            if (MemoryAutomationPolicy.allowed(cleanTurn) &&
+                !MemoryAutomationPolicy.sensitive(cleanTurn) &&
+                !MemoryAutomationPolicy.attemptsContextOverride(cleanTurn)
             ) {
                 NexoBackupOperations.exclusive {
                     db.withTransaction {
                         val dao = db.memoryDao()
                         val jobId = "auto:$runId"
-                        if (dao.job(jobId) == null && dao.job(runId) == null) {
-                            dao.insertJob(MemoryJob(jobId, safeSource, encodedScopes, cleanText, now, status = "queued"))
+                        if (dao.job(jobId) != null || dao.job(runId) != null) return@withTransaction
+                        val existingQueued = dao.queuedJobForScopes(encodedScopes)
+                        if (existingQueued != null &&
+                            now - existingQueued.updatedAt <= COALESCE_WINDOW_MS &&
+                            existingQueued.text.length + cleanTurn.length + 12 <= COALESCE_MAX_CHARS
+                        ) {
+                            val merged = "${existingQueued.text}\n---\n【后续用户原话】\n$cleanTurn".take(4000)
+                            dao.updateJob(existingQueued.copy(source = safeSource, text = merged, updatedAt = now))
+                        } else {
+                            dao.insertJob(MemoryJob(jobId, safeSource, encodedScopes, turnPayload, now, status = "queued"))
                         }
                     }
                 }
@@ -138,7 +162,7 @@ internal class MemoryMaintenanceWorker(context: Context, parameters: WorkerParam
         fun status(text: String) = MemoryAutomationSettingsStore.status(context, text)
         if (!manual && !settings.idleEnabled) return@withContext Result.success()
         if (MemoryAutomationCapture.activeRuns.get() > 0) { status("等待 Agent 任务完成"); return@withContext Result.retry() }
-        if (!manual && settings.screenOffOnly && context.getSystemService(PowerManager::class.java).isInteractive) {
+        if (!manual && settings.screenOffOnly && context.getSystemService(PowerManager::class.java)?.isInteractive == true) {
             status("等待熄屏"); return@withContext Result.retry()
         }
         val now = System.currentTimeMillis()
@@ -153,7 +177,21 @@ internal class MemoryMaintenanceWorker(context: Context, parameters: WorkerParam
             dao.pruneJobs(now - 30L * 86_400_000)
         }
         val repo = MemoryReviewRepository(db)
-        val lifecycleReport = runCatching { NexoBackupOperations.exclusive { repo.runLifecyclePass(settings.retentionDays) } }.getOrNull()
+        val lifecycleReport = try {
+            NexoBackupOperations.exclusive { repo.runLifecyclePass(settings.retentionDays) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            null
+        }
+        val episodicReport = try {
+            EpisodicMemoryCapsuleService.runNightlyMaintenanceIfEligible(context, settings, db, manual, now)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            null
+        }
+        val episodicCreated = episodicReport?.capsulesCreated ?: 0
         suspend fun replaceIfCurrent(expected: MemoryJob, replacement: MemoryJob): Boolean = db.withTransaction {
             if (dao.job(expected.id) != expected) return@withTransaction false
             dao.updateJob(replacement)
@@ -174,9 +212,7 @@ internal class MemoryMaintenanceWorker(context: Context, parameters: WorkerParam
                 totalSkipped++
                 return@repeat
             }
-            val config = RuntimeConfigRepository.currentRuntimeConfig()?.let { primary ->
-                RuntimeConfigRepository.modelRoleRuntimeConfig(ModelRolePurpose.MEMORY, primary)
-            } ?: run {
+            val config = resolveBackgroundLightModelConfig() ?: run {
                 status("暂无可用的整理模型")
                 MemoryAutomationSettingsStore.recordRunOutcome(context, lastError = "暂无可用的整理模型")
                 return@withContext Result.success()
@@ -198,8 +234,12 @@ internal class MemoryMaintenanceWorker(context: Context, parameters: WorkerParam
             }
             status("正在整理第 ${processed + 1} 个来源")
             try {
-                val keys = job.scopes.lines().filter { it.isNotBlank() }
-                val existing = repo.active(keys.mapNotNull { runCatching { MemoryAutomationPolicy.parseScope(it) }.getOrNull() }).take(12)
+                val rawKeys = job.scopes.lines().filter { it.isNotBlank() }
+                val keys = MemoryExtractionApplier.resolveEffectiveScopeKeys(context, rawKeys)
+                val knownProjects = MemoryExtractionApplier.loadKnownProjects(context)
+                val parsedScopes = keys.mapNotNull { runCatching { MemoryAutomationPolicy.parseScope(it) }.getOrNull() }
+                val semanticScorer = runCatching { SqliteEmbeddingSemanticScorer.ifAvailable(context) }.getOrNull()
+                val existing = MemoryExtractionApplier.selectRelevantExisting(repo, parsedScopes, job.text, semanticScorer, limit = 16)
                 val decisions = withTimeout(90_000) {
                     runInterruptible {
                         MemoryAutomaticExtractor.extractDecisions(context, config, job.text, keys, existing, controller, job.id)
@@ -211,45 +251,23 @@ internal class MemoryMaintenanceWorker(context: Context, parameters: WorkerParam
                     // A logical restore discards old sources, including an extraction already in flight.
                     if (dao.job(working.id) != working) return@withTransaction
                     var proposals = 0
+                    val applyNow = System.currentTimeMillis()
                     for (decision in decisions) {
-                        val item = decision.item
-                        val alias = MemoryAutomaticExtractor.resolveAutomaticScope(item.scope, keys, item.evidence) ?: continue
-                        val scope = MemoryAutomationPolicy.parseScope(alias)
-                        if (decision.action == MemoryExtractionAction.INVALIDATE && decision.targetId != null) {
-                            val target = dao.entry(decision.targetId)
-                            if (target != null && target.scope == scope.key && target.confidence <= 0.75) {
-                                repo.invalidate(target.id, "auto_invalidate")?.let { proposals++ }
-                            }
-                            continue
-                        }
-                        val kind = LearningKind.fromWire(item.kind) ?: LearningKind.FACT
-                        if (kind == LearningKind.PREFERENCE && !settings.capturePreferences) continue
-                        if (kind == LearningKind.FACT && !settings.captureDecisions) continue
-                        // Reusable procedures come from verified Skill runs, not free-form extraction.
-                        if (!MemoryAutomaticExtractor.isExperience(kind) && item.target == "memory") {
-                            val expiry = MemoryAutomationPolicy.layerExpiry(item.layer, scope, settings.retentionDays, job.createdAt)
-                            val correction = decision.action == MemoryExtractionAction.UPDATE && item.correction &&
-                                MemoryAutomationPolicy.looksLikeCorrection(item.evidence)
-                            repo.propose(
-                                scope = scope,
-                                layer = item.layer,
-                                topic = item.topic,
-                                content = item.content,
-                                evidence = item.evidence,
-                                source = job.source,
-                                expiresAt = expiry,
-                                correction = correction,
-                                reaffirmedAt = job.createdAt.takeUnless { correction },
-                                explicitTier = decision.tier,
-                                explicitDomain = decision.domain,
-                                importance = decision.importance,
-                                sourceRef = job.source,
-                                extraTriples = decision.relations,
-                                autoActivateWhenUnconflicted = true,
-                            )?.let { saved ->
-                                proposals++
-                                savedEntries += saved
-                            }
+                        val saved = MemoryExtractionApplier.applyDecisionInTx(
+                            db = db,
+                            repo = repo,
+                            decision = decision,
+                            settings = settings,
+                            scopeKeys = keys,
+                            knownProjects = knownProjects,
+                            jobSource = job.source,
+                            jobCreatedAt = job.createdAt,
+                            contextText = job.text,
+                            now = applyNow,
+                        )
+                        if (saved != null) {
+                            proposals++
+                            savedEntries += saved
                         }
                     }
                     jobSavedCount = proposals
@@ -300,11 +318,21 @@ internal class MemoryMaintenanceWorker(context: Context, parameters: WorkerParam
         }
         status(when {
             processed > 0 && totalExtracted > 0 -> "本次整理 $processed 个来源，产出 $totalExtracted 条记忆"
+            episodicCreated > 0 -> "本次合成 $episodicCreated 个情景记忆胶囊"
             processed > 0 -> "本次已检查 $processed 个来源（暂无新记忆）"
             else -> "暂无待整理来源"
         })
         Result.success()
         } }
     } catch (_: io.github.mangi.nexo.data.repository.NexoBackupBusyException) { Result.retry() }
-    companion object { private val gate = Mutex() }
+    companion object {
+        private val gate = Mutex()
+
+        /**
+         * Resolves the silent background-light model configuration via Stage 2's unified
+         * [NexoModelCatalog.resolveBackgroundLightConfig] (`BackgroundLightSubtask.MEMORY`).
+         */
+        internal suspend fun resolveBackgroundLightModelConfig(): AgentModelClient.ModelConfig? =
+            NexoModelCatalog.resolveBackgroundLightConfig(BackgroundLightSubtask.MEMORY)
+    }
 }

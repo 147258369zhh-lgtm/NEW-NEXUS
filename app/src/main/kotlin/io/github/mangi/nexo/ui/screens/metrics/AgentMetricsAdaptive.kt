@@ -149,3 +149,168 @@ internal fun metricReportedInput(usage: AgentRunMetrics): Long? {
     val write = usage.cacheWriteTokens ?: return usage.inputTokens
     return uncached + read + write
 }
+
+/**
+ * Computes a clean human-readable Y-axis ceiling (1 / 2 / 2.5 / 5 / 10 × 10^n) tightly fitted above [rawMax]
+ * so bars occupy ~75%–92% of chart height instead of being squashed at the bottom.
+ */
+internal fun niceAxisCeiling(rawMax: Long): Long {
+    if (rawMax <= 0L) return 1L
+    if (rawMax <= 5L) return rawMax.coerceAtLeast(2L)
+    if (rawMax <= 10L) return 10L
+    var magnitude = 1L
+    while (magnitude <= rawMax / 10L) {
+        magnitude *= 10L
+    }
+    val normalized = rawMax.toDouble() / magnitude.toDouble()
+    val multiplier = when {
+        normalized <= 1.0 -> 1.0
+        normalized <= 1.2 -> 1.2
+        normalized <= 1.5 -> 1.5
+        normalized <= 2.0 -> 2.0
+        normalized <= 2.5 -> 2.5
+        normalized <= 3.0 -> 3.0
+        normalized <= 4.0 -> 4.0
+        normalized <= 5.0 -> 5.0
+        normalized <= 6.0 -> 6.0
+        normalized <= 8.0 -> 8.0
+        else -> 10.0
+    }
+    return kotlin.math.ceil(multiplier * magnitude).toLong().coerceAtLeast(rawMax)
+}
+
+/**
+ * Formats a compact dynamic X-axis span summary based on the actual bucket range
+ * (e.g. "10 分钟窗口", "45 分钟窗口", "3 小时窗口", "5 天窗口").
+ */
+internal fun dynamicAxisSpanLabel(buckets: List<MetricTimelineBucket>): String {
+    if (buckets.isEmpty()) return "暂无时段"
+    val first = buckets.first().start
+    val last = buckets.last().endExclusive
+    val totalMinutes = ChronoUnit.MINUTES.between(first, last).coerceAtLeast(1L)
+    return when {
+        totalMinutes < 60L -> "${totalMinutes} 分钟窗口"
+        totalMinutes < 48L * 60L -> {
+            val hours = (totalMinutes + 59L) / 60L
+            "${hours} 小时窗口"
+        }
+        else -> {
+            val days = ChronoUnit.DAYS.between(first.toLocalDate(), last.minusNanos(1).toLocalDate()) + 1L
+            "${days} 天窗口"
+        }
+    }
+}
+
+/**
+ * Pads ultra-short minute timelines (e.g. 1–5 active minutes) up to a balanced 6–10 minute X-axis window
+ * without inventing any fake runs or tokens, so bars sit proportionally on a clean dynamic X-axis.
+ */
+internal fun padShortDisplayTimeline(timeline: MetricTimeline): MetricTimeline {
+    val buckets = timeline.buckets
+    if (buckets.isEmpty() || buckets.size >= 6) return timeline
+    val stepMinutes = ChronoUnit.MINUTES.between(buckets.first().start, buckets.first().endExclusive)
+    if (stepMinutes !in 1L..60L) return timeline
+    val targetSlots = when {
+        stepMinutes == 1L -> if (buckets.size <= 3) 6 else 10
+        else -> 6
+    }
+    if (buckets.size >= targetSlots) return timeline
+    val fmt = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+    val out = buckets.toMutableList()
+    var cursor = buckets.last().endExclusive
+    while (out.size < targetSlots) {
+        val end = cursor.plusMinutes(stepMinutes)
+        out += MetricTimelineBucket(
+            start = cursor,
+            endExclusive = end,
+            runs = 0,
+            input = null,
+            output = null,
+            tokens = null,
+            incomplete = false,
+            displayLabel = cursor.format(fmt),
+            activeWithoutSample = false,
+        )
+        cursor = end
+    }
+    return timeline.copy(buckets = out)
+}
+
+internal data class AdaptiveYAxisScale(
+    val ceiling: Long,
+    val midValue: Long,
+    val nonLinearSqrt: Boolean,
+) {
+    fun fraction(value: Long): Float {
+        if (value <= 0L || ceiling <= 0L) return 0f
+        val linear = (value.toDouble() / ceiling.toDouble()).coerceIn(0.0, 1.0)
+        return if (nonLinearSqrt) kotlin.math.sqrt(linear).toFloat() else linear.toFloat()
+    }
+}
+
+/** Returns plotted token total for a bucket, falling back cleanly to `bucket.tokens` when input/output breakdown is absent. */
+internal fun bucketPlottedTokenTotal(bucket: MetricTimelineBucket): Long {
+    val parts = (bucket.input ?: 0L) + (bucket.output ?: 0L)
+    return maxOf(parts, bucket.tokens ?: 0L)
+}
+
+/**
+ * Computes a dynamic Y-axis scale that prevents giant spikes from squashing normal time slots flat onto the 0 line.
+ * When peak exceeds 10x the median active bucket, switches to an honest sqrt scale where `ceiling / 4` sits
+ * mathematically at the exact 50% midpoint line (sqrt(0.25) = 0.5).
+ */
+internal fun computeAdaptiveYAxisScale(values: List<Long>): AdaptiveYAxisScale {
+    val nonZero = values.filter { it > 0L }.sorted()
+    val rawMax = nonZero.lastOrNull() ?: 0L
+    val ceiling = niceAxisCeiling(rawMax)
+    val median = if (nonZero.size >= 2) nonZero[nonZero.size / 2] else rawMax
+    val useSqrt = nonZero.size >= 2 && median > 0L && rawMax > median * 10L
+    val midValue = if (useSqrt) (ceiling / 4L).coerceAtLeast(1L) else (ceiling / 2L).coerceAtLeast(1L)
+    return AdaptiveYAxisScale(ceiling = ceiling, midValue = midValue, nonLinearSqrt = useSqrt)
+}
+
+/**
+ * Trims long dead zero-activity gaps from wide timelines (> 10 buckets) while keeping all active buckets
+ * and at most 1 neighboring empty context bucket around each active burst, preventing empty slots from pushing data off-screen.
+ */
+internal fun compactActiveTimeline(timeline: MetricTimeline): MetricTimeline {
+    val buckets = timeline.buckets
+    if (buckets.size <= 10) return timeline
+    val activeIndices = buckets.indices.filter { idx ->
+        val b = buckets[idx]
+        b.runs > 0 || b.activeWithoutSample || bucketPlottedTokenTotal(b) > 0L
+    }
+    if (activeIndices.isEmpty()) return timeline
+    val emptyRatio = 1.0 - (activeIndices.size.toDouble() / buckets.size.toDouble())
+    var maxGap = 0
+    var curGap = 0
+    for (b in buckets) {
+        if (b.runs == 0 && !b.activeWithoutSample && bucketPlottedTokenTotal(b) == 0L) {
+            curGap++
+            if (curGap > maxGap) maxGap = curGap
+        } else {
+            curGap = 0
+        }
+    }
+    if (emptyRatio <= 0.45 && maxGap <= 3) return timeline
+    val keep = sortedSetOf<Int>()
+    for (idx in activeIndices) {
+        if (idx - 1 >= 0) keep += (idx - 1)
+        keep += idx
+        if (idx + 1 < buckets.size) keep += (idx + 1)
+    }
+    return timeline.copy(buckets = keep.map { buckets[it] })
+}
+
+/** Builds a fine-grained timeline focused exclusively on runs inside `[startMs, endMs)`. */
+internal fun bucketSliceTimeline(
+    records: List<MetricRun>,
+    usages: Map<String, List<AgentRunMetrics>>,
+    startMs: Long,
+    endMs: Long,
+    zone: ZoneId = ZoneId.systemDefault(),
+): MetricTimeline {
+    val sliced = records.filter { metricRunStartedInWindow(it, startMs, endMs) }
+    if (sliced.isEmpty()) return MetricTimeline("该时段无记录", emptyList())
+    return adaptiveMetricTimeline(sliced, usages, zone)
+}

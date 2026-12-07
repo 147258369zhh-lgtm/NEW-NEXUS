@@ -1,6 +1,7 @@
 package io.github.mangi.nexo.agent.browser
 
 import android.net.Uri
+import android.view.View
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -11,6 +12,11 @@ interface BrowserUserInteractionHost {
     fun requestMediaPermission(request: PermissionRequest)
     fun cancelMediaPermission(request: PermissionRequest? = null)
     fun cancelPageRequests()
+    fun openExternalScheme(url: String) {}
+    fun showCustomView(view: View, callback: WebChromeClient.CustomViewCallback) {
+        callback.onCustomViewHidden()
+    }
+    fun hideCustomView() {}
 }
 
 object BrowserInteractionPolicy {

@@ -5,16 +5,19 @@ import io.github.mangi.nexo.agent.workflow.WorkflowRevisionStore
 import io.github.mangi.nexo.data.repository.NexoExecutionStore
 import io.github.zhh_lgtm.nexo.kernel.api.UserInputPart
 import io.github.zhh_lgtm.nexo.kernel.api.RunSource
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 internal data class RunInputRequest(
     val runId: String,
@@ -131,6 +134,60 @@ internal object RunUserInput {
     fun execute(context: Context, arguments: JSONObject, timeoutMillis: Long = 5 * 60_000L): JSONObject {
         val controller = RuntimeInvocationScope.controller ?: error("RUN_CONTEXT_REQUIRED")
         controller.throwIfCancelled()
+        val (id, entry) = preparePending(context, controller, arguments, timeoutMillis)
+        var binding: AgentRunController.ResourceBinding? = null
+        try {
+            binding = controller.register { entry.complete(RunInputPhase.CANCELLED) }
+            val started = System.nanoTime()
+            while (!entry.awaitBlocking(100L)) {
+                controller.throwIfStopped()
+                if (System.nanoTime() - started >= TimeUnit.MILLISECONDS.toNanos(timeoutMillis)) entry.complete(RunInputPhase.TIMED_OUT)
+            }
+            entry.failure?.let { throw it }
+            controller.throwIfCancelled()
+            return checkNotNull(entry.result)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw AgentRunCancelledException()
+        } finally {
+            try { entry.complete(RunInputPhase.CANCELLED) } finally {
+                binding?.close()
+                synchronized(lock) { requests.remove(id); publish() }
+            }
+        }
+    }
+
+    suspend fun executeSuspend(context: Context, arguments: JSONObject, timeoutMillis: Long = 5 * 60_000L): JSONObject {
+        val controller = RuntimeInvocationScope.controller ?: error("RUN_CONTEXT_REQUIRED")
+        controller.awaitIfPaused()
+        val (id, entry) = preparePending(context, controller, arguments, timeoutMillis)
+        var binding: AgentRunController.ResourceBinding? = null
+        try {
+            binding = controller.register { entry.complete(RunInputPhase.CANCELLED) }
+            val started = System.nanoTime()
+            while (!entry.done.isCompleted) {
+                withTimeoutOrNull(100L) { entry.done.await() }
+                if (entry.done.isCompleted) break
+                controller.throwIfStopped()
+                if (System.nanoTime() - started >= TimeUnit.MILLISECONDS.toNanos(timeoutMillis)) entry.complete(RunInputPhase.TIMED_OUT)
+            }
+            entry.failure?.let { throw it }
+            controller.awaitIfPaused()
+            return checkNotNull(entry.result)
+        } finally {
+            try { entry.complete(RunInputPhase.CANCELLED) } finally {
+                binding?.close()
+                synchronized(lock) { requests.remove(id); publish() }
+            }
+        }
+    }
+
+    private fun preparePending(
+        context: Context,
+        controller: AgentRunController,
+        arguments: JSONObject,
+        timeoutMillis: Long,
+    ): Pair<String, Pending> {
         val questions = RunInputForms.parse(arguments)
         val question = arguments.optString("question").trim().ifBlank { questions.firstOrNull()?.title.orEmpty() }
             .also { require(it.length in 1..2000) { "INPUT_QUESTION_INVALID" } }
@@ -143,8 +200,6 @@ internal object RunUserInput {
         require(freeText || options.isNotEmpty() || questions.isNotEmpty()) { "INPUT_OPTIONS_REQUIRED" }
         require(timeoutMillis in 1..30 * 60_000L)
         if (controller.isRemoteA2AInbound) {
-            // The remote peer owns the answer. Stop the run with a safe summary instead of
-            // publishing a local prompt, committing a private ledger entry, or waiting.
             val pause = AgentRunPauseException(
                 AgentRuntimeWire.RunPause(
                     kind = AgentRuntimeWire.RunPause.KIND_INPUT_REQUIRED,
@@ -175,7 +230,6 @@ internal object RunUserInput {
             if (invocation.messagesJson.length <= 2 * 1024 * 1024) body.put("continuation_messages", invocation.messagesJson)
             else body.put("continuation_unavailable", "context_too_large")
         }
-        // Only trusted in-process MCP scope may attach a protocol continuation; model arguments are ignored.
         io.github.mangi.nexo.agent.mcp.McpElicitationScope.attach(body)
         controller.conversationId?.let { body.put("conversation_id", it) }
         controller.executionTargetId?.let { body.put("target_id", it) }
@@ -203,26 +257,7 @@ internal object RunUserInput {
             },
         )
         synchronized(lock) { requests[id] = entry; publish() }
-        var binding: AgentRunController.ResourceBinding? = null
-        try {
-            binding = controller.register { entry.complete(RunInputPhase.CANCELLED) }
-            val started = System.nanoTime()
-            while (!entry.latch.await(100, TimeUnit.MILLISECONDS)) {
-                controller.throwIfStopped()
-                if (System.nanoTime() - started >= TimeUnit.MILLISECONDS.toNanos(timeoutMillis)) entry.complete(RunInputPhase.TIMED_OUT)
-            }
-            entry.failure?.let { throw it }
-            controller.throwIfCancelled()
-            return checkNotNull(entry.result)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-            throw AgentRunCancelledException()
-        } finally {
-            try { entry.complete(RunInputPhase.CANCELLED) } finally {
-                binding?.close()
-                synchronized(lock) { requests.remove(id); publish() }
-            }
-        }
+        return id to entry
     }
 
     fun finishRecovered(context: Context, id: String, phase: RunInputPhase): Boolean {
@@ -250,9 +285,20 @@ internal object RunUserInput {
     private class Pending(val request: RunInputRequest, val controller: AgentRunController,
         val revisions: WorkflowRevisionStore, val body: JSONObject, val onLocalAnswer: () -> Unit) {
         val completing = AtomicBoolean(false)
-        val latch = CountDownLatch(1)
+        val done = CompletableDeferred<Unit>()
+        private val waitLock = ReentrantLock()
+        private val waitCondition = waitLock.newCondition()
         @Volatile var failure: RuntimeException? = null
         @Volatile var result: JSONObject? = null
+
+        fun awaitBlocking(timeoutMs: Long): Boolean {
+            if (done.isCompleted) return true
+            waitLock.withLock {
+                if (done.isCompleted) return true
+                waitCondition.await(timeoutMs, TimeUnit.MILLISECONDS)
+                return done.isCompleted
+            }
+        }
 
         fun complete(phase: RunInputPhase, answer: String? = null): Boolean {
             require(phase != RunInputPhase.REQUESTED)
@@ -278,7 +324,8 @@ internal object RunUserInput {
                 throw stopped
             } finally {
                 synchronized(lock) { publish() }
-                latch.countDown()
+                done.complete(Unit)
+                waitLock.withLock { waitCondition.signalAll() }
             }
         }
     }

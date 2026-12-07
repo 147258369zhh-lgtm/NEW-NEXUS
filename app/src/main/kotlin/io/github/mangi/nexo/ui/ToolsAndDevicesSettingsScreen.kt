@@ -1,0 +1,569 @@
+package io.github.mangi.nexo.ui
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.text.format.Formatter
+import android.widget.Toast
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.GppMaybe
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.mangi.nexo.R
+import io.github.mangi.nexo.agent.runtime.AgentRuntimeClient
+import io.github.mangi.nexo.application.diagnostics.StorageDbHealthSnapshot
+import io.github.mangi.nexo.application.diagnostics.StorageDiagnosticsService
+import io.github.mangi.nexo.config.Prefs
+import io.github.mangi.nexo.core.AndroidAgentLogger
+import io.github.mangi.nexo.fork.diagnostics.RuntimeDebugTrace
+import io.github.mangi.nexo.ui.app.EnhancementSettingsHistory
+import io.github.mangi.nexo.ui.app.rememberDeviceCapabilities
+import io.github.mangi.nexo.ui.components.MiuixScaffoldPage
+import io.github.mangi.nexo.ui.components.NexoIconTile
+import io.github.mangi.nexo.ui.components.NexoIconTone
+import io.github.mangi.nexo.ui.components.NexoSettingsArrowPreference as ArrowPreference
+import io.github.mangi.nexo.ui.components.NexoSettingsGroup
+import io.github.mangi.nexo.ui.components.NexoSettingsSectionTitle
+import io.github.mangi.nexo.ui.components.NexoSettingsSwitchPreference as SwitchPreference
+import io.github.mangi.nexo.ui.components.NexoStatusPill
+import io.github.mangi.nexo.ui.components.NexoStatusTone
+import io.github.mangi.nexo.ui.components.NexoTextButton as TextButton
+import io.github.mangi.nexo.ui.components.NexoWindowDialog as WindowDialog
+import io.github.mangi.nexo.ui.components.PreferenceIcon
+import io.github.mangi.nexo.ui.navigation.AppRoute
+import io.github.mangi.nexo.ui.screens.skills.BoundaryToolsScreen
+import io.github.zhh_lgtm.nexo.ui.foundation.NexoHairlineDivider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+internal fun virtualDisplayReadinessSummary(rootGranted: Boolean, xposedConnected: Boolean): String = when {
+    rootGranted && xposedConnected -> "Root 与框架已就绪"
+    rootGranted -> "仅 Root 就绪"
+    xposedConnected -> "缺少 Root"
+    else -> "需 Root 授权"
+}
+
+internal fun virtualDisplayReadinessBadge(rootGranted: Boolean, xposedConnected: Boolean): Pair<String, NexoStatusTone> = when {
+    rootGranted && xposedConnected -> "就绪" to NexoStatusTone.Positive
+    rootGranted -> "部分就绪" to NexoStatusTone.Warning
+    else -> "缺 Root" to NexoStatusTone.Warning
+}
+
+@Composable
+internal fun ToolsAndDevicesSettingsScreen(onBack: () -> Unit, onNavigate: (AppRoute) -> Unit) {
+    var showBoundaryTools by rememberSaveable { mutableStateOf(false) }
+    if (showBoundaryTools) {
+        BoundaryToolsScreen(onBack = { showBoundaryTools = false })
+        return
+    }
+
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val toolsPrefs = remember { Prefs.localAgentPreferences() }
+    val capabilities = rememberDeviceCapabilities()
+    val listState = rememberLazyListState()
+
+    MiuixScaffoldPage(title = "工具边界", listState = listState, onBack = onBack) {
+        toolBoundarySettingsContent(
+            context = context,
+            scope = coroutineScope,
+            toolsPrefs = toolsPrefs,
+            rootGranted = capabilities.root.isGranted,
+            xposedConnected = capabilities.xposedConnected,
+            onOpenBoundaryTools = { showBoundaryTools = true },
+            onOpenToolsCatalog = { onNavigate(AppRoute.Tools) },
+        )
+    }
+}
+
+internal fun LazyListScope.toolBoundarySettingsContent(
+    context: Context,
+    scope: CoroutineScope,
+    toolsPrefs: SharedPreferences?,
+    rootGranted: Boolean,
+    xposedConnected: Boolean,
+    onOpenBoundaryTools: () -> Unit,
+    onOpenToolsCatalog: (() -> Unit)? = null,
+) {
+    val (vdBadgeText, vdBadgeTone) = virtualDisplayReadinessBadge(rootGranted, xposedConnected)
+    item(key = "access") {
+        NexoSettingsSectionTitle(stringResource(R.string.settings_tool_access_title))
+        ToolAccessPreferences(
+            scope = scope,
+            context = context,
+            prefs = toolsPrefs,
+            items = listOf(
+                ToolToggleSpec(
+                    title = stringResource(R.string.system_tools_browser),
+                    summary = "内置浏览器操控",
+                    key = Prefs.Keys.AGENT_BROWSER_TOOLS,
+                    icon = Icons.Rounded.Language,
+                    tone = NexoIconTone.MODEL,
+                ),
+                ToolToggleSpec(
+                    title = stringResource(R.string.settings_virtual_display_title),
+                    summary = virtualDisplayReadinessSummary(rootGranted, xposedConnected),
+                    key = Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED,
+                    icon = Icons.Rounded.Layers,
+                    tone = NexoIconTone.SYSTEM,
+                    statusBadge = vdBadgeText to vdBadgeTone,
+                ),
+                ToolToggleSpec(
+                    title = stringResource(R.string.ui_enable_device_direct_tools_e2d595),
+                    summary = "点击、输入与截屏",
+                    key = Prefs.Keys.AGENT_DEVICE_DIRECT_TOOLS,
+                    icon = Icons.Rounded.Smartphone,
+                    tone = NexoIconTone.SYSTEM,
+                ),
+                ToolToggleSpec(
+                    title = stringResource(R.string.ui_allow_reading_of_sensitive_device_information_feaec0),
+                    summary = "剪贴板、通知与位置",
+                    key = Prefs.Keys.AGENT_DEVICE_SENSITIVE_READ_TOOLS,
+                    icon = Icons.Rounded.Visibility,
+                    tone = NexoIconTone.MODEL,
+                ),
+                ToolToggleSpec(
+                    title = stringResource(R.string.ui_allow_sensitive_device_operation_3d42ea),
+                    summary = "启停应用与系统设置",
+                    key = Prefs.Keys.AGENT_DEVICE_SENSITIVE_ACTION_TOOLS,
+                    icon = Icons.Rounded.GppMaybe,
+                    tone = NexoIconTone.AUTOMATION,
+                ),
+                ToolToggleSpec(
+                    title = stringResource(R.string.ui_enable_terminal_file_tools_18bb43),
+                    summary = "工作区与 Ubuntu 命令",
+                    key = Prefs.Keys.AGENT_TERMINAL_TOOLS,
+                    icon = Icons.Rounded.Terminal,
+                    tone = NexoIconTone.TOOL,
+                ),
+            ),
+        )
+    }
+
+    item(key = "boundaries_and_catalog") {
+        NexoSettingsSectionTitle("工具边界与目录")
+        NexoSettingsGroup {
+            ArrowPreference(
+                title = "真实工具边界",
+                summary = "按工具精细控权",
+                startAction = {
+                    PreferenceIcon(
+                        icon = Icons.Rounded.Tune,
+                        tone = NexoIconTone.AUTOMATION,
+                        modifier = Modifier.padding(end = 4.dp),
+                    )
+                },
+                onClick = onOpenBoundaryTools,
+            )
+            if (onOpenToolsCatalog != null) {
+                ArrowPreference(
+                    title = stringResource(R.string.settings_tools_list),
+                    startAction = {
+                        PreferenceIcon(
+                            icon = Icons.Rounded.Build,
+                            tone = NexoIconTone.TOOL,
+                            modifier = Modifier.padding(end = 4.dp),
+                        )
+                    },
+                    onClick = onOpenToolsCatalog,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun DebugDiagnosticsCard() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snapshot by RuntimeDebugTrace.snapshot.collectAsStateWithLifecycle()
+    var runtimeQuery by remember { mutableStateOf("查询中…") }
+    var storageSnapshots by remember { mutableStateOf<List<StorageDbHealthSnapshot>>(emptyList()) }
+    var storageLoading by remember { mutableStateOf(false) }
+    var showDetailDialog by remember { mutableStateOf(false) }
+    val client = remember(context.applicationContext) {
+        AgentRuntimeClient(context.applicationContext, AndroidAgentLogger)
+    }
+
+    fun refreshDiagnostics() {
+        runtimeQuery = "查询中…"
+        storageLoading = true
+        scope.launch {
+            val (query, dbStats) = withContext(Dispatchers.IO) {
+                val activeRuns = client.queryActiveRuns()
+                val storage = StorageDiagnosticsService.snapshot(context.applicationContext)
+                activeRuns to storage
+            }
+            runtimeQuery = when (query) {
+                is AgentRuntimeClient.ActiveRunsQuery.Known -> {
+                    RuntimeDebugTrace.activeRuntimeRuns(query.runs.size)
+                    "${query.runs.size} 个运行中"
+                }
+                AgentRuntimeClient.ActiveRunsQuery.Unavailable -> {
+                    RuntimeDebugTrace.activeRuntimeRuns(0)
+                    "Runtime 不可用"
+                }
+            }
+            storageSnapshots = dbStats
+            storageLoading = false
+        }
+    }
+
+    LaunchedEffect(client) { refreshDiagnostics() }
+    val dbCompact = if (storageLoading && storageSnapshots.isEmpty()) {
+        "4+1 存储检测中…"
+    } else {
+        StorageDiagnosticsService.formatCompactSummary(storageSnapshots)
+    }
+
+    NexoSettingsGroup {
+        ArrowPreference(
+            title = if (snapshot.serviceConnected) "Runtime 已连接" else "Runtime 空闲",
+            summary = "$runtimeQuery · $dbCompact",
+            startAction = {
+                PreferenceIcon(
+                    icon = Icons.Rounded.Dashboard,
+                    tone = if (snapshot.serviceConnected) NexoIconTone.SYSTEM else NexoIconTone.MODEL,
+                    modifier = Modifier.padding(end = 4.dp),
+                )
+            },
+            onClick = {
+                refreshDiagnostics()
+                showDetailDialog = true
+            },
+        )
+    }
+    if (showDetailDialog) {
+        WindowDialog(
+            show = true,
+            title = "Runtime 与 4+1 存储诊断",
+            summary = if (snapshot.serviceConnected) "后台运行服务连接正常" else "后台运行服务当前空闲或未连接",
+            onDismissRequest = { showDetailDialog = false },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 500.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "运行中：$runtimeQuery · 会议：${snapshot.activeMeetings} · 后台执行：${snapshot.backgroundRunCount} · 超时：${snapshot.timeoutCount}",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+                Text(
+                    text = "Agent 累计：工具 ${snapshot.agentToolCallCount} 次（失败 ${snapshot.agentFailedToolCount}）· 输入 ${snapshot.agentInputTokens} · 输出 ${snapshot.agentOutputTokens} tokens",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+                Text(
+                    text = "连接 ${snapshot.connectionCount} · 绑定失败 ${snapshot.bindingFailureCount} · 任务失败 ${snapshot.taskFailureCount}",
+                    style = MiuixTheme.textStyles.footnote2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+
+                NexoHairlineDivider()
+                Text(
+                    text = "4+1 数据库健康快照",
+                    style = MiuixTheme.textStyles.body2,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (storageSnapshots.isEmpty()) {
+                    Text(
+                        text = if (storageLoading) "正在采集 4+1 数据库状态…" else "暂无数据库统计信息",
+                        style = MiuixTheme.textStyles.footnote2,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                } else {
+                    storageSnapshots.forEach { db ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Text(
+                                    text = db.fileName,
+                                    style = MiuixTheme.textStyles.footnote1,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val sizeText = Formatter.formatShortFileSize(context, db.fileBytes)
+                                val backupTag = if (db.backedUp) "含备份" else "运行时"
+                                Text(
+                                    text = "${db.ownerLabel} · $backupTag · $sizeText · ${db.tableCount} 表 / ${db.totalRows} 行",
+                                    style = MiuixTheme.textStyles.footnote2,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            NexoStatusPill(
+                                text = if (db.present) "正常" else "未创建",
+                                tone = if (db.present) NexoStatusTone.Positive else NexoStatusTone.Neutral,
+                            )
+                        }
+                    }
+                }
+
+                if (snapshot.recentEvents.isNotEmpty()) {
+                    NexoHairlineDivider()
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        snapshot.recentEvents.take(8).forEach { event ->
+                            Text(
+                                text = "${RuntimeDebugTrace.formatTime(event.at)}  ${event.type}  ${event.detail}",
+                                style = MiuixTheme.textStyles.footnote2,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                ) {
+                    TextButton(text = "刷新状态", onClick = ::refreshDiagnostics)
+                    TextButton(
+                        text = stringResource(R.string.action_close),
+                        onClick = { showDetailDialog = false },
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private data class ToolToggleSpec(
+    val title: String,
+    val summary: String? = null,
+    val key: String,
+    val icon: ImageVector,
+    val tone: NexoIconTone,
+    val statusBadge: Pair<String, NexoStatusTone>? = null,
+)
+
+@Composable
+private fun ToolAccessPreferences(
+    scope: CoroutineScope,
+    context: Context,
+    prefs: SharedPreferences?,
+    items: List<ToolToggleSpec>,
+) {
+    NexoSettingsGroup {
+        items.forEach { item ->
+            ToolAccessSwitch(scope = scope, context = context, prefs = prefs, item = item, modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun ToolAccessSwitch(
+    scope: CoroutineScope,
+    context: Context,
+    prefs: SharedPreferences?,
+    item: ToolToggleSpec,
+    modifier: Modifier = Modifier,
+) {
+    var saving by remember(item.key) { mutableStateOf(false) }
+    val default = Prefs.Keys.BOOLEAN_DEFAULTS[item.key] ?: true
+    val history = remember(context.applicationContext) { EnhancementSettingsHistory(context) }
+    var checked by remember(prefs, item.key) {
+        mutableStateOf(prefs?.getBoolean(item.key, default) ?: history.checked(item.key, default))
+    }
+    DisposableEffect(prefs, item.key) {
+        val target = prefs ?: return@DisposableEffect onDispose {}
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { changed, key ->
+            if (key == item.key) checked = changed.getBoolean(item.key, default)
+        }
+        target.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { target.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    fun toggle() {
+        if (prefs == null || saving) return
+        val next = !checked
+        saving = true
+        scope.launch {
+            try {
+                io.github.mangi.nexo.agent.control.NexoSettingsControlPlane.get(context).setRuntimePreferenceFromUi(item.key, next)
+                checked = next
+                history.recordCommittedBoolean(item.key, next)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                Toast.makeText(context, R.string.settings_write_failed, Toast.LENGTH_SHORT).show()
+            } finally {
+                saving = false
+            }
+        }
+    }
+    SwitchPreference(
+        title = item.title,
+        summary = item.summary,
+        checked = checked,
+        endActions = {
+            item.statusBadge?.let { (label, tone) ->
+                NexoStatusPill(text = label, tone = tone)
+            }
+        },
+        enabled = prefs != null && !saving,
+        onCheckedChange = { toggle() },
+        startAction = {
+            NexoIconTile(
+                icon = item.icon,
+                tone = item.tone,
+                enabled = prefs != null,
+                modifier = Modifier.padding(end = 4.dp),
+            )
+        },
+        modifier = modifier,
+    )
+}
+
+/**
+ * 单个布尔开关：状态随 [prefs]/[key] 变化重读，切换时同步写入。
+ *
+ * 配置来源由调用方按能力边界传入。Hook 开关仍可能因 LSPosed 未连接而禁用；Agent
+ * Runtime 开关始终使用 App 本地配置。
+ */
+@Composable
+internal fun SwitchPref(
+    scope: CoroutineScope,
+    context: Context,
+    prefs: SharedPreferences?,
+    title: String,
+    summary: String? = null,
+    key: String,
+    icon: ImageVector,
+    iconTint: Color,
+) {
+    var saving by remember(key) { mutableStateOf(false) }
+    val enabled = prefs != null
+    val history = remember(context.applicationContext) { EnhancementSettingsHistory(context) }
+    val default = Prefs.Keys.BOOLEAN_DEFAULTS[key] ?: true
+    var checked by remember(prefs, key) {
+        mutableStateOf(prefs?.getBoolean(key, default) ?: history.checked(key, default))
+    }
+    DisposableEffect(prefs, key) {
+        val targetPrefs = prefs ?: return@DisposableEffect onDispose {}
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { changedPrefs, changedKey ->
+            if (changedKey == key) checked = changedPrefs.getBoolean(key, default)
+        }
+        targetPrefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { targetPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    SwitchPreference(
+        title = title,
+        summary = summary,
+        checked = checked,
+        onCheckedChange = { value ->
+            if (key in Prefs.Keys.LOCAL_AGENT_KEYS) {
+                if (saving) return@SwitchPreference
+                saving = true
+                scope.launch {
+                    try {
+                        io.github.mangi.nexo.agent.control.NexoSettingsControlPlane.get(context).setRuntimePreferenceFromUi(key, value)
+                        checked = value
+                        history.recordCommittedBoolean(key, value)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        Toast.makeText(context, R.string.settings_write_failed, Toast.LENGTH_SHORT).show()
+                    } finally {
+                        saving = false
+                    }
+                }
+                return@SwitchPreference
+            }
+            val targetPrefs = prefs ?: return@SwitchPreference
+            if (saving) return@SwitchPreference
+            saving = true
+            scope.launch {
+                try {
+                    if (withContext(Dispatchers.IO) { putBooleanSync(targetPrefs, key, value) }) {
+                        checked = value
+                        history.recordCommittedBoolean(key, value)
+                    } else {
+                        Toast.makeText(context.applicationContext, context.getString(R.string.settings_write_failed), Toast.LENGTH_SHORT).show()
+                    }
+                } finally {
+                    saving = false
+                }
+            }
+        },
+        startAction = {
+            NexoIconTile(
+                icon = icon,
+                accentColor = iconTint,
+                enabled = enabled,
+                modifier = Modifier.padding(end = 4.dp),
+            )
+        },
+        enabled = enabled && !saving,
+    )
+}
+
+/**
+ * 同步写入布尔值。RemotePreferences 的 [commit] 先更新本进程 map 再同步等待 binder 提交，
+ * 失败（binder RemoteException）返回 false 但本进程 map 已被改写——此时 hook 进程收不到新值。
+ * 返回是否提交成功，供调用方决定是否更新 UI。
+ */
+internal fun putBooleanSync(prefs: SharedPreferences, key: String, value: Boolean): Boolean =
+    runCatching { prefs.edit().putBoolean(key, value).commit() }.getOrDefault(false)
+
+internal fun putStringSync(prefs: SharedPreferences, key: String, value: String): Boolean =
+    runCatching {
+        prefs.edit().putString(key, value).apply {
+            if (key == Prefs.Keys.POWER_KEY_ASSISTANT_TARGET) {
+                // Re-selecting the same target is still an explicit request. Persist
+                // its id with the target so a delayed callback cannot apply an old choice.
+                putString(
+                    io.github.mangi.nexo.hook.system.AssistantManager.SELECTION_REQUEST_KEY,
+                    "${android.os.Process.myUserHandle().hashCode()}:${java.util.UUID.randomUUID()}",
+                )
+            }
+        }.commit()
+    }.getOrDefault(false)

@@ -14,7 +14,9 @@ import android.os.Message
 import android.os.SystemClock
 import io.github.mangi.nexo.config.PowerAssistantTarget
 import io.github.mangi.nexo.config.Prefs
+import io.github.mangi.nexo.hook.HookCircuitGuards
 import io.github.libxposed.api.XposedModule
+import io.github.zhh_lgtm.nexo.kernel.api.HookModuleId
 
 internal object PowerHooks {
     private const val OEM_ASSISTANT_HAPTIC_EFFECT_ID = 0
@@ -59,20 +61,22 @@ internal object PowerHooks {
             return
         }
 
-        hooks.intercept(
+        hooks.interceptGuarded(
+            moduleId = HookModuleId.VIRTUAL_DISPLAY_UNLOCK,
             id = "system.power-assist-message",
             executable = handleMessageMethod,
-            description = "PhoneWindowManagerExtImpl\$OplusSpeechHandler.handleMessage"
+            description = "PhoneWindowManagerExtImpl\$OplusSpeechHandler.handleMessage",
+            guard = HookCircuitGuards.powerKey,
         ) { chain ->
             val message = chain.getArg(0) as? Message
             if (message?.what != ModuleConfig.OP_LUS_ASSIST_MESSAGE_WHAT) {
-                return@intercept chain.proceed()
+                return@interceptGuarded chain.proceed()
             }
 
             val target = Prefs.powerAssistantTarget()
             val binding = assistantBindingFor(target)
             if (binding == null) {
-                return@intercept chain.proceed()
+                return@interceptGuarded chain.proceed()
             }
 
             val handler = chain.getThisObject() as? Handler
@@ -81,7 +85,7 @@ internal object PowerHooks {
                 logger.warnThrottled("oplus_speech_missing_pwm") {
                     "OplusSpeechHandler 未能解析 PhoneWindowManager，回退原逻辑"
                 }
-                return@intercept chain.proceed()
+                return@interceptGuarded chain.proceed()
             }
 
             when (tryLaunchAssistant(

@@ -2,7 +2,10 @@ package io.github.mangi.nexo.ui.components
 
 import android.graphics.RuntimeShader
 import androidx.compose.foundation.shape.CornerBasedShape
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.mangi.nexo.data.model.AppearanceSkin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -101,5 +104,20 @@ class NexoGlassMaterialTest {
         val asymmetric: CornerBasedShape = NexoSmoothShape(topStart = 28.dp, topEnd = 28.dp)
         assertTrue(uniform is CornerBasedShape)
         assertTrue(asymmetric is CornerBasedShape)
+    }
+
+    @Test
+    fun overlayTextStyleScalingPreservesUserTypographyKnobs() {
+        val userTitle = TextStyle(
+            fontSize = 21.25.sp,
+            lineHeight = 31.875.sp,
+            fontWeight = FontWeight(750),
+            letterSpacing = 0.6.sp,
+        )
+        val scaled = scaleOverlayTextStyle(userTitle, 1.04f)
+        assertEquals(21.25f * 1.04f, scaled.fontSize.value, 0.01f)
+        assertEquals(31.875f * 1.04f, scaled.lineHeight.value, 0.01f)
+        assertEquals(FontWeight(750), scaled.fontWeight)
+        assertEquals(0.6f, scaled.letterSpacing.value, 0.001f)
     }
 }

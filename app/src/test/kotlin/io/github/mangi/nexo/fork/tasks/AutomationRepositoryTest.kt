@@ -29,7 +29,7 @@ class AutomationRepositoryTest {
 
     private lateinit var db: AgentTaskDatabase
     private val context get() = RuntimeEnvironment.getApplication()
-    @Before fun setup() { AgentTaskDatabase.closeForTests(); context.deleteDatabase("nexo_task.db"); db = AgentTaskDatabase.get(context) }
+    @Before fun setup() { AgentTaskDatabase.closeForTests(); io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context); db = AgentTaskDatabase.get(context) }
     @After fun close() { AgentTaskDatabase.closeForTests() }
     private suspend fun create(trigger: AutomationTriggerEntity? = null, spec: AutomationSpec = AutomationSpec()): String =
         AutomationRepository(db).save(null, "整理项目文件", "检查输入并生成报告", spec, trigger, null)
@@ -47,14 +47,35 @@ class AutomationRepositoryTest {
         assertTrue(db.agentTaskDao().definitionsNow().isEmpty())
     }
 
-    @Test fun manualQueueIsAtomicAndPausedTaskCannotBeClaimed() = runBlocking {
+    @Test fun manualQueueIsAtomicAndPausedTaskAllowsManualTestRunOnly() = runBlocking {
         val id = create(); val repo = AgentTaskRepository(db.agentTaskDao())
         val results = coroutineScope { List(10) { async(Dispatchers.IO) { repo.runNow(id) } }.awaitAll() }
         assertEquals(1, results.count { it != null })
         AutomationRepository(db).setEnabled(id, false)
-        assertNull(db.agentTaskDao().claimNextQueued("worker", System.currentTimeMillis(), Long.MAX_VALUE))
+        // Manual test runs remain claimable even on paused definitions so users can test paused tasks.
+        val claimedManual = db.agentTaskDao().claimNextQueued("worker", System.currentTimeMillis(), Long.MAX_VALUE)
+        assertNotNull(claimedManual)
+        val finishNow = System.currentTimeMillis()
+        assertTrue(db.agentTaskDao().markRunning(claimedManual!!.runId, "worker", "local-manual-1", finishNow, Long.MAX_VALUE))
+        assertTrue(db.agentTaskDao().complete(claimedManual.runId, "worker", "manual-ok", finishNow))
+        // Subsequent scheduled/automatic queued runs on a paused task must still be skipped.
+        val now = System.currentTimeMillis()
+        db.agentTaskDao().insertRunIfAbsent(
+            AgentTaskRunEntity(
+                id = "sched-paused-1",
+                definitionId = id,
+                scheduleId = null,
+                idempotencyKey = "schedule:sched-paused-1",
+                state = AgentTaskState.QUEUED,
+                attempt = 1,
+                scheduledFor = now,
+                createdAt = now,
+                updatedAt = now,
+            ),
+        )
+        assertNull(db.agentTaskDao().claimNextQueued("worker", now + 1000L, Long.MAX_VALUE))
         AutomationRepository(db).setEnabled(id, true)
-        assertNotNull(db.agentTaskDao().claimNextQueued("worker", System.currentTimeMillis(), Long.MAX_VALUE))
+        assertNotNull(db.agentTaskDao().claimNextQueued("worker", now + 1000L, Long.MAX_VALUE))
     }
 
     @Test fun eventChecksConditionsAndDeduplicatesDelivery() = runBlocking {

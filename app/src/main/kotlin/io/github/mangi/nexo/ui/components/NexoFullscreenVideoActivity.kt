@@ -13,18 +13,28 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
@@ -32,6 +42,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import top.yukonga.miuix.kmp.basic.Icon
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -137,30 +149,97 @@ class NexoFullscreenVideoActivity : ComponentActivity() {
 private fun FullscreenVideo(request: NexoVideoSession.Request, playback: NexoMediaPlayback, sourceValid: Boolean?, exit: () -> Unit) {
     val source = request.source
     val actions = rememberNexoMediaFileActions(source)
-    val playPause: () -> Unit = { if (sourceValid == true) playback.toggle() }
-    Column(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)
-        .nexoPageAtmosphere().safeDrawingPadding().padding(horizontal = 8.dp, vertical = 4.dp)) {
-        Row(Modifier.fillMaxWidth().nexoGlassSurface(cornerRadius = 18.dp, elevated = true).padding(start = 12.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text(source.label, Modifier.weight(1f), style = MiuixTheme.textStyles.footnote1, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            NexoMediaPill("保存视频", actions.save, icon = Icons.Rounded.Download, iconOnly = true, enabled = !actions.saving)
-            NexoMediaPill("分享视频", actions.share, icon = Icons.Rounded.Share, iconOnly = true)
-            NexoMediaPill("退出全屏", exit, icon = Icons.Rounded.FullscreenExit, iconOnly = true)
+    var controlsVisible by remember { mutableStateOf(true) }
+    var interactionTick by remember { mutableIntStateOf(0) }
+    val playPause: () -> Unit = {
+        interactionTick++
+        if (sourceValid == true) playback.toggle()
+    }
+    LaunchedEffect(controlsVisible, playback.playing, interactionTick) {
+        if (controlsVisible && playback.playing) {
+            delay(3_000L)
+            controlsVisible = false
         }
-        Box(Modifier.fillMaxWidth().weight(1f).background(Color.Black).pointerInput(playPause) { detectTapGestures(onTap = { playPause() }) },
-            contentAlignment = Alignment.Center) {
-            NexoVideoSurface(playback, request.poster, source.label)
-            val error = if (sourceValid == false) "原视频已不可读取" else playback.failure
-            if (error != null) {
-                Column(Modifier.nexoGlassSurface(cornerRadius = 18.dp, elevated = true).padding(horizontal = 12.dp, vertical = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(error, style = MiuixTheme.textStyles.footnote2)
-                    NexoMediaPill("外部打开", actions.open, icon = Icons.Rounded.OpenInNew)
-                }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = {
+                        controlsVisible = !controlsVisible
+                        interactionTick++
+                    },
+                    onDoubleTap = { playPause() },
+                )
+            },
+    ) {
+        NexoVideoSurface(playback, request.poster, source.label)
+        val error = if (sourceValid == false) "原视频已不可读取" else playback.failure
+        if (error != null) {
+            Column(
+                Modifier.align(Alignment.Center).nexoGlassSurface(cornerRadius = 18.dp, elevated = true).padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(error, style = MiuixTheme.textStyles.footnote2)
+                NexoMediaPill("外部打开", actions.open, icon = Icons.Rounded.OpenInNew)
             }
         }
-        NexoPlaybackControls(playback, sourceValid == null, playPause, playEnabled = sourceValid == true,
-            modifier = Modifier.nexoGlassSurface(cornerRadius = 18.dp, elevated = true).padding(horizontal = 8.dp, vertical = 2.dp))
+        AnimatedVisibility(
+            visible = controlsVisible && error == null,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(220)),
+            modifier = Modifier.align(Alignment.Center),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(62.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.56f))
+                    .border(0.5.dp, Color.White.copy(alpha = 0.3f), CircleShape)
+                    .clickable(enabled = sourceValid == true, onClick = playPause),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (playback.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (playback.playing) "暂停" else "播放",
+                    modifier = Modifier.size(32.dp),
+                    tint = Color.White,
+                )
+            }
+        }
+        AnimatedVisibility(
+            visible = controlsVisible,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(220)),
+            modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().safeDrawingPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().nexoGlassSurface(cornerRadius = 20.dp, elevated = true).padding(start = 14.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(source.label, Modifier.weight(1f), style = MiuixTheme.textStyles.footnote1, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                NexoMediaPill("保存视频", { interactionTick++; actions.save() }, icon = Icons.Rounded.Download, iconOnly = true, enabled = !actions.saving)
+                NexoMediaPill("分享视频", { interactionTick++; actions.share() }, icon = Icons.Rounded.Share, iconOnly = true)
+                NexoMediaPill("退出全屏", exit, icon = Icons.Rounded.FullscreenExit, iconOnly = true)
+            }
+        }
+        AnimatedVisibility(
+            visible = controlsVisible,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(220)),
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().safeDrawingPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            NexoPlaybackControls(
+                playback = playback,
+                checking = sourceValid == null,
+                onPlayPause = playPause,
+                playEnabled = sourceValid == true,
+                modifier = Modifier.nexoGlassSurface(cornerRadius = 20.dp, elevated = true).padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
     }
 }
 

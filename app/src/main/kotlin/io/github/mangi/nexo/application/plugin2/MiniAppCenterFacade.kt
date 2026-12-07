@@ -6,14 +6,17 @@ import io.github.mangi.nexo.agent.plugin2.CapabilityAuditRecord
 import io.github.mangi.nexo.agent.plugin2.MiniAppPermissionState
 import io.github.mangi.nexo.agent.plugin2.MiniAppShowcaseCatalog
 import io.github.mangi.nexo.agent.plugin2.MiniAppStorageSummary
-import io.github.mangi.nexo.agent.plugin2.NexusAppInspectReport
+import io.github.mangi.nexo.agent.plugin2.NexoAppInspectReport
 import io.github.mangi.nexo.agent.plugin2.NexusAppPackager
 import io.github.mangi.nexo.agent.plugin2.Plugin2LogEntry
 import io.github.mangi.nexo.agent.plugin2.Plugin2Record
 import io.github.mangi.nexo.agent.plugin2.Plugin2RuntimeManager
 import io.github.mangi.nexo.agent.plugin2.Plugin2Scaffold
+import io.github.mangi.nexo.agent.plugin2.Plugin2SecurityAuditor
 import io.github.mangi.nexo.agent.plugin2.Plugin2ValidationReport
 import io.github.mangi.nexo.agent.plugin2.Plugin2Validator
+import io.github.mangi.nexo.agent.plugin2.PluginAiSecurityReviewer
+import io.github.zhh_lgtm.nexo.kernel.api.PluginSecurityAuditReport
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 
@@ -40,6 +43,9 @@ internal class MiniAppCenterFacade private constructor(private val appContext: C
     fun listToolPlugins(): List<Plugin2Record> = store.listRecords().filter { !it.manifest.isMiniApp }
     fun listDevDirectories(): List<File> = store.listDevDirectories()
     fun validateDevDirectory(dir: File): Plugin2ValidationReport = Plugin2Validator.validateDirectory(dir, store.devRoot)
+    fun auditDevDirectory(dir: File): PluginSecurityAuditReport = Plugin2SecurityAuditor.auditDirectory(dir, sourceKind = "dev")
+    fun auditRecord(record: Plugin2Record): PluginSecurityAuditReport =
+        Plugin2SecurityAuditor.auditDirectory(File(record.installDir), record.sourceKind, record.manifest)
     fun listSnapshots(pluginId: String): List<String> = store.listSnapshots(pluginId)
     fun devRootPath(): String = store.devRoot.absolutePath
 
@@ -75,11 +81,11 @@ internal class MiniAppCenterFacade private constructor(private val appContext: C
         installShowcaseApp("data_studio"),
     )
 
-    fun inspectZipUri(uri: Uri): NexusAppInspectReport {
+    fun inspectZipUri(uri: Uri): NexoAppInspectReport {
         val tmpParent = File(appContext.cacheDir, "nexusapp_inspect")
         return appContext.contentResolver.openInputStream(uri)?.use { stream ->
             NexusAppPackager.inspectZip(stream, tmpParent)
-        } ?: NexusAppInspectReport(
+        } ?: NexoAppInspectReport(
             ok = false,
             pluginId = "",
             name = "",
@@ -92,6 +98,19 @@ internal class MiniAppCenterFacade private constructor(private val appContext: C
             warnings = emptyList(),
             errors = listOf("无法打开所选安装包"),
         )
+    }
+
+    suspend fun inspectZipUriWithAi(
+        uri: Uri,
+        aiReviewer: PluginAiSecurityReviewer? = null,
+    ): NexoAppInspectReport {
+        val report = inspectZipUri(uri)
+        val audit = report.auditReport
+        if (!report.ok || audit == null || aiReviewer == null) return report
+        val summary = runCatching {
+            aiReviewer.review(audit, "", emptyMap())?.trim()?.takeIf(String::isNotBlank)
+        }.getOrNull()
+        return if (summary != null) report.copy(auditReport = audit.copy(aiReviewSummary = summary)) else report
     }
 
     suspend fun installFromZipUri(uri: Uri): Plugin2Record = store.installFromZipUri(uri)

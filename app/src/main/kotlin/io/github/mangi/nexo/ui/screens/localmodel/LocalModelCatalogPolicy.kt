@@ -82,7 +82,7 @@ internal fun localModelMatchesType(
     return when (type) {
         LocalModelTypeFilter.TEXT -> "text" in input && "text" in output
         LocalModelTypeFilter.TTS -> "text" in input && "audio" in output
-        LocalModelTypeFilter.ASR -> "audio" in input && output.any { it in setOf("text", "keyword", "speaker_embedding") }
+        LocalModelTypeFilter.ASR -> "audio" in input && "text" in output
         LocalModelTypeFilter.VISION -> "image" in input
         LocalModelTypeFilter.EMBEDDING -> "embedding" in output
     }

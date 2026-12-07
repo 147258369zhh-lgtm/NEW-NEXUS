@@ -5,6 +5,7 @@ import androidx.compose.runtime.Immutable
 import io.github.mangi.nexo.R
 import io.github.mangi.nexo.agent.terminal.ConsoleSessionController
 import io.github.mangi.nexo.agent.terminal.LinuxEnvironmentPaths
+import io.github.mangi.nexo.agent.terminal.LinuxExecutionBackend
 import io.github.mangi.nexo.agent.terminal.SharedFolderMounts
 import io.github.mangi.nexo.agent.terminal.TerminalEnvironment
 import io.github.mangi.nexo.agent.terminal.TerminalKey
@@ -44,8 +45,8 @@ internal data class ConsoleUiState(
     val sessions: List<ConsoleSessionUi> = emptyList(),
     val activeSessionId: String? = null,
     /** 环境 tab 的选择；与当前会话环境一致，无会话时表示新建会话的目标环境。 */
-    val environment: TerminalEnvironment = TerminalEnvironment.DEBIAN,
-    val linuxEnvironment: TerminalEnvironment = TerminalEnvironment.DEBIAN,
+    val environment: TerminalEnvironment = TerminalEnvironment.UBUNTU,
+    val linuxEnvironment: TerminalEnvironment = TerminalEnvironment.UBUNTU,
     val connected: Boolean = false,
     val exited: Boolean = false,
     /** null = 探测中；false 时入口回退到块式终端。 */
@@ -84,6 +85,11 @@ internal class ConsoleStore(
             }
         },
         linuxSharedMountsProvider = { SharedFolderMounts.current() },
+        linuxBackendProvider = { environment ->
+            environment.linuxDistribution?.let { distribution ->
+                LinuxEnvironmentSettingsRepository.backend(appContext, distribution)
+            } ?: LinuxExecutionBackend.PROOT
+        },
     )
     private val bufferLock = Any()
     private val initialLinuxEnvironment =
@@ -432,8 +438,9 @@ internal class ConsoleStore(
     }
 
     private fun startSession(environment: TerminalEnvironment, cols: Int, rows: Int): ConsoleStartResult {
+        val backend = environment.linuxDistribution?.let { LinuxEnvironmentSettingsRepository.backend(appContext, it) }
         val rootfs = environment.linuxDistribution?.let { LinuxEnvironmentPaths.rootfsDir(appContext, it).absolutePath }
-        val identity = TerminalRuntime.defaultIdentity(environment, rootfs)
+        val identity = TerminalRuntime.defaultIdentity(environment, rootfs, backend)
         val lease = if (identity == "user") {
             TerminalSessionLease.acquire(appContext) { sessionId -> scope.launch { closeSession(sessionId) } } ?: run {
                 return ConsoleStartResult.Failed(appContext.getString(R.string.capability_background_failed))
@@ -462,6 +469,7 @@ internal class ConsoleStore(
                         throw failure
                     }
                 },
+                linuxBackend = backend,
             )
         } catch (failure: Throwable) {
             lease?.release()

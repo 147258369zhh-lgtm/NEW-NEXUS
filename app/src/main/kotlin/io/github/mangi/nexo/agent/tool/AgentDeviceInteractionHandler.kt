@@ -3,6 +3,8 @@ package io.github.mangi.nexo.agent.tool
 import android.content.Context
 import android.graphics.Rect
 import io.github.mangi.nexo.agent.device.RootShellDeviceController
+import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
+import io.github.zhh_lgtm.nexo.approval.OtpPlaceholderVault
 import io.github.mangi.nexo.agent.overlay.AgentHapticFeedback
 import io.github.mangi.nexo.agent.overlay.AgentOverlayClearance
 import io.github.mangi.nexo.agent.overlay.GestureIndicator
@@ -13,7 +15,12 @@ import java.util.Locale
 import org.json.JSONObject
 
 /** Executes accessibility gestures against the host's current display and observation snapshot. */
-internal class AgentDeviceInteractionHandler(private val host: Host) {
+internal class AgentDeviceInteractionHandler(
+    private val host: Host,
+    private val runIdProvider: () -> String = { OtpRunKeyNormalizer.current() },
+    private val otpVault: OtpPlaceholderVault = OtpPlaceholderVault.Default,
+    private val directInputText: ((String, Int) -> String)? = null,
+) {
     interface Host {
         val context: Context
         val deviceController: RootShellDeviceController
@@ -155,7 +162,8 @@ internal class AgentDeviceInteractionHandler(private val host: Host) {
                     return errorResult("INVALID_ARGUMENT", "append 只作用于当前输入焦点；要写入指定输入框请用 mode=replace")
                 }
                 // 长文本走选区插入加粘贴回退，比逐字键入更稳定。
-                if (text.length > TYPE_TEXT_INCREMENTAL_CHARS) pasteText(args) else host.deviceController.inputText(text, displayId)
+                if (text.length > TYPE_TEXT_INCREMENTAL_CHARS) pasteText(args)
+                else executeWithOtpResolution(text) { resolved -> host.deviceController.inputText(resolved, displayId) }
             }
             else -> return errorResult("INVALID_ARGUMENT", "mode 只能是 replace 或 append")
         }
@@ -184,7 +192,10 @@ internal class AgentDeviceInteractionHandler(private val host: Host) {
         return when (args.optString("mode", "append").lowercase(Locale.ROOT)) {
             "replace" -> replaceText(args)
             "paste" -> pasteText(args)
-            else -> host.deviceController.inputText(text, host.activeDisplayId())
+            else -> executeWithOtpResolution(text) { resolved ->
+                directInputText?.invoke(resolved, host.activeDisplayId())
+                    ?: host.deviceController.inputText(resolved, host.activeDisplayId())
+            }
         }
     }
 
@@ -195,12 +206,14 @@ internal class AgentDeviceInteractionHandler(private val host: Host) {
         } else {
             null
         }
-        return host.deviceController.replaceText(
-            text = args.requiredText("text"),
-            index = index,
-            observation = observation,
-            displayId = host.activeDisplayId(),
-        )
+        return executeWithOtpResolution(args.requiredText("text")) { resolved ->
+            host.deviceController.replaceText(
+                text = resolved,
+                index = index,
+                observation = observation,
+                displayId = host.activeDisplayId(),
+            )
+        }
     }
 
     fun clearText(args: JSONObject): String {
@@ -220,7 +233,20 @@ internal class AgentDeviceInteractionHandler(private val host: Host) {
         host.deviceController.clipboardGet(host.context)
 
     fun pasteText(args: JSONObject): String =
-        host.deviceController.pasteText(args.requiredText("text"), host.activeDisplayId())
+        executeWithOtpResolution(args.requiredText("text")) { resolved ->
+            host.deviceController.pasteText(resolved, host.activeDisplayId())
+        }
+
+    private fun executeWithOtpResolution(rawText: String, inject: (String) -> String): String {
+        val runId = OtpRunKeyNormalizer.normalize(runIdProvider())
+        val resolution = otpVault.resolveForKeystroke(runId, rawText)
+        if (resolution.expiredPlaceholders.isNotEmpty()) {
+            return errorResult("OTP_PLACEHOLDER_EXPIRED", "验证码占位符已过期或不存在，请重新调用 read_sms_code 获取最新验证码")
+        }
+        val rawResult = inject(resolution.resolvedText)
+        if (!resolution.containedOtpPlaceholder) return rawResult
+        return otpVault.redactForPersistence(rawResult, runId)
+    }
 
     fun waitForText(args: JSONObject): String =
         host.deviceController.waitForText(

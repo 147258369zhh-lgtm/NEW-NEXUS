@@ -60,7 +60,7 @@ class ConnectorCatalogTest {
         assertEquals("proot", draft.linuxBackend)
         assertTrue(draft.stdioArguments.isEmpty())
         assertFalse(draft.enabled)
-        assertThrows(IllegalArgumentException::class.java) { recipe.draft(entry, "alpine", "") }
+        assertThrows(IllegalArgumentException::class.java) { recipe.draft(entry, "android", "") }
     }
 
     @Test
@@ -115,6 +115,36 @@ class ConnectorCatalogTest {
         assertTrue(domestic.any { it.id == "qq_mail" })
         assertFalse(domestic.any { it.id == "notion" })
         assertEquals("key", remoteDrafts.getValue("tencent_lbs").credentialNames.single())
+        val tencentLbs = entries.single { it.id == "tencent_lbs" }
+        assertFalse(tencentLbs.summary.contains("无需令牌"))
+        assertTrue(tencentLbs.summary.contains("Key"))
+    }
+
+    @Test
+    fun readinessFiltersAndSortingPrioritizeDirectRemoteHttpOverLocalLinux() {
+        val entries = ConnectorCatalog.parse(asset(ConnectorCatalog.assetPath))
+        val remoteDrafts = entries.mapNotNull { entry -> entry.toRemotePreset()?.let { entry.id to it } }.toMap()
+        val allSorted = ConnectorCatalog.browse(entries, "", null, remoteDrafts)
+        val firstLocalIndex = allSorted.indexOfFirst { it.auth == ConnectorAuth.COMMAND }
+        val lastDirectRemoteIndex = allSorted.indexOfLast {
+            val tier = it.readinessTier(remoteDrafts[it.id])
+            tier == ConnectorReadinessTier.REMOTE_PUBLIC || tier == ConnectorReadinessTier.REMOTE_OAUTH
+        }
+        assertTrue("Direct remote MCPs must be sorted before local Linux STDIO recipes", lastDirectRemoteIndex < firstLocalIndex)
+        assertEquals("aihot", allSorted.first().id)
+
+        val directOnly = ConnectorCatalog.browse(entries, "", null, remoteDrafts, readiness = ConnectorReadinessFilter.REMOTE_DIRECT)
+        assertTrue(directOnly.any { it.id == "aihot" })
+        assertTrue(directOnly.any { it.id == "notion" })
+        assertTrue(directOnly.none { it.auth == ConnectorAuth.COMMAND })
+
+        val keyOnly = ConnectorCatalog.browse(entries, "", null, remoteDrafts, readiness = ConnectorReadinessFilter.NEEDS_KEY)
+        assertTrue(keyOnly.any { it.id == "tencent_lbs" })
+        assertTrue(keyOnly.none { it.auth == ConnectorAuth.COMMAND })
+
+        val linuxOnly = ConnectorCatalog.browse(entries, "", null, remoteDrafts, readiness = ConnectorReadinessFilter.NEEDS_LINUX)
+        assertEquals(82, linuxOnly.size)
+        assertTrue(linuxOnly.all { it.auth == ConnectorAuth.COMMAND })
     }
 
     @Test

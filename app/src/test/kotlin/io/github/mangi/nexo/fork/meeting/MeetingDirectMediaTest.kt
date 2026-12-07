@@ -39,8 +39,8 @@ class MeetingDirectMediaTest {
     @After fun clean() {
         MeetingDatabase.closeForTests()
         NexoDatabase.closeForTests()
-        app.deleteDatabase("nexo_meeting.db")
-        app.deleteDatabase("nexo.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(app)
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(app)
     }
 
     @Test fun acceptedRuntimeResultIsConsumedInItsRoomExactlyOnceBeforeAck() = runBlocking {

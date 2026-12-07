@@ -34,7 +34,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [36], application = android.app.Application::class)
 class ProviderRepositoryTest {
     @Test fun imageOnlyModelsAreNeverSelectedAsChatFallback() {
         val image = Model("image", "gpt-image-1", "Image", outputModalities = listOf("image"))
@@ -51,7 +51,7 @@ class ProviderRepositoryTest {
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
         NexoDatabase.closeForTests()
-        context.deleteDatabase("nexo.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         SettingsDataStore.init(context)
         ProviderRepository.init(context, testProviderApiKeyCipher())
         runBlocking {

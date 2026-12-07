@@ -21,7 +21,7 @@ data class AppearanceSettings(
     val swipeDismissEnabled: Boolean = true,
     val predictiveBackEnabled: Boolean = true,
     val interfaceScale: Float = DEFAULT_INTERFACE_SCALE,
-    val fontFamily: AppearanceFontFamily = AppearanceFontFamily.SYSTEM,
+    val fontFamily: AppearanceFontFamily = AppearanceFontFamily.OPPO_SANS,
     val messageTypography: MessageTypographySettings = MessageTypographySettings(),
     val glassStyle: AppearanceGlassStyle = AppearanceGlassStyle.CLEAR,
     val glassOpacityMultiplier: Float = 1f,
@@ -76,10 +76,93 @@ data class AppearanceSettings(
     val hapticOnSwitch: Boolean = true,
     val hapticOnSliderStep: Boolean = true,
     val hapticOnLongPress: Boolean = true,
+    val surfaceContrastDelta: Float = 0f,
+    val chatBubbleStyle: String = "SOFT",
+    val chatBubbleOpacity: Float = 1.0f,
+    val chatFontScale: Float = 1.0f,
+    val chatLineHeightMultiplier: Float = 1.0f,
+    val chatCodeFontScale: Float = 1.0f,
+    val chatDensity: String = "COMFORTABLE",
+    val chatShowReplyMetrics: Boolean = true,
+    val wallpaperKind: String = "NONE",
+    val wallpaperUri: String = "",
+    val wallpaperShaderPreset: String = "LIQUID_AURORA",
+    val wallpaperBlurDp: Float = 0f,
+    val wallpaperScrimAlpha: Float = 0.22f,
+    val wallpaperClockEnabled: Boolean = false,
+    val wallpaperClockStyle: String = "DIGITAL_MINIMAL",
+    val wallpaperClockPosition: String = "EMPTY_CENTER",
+    val wallpaperClockOpacity: Float = 0.85f,
+    val wallpaperClockScale: Float = 1.0f,
+    val petMascotEnabled: Boolean = true,
+    val petInCapsule: Boolean = true,
+    val petInVirtualDisplay: Boolean = true,
+    val petInNotifications: Boolean = true,
+    val petInDialogs: Boolean = true,
 ) {
-    fun normalized(): AppearanceSettings = copy(
-        interfaceScale = normalizeInterfaceScale(interfaceScale),
-        messageTypography = messageTypography.normalized(),
+    fun normalized(): AppearanceSettings {
+        val normTypo = messageTypography.normalized()
+        val alreadyNormalized =
+            normTypo == messageTypography &&
+            interfaceScale in MIN_INTERFACE_SCALE..MAX_INTERFACE_SCALE &&
+            glassOpacityMultiplier in 0.20f..1.80f &&
+            glassBlurMultiplier in 0f..2.20f &&
+            glassBorderIntensity in 0f..2.00f &&
+            atmosphereIntensity in 0f..1.80f &&
+            cornerRadiusScale in 0.55f..1.50f &&
+            homeModeSwipeThresholdDp in 32f..96f &&
+            customAccentHue in 0f..360f &&
+            customAccentSaturation in 0.15f..1f &&
+            customAccentLightness in 0.25f..0.80f &&
+            secondaryHueShift in -120f..120f &&
+            cardHorizontalMarginDp in 8f..24f &&
+            rowVerticalPaddingDp in 8f..20f &&
+            shadowIntensity in 0f..1.80f &&
+            iconSizeDp in 18f..30f &&
+            iconSecondaryAlpha in 0.18f..0.85f &&
+            iconVibrancy in 0.50f..2.50f &&
+            buttonCornerScale in 0.40f..1.60f &&
+            buttonHeightScale in 0.82f..1.22f &&
+            sliderTrackHeightDp in 3f..14f &&
+            sliderThumbSizeDp in 14f..26f &&
+            switchScale in 0.82f..1.18f &&
+            inputCornerScale in 0.50f..1.50f &&
+            inputBorderScale in 0.30f..1.80f &&
+            cardSpacingScale in 0.60f..1.60f &&
+            dividerAlphaScale in 0f..1.80f &&
+            dividerThicknessDp in 0.3f..1.5f &&
+            dialogCornerRadiusDp in 14f..38f &&
+            dialogOpacityMultiplier in 0.25f..1.45f &&
+            dialogDimAmount in 0.08f..0.75f &&
+            dialogBorderIntensity in 0f..1.80f &&
+            fontWeightOffset in -150..250 &&
+            globalLetterSpacingSp in -0.4f..1.8f &&
+            globalLineHeightScale in 0.85f..1.28f &&
+            titleScaleMultiplier in 0.88f..1.25f &&
+            bounceIntensity in 0f..1.60f &&
+            springDamping in 0.28f..0.88f &&
+            springStiffness in 220f..850f &&
+            animationSpeedScale in 0.50f..1.50f &&
+            surfaceContrastDelta in -1f..1f &&
+            (chatBubbleStyle == "SOFT" || chatBubbleStyle == "CARD" || chatBubbleStyle == "MINIMAL") &&
+            chatBubbleOpacity in 0.35f..1.0f &&
+            chatFontScale in 0.85f..1.25f &&
+            chatLineHeightMultiplier in 0.90f..1.30f &&
+            chatCodeFontScale in 0.85f..1.20f &&
+            (chatDensity == "COMPACT" || chatDensity == "COMFORTABLE" || chatDensity == "AIRY") &&
+            (wallpaperKind == "NONE" || wallpaperKind == "IMAGE" || wallpaperKind == "ANIMATED" || wallpaperKind == "SHADER") &&
+            (wallpaperUri.isEmpty() || (!wallpaperUri[0].isWhitespace() && !wallpaperUri[wallpaperUri.lastIndex].isWhitespace())) &&
+            (wallpaperShaderPreset == "LIQUID_AURORA" || wallpaperShaderPreset == "PEARL_GLASS" || wallpaperShaderPreset == "STARDUST_DRIFT" || wallpaperShaderPreset == "SOFT_RIPPLE") &&
+            wallpaperBlurDp in 0f..24f &&
+            wallpaperScrimAlpha in 0f..0.75f &&
+            (wallpaperClockStyle == "DIGITAL_MINIMAL" || wallpaperClockStyle == "FLIP_CARD" || wallpaperClockStyle == "ANALOG_MINIMAL") &&
+            (wallpaperClockPosition == "EMPTY_CENTER" || wallpaperClockPosition == "TOP_CENTER" || wallpaperClockPosition == "TOP_RIGHT") &&
+            wallpaperClockOpacity in 0.25f..1.0f &&
+            wallpaperClockScale in 0.75f..1.35f
+        if (alreadyNormalized) return this
+        return copy(
+            interfaceScale = normalizeInterfaceScale(interfaceScale),
+            messageTypography = normTypo,
         glassOpacityMultiplier = if (glassOpacityMultiplier.isFinite()) glassOpacityMultiplier.coerceIn(0.20f, 1.80f) else 1f,
         glassBlurMultiplier = if (glassBlurMultiplier.isFinite()) glassBlurMultiplier.coerceIn(0f, 2.20f) else 1f,
         glassBorderIntensity = if (glassBorderIntensity.isFinite()) glassBorderIntensity.coerceIn(0f, 2.00f) else 1f,
@@ -107,7 +190,7 @@ data class AppearanceSettings(
         dividerAlphaScale = if (dividerAlphaScale.isFinite()) dividerAlphaScale.coerceIn(0f, 1.80f) else 1f,
         dividerThicknessDp = if (dividerThicknessDp.isFinite()) dividerThicknessDp.coerceIn(0.3f, 1.5f) else 0.5f,
         dialogCornerRadiusDp = if (dialogCornerRadiusDp.isFinite()) dialogCornerRadiusDp.coerceIn(14f, 38f) else 26f,
-        dialogOpacityMultiplier = if (dialogOpacityMultiplier.isFinite()) dialogOpacityMultiplier.coerceIn(0.45f, 1.45f) else 1f,
+        dialogOpacityMultiplier = if (dialogOpacityMultiplier.isFinite()) dialogOpacityMultiplier.coerceIn(0.25f, 1.45f) else 1f,
         dialogDimAmount = if (dialogDimAmount.isFinite()) dialogDimAmount.coerceIn(0.08f, 0.75f) else 0.34f,
         dialogBorderIntensity = if (dialogBorderIntensity.isFinite()) dialogBorderIntensity.coerceIn(0f, 1.80f) else 1f,
         fontWeightOffset = fontWeightOffset.coerceIn(-150, 250),
@@ -118,7 +201,42 @@ data class AppearanceSettings(
         springDamping = if (springDamping.isFinite()) springDamping.coerceIn(0.28f, 0.88f) else 0.48f,
         springStiffness = if (springStiffness.isFinite()) springStiffness.coerceIn(220f, 850f) else 450f,
         animationSpeedScale = if (animationSpeedScale.isFinite()) animationSpeedScale.coerceIn(0.50f, 1.50f) else 1f,
+        surfaceContrastDelta = if (surfaceContrastDelta.isFinite()) surfaceContrastDelta.coerceIn(-1f, 1f) else 0f,
+        chatBubbleStyle = when (chatBubbleStyle.uppercase()) {
+            "SOFT", "CARD", "MINIMAL" -> chatBubbleStyle.uppercase()
+            else -> "SOFT"
+        },
+        chatBubbleOpacity = if (chatBubbleOpacity.isFinite()) chatBubbleOpacity.coerceIn(0.35f, 1.0f) else 1.0f,
+        chatFontScale = if (chatFontScale.isFinite()) chatFontScale.coerceIn(0.85f, 1.25f) else 1.0f,
+        chatLineHeightMultiplier = if (chatLineHeightMultiplier.isFinite()) chatLineHeightMultiplier.coerceIn(0.90f, 1.30f) else 1.0f,
+        chatCodeFontScale = if (chatCodeFontScale.isFinite()) chatCodeFontScale.coerceIn(0.85f, 1.20f) else 1.0f,
+        chatDensity = when (chatDensity.uppercase()) {
+            "COMPACT", "COMFORTABLE", "AIRY" -> chatDensity.uppercase()
+            else -> "COMFORTABLE"
+        },
+        wallpaperKind = when (wallpaperKind.uppercase()) {
+            "NONE", "IMAGE", "ANIMATED", "SHADER" -> wallpaperKind.uppercase()
+            else -> "NONE"
+        },
+        wallpaperUri = wallpaperUri.trim(),
+        wallpaperShaderPreset = when (wallpaperShaderPreset.uppercase()) {
+            "LIQUID_AURORA", "PEARL_GLASS", "STARDUST_DRIFT", "SOFT_RIPPLE" -> wallpaperShaderPreset.uppercase()
+            else -> "LIQUID_AURORA"
+        },
+        wallpaperBlurDp = if (wallpaperBlurDp.isFinite()) wallpaperBlurDp.coerceIn(0f, 24f) else 0f,
+        wallpaperScrimAlpha = if (wallpaperScrimAlpha.isFinite()) wallpaperScrimAlpha.coerceIn(0f, 0.75f) else 0.22f,
+        wallpaperClockStyle = when (wallpaperClockStyle.uppercase()) {
+            "DIGITAL_MINIMAL", "FLIP_CARD", "ANALOG_MINIMAL" -> wallpaperClockStyle.uppercase()
+            else -> "DIGITAL_MINIMAL"
+        },
+        wallpaperClockPosition = when (wallpaperClockPosition.uppercase()) {
+            "EMPTY_CENTER", "TOP_CENTER", "TOP_RIGHT" -> wallpaperClockPosition.uppercase()
+            else -> "EMPTY_CENTER"
+        },
+        wallpaperClockOpacity = if (wallpaperClockOpacity.isFinite()) wallpaperClockOpacity.coerceIn(0.25f, 1.0f) else 0.85f,
+        wallpaperClockScale = if (wallpaperClockScale.isFinite()) wallpaperClockScale.coerceIn(0.75f, 1.35f) else 1.0f,
     )
+    }
 }
 
 @Serializable
@@ -196,6 +314,8 @@ enum class AppearancePerformanceMode(val persistedValue: String) {
 @Serializable
 @SerialName("io.github.mangi.nexo.data.model.AppearanceFontFamily")
 enum class AppearanceFontFamily(val persistedValue: String) {
+    OPPO_SANS("oppo_sans"),
+    HARMONYOS_SANS("harmonyos_sans"),
     SYSTEM("system"),
     NOTO_SANS_SC("noto_sans_sc"),
     SANS_CLEAN_SQUARE("sans_clean_square"),
@@ -205,12 +325,15 @@ enum class AppearanceFontFamily(val persistedValue: String) {
 
     companion object {
         fun fromPersistedValue(value: String?): AppearanceFontFamily = when (value) {
+            "oppo_sans" -> OPPO_SANS
+            "harmonyos_sans" -> HARMONYOS_SANS
+            "system" -> SYSTEM
             "noto_sans_sc" -> NOTO_SANS_SC
-            "sans_clean_square" -> SANS_CLEAN_SQUARE
-            "sans_geometric_std", "humanist", "sans_serif" -> SANS_GEOMETRIC_STD
+            "sans_clean_square" -> OPPO_SANS
+            "sans_geometric_std", "humanist", "sans_serif" -> HARMONYOS_SANS
             "dengxian" -> DENGXIAN
             "monospace", "jetbrains_mono" -> MONOSPACE
-            else -> SYSTEM
+            else -> OPPO_SANS
         }
     }
 }

@@ -32,7 +32,7 @@ class CapabilitySearchTest {
     @Test fun naturalChineseTasksDistinguishPurposeAndSource() {
         val tools = listOf("terminal", "terminal_job", "cloud_document", "cloud_media", "grep_files",
             "glob_files", "input_text", "skills_list").map { row(it, "") } + listOf(
-            row("plugin__notes__export", "导出笔记"), row("pkg_1234", "导出笔记"),
+            row("plugin__notes__export", "导出笔记"),
             row("mcp_notes_export", "导出笔记"), row("ssh_export", "导出笔记").copy(namespace = "ssh"),
         )
         val scenarios = mapOf(
@@ -43,7 +43,6 @@ class CapabilitySearchTest {
             "在项目里搜索文件内容" to "grep_files",
             "通过无线调试输入英文" to "input_text",
             "请用二代插件导出笔记" to "plugin__notes__export",
-            "通过旧版扩展包导出笔记" to "pkg_1234",
             "请用MCP导出笔记" to "mcp_notes_export",
             "在远端电脑上导出笔记" to "ssh_export",
         )

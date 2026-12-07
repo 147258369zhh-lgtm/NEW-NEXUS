@@ -1,26 +1,33 @@
 package io.github.zhh_lgtm.nexo.ui.providers
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalNexoThemeTokens
+import io.github.zhh_lgtm.nexo.ui.foundation.NexoHairlineDivider
+import io.github.zhh_lgtm.nexo.ui.foundation.nexoTokenWellSurface
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** Order matches the model library filter saved by the host. */
@@ -42,7 +49,7 @@ data class LocalCatalogCandidate(
     internal fun matches(filter: LocalCatalogKind): Boolean = when (filter) {
         LocalCatalogKind.TEXT -> "text" in input && "text" in output
         LocalCatalogKind.TTS -> "text" in input && "audio" in output
-        LocalCatalogKind.ASR -> "audio" in input && ("text" in output || "keyword" in output || "speaker_embedding" in output)
+        LocalCatalogKind.ASR -> "audio" in input && "text" in output
         LocalCatalogKind.VISION -> "image" in input
         LocalCatalogKind.EMBEDDING -> "embedding" in output
     }
@@ -56,7 +63,14 @@ interface LocalCatalogChrome {
     @Composable fun Section(title: String, content: @Composable ColumnScope.() -> Unit)
     @Composable fun Badge(text: String)
     @Composable fun Progress(modifier: Modifier)
-    @Composable fun Action(icon: ImageVector, description: String, enabled: Boolean, iconOnly: Boolean, onClick: () -> Unit)
+    @Composable fun Action(
+        icon: ImageVector,
+        description: String,
+        enabled: Boolean,
+        iconOnly: Boolean,
+        prominent: Boolean = false,
+        onClick: () -> Unit,
+    )
 }
 
 internal enum class LocalCatalogAction { Downloading, Start, Download }
@@ -82,6 +96,8 @@ internal fun LocalCatalogCandidate.rowState(busy: Boolean, downloadInProgress: B
     return LocalCatalogRowState(action, !downloading && !busy && (installed || !downloadInProgress))
 }
 
+private val CatalogInstalledGreen = Color(0xFF22BE7A)
+
 @Composable
 fun LocalModelCatalogContent(
     candidates: List<LocalCatalogCandidate>,
@@ -99,29 +115,46 @@ fun LocalModelCatalogContent(
     onDownload: (String) -> Unit,
     onStart: (String) -> Unit,
     chrome: LocalCatalogChrome,
+    leadingIcon: (@Composable (LocalCatalogCandidate) -> Unit)? = null,
 ) {
     val groups = remember(candidates, filter) { groupLocalCatalog(candidates, filter) }
     chrome.Section(labels.title) {
-        groups.forEach { group ->
+        groups.forEachIndexed { groupIndex, group ->
+            if (groupIndex > 0) {
+                NexoHairlineDivider(startInset = 16.dp, endInset = 16.dp)
+            }
             group.tier?.let { tier ->
                 Text(
                     text = tierLabel(tier),
                     style = MiuixTheme.textStyles.footnote1,
                     fontWeight = FontWeight.SemiBold,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier.padding(start = 20.dp, top = 10.dp, bottom = 2.dp),
+                    modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp),
                 )
             }
-            group.rows.forEach { candidate ->
+            group.rows.forEachIndexed { rowIndex, candidate ->
+                if (rowIndex > 0) {
+                    NexoHairlineDivider(startInset = 66.dp, endInset = 16.dp)
+                }
                 val row = candidate.rowState(busy, downloadInProgress, activeDownloadPresetId)
-                LocalCatalogModelRow(candidate, row, labels, { titleFor(candidate.id) }, kindLabel, kindIcon(candidate.kind),
-                    startIcon, downloadIcon, chrome, onClick = {
+                LocalCatalogModelRow(
+                    candidate = candidate,
+                    row = row,
+                    labels = labels,
+                    title = { titleFor(candidate.id) },
+                    icon = kindIcon(candidate.kind),
+                    leadingIcon = leadingIcon,
+                    startIcon = startIcon,
+                    downloadIcon = downloadIcon,
+                    chrome = chrome,
+                    onClick = {
                         if (row.enabled) when (row.action) {
                             LocalCatalogAction.Start -> onStart(candidate.id)
                             LocalCatalogAction.Download -> onDownload(candidate.id)
                             LocalCatalogAction.Downloading -> Unit
                         }
-                    })
+                    },
+                )
             }
         }
         if (groups.isEmpty()) BasicComponent(title = labels.empty)
@@ -134,77 +167,126 @@ private fun LocalCatalogModelRow(
     row: LocalCatalogRowState,
     labels: LocalCatalogLabels,
     title: @Composable () -> String,
-    kindLabel: @Composable (LocalCatalogKind) -> String,
     icon: ImageVector,
+    leadingIcon: (@Composable (LocalCatalogCandidate) -> Unit)?,
     startIcon: ImageVector,
     downloadIcon: ImageVector,
     chrome: LocalCatalogChrome,
     onClick: () -> Unit,
 ) {
-    BasicComponent(
-        modifier = Modifier.fillMaxWidth().clickable(enabled = row.enabled) {
-            onClick()
-        },
-        startAction = {
+    val themeTokens = LocalNexoThemeTokens.current
+    val colors = MiuixTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = row.enabled, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (leadingIcon != null) {
+            leadingIcon(candidate)
+        } else {
             Box(
                 modifier = Modifier
-                    .padding(end = 10.dp)
-                    .size(36.dp)
-                    .squircleSurface(MiuixTheme.colorScheme.secondaryContainer, 11.dp),
+                    .size(38.dp)
+                    .nexoTokenWellSurface(cornerRadius = themeTokens.radius.sm),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     icon,
                     contentDescription = null,
-                    tint = MiuixTheme.colorScheme.primary,
+                    tint = colors.primary,
                     modifier = Modifier.size(19.dp),
                 )
             }
-        },
-        endActions = {
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                text = title(),
+                style = MiuixTheme.textStyles.body2.copy(fontSize = 14.5.sp, lineHeight = 20.sp),
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                chrome.Badge(
-                    when {
-                        candidate.installed -> labels.installed
-                        candidate.recommendedForDevice -> "本机推荐"
-                        else -> kindLabel(candidate.kind)
-                    },
-                )
                 when {
-                    row.action == LocalCatalogAction.Downloading -> chrome.Progress(Modifier.size(38.dp))
-                    row.action == LocalCatalogAction.Start -> chrome.Action(
-                        icon = startIcon,
-                        description = if (candidate.kind == LocalCatalogKind.EMBEDDING) "启动并检查" else labels.start,
-                        enabled = row.enabled,
-                        iconOnly = false,
-                        onClick = onClick,
-                    )
-                    else -> chrome.Action(
-                        icon = downloadIcon,
-                        description = labels.download,
-                        iconOnly = true,
-                        enabled = row.enabled,
-                        onClick = onClick,
-                    )
+                    candidate.installed -> {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .background(CatalogInstalledGreen, CircleShape),
+                        )
+                        Text(
+                            text = labels.installed,
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CatalogInstalledGreen,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = "· ${candidate.size} · ${candidate.format}",
+                            style = MiuixTheme.textStyles.footnote2.copy(fontSize = 11.5.sp, lineHeight = 15.sp),
+                            color = colors.onSurfaceVariantSummary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    candidate.recommendedForDevice -> {
+                        Text(
+                            text = "本机推荐",
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.primary,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = "· ${candidate.size} · ${candidate.format}",
+                            style = MiuixTheme.textStyles.footnote2.copy(fontSize = 11.5.sp, lineHeight = 15.sp),
+                            color = colors.onSurfaceVariantSummary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    else -> {
+                        Text(
+                            text = "${candidate.size} · ${candidate.format}",
+                            style = MiuixTheme.textStyles.footnote2.copy(fontSize = 11.5.sp, lineHeight = 15.sp),
+                            color = colors.onSurfaceVariantSummary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
-        },
-    ) {
-        Text(
-            text = title(),
-            style = MiuixTheme.textStyles.body2,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = "${candidate.size} · ${candidate.format}",
-            style = MiuixTheme.textStyles.footnote2,
-            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            modifier = Modifier.padding(top = 3.dp),
-        )
+        }
+        when (row.action) {
+            LocalCatalogAction.Downloading -> chrome.Progress(Modifier.size(width = 72.dp, height = 32.dp))
+            LocalCatalogAction.Start -> chrome.Action(
+                icon = startIcon,
+                description = labels.start,
+                enabled = row.enabled,
+                iconOnly = false,
+                prominent = true,
+                onClick = onClick,
+            )
+            LocalCatalogAction.Download -> chrome.Action(
+                icon = downloadIcon,
+                description = labels.download,
+                enabled = row.enabled,
+                iconOnly = true,
+                prominent = false,
+                onClick = onClick,
+            )
+        }
     }
 }

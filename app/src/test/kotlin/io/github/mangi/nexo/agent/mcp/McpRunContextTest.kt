@@ -9,6 +9,7 @@ import io.github.mangi.nexo.data.model.McpToolDefinition
 import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -38,7 +39,7 @@ class McpRunContextTest {
     }
 
     @Test
-    fun snapshotUsesFrozenTokenAndReportsTruncatedOrUnsupportedContent() {
+    fun snapshotUsesFrozenTokenAndReportsTruncatedOrUnsupportedContent() = runBlocking {
         val authorization = AtomicReference<String>()
         val server = localServer { exchange ->
             authorization.set(exchange.requestHeaders.getFirst("Authorization"))
@@ -85,7 +86,7 @@ class McpRunContextTest {
     }
 
     @Test
-    fun closedExecutorDoesNotStartFirstRemoteCall() {
+    fun closedExecutorDoesNotStartFirstRemoteCall() = runBlocking {
         val requests = AtomicInteger()
         val server = localServer { exchange ->
             requests.incrementAndGet()
@@ -118,7 +119,7 @@ class McpRunContextTest {
     }
 
     @Test
-    fun httpFailureAfterToolDispatchReturnsUnconfirmedReceiptWithoutResending() {
+    fun httpFailureAfterToolDispatchReturnsUnconfirmedReceiptWithoutResending() = runBlocking {
         val requests = AtomicInteger()
         val server = localServer { exchange ->
             requests.incrementAndGet()

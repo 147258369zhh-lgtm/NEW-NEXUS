@@ -24,7 +24,7 @@ class ModelSettingsControlTest {
     private val plane get() = NexoSettingsControlPlane.get(context)
     private val original = Model("model-one", "fixture-text", "Fixture", contextWindowOverride = 4096, toolCall = true)
     @Before fun setup() = runBlocking {
-        NexoDatabase.closeForTests(); context.deleteDatabase("nexo.db")
+        NexoDatabase.closeForTests(); io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         SettingsDataStore.init(context); ProviderRepository.init(context, testProviderApiKeyCipher())
         ProviderRepository.addProvider(CustomProviderSetting(id = "fixture-provider", name = "Fixture", baseUrl = "https://fixture.invalid",
             apiKey = "provider-private-fixture", models = listOf(original)))

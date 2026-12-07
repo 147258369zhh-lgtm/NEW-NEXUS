@@ -13,19 +13,19 @@ A = '{http://schemas.android.com/apk/res/android}'
 LEGACY = r'io\.github\.(?:mangi|zhh_lgtm)\.(?:eta|nexa|nexus)\b'
 COMPONENTS = {
     'activity': ('ui.MainActivity', 'ui.screens.backup.BackupRestartActivity',
-                 'ui.widget.PackageWidgetActivity', 'agent.capability.CapabilityOAuthCallbackActivity',
+                 'agent.capability.CapabilityOAuthCallbackActivity',
                  'ui.components.NexoFullscreenVideoActivity', 'ui.screens.browser.AgentBrowserActivity',
                  'ui.screens.browser.BrowserQrCaptureActivity', 'ui.screens.artwork.NexoWebArtworkActivity',
                  'agent.voice.NexoVoiceAssistActivity'),
-    'service': ('agent.packages.PackageSandboxService', 'agent.voice.NexoVoiceInteractionService',
+    'service': ('agent.plugin2.Plugin2SandboxService', 'agent.voice.NexoVoiceInteractionService',
                 'agent.voice.NexoVoiceInteractionSessionService', 'agent.voice.NexoRecognitionService',
                 'agent.voice.NexoAssistantOverlayService', 'agent.voice.ReadAloudPlaybackService',
-                'agent.voice.BackgroundWakeWordService', 'agent.workflow.NotebookRecordingService',
+                'agent.workflow.NotebookRecordingService',
                 'agent.runtime.AgentRuntimeService', 'agent.runtime.AgentExecutionService',
                 'fork.tasks.AutomationMonitorService', 'fork.a2a.A2AInboundService',
                 'agent.accessibility.AgentAccessibilityService', 'agent.device.AgentNotificationHistoryService'),
     'provider': ('agent.accessibility.AgentAccessibilityHealthProvider',),
-    'receiver': ('agent.packages.PackageDesktopWidgetReceiver', 'fork.tasks.AutomationSystemReceiver'),
+    'receiver': ('fork.tasks.AutomationSystemReceiver',),
 }
 
 
@@ -77,7 +77,7 @@ def check_manifest(root, *, packaged=False):
         for f in launcher.findall('intent-filter')), 'Nexo main activity is not the launcher')
     require(any(attr(n, 'name') == 'androidx.core.content.FileProvider' and attr(n, 'authorities') == APP + '.files'
                 for n in app.findall('provider')), 'Missing AndroidX FileProvider with Nexo authority')
-    sandbox = owned['agent.packages.PackageSandboxService']
+    sandbox = owned['agent.plugin2.Plugin2SandboxService']
     require(attr(sandbox, 'exported') == 'false' and attr(sandbox, 'isolatedProcess') == 'true'
             and re.fullmatch(r':[a-zA-Z0-9_]+', attr(sandbox, 'process')), 'Sandbox must be private, isolated and in a separate process')
     require(attr(owned['agent.accessibility.AgentAccessibilityService'], 'permission') ==
@@ -105,6 +105,12 @@ def check_display_text(value, location):
             f'Legacy name in display resource: {location}')
 
 
+def check_outgoing_const(source, key, expected, location):
+    pattern = rf'^\s*(?:(?:private|internal)\s+)?const val {re.escape(key)}(?:\s*:\s*String)?\s*=\s*"([^"]+)"'
+    require(re.findall(pattern, source, re.M) == [expected],
+            f'{location}: outgoing {key} must be {expected}')
+
+
 def check_source(root):
     main = root / 'app/src/main'
     gradle = text(root / 'app/build.gradle.kts')
@@ -127,7 +133,6 @@ def check_source(root):
         'voice_interaction_service': {'recognitionService': 'agent.voice.NexoRecognitionService',
                                       'sessionService': 'agent.voice.NexoVoiceInteractionSessionService',
                                       'settingsActivity': 'ui.MainActivity'},
-        'package_widget_info': {'configure': 'ui.widget.PackageWidgetActivity'},
     }.items():
         node = ET.parse(main / 'res/xml' / (xml + '.xml')).getroot()
         for key, component in attributes.items():
@@ -137,12 +142,20 @@ def check_source(root):
             require(not re.search(r'^\s*package\s+' + LEGACY, text(path), re.M), f'Legacy shim namespace: {path}')
     require(text(main / 'resources/META-INF/xposed/java_init.list').strip() == NS + '.ModuleMain', 'Wrong Xposed entry point')
     product = root / 'kernel-api/src/main/kotlin/io/github/zhh_lgtm/nexo/kernel/api/NexoProduct.kt'
-    require(re.search(r'^\s*const val APPLICATION_ID\s*=\s*"' + re.escape(APP) + '"', text(product), re.M),
+    require(re.search(r'^\s*const val APPLICATION_ID(?:\s*:\s*String)?\s*=\s*"' + re.escape(APP) + '"', text(product), re.M),
             'Exported product ID does not match Android applicationId')
     # Check only the canonical writer identifiers, not import-only legacy formats or dependencies.
     host = main / 'kotlin/io/github/mangi/nexo'
+    full_backup_source = text(host / 'data/repository/NexoFullBackupArchive.kt')
+    check_outgoing_const(full_backup_source, 'SUFFIX', '.nexo-backup', 'data/repository/NexoFullBackupArchive.kt')
+    require(re.search(r'^\s*(?:(?:private|internal)\s+)?const val FORMAT(?:\s*:\s*String)?\s*=\s*SWITCH_BACKUP_FORMAT\b',
+                      full_backup_source, re.M),
+            'data/repository/NexoFullBackupArchive.kt: outgoing FORMAT must delegate to SWITCH_BACKUP_FORMAT')
     for filename, constants in {
-        'data/repository/NexoFullBackupArchive.kt': {'SUFFIX': '.nexo-backup', 'FORMAT': 'nexo-full-backup', 'JSON_ENTRY': 'nexo-backup.json'},
+        'application/backup/SwitchPhoneBackupModels.kt': {
+            'SWITCH_BACKUP_FORMAT': 'nexo-switch-backup',
+            'SWITCH_MANIFEST_ENTRY': 'manifest.json',
+        },
         'data/repository/NexoBackupRepository.kt': {'FORMAT': 'nexo-backup'},
         'agent/capability/McpPortableConfig.kt': {'SCHEMA': 'nexo-mcp-connections/v1'},
         'agent/capability/SkillMarketService.kt': {'SCHEMA': 'nexo-skill-catalog/v1'},
@@ -150,10 +163,9 @@ def check_source(root):
     }.items():
         source = text(host / filename)
         for key, expected in constants.items():
-            require(re.findall(rf'^\s*(?:private )?const val {key}\s*=\s*"([^"]+)"', source, re.M) == [expected],
-                    f'{filename}: outgoing {key} must be {expected}')
+            check_outgoing_const(source, key, expected, filename)
     connector = main / 'kotlin/io/github/mangi/nexo/agent/capability/ApiConnectorModels.kt'
-    require(re.search(r'^\s*const val REDIRECT_URI\s*=\s*"nexo://capability-oauth/callback"', text(connector), re.M),
+    require(re.search(r'^\s*const val REDIRECT_URI(?:\s*:\s*String)?\s*=\s*"nexo://capability-oauth/callback"', text(connector), re.M),
             'Outgoing OAuth redirect does not match manifest route')
 
 

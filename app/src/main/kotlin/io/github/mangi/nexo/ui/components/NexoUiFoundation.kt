@@ -1,19 +1,19 @@
 package io.github.mangi.nexo.ui.components
 
 import android.view.HapticFeedbackConstants
+import android.view.View
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -24,45 +24,55 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.PointerInputModifierNode
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.invalidatePlacement
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import android.view.View
+import io.github.mangi.nexo.data.model.AppearanceGlassStyle
 import io.github.mangi.nexo.data.model.AppearanceHapticStrength
 import io.github.mangi.nexo.data.model.AppearanceIconStyle
 import io.github.mangi.nexo.data.model.AppearanceSettings
 import io.github.mangi.nexo.ui.app.LocalAppearanceSettings
 import io.github.mangi.nexo.ui.app.LocalNexoDesignTokens
+import io.github.mangi.nexo.ui.app.LocalNexoThemeTokens
+import io.github.zhh_lgtm.nexo.ui.foundation.rememberNexoPressIndication
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import androidx.compose.animation.core.spring
-import androidx.compose.ui.unit.dp
 
 internal enum class NexoHapticEvent {
     TAP,
@@ -204,14 +214,17 @@ internal object NexoMotion {
     )
 }
 
-internal enum class NexoIconTone(val accent: Color) {
-    MODEL(Color(0xFF1D7AFC)),
-    MEMORY(Color(0xFFFF9500)),
-    AUTOMATION(Color(0xFF7C3AED)),
-    TOOL(Color(0xFF00B4D8)),
-    SYSTEM(Color(0xFF00C853)),
-    DATA(Color(0xFFFF2D78)),
-    RISK(Color(0xFFFF3B30)),
+internal enum class NexoIconTone(
+    val accent: Color,
+    val darkAccent: Color,
+) {
+    MODEL(ColorOsIconPalette.CobaltBlueLight, ColorOsIconPalette.CobaltBlueDark),
+    MEMORY(ColorOsIconPalette.WarmCoralLight, ColorOsIconPalette.WarmCoralDark),
+    AUTOMATION(ColorOsIconPalette.SoftAmberLight, ColorOsIconPalette.SoftAmberDark),
+    TOOL(ColorOsIconPalette.CobaltBlueLight, ColorOsIconPalette.CobaltBlueDark),
+    SYSTEM(ColorOsIconPalette.LeafGreenLight, ColorOsIconPalette.LeafGreenDark),
+    DATA(ColorOsIconPalette.WarmCoralLight, ColorOsIconPalette.WarmCoralDark),
+    RISK(ColorOsIconPalette.CrimsonLight, ColorOsIconPalette.CrimsonDark),
 }
 
 @Composable
@@ -222,35 +235,75 @@ internal fun NexoIconTile(
     accentColor: Color? = null,
     enabled: Boolean = true,
     size: Dp = if (LocalNexoSettingsVisuals.current) 24.dp else 38.dp,
-    glyphSize: Dp = if (LocalNexoSettingsVisuals.current) 22.dp else 22.dp,
+    glyphSize: Dp = if (LocalNexoSettingsVisuals.current) 22.dp else 20.dp,
 ) {
-    val colors = MiuixTheme.colorScheme
+    val themeTokens = LocalNexoThemeTokens.current
     val inSettings = LocalNexoSettingsVisuals.current
     val appearance = LocalAppearanceSettings.current
-    val dark = colors.surface.luminance() < 0.42f
-    val rawAccent = accentColor ?: tone.accent
+    val isDark = themeTokens.isDark
+    val rawAccent = accentColor ?: if (isDark) tone.darkAccent else tone.accent
+    val calibratedAccent = remember(rawAccent, isDark) { resolveColorOsIconTint(rawAccent, isDark) }
 
     val userIconSize = appearance.iconSizeDp.coerceIn(18f, 30f).dp
-    val effectiveCanvasSize = if (inSettings) {
-        userIconSize
-    } else {
-        (userIconSize.value * (size.value / 30f).coerceIn(0.85f, 1.35f)).dp
+    val cutoutColor = when {
+        themeTokens.isGlass -> lerp(
+            themeTokens.surface.canvas,
+            themeTokens.surface.card.copy(alpha = 1f),
+            themeTokens.glass.fillAlpha.coerceIn(0.35f, 0.92f),
+        )
+        isDark && appearance.pureBlackEnabled -> Color(0xFF14161D)
+        else -> themeTokens.surface.card.copy(alpha = 1f)
     }
-    val cutoutColor = if (dark) Color(0xFF171A22) else Color.White
-    val containerSize = if (inSettings) maxOf(26.dp, userIconSize + 2.dp) else maxOf(34.dp, effectiveCanvasSize + 4.dp)
+
+    val useCompactSettingsRowIcon = inSettings && size <= 30.dp
+    if (useCompactSettingsRowIcon) {
+        val containerSize = maxOf(26.dp, userIconSize + 2.dp)
+        val effectiveGlyphSize = (userIconSize - 1.dp).coerceIn(18.dp, 28.dp)
+        Box(
+            modifier = modifier.size(containerSize),
+            contentAlignment = Alignment.Center,
+        ) {
+            NexoDuotoneCanvasIcon(
+                icon = icon,
+                accent = calibratedAccent,
+                size = effectiveGlyphSize,
+                secondaryAlpha = appearance.iconSecondaryAlpha,
+                cutoutColor = cutoutColor,
+                enabled = enabled,
+                style = appearance.iconStyle,
+                vibrancy = appearance.iconVibrancy,
+            )
+        }
+        return
+    }
+
+    // ColorOS File-Manager-style soft-tinted rounded squircle tile for category / hub / empty-state icons.
+    val tileSize = if (!inSettings && size == 38.dp) 34.dp else size.coerceAtLeast(32.dp)
+    val tileCorner = if (tileSize == 34.dp) 10.dp else (tileSize * 0.29f).coerceIn(9.dp, 14.dp)
+    val tileShape = remember(tileCorner) { RoundedCornerShape(tileCorner) }
+    val tileBgAlpha = (if (isDark) 0.16f else 0.12f) * if (enabled) 1f else 0.55f
+    val resolvedGlyphSize = minOf(glyphSize, tileSize * 0.62f).coerceAtLeast(16.dp)
+    val innerStyle = if (appearance.iconStyle == AppearanceIconStyle.CLASSIC_CRYSTAL_RELIEF) {
+        AppearanceIconStyle.DUOTONE
+    } else {
+        appearance.iconStyle
+    }
 
     Box(
-        modifier = modifier.size(containerSize),
+        modifier = modifier
+            .size(tileSize)
+            .clip(tileShape)
+            .background(calibratedAccent.copy(alpha = tileBgAlpha), tileShape),
         contentAlignment = Alignment.Center,
     ) {
         NexoDuotoneCanvasIcon(
             icon = icon,
-            accent = rawAccent,
-            size = effectiveCanvasSize,
+            accent = calibratedAccent,
+            size = resolvedGlyphSize,
             secondaryAlpha = appearance.iconSecondaryAlpha,
             cutoutColor = cutoutColor,
             enabled = enabled,
-            style = appearance.iconStyle,
+            style = innerStyle,
             vibrancy = appearance.iconVibrancy,
         )
     }
@@ -278,31 +331,40 @@ internal fun NexoSculptedIcon(
 
 internal enum class NexoStatusTone { Neutral, Positive, Warning, Danger }
 
+private val NexoStatusPillShape = RoundedCornerShape(50)
+
 @Composable
 internal fun NexoStatusPill(
     text: String,
     modifier: Modifier = Modifier,
     tone: NexoStatusTone = NexoStatusTone.Neutral,
 ) {
+    val themeTokens = LocalNexoThemeTokens.current
+    val dark = themeTokens.isDark
     val color = when (tone) {
         NexoStatusTone.Neutral -> MiuixTheme.colorScheme.onSurfaceVariantSummary
-        NexoStatusTone.Positive -> NexoIconTone.SYSTEM.accent
-        NexoStatusTone.Warning -> NexoIconTone.MEMORY.accent
-        NexoStatusTone.Danger -> MiuixTheme.colorScheme.error
+        NexoStatusTone.Positive -> if (dark) NexoIconTone.SYSTEM.darkAccent else NexoIconTone.SYSTEM.accent
+        NexoStatusTone.Warning -> if (dark) NexoIconTone.MEMORY.darkAccent else NexoIconTone.MEMORY.accent
+        NexoStatusTone.Danger -> if (dark) NexoIconTone.RISK.darkAccent else NexoIconTone.RISK.accent
     }
-    val container by animateColorAsState(color.copy(alpha = 0.14f), tween(NexoMotion.state, easing = FastOutSlowInEasing), label = "nexo-status-container")
-    val border by animateColorAsState(color.copy(alpha = 0.18f), tween(NexoMotion.state, easing = FastOutSlowInEasing), label = "nexo-status-border")
+    val container by animateColorAsState(
+        targetValue = color.copy(alpha = if (dark) 0.16f else 0.10f),
+        animationSpec = tween(NexoMotion.state, easing = FastOutSlowInEasing),
+        label = "nexo-status-container",
+    )
+    val border by animateColorAsState(
+        targetValue = color.copy(alpha = if (dark) 0.28f else 0.18f),
+        animationSpec = tween(NexoMotion.state, easing = FastOutSlowInEasing),
+        label = "nexo-status-border",
+    )
+    val shape = NexoStatusPillShape
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = NexoUiMetrics.statusMinHeight)
-            .clip(RoundedCornerShape(50))
-            .background(
-                Brush.linearGradient(
-                    listOf(container, Color.White.copy(alpha = 0.045f), container.copy(alpha = container.alpha * 0.62f)),
-                ),
-            )
-            .border(0.7.dp, border, RoundedCornerShape(50))
-            .padding(horizontal = 9.dp, vertical = 5.dp)
+            .clip(shape)
+            .background(container, shape)
+            .border(themeTokens.border.hairlineWidth, border, shape)
+            .padding(horizontal = 10.dp, vertical = 4.dp)
             .semantics { contentDescription = text },
         contentAlignment = Alignment.Center,
     ) {
@@ -313,7 +375,7 @@ internal fun NexoStatusPill(
             Box(
                 Modifier
                     .size(5.dp)
-                    .clip(RoundedCornerShape(50))
+                    .clip(CircleShape)
                     .background(color),
             )
             Crossfade(
@@ -325,9 +387,11 @@ internal fun NexoStatusPill(
                     text = current,
                     fontSize = NexoTypography.statusSize,
                     lineHeight = NexoTypography.statusLineHeight,
+                    letterSpacing = themeTokens.typography.labelLetterSpacing,
                     fontWeight = FontWeight.Medium,
                     color = color,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -347,7 +411,7 @@ internal fun NexoInteractiveRow(
             .nexoPressScale(
                 interactionSource = interactionSource,
                 enabled = enabled,
-                pressedScale = 0.982f,
+                pressedScale = 0.968f,
                 label = "nexo-row-press",
             ),
         verticalAlignment = Alignment.CenterVertically,
@@ -357,11 +421,13 @@ internal fun NexoInteractiveRow(
 }
 
 /**
- * 全软件统一「物理按键下沉 + Q 弹果冻回跃」压感引擎：
- * 1. 按下瞬间触发高刚度下沉（纵向压缩略大于横向，产生真实硅胶/液态微键果冻形变与 1~1.6dp 键程位移）及清脆触觉微震；
- * 2. 极快轻点（< 65ms）自动补足短促下压冲量再释放，保证快点同样具备肉眼可见的 Q 弹回跃；
- * 3. 松手走低阻尼弹簧自然过冲（~1.035x）后归位，静止态完全卸载 `graphicsLayer`，保持长列表 120Hz 满帧。
+ * 全软件统一「物理按键下沉 + Q 弹果冻回跃」压感引擎（Modifier.Node 零空闲开销架构）：
+ * 1. 空闲态零 Channel、零 LaunchedEffect、零 Animatable、零 MutableState、零离屏 graphicsLayer；
+ * 2. 按下瞬间在 LayoutModifierNode 的图层阶段动态挂载 placeWithLayer 并懒分配 Animatable，
+ *    回弹落位后立刻卸载图层，全过程 0 重组；
+ * 3. 松手走低阻尼弹簧自然回跃归位，滚动取消时平滑复原不误触回弹。
  */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 internal fun Modifier.nexoPressScale(
     interactionSource: MutableInteractionSource,
@@ -372,134 +438,337 @@ internal fun Modifier.nexoPressScale(
     val appearance = LocalAppearanceSettings.current
     if (!appearance.pressFeedbackEnabled || !enabled) return this
     val tokens = LocalNexoDesignTokens.current
-    val isClear = tokens.skin.isGlass && tokens.glassStyle == io.github.mangi.nexo.data.model.AppearanceGlassStyle.CLEAR
-    val pressed by interactionSource.collectIsPressedAsState()
-    return nexoApplyJellyTransform(
-        pressed = pressed,
-        pressedScale = if (isClear) (pressedScale * 0.985f).coerceAtLeast(0.84f) else pressedScale,
-        extraBouncy = isClear,
-        label = label,
+    val isClear = tokens.skin.isGlass && tokens.glassStyle == AppearanceGlassStyle.CLEAR
+    val resolvedScale = if (isClear) (pressedScale * 0.99f).coerceAtLeast(0.84f) else pressedScale
+    return this.then(
+        NexoPressScaleElement(
+            interactionSource = interactionSource,
+            pressedScale = resolvedScale,
+            extraBouncy = isClear,
+        ),
     )
 }
 
 /**
  * 面向自管点击组件（如设置页 ArrowPreference / SwitchPreference / 列表卡片）的无侵入式 Q 弹触感修饰器：
- * 在 `Initial` 通道旁路观测触摸事件（绝不消费事件），一旦手指滑动超出阈值即刻平滑撤回，不干扰列表滚动；
- * 有效点按或长按则呈现完整的物理按键下沉与 Q 弹过冲回跃。
+ * 通过 PointerInputModifierNode 在 `Initial` 通道同步旁路观测触摸事件（绝不消费事件、零空闲协程），
+ * 采用 1.15x touchSlop 容错避免大拇指微移误取消；有效快点保底完成短促下压冲量与果冻回弹。
  */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 internal fun Modifier.nexoTactileBounce(
     enabled: Boolean = true,
-    pressedScale: Float = 0.972f,
+    pressedScale: Float = 0.968f,
     scrollSafe: Boolean = true,
     label: String = "tactile-bounce",
 ): Modifier {
     val appearance = LocalAppearanceSettings.current
     if (!appearance.pressFeedbackEnabled || !enabled) return this
-    var pointerPressed by remember { mutableStateOf(false) }
-    val detector = Modifier.pointerInput(enabled, scrollSafe) {
-        awaitEachGesture {
-            val downEvent = awaitPointerEvent(PointerEventPass.Initial)
-            val firstDown = downEvent.changes.firstOrNull { it.pressed } ?: return@awaitEachGesture
-            val startPos = firstDown.position
-            val slop = viewConfiguration.touchSlop * if (scrollSafe) 0.65f else 1.35f
-            pointerPressed = true
-            try {
-                while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                    val tracked = event.changes.firstOrNull { it.id == firstDown.id }
-                    if (tracked == null || !tracked.pressed) {
-                        break
-                    }
-                    if ((tracked.position - startPos).getDistance() > slop) {
-                        pointerPressed = false
-                        break
-                    }
-                }
-            } finally {
-                pointerPressed = false
-            }
-        }
-    }
-    val isClear = LocalNexoDesignTokens.current.let {
-        it.skin.isGlass && it.glassStyle == io.github.mangi.nexo.data.model.AppearanceGlassStyle.CLEAR
-    }
-    return this
-        .then(detector)
-        .nexoApplyJellyTransform(
-            pressed = pointerPressed,
+    val tokens = LocalNexoDesignTokens.current
+    val isClear = tokens.skin.isGlass && tokens.glassStyle == AppearanceGlassStyle.CLEAR
+    return this.then(
+        NexoTactileBounceElement(
             pressedScale = pressedScale,
+            scrollSafe = scrollSafe,
             extraBouncy = isClear,
-            label = label,
-        )
+        ),
+    )
 }
 
-@Suppress("UNUSED_PARAMETER")
-@Composable
-private fun Modifier.nexoApplyJellyTransform(
-    pressed: Boolean,
-    pressedScale: Float,
-    extraBouncy: Boolean,
-    label: String,
-): Modifier {
-    val view = LocalView.current
-    val appearance = LocalAppearanceSettings.current
-    val progress = remember { Animatable(0f) }
-    var everPressed by remember { mutableStateOf(false) }
-    var pressDownTimeMs by remember { mutableStateOf(0L) }
+private data class NexoPressScaleElement(
+    val interactionSource: InteractionSource,
+    val pressedScale: Float,
+    val extraBouncy: Boolean,
+) : ModifierNodeElement<NexoPressScaleNode>() {
+    override fun create(): NexoPressScaleNode = NexoPressScaleNode(
+        interactionSource = interactionSource,
+        pressedScale = pressedScale,
+        extraBouncy = extraBouncy,
+    )
 
-    if (pressed || everPressed || progress.isRunning || kotlin.math.abs(progress.value) > 0.0008f) {
-        LaunchedEffect(pressed) {
-            if (pressed) {
-                everPressed = true
-                pressDownTimeMs = android.os.SystemClock.uptimeMillis()
-                performNexoHaptic(view, appearance, NexoHapticEvent.TAP)
-                progress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = NexoMotion.downPressSpring(),
-                )
-            } else if (everPressed) {
-                val heldMs = android.os.SystemClock.uptimeMillis() - pressDownTimeMs
-                val speedScale = appearance.animationSpeedScale.coerceIn(0.5f, 1.5f)
-                // 极速轻点时若压缩尚未到位，先补一拍干脆下沉冲量，再释放进自定义阻尼与刚度回跃弹簧
-                if (heldMs in 0L..85L && progress.value < 0.72f) {
-                    progress.animateTo(
-                        targetValue = 0.82f,
-                        animationSpec = tween(durationMillis = (42f / speedScale).toInt().coerceIn(22, 75), easing = FastOutSlowInEasing),
-                    )
-                } else if (heldMs > 160L) {
-                    performNexoHaptic(view, appearance, NexoHapticEvent.LONG_PRESS)
-                }
-                val customDamping = (appearance.springDamping * if (extraBouncy) 0.92f else 1f).coerceIn(0.24f, 0.92f)
-                val customStiffness = (appearance.springStiffness * speedScale).coerceIn(180f, 1100f)
-                progress.animateTo(
-                    targetValue = 0f,
-                    animationSpec = spring(
-                        dampingRatio = customDamping,
-                        stiffness = customStiffness,
+    override fun update(node: NexoPressScaleNode) {
+        node.updateParams(
+            newSource = interactionSource,
+            newPressedScale = pressedScale,
+            newExtraBouncy = extraBouncy,
+        )
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "nexoPressScale"
+        properties["pressedScale"] = pressedScale
+        properties["extraBouncy"] = extraBouncy
+    }
+}
+
+private data class NexoTactileBounceElement(
+    val pressedScale: Float,
+    val scrollSafe: Boolean,
+    val extraBouncy: Boolean,
+) : ModifierNodeElement<NexoTactileBounceNode>() {
+    override fun create(): NexoTactileBounceNode = NexoTactileBounceNode(
+        pressedScale = pressedScale,
+        scrollSafe = scrollSafe,
+        extraBouncy = extraBouncy,
+    )
+
+    override fun update(node: NexoTactileBounceNode) {
+        node.pressedScale = pressedScale
+        node.scrollSafe = scrollSafe
+        node.extraBouncy = extraBouncy
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "nexoTactileBounce"
+        properties["pressedScale"] = pressedScale
+        properties["scrollSafe"] = scrollSafe
+        properties["extraBouncy"] = extraBouncy
+    }
+}
+
+private abstract class NexoTactilePressBaseNode(
+    var pressedScale: Float,
+    var extraBouncy: Boolean,
+) : Modifier.Node(), LayoutModifierNode, CompositionLocalConsumerModifierNode {
+    override val shouldAutoInvalidate: Boolean = false
+
+    private var progress: Animatable<Float, AnimationVector1D>? = null
+    private var isLayerActive: Boolean = false
+    private var animJob: Job? = null
+    private var pressDownTimeMs: Long = 0L
+    private var activeSquish: Float = 0.032f
+
+    protected fun triggerDown() {
+        if (!isAttached) return
+        val appearance = currentValueOf(LocalAppearanceSettings)
+        val view = currentValueOf(LocalView)
+        pressDownTimeMs = android.os.SystemClock.uptimeMillis()
+        performNexoHaptic(view, appearance, NexoHapticEvent.TAP)
+        val bounceMul = appearance.bounceIntensity.coerceIn(0f, 1.6f)
+        animJob?.cancel()
+        if (bounceMul <= 0.02f) return
+        activeSquish = ((1f - pressedScale) * bounceMul).coerceIn(0.012f, 0.24f)
+        val anim = progress ?: Animatable(0f).also { progress = it }
+        if (!isLayerActive) {
+            isLayerActive = true
+            invalidatePlacement()
+        }
+        animJob = coroutineScope.launch {
+            anim.animateTo(
+                targetValue = 1f,
+                animationSpec = NexoMotion.downPressSpring(),
+            )
+        }
+    }
+
+    protected fun triggerRelease() {
+        if (!isAttached) return
+        val appearance = currentValueOf(LocalAppearanceSettings)
+        val view = currentValueOf(LocalView)
+        val heldMs = android.os.SystemClock.uptimeMillis() - pressDownTimeMs
+        val bounceMul = appearance.bounceIntensity.coerceIn(0f, 1.6f)
+        val speedScale = appearance.animationSpeedScale.coerceIn(0.5f, 1.5f)
+        animJob?.cancel()
+        if (bounceMul <= 0.02f) {
+            if (heldMs > 160L) {
+                performNexoHaptic(view, appearance, NexoHapticEvent.LONG_PRESS)
+            }
+            deactivateLayer()
+            return
+        }
+        activeSquish = ((1f - pressedScale) * bounceMul).coerceIn(0.012f, 0.24f)
+        val anim = progress ?: Animatable(0f).also { progress = it }
+        if (!isLayerActive) {
+            isLayerActive = true
+            invalidatePlacement()
+        }
+        val bouncy = extraBouncy
+        animJob = coroutineScope.launch {
+            if (anim.value < 0.78f) {
+                anim.animateTo(
+                    targetValue = 0.88f,
+                    animationSpec = tween(
+                        durationMillis = (38f / speedScale).toInt().coerceIn(22, 62),
+                        easing = FastOutSlowInEasing,
                     ),
                 )
-                everPressed = false
+            } else if (heldMs > 160L) {
+                performNexoHaptic(view, appearance, NexoHapticEvent.LONG_PRESS)
+            }
+            val customDamping = (appearance.springDamping * if (bouncy) 0.92f else 1f).coerceIn(0.24f, 0.92f)
+            val customStiffness = (appearance.springStiffness * speedScale).coerceIn(180f, 1100f)
+            anim.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(
+                    dampingRatio = customDamping,
+                    stiffness = customStiffness,
+                ),
+            )
+            deactivateLayer()
+        }
+    }
+
+    protected fun triggerCancel() {
+        animJob?.cancel()
+        val anim = progress
+        if (!isLayerActive && (anim == null || anim.value == 0f)) return
+        if (!isAttached || anim == null) {
+            deactivateLayer()
+            return
+        }
+        animJob = coroutineScope.launch {
+            anim.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = 680f),
+            )
+            deactivateLayer()
+        }
+    }
+
+    private fun deactivateLayer() {
+        if (isLayerActive) {
+            isLayerActive = false
+            if (isAttached) invalidatePlacement()
+        }
+    }
+
+    override fun onDetach() {
+        animJob?.cancel()
+        animJob = null
+        isLayerActive = false
+        progress = null
+    }
+
+    override fun MeasureScope.measure(
+        measurable: Measurable,
+        constraints: Constraints,
+    ): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        val minTravelPx = 0.6.dp.toPx()
+        val maxTravelPx = 2.4.dp.toPx()
+        val dpScale = density
+        return layout(placeable.width, placeable.height) {
+            val anim = progress
+            if (!isLayerActive || anim == null) {
+                placeable.place(0, 0)
+            } else {
+                val squish = activeSquish
+                val travelPx = (squish * 20f * dpScale).coerceIn(minTravelPx, maxTravelPx)
+                placeable.placeWithLayer(0, 0) {
+                    val p = anim.value
+                    scaleX = (1f - p * squish).coerceIn(0.76f, 1.12f)
+                    scaleY = (1f - p * (squish * 1.08f)).coerceIn(0.74f, 1.14f)
+                    translationY = p.coerceIn(-0.40f, 1f) * travelPx
+                }
+            }
+        }
+    }
+}
+
+private class NexoPressScaleNode(
+    private var interactionSource: InteractionSource,
+    pressedScale: Float,
+    extraBouncy: Boolean,
+) : NexoTactilePressBaseNode(pressedScale, extraBouncy) {
+    private var collectJob: Job? = null
+
+    override fun onAttach() {
+        startCollecting()
+    }
+
+    override fun onDetach() {
+        collectJob?.cancel()
+        collectJob = null
+        super.onDetach()
+    }
+
+    fun updateParams(
+        newSource: InteractionSource,
+        newPressedScale: Float,
+        newExtraBouncy: Boolean,
+    ) {
+        pressedScale = newPressedScale
+        extraBouncy = newExtraBouncy
+        if (interactionSource !== newSource) {
+            interactionSource = newSource
+            if (isAttached) startCollecting()
+        }
+    }
+
+    private fun startCollecting() {
+        collectJob?.cancel()
+        collectJob = coroutineScope.launch {
+            interactionSource.interactions.collect { interaction ->
+                when (interaction) {
+                    is PressInteraction.Press -> triggerDown()
+                    is PressInteraction.Release -> triggerRelease()
+                    is PressInteraction.Cancel -> triggerCancel()
+                }
+            }
+        }
+    }
+}
+
+private class NexoTactileBounceNode(
+    pressedScale: Float,
+    var scrollSafe: Boolean,
+    extraBouncy: Boolean,
+) : NexoTactilePressBaseNode(pressedScale, extraBouncy), PointerInputModifierNode {
+    private var trackedPointerId: PointerId? = null
+    private var downPosition: Offset = Offset.Zero
+
+    override fun onPointerEvent(
+        pointerEvent: PointerEvent,
+        pass: PointerEventPass,
+        bounds: IntSize,
+    ) {
+        if (pass != PointerEventPass.Initial) return
+        val changes = pointerEvent.changes
+        val activeId = trackedPointerId
+        if (activeId == null) {
+            for (i in changes.indices) {
+                val change = changes[i]
+                if (!change.previousPressed && change.pressed) {
+                    trackedPointerId = change.id
+                    downPosition = change.position
+                    triggerDown()
+                    return
+                }
+            }
+        } else {
+            var trackedChange: androidx.compose.ui.input.pointer.PointerInputChange? = null
+            for (i in changes.indices) {
+                val change = changes[i]
+                if (change.id == activeId) {
+                    trackedChange = change
+                    break
+                }
+            }
+            if (trackedChange == null || !trackedChange.pressed) {
+                trackedPointerId = null
+                triggerRelease()
+                return
+            }
+            val slop = currentValueOf(LocalViewConfiguration).touchSlop * if (scrollSafe) 1.15f else 1.50f
+            val dx = trackedChange.position.x - downPosition.x
+            val dy = trackedChange.position.y - downPosition.y
+            if (dx * dx + dy * dy > slop * slop) {
+                trackedPointerId = null
+                triggerCancel()
             }
         }
     }
 
-    // 静止态完全卸载 graphicsLayer，杜绝常驻离屏节点损耗
-    val bounceMul = LocalAppearanceSettings.current.bounceIntensity.coerceIn(0f, 1.6f)
-    if (bounceMul <= 0.02f || (!pressed && !progress.isRunning && kotlin.math.abs(progress.value) < 0.0008f)) {
-        return this
+    override fun onCancelPointerInput() {
+        if (trackedPointerId != null) {
+            trackedPointerId = null
+            triggerCancel()
+        }
     }
 
-    val squish = ((1f - pressedScale) * bounceMul).coerceIn(0.006f, 0.24f)
-    return graphicsLayer {
-        val p = progress.value
-        // 非对称果冻弹性：下压时纵向深压、横向略微饱满，过冲（p < 0）时向上轻盈跃起
-        val sx = 1f - p * (squish * 0.76f)
-        val sy = 1f - p * (squish * 1.12f)
-        val travelPx = (squish * 18f).dp.toPx().coerceIn(0.5.dp.toPx(), 2.2.dp.toPx())
-        scaleX = sx.coerceIn(0.76f, 1.12f)
-        scaleY = sy.coerceIn(0.74f, 1.14f)
-        translationY = (p.coerceIn(-0.40f, 1f)) * travelPx
+    override fun onDetach() {
+        trackedPointerId = null
+        super.onDetach()
     }
 }
 
@@ -507,7 +776,7 @@ private fun Modifier.nexoApplyJellyTransform(
 internal fun rememberNexoInteractionSource(): MutableInteractionSource = remember { MutableInteractionSource() }
 
 @Composable
-internal fun nexoRippleIndication(): androidx.compose.foundation.Indication = LocalIndication.current
+internal fun nexoRippleIndication(): androidx.compose.foundation.Indication = rememberNexoPressIndication()
 
 /**
  * Shared card finish: delegates to the unified Design System 2.0 optical surface.
@@ -516,10 +785,17 @@ internal fun nexoRippleIndication(): androidx.compose.foundation.Indication = Lo
 @Composable
 internal fun Modifier.nexoCardSurface(
     accent: Color = MiuixTheme.colorScheme.primary,
-    cornerRadius: Dp = 18.dp,
+    cornerRadius: Dp = Dp.Unspecified,
 ): Modifier {
-    if (LocalNexoSettingsVisuals.current && !LocalNexoDesignTokens.current.skin.isGlass) return this
-    return nexoGlassSurface(cornerRadius = cornerRadius, accent = accent)
+    val themeTokens = LocalNexoThemeTokens.current
+    if (LocalNexoSettingsVisuals.current && !themeTokens.isGlass) return this
+    val useThemeRadius = cornerRadius == Dp.Unspecified
+    return nexoGlassSurface(
+        cornerRadius = if (useThemeRadius) themeTokens.radius.card else cornerRadius,
+        accent = accent,
+        shadowElevation = themeTokens.elevation.cardShadow,
+        scaleCorner = !useThemeRadius,
+    )
 }
 
 /**
@@ -536,7 +812,7 @@ internal fun Modifier.nexoPageAtmosphere(): Modifier {
     val atmosphereStrength = tokens.atmosphereIntensity
     val dark = colors.surface.luminance() < 0.42f
     if (dark && appearance.pureBlackEnabled) {
-        return background(Color.Black)
+        return background(colors.background)
     }
     if (atmosphereStrength <= 0.02f ||
         appearance.performanceMode == io.github.mangi.nexo.data.model.AppearancePerformanceMode.ULTRA_SMOOTH
@@ -550,48 +826,51 @@ internal fun Modifier.nexoPageAtmosphere(): Modifier {
     val primary = colors.primary
     val secondary = colors.secondary
     val baseBg = colors.background
-    return drawWithCache {
-        val topBg = if (dark) lerp(baseBg, Color.Black, 0.14f) else lerp(baseBg, Color.White, if (clear) 0.35f else 0.18f)
-        val midBg = if (dark) lerp(baseBg, Color(0xFF1A202C), 0.16f) else lerp(baseBg, Color.White, if (clear) 0.72f else 0.50f)
-        val botBg = if (dark) lerp(baseBg, Color.Black, 0.22f) else lerp(baseBg, Color(0xFFE2E8F0), 0.16f)
-        val base = Brush.verticalGradient(listOf(topBg, midBg, botBg))
-        val safeW = size.width.coerceAtLeast(1f)
-        val safeH = size.height.coerceAtLeast(1f)
-        val safeMin = size.minDimension.coerceAtLeast(1f)
-        val firstCenter = Offset(safeW * 0.84f, safeH * 0.14f)
-        val firstRadius = (safeMin * 0.72f).coerceAtLeast(1f)
-        val firstAlpha = when {
-            !glass -> (if (dark) 0.065f else 0.045f) * atmosphereStrength
-            clear -> (if (dark) 0.105f else 0.068f) * atmosphereStrength
-            else -> (if (dark) 0.095f else 0.060f) * atmosphereStrength
-        }.coerceIn(0f, 0.26f)
-        val firstGlow = Brush.radialGradient(
-            listOf(primary.copy(alpha = firstAlpha), Color.Transparent),
-            center = firstCenter,
-            radius = firstRadius,
-        )
-        val secondCenter = Offset(safeW * 0.16f, safeH * 0.80f)
-        val secondRadius = (safeMin * 0.70f).coerceAtLeast(1f)
-        val secondColor = secondary
-        val secondAlpha = when {
-            !glass -> (if (dark) 0.055f else 0.038f) * atmosphereStrength
-            clear -> (if (dark) 0.085f else 0.054f) * atmosphereStrength
-            else -> (if (dark) 0.075f else 0.064f) * atmosphereStrength
-        }.coerceIn(0f, 0.24f)
-        val secondGlow = Brush.radialGradient(
-            listOf(secondColor.copy(alpha = secondAlpha), Color.Transparent),
-            center = secondCenter,
-            radius = secondRadius,
-        )
-        onDrawWithContent {
-            drawRect(base)
-            if (firstAlpha > 0.004f) {
-                drawCircle(firstGlow, radius = firstRadius, center = firstCenter)
+    val atmosphereMod = remember(dark, glass, clear, atmosphereStrength, primary, secondary, baseBg) {
+        Modifier.drawWithCache {
+            val topBg = if (dark) lerp(baseBg, Color.Black, 0.14f) else lerp(baseBg, Color.White, if (clear) 0.35f else 0.18f)
+            val midBg = if (dark) lerp(baseBg, Color(0xFF1A202C), 0.16f) else lerp(baseBg, Color.White, if (clear) 0.72f else 0.50f)
+            val botBg = if (dark) lerp(baseBg, Color.Black, 0.22f) else lerp(baseBg, Color(0xFFE2E8F0), 0.16f)
+            val base = Brush.verticalGradient(listOf(topBg, midBg, botBg))
+            val safeW = size.width.coerceAtLeast(1f)
+            val safeH = size.height.coerceAtLeast(1f)
+            val safeMin = size.minDimension.coerceAtLeast(1f)
+            val firstCenter = Offset(safeW * 0.84f, safeH * 0.14f)
+            val firstRadius = (safeMin * 0.72f).coerceAtLeast(1f)
+            val firstAlpha = when {
+                !glass -> (if (dark) 0.065f else 0.045f) * atmosphereStrength
+                clear -> (if (dark) 0.105f else 0.068f) * atmosphereStrength
+                else -> (if (dark) 0.095f else 0.060f) * atmosphereStrength
+            }.coerceIn(0f, 0.26f)
+            val firstGlow = Brush.radialGradient(
+                listOf(primary.copy(alpha = firstAlpha), Color.Transparent),
+                center = firstCenter,
+                radius = firstRadius,
+            )
+            val secondCenter = Offset(safeW * 0.16f, safeH * 0.80f)
+            val secondRadius = (safeMin * 0.70f).coerceAtLeast(1f)
+            val secondColor = secondary
+            val secondAlpha = when {
+                !glass -> (if (dark) 0.055f else 0.038f) * atmosphereStrength
+                clear -> (if (dark) 0.085f else 0.054f) * atmosphereStrength
+                else -> (if (dark) 0.075f else 0.064f) * atmosphereStrength
+            }.coerceIn(0f, 0.24f)
+            val secondGlow = Brush.radialGradient(
+                listOf(secondColor.copy(alpha = secondAlpha), Color.Transparent),
+                center = secondCenter,
+                radius = secondRadius,
+            )
+            onDrawWithContent {
+                drawRect(base)
+                if (firstAlpha > 0.004f) {
+                    drawCircle(firstGlow, radius = firstRadius, center = firstCenter)
+                }
+                if (secondAlpha > 0.004f) {
+                    drawCircle(secondGlow, radius = secondRadius, center = secondCenter)
+                }
+                drawContent()
             }
-            if (secondAlpha > 0.004f) {
-                drawCircle(secondGlow, radius = secondRadius, center = secondCenter)
-            }
-            drawContent()
         }
     }
+    return this.then(atmosphereMod)
 }

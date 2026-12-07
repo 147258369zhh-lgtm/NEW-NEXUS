@@ -343,25 +343,6 @@ internal interface ConversationDao : ChunkedTextDao {
     @Upsert
     suspend fun insertContextCheckpointRow(checkpoint: ConversationContextCheckpointEntity)
 
-    // Chunk references encode size, not identity. Two different transcripts can have the same reference.
-    @Query("SELECT conversation_id FROM conversation_context_checkpoints WHERE journal_json = history_json " +
-        "AND journal_json != '' AND journal_json NOT GLOB '@nexo:chunks:v1:*'")
-    suspend fun duplicateInlineCheckpointIds(): List<String>
-
-    @Query("DELETE FROM agent_text_chunks WHERE owner_table = 'conversation_context_checkpoints' " +
-        "AND field = 'journal' AND owner_id IN (:ids)")
-    suspend fun deleteDuplicateJournalChunks(ids: List<String>)
-
-    @Query("UPDATE conversation_context_checkpoints SET journal_json = '' WHERE conversation_id IN (:ids)")
-    suspend fun clearDuplicateJournalRows(ids: List<String>): Int
-
-    /** SQLite compares inline content in-place. Never move transcripts through a startup CursorWindow. */
-    @Transaction
-    suspend fun dedupeIdenticalContextCheckpoints(): Int = duplicateInlineCheckpointIds().chunked(400).sumOf { ids ->
-        deleteDuplicateJournalChunks(ids)
-        clearDuplicateJournalRows(ids)
-    }
-
     @Transaction
     suspend fun insertContextCheckpoints(checkpoints: List<ConversationContextCheckpointEntity>) {
         checkpoints.forEach { row ->

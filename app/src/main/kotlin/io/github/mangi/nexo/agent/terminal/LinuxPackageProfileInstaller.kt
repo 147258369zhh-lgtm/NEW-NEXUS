@@ -27,7 +27,7 @@ internal class LinuxPackageProfileInstaller(
         onProgress(PackageProfileInstallProgress(PackageProfileInstallStage.WAITING, profileId = profile.id))
         installMutex.lock()
         return try {
-            if (!LinuxEnvironmentPaths.rootfsReady(rootfs.absolutePath) || !File(rootfs, AlpineEnvironmentPaths.COMMON_TOOLS_MARKER).isFile)
+            if (!LinuxEnvironmentPaths.rootfsReady(rootfs.absolutePath) || !File(rootfs, LinuxEnvironmentPaths.COMMON_TOOLS_MARKER).isFile)
                 PackageProfileInstallResult.EnvironmentNotReady
             else withContext(Dispatchers.IO) { installLocked(profile, force, repair, offlineOnly, onProgress, mutableSetOf()) }
         } finally { installMutex.unlock() }
@@ -74,6 +74,9 @@ internal class LinuxPackageProfileInstaller(
                 val verified = runGuest(linuxProfileProbeScript(target, distribution, writeMarker = true), VERIFY_TIMEOUT_SECONDS)
                 if (!LinuxPackageProfileStatus.fromProbe(verified.exitCode, verified.output).ready)
                     return PackageProfileInstallResult.Failed(PackageProfileInstallStage.VERIFYING, target.id, verified.exitCode, linuxPackageFailureReason(verified))
+                if (backend == LinuxExecutionBackend.CHROOT) {
+                    UbuntuEnvironmentInstaller.normalizeSharedRootfsOwnership(context, rootfs)
+                }
                 if (target.id != "apk-analysis-java") {
                     LinuxOfflinePackageStore.recordProfileInstalled(context, distribution, target.id)
                 }
@@ -82,7 +85,7 @@ internal class LinuxPackageProfileInstaller(
             }
             if (target.id == LinuxFridaClientProbe.PROFILE_ID) {
                 if (runGuest("test -x /usr/bin/python3 && /usr/bin/python3 -c 'import venv'", 20).exitCode != 0) {
-                    if (offlineOnly && distribution == LinuxDistribution.DEBIAN) {
+                    if (offlineOnly) {
                         val debCheck = LinuxOfflinePackageStore.verifyDebStoreForOfflineInstall(context, distribution)
                         if (debCheck.rejectedCount > 0 || debCheck.verifiedCount == 0) {
                             return PackageProfileInstallResult.Failed(PackageProfileInstallStage.CHECKING, target.id, reason = "Offline .deb verification failed")
@@ -95,6 +98,9 @@ internal class LinuxPackageProfileInstaller(
                     currentStage = update.stage
                     onProgress(update)
                 }?.let { return it }
+                if (backend == LinuxExecutionBackend.CHROOT) {
+                    UbuntuEnvironmentInstaller.normalizeSharedRootfsOwnership(context, rootfs)
+                }
                 LinuxOfflinePackageStore.restoreStoreOwnership(context)
                 LinuxOfflinePackageStore.sealDebStore(context, distribution)
                 report(PackageProfileInstallStage.COMPLETE)
@@ -102,12 +108,12 @@ internal class LinuxPackageProfileInstaller(
             }
             val spec = target.spec(distribution)
             // A healthy local native linker is sufficient for the verified Rust bundle. Do not
-            // make the install depend on apt/apk network availability just to redownload it.
+            // make the install depend on apt network availability just to redownload it.
             val rustLinkerReady = target.id == LinuxCapabilityCatalog.RUST.id &&
                 runGuest(linuxRustLinkerProbe(), 30).exitCode == 0
             // Preserve a previous marker until the replacement has passed its live probes.
             if (spec.packages.isNotEmpty() && !rustLinkerReady) {
-                if (offlineOnly && distribution == LinuxDistribution.DEBIAN) {
+                if (offlineOnly) {
                     val debCheck = LinuxOfflinePackageStore.verifyDebStoreForOfflineInstall(context, distribution)
                     if (debCheck.rejectedCount > 0 || debCheck.verifiedCount == 0) {
                         return PackageProfileInstallResult.Failed(PackageProfileInstallStage.CHECKING, target.id, reason = "Offline .deb store unavailable or failed integrity verification")
@@ -117,7 +123,7 @@ internal class LinuxPackageProfileInstaller(
             }
             val managedTools = (listOfNotNull(spec.managedTool) + spec.managedTools).distinct()
             managedTools.forEach { tool ->
-                val installed = managedToolInstaller.install(tool, distribution, rootfs, offlineOnly = offlineOnly,
+                val installed = managedToolInstaller.install(tool, distribution, rootfs, offlineOnly = offlineOnly, backend = backend,
                     onStage = { stage -> report(stage, tool.name) },
                     onProgress = { downloaded, total ->
                         currentStage = PackageProfileInstallStage.DOWNLOADING
@@ -139,6 +145,9 @@ internal class LinuxPackageProfileInstaller(
             }
             // Rust commits its marker in the same transaction as its verified launchers.
             if (target.id == LinuxCapabilityCatalog.RUST.id && managedTools == listOf(ManagedLinuxTool.RUST)) {
+                if (backend == LinuxExecutionBackend.CHROOT) {
+                    UbuntuEnvironmentInstaller.normalizeSharedRootfsOwnership(context, rootfs)
+                }
                 LinuxOfflinePackageStore.restoreStoreOwnership(context)
                 LinuxOfflinePackageStore.sealDebStore(context, distribution)
                 LinuxOfflinePackageStore.recordProfileInstalled(context, distribution, target.id)
@@ -150,8 +159,11 @@ internal class LinuxPackageProfileInstaller(
             AndroidAgentLogger.info("Package profile distribution=${distribution.wireName} backend=${backend.wireName} profile=${target.id} exitCode=${verified.exitCode}")
             if (!LinuxPackageProfileStatus.fromProbe(verified.exitCode, verified.output).ready)
                 return PackageProfileInstallResult.Failed(PackageProfileInstallStage.VERIFYING, target.id, verified.exitCode, linuxPackageFailureReason(verified))
-            if (!offlineOnly && distribution == LinuxDistribution.DEBIAN) {
+            if (!offlineOnly) {
                 captureVerifiedSnapshot(target.id, snapshotFile)
+            }
+            if (backend == LinuxExecutionBackend.CHROOT) {
+                UbuntuEnvironmentInstaller.normalizeSharedRootfsOwnership(context, rootfs)
             }
             LinuxOfflinePackageStore.restoreStoreOwnership(context)
             LinuxOfflinePackageStore.sealDebStore(context, distribution)
@@ -191,22 +203,31 @@ internal class LinuxPackageProfileInstaller(
         "python" -> listOf("opt/nexo/python", "usr/local/bin/python*")
         "python_dev" -> listOf("opt/nexo/uv-tools", "usr/local/bin/pytest", "usr/local/bin/py.test", "usr/local/bin/ruff")
         "duckdb" -> listOf("opt/nexo/duckdb", "usr/local/bin/nexo-duckdb-python")
+        "office_modern" -> listOf("opt/nexo/typst", "usr/local/bin/typst", "opt/nexo/venv")
+        "media_pro" -> listOf("opt/nexo/venv", "usr/local/bin/yt-dlp", "usr/local/bin/gallery-dl")
+        "data_modern" -> listOf("opt/nexo/venv", "usr/local/bin/nexo-duckdb", "usr/local/bin/duckdb")
+        "dev_cli" -> listOf("opt/nexo/venv", "usr/local/bin/sqlite-utils", "usr/local/bin/datasette")
         "node_dev" -> listOf("usr/local/lib/node_modules/pnpm", "usr/local/lib/node_modules/typescript", "usr/local/bin/pn*", "usr/local/bin/tsc", "usr/local/bin/tsserver")
         "kimi" -> listOf("usr/local/lib/node_modules/@moonshot-ai", "usr/local/bin/kimi")
         "playwright_browser" -> listOf("opt/nexo/playwright", "usr/local/bin/nexo-playwright-mcp")
         else -> emptyList()
     }
 
-    private suspend fun runGuest(command: String, timeout: Long, onOutput: (suspend (String) -> Unit)? = null) = InstallerShellRunner.run(command, timeout, distribution.terminalEnvironment, rootfs.absolutePath,
-        identity = if (backend == LinuxExecutionBackend.PROOT) "user" else "root", onOutput = onOutput)
+    private suspend fun runGuest(command: String, timeout: Long, onOutput: (suspend (String) -> Unit)? = null) = InstallerShellRunner.run(
+        command = command,
+        timeoutSeconds = timeout,
+        environment = distribution.terminalEnvironment,
+        linuxRootfsPath = rootfs.absolutePath,
+        identity = if (backend == LinuxExecutionBackend.PROOT) "user" else "root",
+        onOutput = onOutput,
+        linuxBackend = backend,
+    )
 
     private fun packageInstallScript(spec: LinuxPackageSpec, force: Boolean, repair: Boolean, offlineOnly: Boolean = false): String {
-        val kind = if (distribution == LinuxDistribution.ALPINE) LinuxSourceSettings.APK else LinuxSourceSettings.APT
-        val sources = LinuxSourceSettings.ordered(context, distribution, kind)
-        val script = when (distribution) {
-            LinuxDistribution.ALPINE -> AlpineEnvironmentInstaller.apkMirrorScript(sources.filter { it.kind == LinuxSourceSettings.APK }.map { it.archiveUrl })
-            LinuxDistribution.DEBIAN -> DebianEnvironmentInstaller.aptMirrorScript(sources.filter { it.kind == LinuxSourceSettings.APT }.map { DebianAptMirror(it.id, it.archiveUrl, it.securityUrl ?: it.archiveUrl) })
-        }
+        val sources = LinuxSourceSettings.ordered(context, distribution, LinuxSourceSettings.APT)
+        val script = UbuntuEnvironmentInstaller.aptMirrorScript(
+            sources.filter { it.kind == LinuxSourceSettings.APT }.map { DebianAptMirror(it.id, it.archiveUrl, it.securityUrl ?: it.archiveUrl) },
+        )
         return linuxPackageInstallScript(distribution, spec.packages, force, script, repair, offlineOnly)
     }
 
@@ -233,7 +254,7 @@ internal class LinuxPackageProfileInstaller(
             }
         }
         val npm = target.id in setOf("kimi", "node_dev")
-        val pypi = target.id in setOf("python_dev", "duckdb")
+        val pypi = target.id in setOf("python_dev", "duckdb", "office_modern", "media_pro", "data_modern", "dev_cli")
         val kind = if (npm) LinuxSourceSettings.NPM else if (pypi) LinuxSourceSettings.PYPI else null
         if (kind == null) return cacheEnv + "set -e\n$script"
         val action = if (target.id == "kimi") "npm install -g --prefix /usr/local @moonshot-ai/kimi-code@latest" else script

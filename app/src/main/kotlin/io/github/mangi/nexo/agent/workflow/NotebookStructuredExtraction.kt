@@ -1,6 +1,7 @@
 package io.github.mangi.nexo.agent.workflow
 
 import android.content.Context
+import io.github.mangi.nexo.agent.memory.MemoryExtractionApplier
 import io.github.mangi.nexo.agent.memory.MemoryReviewRepository
 import io.github.mangi.nexo.fork.tasks.AgentScheduleKind
 import io.github.mangi.nexo.fork.tasks.AgentScheduleRule
@@ -10,6 +11,8 @@ import io.github.mangi.nexo.fork.tasks.AgentTaskWorkScheduler
 import io.github.mangi.nexo.fork.tasks.AutomationRepository
 import io.github.mangi.nexo.fork.tasks.AutomationSpec
 import io.github.zhh_lgtm.nexo.memory.AgentMemoryScope
+import io.github.zhh_lgtm.nexo.memory.MemoryDomain
+import io.github.zhh_lgtm.nexo.memory.MemoryTier
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -100,15 +103,27 @@ internal data class NotebookStructuredExtraction(
 
 internal object NotebookExtractionDispatcher {
     suspend fun commitMemory(context: Context, item: NotebookExtractedMemory): Unit = withContext(Dispatchers.IO) {
-        val proposed = MemoryReviewRepository.open(context.applicationContext).propose(
-            scope = AgentMemoryScope.GLOBAL,
-            layer = item.layer.takeIf { it in memoryLayers } ?: "long_term",
+        val app = context.applicationContext
+        val normalizedLayer = item.layer.takeIf { it in memoryLayers } ?: "long_term"
+        val isProject = normalizedLayer == "project"
+        val targetScope = if (isProject) {
+            val knownProjects = MemoryExtractionApplier.loadKnownProjects(app)
+            val matchedId = MemoryExtractionApplier.inferProjectIdByName("${item.topic}\n${item.content}", knownProjects)
+            matchedId?.let { AgentMemoryScope.fromPath("project", it) } ?: AgentMemoryScope.GLOBAL
+        } else {
+            AgentMemoryScope.GLOBAL
+        }
+        val proposed = MemoryReviewRepository.open(app).propose(
+            scope = targetScope,
+            layer = normalizedLayer,
             topic = item.topic,
             content = item.content,
             evidence = "独立记事本智能提取：${item.topic} — ${item.content}",
             source = "notebook:${item.sourceNoteId.ifBlank { "hub" }}",
             explicitlyRequested = true,
             userCuratedImport = true,
+            explicitTier = if (isProject) MemoryTier.L2_SPECIALIZED.wire else "",
+            explicitDomain = if (isProject) MemoryDomain.PROJECT.wire else "",
         )
         // A rejected item must not bypass storage policy by writing directly to MEMORY.md.
         check(proposed != null) { "这条内容未通过记忆存储校验" }

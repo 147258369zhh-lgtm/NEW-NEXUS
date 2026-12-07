@@ -27,6 +27,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalNexoThemeTokens
 import io.github.zhh_lgtm.nexo.ui.foundation.ModelSearchQuery
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Checkbox
@@ -71,6 +72,8 @@ fun RemoteModelImportContent(
         candidates.filter { search.matches(it.displayName, it.modelId) }
     }
     val allVisibleSelected = visible.isNotEmpty() && visible.all { it.modelId in selected }
+    val themeTokens = LocalNexoThemeTokens.current
+    val pageH = themeTokens.spacing.pageHorizontal
     val density = LocalDensity.current
     // 高度固定，搜索结果变化时面板不跳动；键盘弹出时由面板约束压缩列表区域。
     val sheetHeight = with(density) { LocalWindowInfo.current.containerSize.height.toDp() } * 0.72f
@@ -84,7 +87,7 @@ fun RemoteModelImportContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 24.dp, end = 12.dp),
+                .padding(start = pageH + 8.dp, end = pageH - 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -98,7 +101,7 @@ fun RemoteModelImportContent(
                     text = if (allVisibleSelected) labels.selectNone else labels.selectAll,
                     enabled = visible.isNotEmpty(),
                     minWidth = 0.dp,
-                    minHeight = 32.dp,
+                    minHeight = 36.dp,
                     insideMargin = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                 ),
             ) {
@@ -112,7 +115,7 @@ fun RemoteModelImportContent(
             labels.search,
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
+                .padding(horizontal = pageH)
                 .padding(top = 4.dp, bottom = 6.dp),
         )
         LazyColumn(
@@ -130,7 +133,7 @@ fun RemoteModelImportContent(
                         textAlign = TextAlign.Center,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 48.dp),
+                            .padding(horizontal = pageH, vertical = 48.dp),
                     )
                 }
             }
@@ -151,7 +154,7 @@ fun RemoteModelImportContent(
                 enabled = selected.isNotEmpty(),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
+                    .padding(horizontal = pageH)
                     .padding(top = 8.dp, bottom = 12.dp),
             ),
         ) { onConfirm(selected) }
@@ -164,14 +167,15 @@ private fun RemoteModelRow(
     checked: Boolean,
     onToggle: () -> Unit,
 ) {
+    val themeTokens = LocalNexoThemeTokens.current
     val name = model.displayName.ifBlank { model.modelId }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .squircleSurface(color = Color.Transparent, cornerRadius = 12.dp)
+            .padding(horizontal = themeTokens.spacing.pageHorizontal)
+            .squircleSurface(color = Color.Transparent, cornerRadius = themeTokens.radius.sm)
             .clickable(onClick = onToggle)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = themeTokens.spacing.rowHorizontal, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {

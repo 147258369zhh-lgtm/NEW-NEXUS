@@ -56,7 +56,6 @@ internal class GoalPlanNotepadStore private constructor(private val appContext: 
                 val listeners = observers[scopeId] ?: return@synchronized
                 listeners.remove(channel)
                 if (listeners.isEmpty()) observers.remove(scopeId)
-                Unit
             }
         }
     }.conflate()
@@ -175,7 +174,13 @@ internal class GoalPlanNotepadStore private constructor(private val appContext: 
         val action = arguments.optString("action", "status")
         val current = executionSnapshot(scopeId)
         when (action) {
-            "status" -> stateJson(current).put("ok", true)
+            "status" -> stateJson(current).put("ok", true).also { json ->
+                current.checklist?.let { checklist ->
+                    json.put("checklist", planJson(checklist))
+                    json.put("checklist_revision", checklist.revision)
+                    if (current.plan == null) json.put("current_revision", checklist.revision)
+                }
+            }
             "create" -> {
                 val existingGoal = current.goal
                 if (existingGoal != null && existingGoal.state !in terminalGoalStates) {
@@ -271,7 +276,13 @@ internal class GoalPlanNotepadStore private constructor(private val appContext: 
         val action = arguments.optString("action", "status")
         val current = executionSnapshot(scopeId)
         when (action) {
-            "status" -> stateJson(current).put("ok", true)
+            "status" -> stateJson(current).put("ok", true).also { json ->
+                current.checklist?.let { checklist ->
+                    json.put("checklist", planJson(checklist))
+                    json.put("checklist_revision", checklist.revision)
+                    if (current.plan == null) json.put("current_revision", checklist.revision)
+                }
+            }
             "replace" -> {
                 val goalId = arguments.optString("goal_id").takeIf(String::isNotBlank)?.let(::GoalId)
                 require(goalId == null || goalId == current.goal?.goalId) { "GOAL_SCOPE_MISMATCH" }
@@ -319,7 +330,12 @@ internal class GoalPlanNotepadStore private constructor(private val appContext: 
             if (action == "progress") check(owner.ownsActiveGoal(goal.goalId) && goal.state == GoalState.RUNNING) { "GOAL_EXECUTION_REQUIRED" }
             if (action == "replace") check(goal.state !in activeExecutionStates) { "GOAL_PAUSE_REQUIRED" }
         }
-        check(args.has("expected_revision") && args.getLong("expected_revision") == (old?.revision ?: 0L)) { "PLAN_REVISION_CONFLICT" }
+        val expectedRevision = if (action == "replace" && old == null && !args.has("expected_revision")) 0L
+        else {
+            check(args.has("expected_revision")) { "PLAN_REVISION_CONFLICT" }
+            args.getLong("expected_revision")
+        }
+        check(expectedRevision == (old?.revision ?: 0L)) { "PLAN_REVISION_CONFLICT" }
         val owned = old?.takeIf(owner::owns)
         val next = when (action) {
             "replace" -> {
@@ -334,9 +350,15 @@ internal class GoalPlanNotepadStore private constructor(private val appContext: 
                 if (goalMode && old == null && owner.mustVerifyLegacyGoal(goal)) error("GOAL_CHECKPOINT_MISSING")
                 val steps = parsePlanSteps(args.getJSONArray("steps"))
                 require(steps.size in 1..40) { "CHECKLIST_SIZE_INVALID" }
-                val preserved = owned?.progress.orEmpty().filterValues { it.state != PlanStepState.PENDING }
-                preserved.keys.forEach { id ->
+                // Lock DONE and RUNNING steps, but allow revising/replacing BLOCKED steps so the model can recover mid-plan.
+                val locked = owned?.progress.orEmpty().filterValues { it.state in setOf(PlanStepState.DONE, PlanStepState.RUNNING) }
+                locked.keys.forEach { id ->
                     check(steps.firstOrNull { it.id == id } == owned?.steps?.firstOrNull { it.id == id }) { "CHECKLIST_ACTIVE_STEP_CHANGED" }
+                }
+                val preserved = owned?.progress.orEmpty().filter { (id, prog) ->
+                    prog.state == PlanStepState.DONE ||
+                        prog.state == PlanStepState.RUNNING ||
+                        (prog.state == PlanStepState.BLOCKED && steps.firstOrNull { it.id == id } == owned?.steps?.firstOrNull { it.id == id })
                 }
                 PlanDocument(owned?.planId ?: PlanId("plan-${UUID.randomUUID()}"), if (goalMode) goal?.goalId else null,
                     (old?.revision ?: 0L) + 1, steps, owner.runId,
@@ -364,7 +386,12 @@ internal class GoalPlanNotepadStore private constructor(private val appContext: 
                         check(oldState in setOf(PlanStepState.PENDING, PlanStepState.BLOCKED) &&
                             plan.progress.values.none { it.state == PlanStepState.RUNNING } &&
                             step.dependsOn.all { plan.progress[it]?.state == PlanStepState.DONE }) { "CHECKLIST_STEP_NOT_READY" }
-                        PlanStepProgress(PlanStepState.RUNNING, recoveryVerification = previous?.recoveryVerification == true)
+                        val clearRecovery = oldState == PlanStepState.BLOCKED &&
+                            (args.optBoolean("verified_not_applied", false) || owner.hasObservedReadEvidence())
+                        PlanStepProgress(
+                            PlanStepState.RUNNING,
+                            recoveryVerification = previous?.recoveryVerification == true && !clearRecovery,
+                        )
                     }
                     "done" -> {
                         check(oldState == PlanStepState.RUNNING) { "CHECKLIST_STEP_NOT_RUNNING" }
@@ -428,6 +455,36 @@ internal class GoalPlanNotepadStore private constructor(private val appContext: 
         owner.refreshVisibility()
     }
 
+    /**
+     * Transfers in-flight step ownership after a 0-thread Pending Approval Inbox suspension
+     * (the suspended call never dispatched, so the active running step remains live).
+     */
+    @Synchronized
+    fun resumeApprovalCheckpoint(owner: WorkflowRunPolicy, previousRunIds: Set<String>) {
+        val current = executionSnapshot(owner.scope)
+        val goalMode = owner.mode == RunMode.GOAL
+        val plan = if (goalMode) current.plan else current.checklist
+        val ownedBySuspendedParent = plan != null && plan.executionRunId in previousRunIds
+        if (plan != null && plan.executionRunId in previousRunIds && plan.executionRunId != owner.runId) {
+            val updated = plan.copy(executionRunId = owner.runId, revision = plan.revision + 1)
+            val now = System.currentTimeMillis()
+            write(
+                owner.scope,
+                if (goalMode) current.copy(plan = updated, updatedAt = now)
+                else current.copy(checklist = updated, updatedAt = now),
+            )
+        }
+        if (goalMode) {
+            val goal = current.goal
+            if (goal != null && goal.state in activeExecutionStates &&
+                (ownedBySuspendedParent || plan?.executionRunId == owner.runId)
+            ) {
+                owner.activateGoal(goal.goalId, goal.revision)
+            }
+        }
+        owner.refreshVisibility()
+    }
+
     /** A stopped run never leaves its current step falsely looking live. Do not replay effects. */
     @Synchronized
     fun interrupt(owner: WorkflowRunPolicy, detail: String, budget: Boolean, input: Boolean) {
@@ -448,11 +505,31 @@ internal class GoalPlanNotepadStore private constructor(private val appContext: 
             write(owner.scope, current.copy(goal = goal.copy(state = state), plan = updated ?: current.plan, updatedAt = now))
         } else {
             val plan = current.checklist?.takeIf(owner::owns) ?: return
-            if (input) return
-            val updated = interruptStep(plan, detail)
+            // Even when interrupted by unanswered/cancelled user input, revert any RUNNING checklist step
+            // so the plan never stays falsely locked in RUNNING on the next turn.
+            val updated = interruptStep(
+                plan,
+                if (input) "等待用户确认已取消或超时，可调整计划或重新确认" else detail,
+            )
             if (updated != plan) write(owner.scope, current.copy(checklist = updated, updatedAt = now))
         }
         owner.refreshVisibility()
+    }
+
+    /** Clears the persisted checklist for a scope so the user can dismiss/exit Plan Mode cleanly. */
+    @Synchronized
+    fun clearChecklist(scopeId: String) {
+        if (scopeId.isBlank()) return
+        val current = executionSnapshot(scopeId)
+        if (current.checklist == null) return
+        write(scopeId, current.copy(checklist = null, updatedAt = System.currentTimeMillis()))
+    }
+
+    /** Removes persisted workflow state file when a conversation is deleted. */
+    @Synchronized
+    fun deleteScope(scopeId: String) {
+        if (scopeId.isBlank()) return
+        runCatching { file(scopeId).delete() }
     }
 
     private fun interruptStep(plan: PlanDocument, detail: String): PlanDocument {
@@ -675,17 +752,32 @@ internal class GoalPlanNotepadStore private constructor(private val appContext: 
     private fun parsePlanSteps(array: JSONArray): List<PlanStep> = buildList {
         for (index in 0 until array.length()) {
             val item = array.getJSONObject(index)
+            val parsedEffect = runCatching {
+                EffectClass.valueOf(
+                    item.optString("effect").trim().uppercase(java.util.Locale.ROOT).ifBlank { EffectClass.READ.name },
+                )
+            }.getOrDefault(EffectClass.HIGH_RISK)
+            val explicitReversible = if (item.has("reversible") && !item.isNull("reversible")) {
+                item.optBoolean("reversible")
+            } else null
+            val reversible = explicitReversible ?: (
+                parsedEffect in setOf(EffectClass.READ, EffectClass.REVERSIBLE_WRITE, EffectClass.IDEMPOTENT_WRITE)
+            )
+            val effectClass = if (!reversible && parsedEffect != EffectClass.READ && parsedEffect != EffectClass.HIGH_RISK) {
+                EffectClass.HIGH_RISK
+            } else {
+                parsedEffect
+            }
             add(PlanStep(
                 id = item.getString("id"),
                 title = item.getString("title"),
                 description = item.optString("description"),
                 dependsOn = item.optJSONArray("depends_on").stringList().toSet(),
                 requiredCapabilities = item.optJSONArray("required_capabilities").stringList().toSet(),
-                effectClass = runCatching { EffectClass.valueOf(item.optString("effect", EffectClass.READ.name)) }
-                    .getOrDefault(EffectClass.HIGH_RISK),
+                effectClass = effectClass,
                 estimatedCost = item.optString("estimated_cost").takeIf(String::isNotBlank),
-                verification = item.optString("verification"),
-                reversible = item.optBoolean("reversible", false),
+                verification = item.optString("verification").trim().ifBlank { "核对执行结果" },
+                reversible = reversible,
             ))
         }
     }

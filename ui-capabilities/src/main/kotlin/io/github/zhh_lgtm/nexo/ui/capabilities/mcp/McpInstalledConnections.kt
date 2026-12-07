@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalNexoThemeTokens
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
@@ -97,9 +98,10 @@ fun LazyListScope.mcpInstalledConnections(
 
 @Composable
 private fun McpConnectionOverviewCard(connections: List<McpInstalledConnection>, chrome: McpConnectionChrome) {
+    val spacing = LocalNexoThemeTokens.current.spacing
     val healthy = connections.count { it.enabled && it.lastError.isNullOrBlank() && it.wasHealthy && !it.toolsExpired }
     val tools = connections.sumOf { it.activeToolCount }
-    chrome.Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+    chrome.Card(Modifier.fillMaxWidth().padding(horizontal = spacing.pageHorizontal, vertical = 8.dp)) {
         Row(
             modifier = Modifier.padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -132,12 +134,13 @@ private fun McpServerListCard(server: McpInstalledConnection, chrome: McpConnect
         server.wasHealthy -> "最近检测成功" to McpConnectionTone.Positive
         else -> "待检测" to McpConnectionTone.Warning
     }
-    chrome.Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+    val spacing = LocalNexoThemeTokens.current.spacing
+    chrome.Card(Modifier.fillMaxWidth().padding(horizontal = spacing.pageHorizontal, vertical = 4.dp)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = 13.dp),
+                .padding(horizontal = spacing.rowHorizontal, vertical = spacing.rowVertical),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -226,8 +229,9 @@ fun McpWorkshopRow(
     trailingStatus: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val spacing = LocalNexoThemeTokens.current.spacing
     chrome.Card(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = spacing.pageHorizontal, vertical = 4.dp),
         edgeToEdge = true,
     ) {
         chrome.WorkshopClickableRow(

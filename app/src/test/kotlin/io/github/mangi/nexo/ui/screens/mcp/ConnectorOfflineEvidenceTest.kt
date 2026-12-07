@@ -165,8 +165,8 @@ class ConnectorOfflineEvidenceTest {
         check(recipe.needsProjectId == (entry.id == "apifox")) { "project ID binding drift" }
         if (recipe.needsProjectId) assertThrows(IllegalArgumentException::class.java) { recipe.draft(entry, "debian", "") }
         val playwright = entry.id == "playwright"
-        val targets = if (playwright) listOf("debian") else listOf("debian", "alpine")
-        if (playwright) assertThrows(IllegalArgumentException::class.java) { recipe.draft(entry, "alpine", "") }
+        val targets = listOf("debian")
+        assertThrows(IllegalArgumentException::class.java) { recipe.draft(entry, "android", "") }
         val expectedArguments = if (playwright) emptyList() else recipe.arguments.map {
             if (it == "--project-id=PROJECT_ID") "--project-id=$projectFixture" else it
         }

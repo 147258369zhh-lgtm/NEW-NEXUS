@@ -1,10 +1,5 @@
 package io.github.mangi.nexo.ui.pages.providers
 
-import io.github.mangi.nexo.data.model.usesEmbeddedMagpie
-import io.github.mangi.nexo.data.model.usesMagpieGateway
-
-import io.github.mangi.nexo.ui.navigation.EntryBackHandler
-import io.github.mangi.nexo.application.metrics.RunMetricsActions
 import android.content.SharedPreferences
 import android.widget.Toast
 import androidx.compose.foundation.clickable
@@ -15,122 +10,116 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.annotation.DrawableRes
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material.icons.rounded.SwapHoriz
-import androidx.compose.material.icons.rounded.TravelExplore
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.mangi.nexo.NexoApp
 import io.github.mangi.nexo.R
-import io.github.zhh_lgtm.nexo.ui.providers.ProviderListRow
-import io.github.zhh_lgtm.nexo.ui.providers.ProviderListStatusTone
-import io.github.zhh_lgtm.nexo.metrics.AgentCandidateReliability
-import io.github.zhh_lgtm.nexo.metrics.AgentCandidateReliabilityKey
-import io.github.zhh_lgtm.nexo.metrics.AgentCandidateReliabilityStats
+import io.github.mangi.nexo.application.metrics.RunMetricsActions
+import io.github.mangi.nexo.application.model.CatalogLoadState
+import io.github.mangi.nexo.application.model.ModelRoleRouter
+import io.github.mangi.nexo.application.model.NexoModelCatalog
 import io.github.mangi.nexo.config.Prefs
+import io.github.mangi.nexo.data.model.EntryTextModelRole
 import io.github.mangi.nexo.data.model.Model
 import io.github.mangi.nexo.data.model.ModelCandidateBinding
 import io.github.mangi.nexo.data.model.ModelCandidateSettings
-import io.github.mangi.nexo.data.model.ReasoningEffort
-import io.github.mangi.nexo.data.model.EntryTextModelRole
 import io.github.mangi.nexo.data.model.ModelRoleBinding
-import io.github.mangi.nexo.data.model.ModelRoleSettings
-import io.github.mangi.nexo.data.model.ProviderAuthModes
+import io.github.mangi.nexo.data.model.ModelSource
+import io.github.mangi.nexo.data.model.ProviderEndpoint
 import io.github.mangi.nexo.data.model.ProviderSetting
 import io.github.mangi.nexo.data.model.ProviderSourceTypes
 import io.github.mangi.nexo.data.model.catalogCapabilities
-import io.github.mangi.nexo.ui.model.modelCatalogDetails
-import io.github.mangi.nexo.data.model.modelCatalogSource
-import io.github.mangi.nexo.ui.model.modelHealthLabel
-import io.github.mangi.nexo.data.repository.ModelHealthKey
-import io.github.mangi.nexo.data.model.isChatModel
 import io.github.mangi.nexo.data.model.hasUsableConnection
+import io.github.mangi.nexo.data.model.isChatModel
+import io.github.mangi.nexo.data.model.isMagpieModelCompatible
+import io.github.mangi.nexo.data.model.modelCatalogSource
 import io.github.mangi.nexo.data.model.typeLabel
-import io.github.mangi.nexo.data.repository.ProviderRepository
-import io.github.mangi.nexo.data.repository.ProviderCredentialRepository
+import io.github.mangi.nexo.data.model.usesEmbeddedMagpie
+import io.github.mangi.nexo.data.model.usesMagpieGateway
+import io.github.mangi.nexo.data.repository.CloudToolsSettingsRepository
+import io.github.mangi.nexo.data.repository.ModelHealthKey
 import io.github.mangi.nexo.data.repository.ProviderConnectionHealthStore
 import io.github.mangi.nexo.data.repository.ProviderConnectionProbe
-import io.github.mangi.nexo.data.repository.providerModelProbeTargets
-import io.github.mangi.nexo.ui.asProviderSettingsLoadState
 import io.github.mangi.nexo.data.repository.ProviderHealthRecord
 import io.github.mangi.nexo.data.repository.ProviderHealthState
+import io.github.mangi.nexo.data.repository.ProviderRepository
+import io.github.mangi.nexo.data.repository.maskGatewayDisplayUrl
 import io.github.mangi.nexo.data.repository.RuntimeConfigRepository
+import io.github.mangi.nexo.data.repository.providerModelProbeTargets
+import io.github.mangi.nexo.ui.app.LocalNexoThemeTokens
 import io.github.mangi.nexo.ui.components.MiuixDialogActions
 import io.github.mangi.nexo.ui.components.MiuixScaffoldPage
 import io.github.mangi.nexo.ui.components.NexoCompactAction
-import io.github.mangi.nexo.ui.components.NexoSettingsTabs
-import io.github.mangi.nexo.ui.components.NexoSettingsSurface
-import io.github.mangi.nexo.ui.components.ModelBrandMark
-import io.github.mangi.nexo.ui.components.PreferenceIcon
 import io.github.mangi.nexo.ui.components.NexoIconTile
 import io.github.mangi.nexo.ui.components.NexoIconTone
-import io.github.mangi.nexo.ui.components.NexoStatusPill
-import io.github.mangi.nexo.ui.components.NexoStatusTone
-import io.github.mangi.nexo.ui.components.NexoSculptedIcon
-import io.github.mangi.nexo.ui.components.nexoCardSurface
-import io.github.mangi.nexo.ui.components.nexoPressScale
-import io.github.mangi.nexo.ui.components.nexoControlSurface
+import io.github.mangi.nexo.ui.components.NexoSettingsTabs
+import io.github.mangi.nexo.ui.components.UnifiedBrandAvatar
+import io.github.mangi.nexo.ui.components.UnifiedModelPickerCatalog
+import io.github.mangi.nexo.ui.components.UnifiedModelPickerGroup
+import io.github.mangi.nexo.ui.components.UnifiedModelPickerItem
+import io.github.mangi.nexo.ui.components.UnifiedModelProviderAccordionCard
+import io.github.mangi.nexo.ui.components.UnifiedModelSearchBar
+import io.github.mangi.nexo.ui.components.UnifiedModelSpecialOption
+import io.github.mangi.nexo.ui.components.UnifiedSpecialOptionCard
+import io.github.mangi.nexo.ui.components.modelOrProviderBrandLogoRes
+import io.github.mangi.nexo.ui.model.modelCatalogDetails
+import io.github.mangi.nexo.ui.model.modelHealthLabel
 import io.github.mangi.nexo.ui.navigation.AppRoute
+import io.github.mangi.nexo.ui.navigation.EntryBackHandler
 import io.github.mangi.nexo.ui.navigation.NewProviderType
+import io.github.zhh_lgtm.nexo.metrics.AgentCandidateReliabilityKey
+import io.github.zhh_lgtm.nexo.metrics.AgentCandidateReliabilityStats
+import io.github.zhh_lgtm.nexo.ui.foundation.NexoHairlineDivider
+import io.github.zhh_lgtm.nexo.ui.providers.ProviderListRow
+import io.github.zhh_lgtm.nexo.ui.providers.ProviderListStatusTone
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.roundToInt
-import top.yukonga.miuix.kmp.basic.BasicComponent
-import io.github.mangi.nexo.ui.components.NexoSettingsCard as Card
 import top.yukonga.miuix.kmp.basic.Icon
-import io.github.mangi.nexo.ui.components.NexoInputField as InputField
-import io.github.mangi.nexo.ui.components.NexoSettingsSmallTitle as SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.squircle.squircleSurface
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import io.github.mangi.nexo.ui.components.NexoInputField as InputField
 import io.github.mangi.nexo.ui.components.NexoOverlayDialog as OverlayDialog
 import io.github.mangi.nexo.ui.components.NexoSettingsArrowPreference as ArrowPreference
+import io.github.mangi.nexo.ui.components.NexoSettingsCard as Card
+import io.github.mangi.nexo.ui.components.NexoSettingsSmallTitle as SmallTitle
 import io.github.mangi.nexo.ui.components.NexoSettingsSwitchPreference as SwitchPreference
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
 internal fun ModelProviderListScreen(
@@ -139,42 +128,34 @@ internal fun ModelProviderListScreen(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current.applicationContext
-    val catalog by remember { ProviderRepository.settingsCatalog() }.collectAsState()
-    val providerLoadState = catalog.asProviderSettingsLoadState()
-    val providers = (providerLoadState as? io.github.mangi.nexo.ui.ProviderSettingsLoadState.Loaded)?.providers.orEmpty()
-    val connectionHealth by ProviderConnectionHealthStore.records.collectAsState()
-    val modelHealth by ProviderConnectionHealthStore.modelRecords.collectAsState()
+    val catalogSnapshot by remember { NexoModelCatalog.snapshot }.collectAsStateWithLifecycle()
+    val providers = catalogSnapshot.displayProviders
+    val providerCredentialState = catalogSnapshot.credentialReady
+    val connectionHealth = catalogSnapshot.providerHealth
+    val modelHealth = catalogSnapshot.modelHealth
+    val candidateSettings = catalogSnapshot.candidateSettings
+    val modelRoleSettings = catalogSnapshot.roleSettings
     LaunchedEffect(context) {
         withContext(Dispatchers.IO) { ProviderConnectionHealthStore.observe(context) }
     }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    val pageTab = selectedTab.coerceIn(0, 2)
-    var candidateSettings by remember { mutableStateOf(ModelCandidateSettings()) }
-    var modelRoleSettings by remember { mutableStateOf(ModelRoleSettings()) }
+    val pageTab = selectedTab.coerceIn(0, 1)
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
     var candidateReliability by remember {
         mutableStateOf(emptyMap<AgentCandidateReliabilityKey, AgentCandidateReliabilityStats>())
-    }
-    LaunchedEffect(Unit) {
-        RuntimeConfigRepository.modelCandidateSettingsFlow().collect { candidateSettings = it }
-    }
-    LaunchedEffect(pageTab) {
-        if (pageTab != 1) return@LaunchedEffect
-        RuntimeConfigRepository.modelRoleSettingsFlow().collect { modelRoleSettings = it }
     }
     LaunchedEffect(context, pageTab) {
         if (pageTab != 1) return@LaunchedEffect
         RunMetricsActions.queries(context).candidateReliability().collect { candidateReliability = it }
     }
-    val providerCredentialState by produceState<Map<String, Boolean>>(emptyMap(), catalog) {
-        value = catalog?.getOrNull()?.checkConfiguration { configured ->
-            configured.associate { provider -> provider.id to provider.hasUsableCredentials() }
-        }.orEmpty()
-    }
     var searchQuery by remember { mutableStateOf("") }
     var showCandidateModels by rememberSaveable { mutableStateOf(false) }
-    val mediaSettings by remember { io.github.mangi.nexo.data.repository.CloudToolsSettingsRepository.settingsFlow() }
-        .collectAsState(initial = null)
+    var showLocalVoicePicker by remember { mutableStateOf(false) }
+    val mediaSettings by remember { CloudToolsSettingsRepository.settingsFlow() }
+        .collectAsStateWithLifecycle(initialValue = null)
     var providerToDelete by remember { mutableStateOf<ProviderSetting?>(null) }
+    var showDeleteUnavailableDialog by remember { mutableStateOf(false) }
+    var deletingUnavailable by remember { mutableStateOf(false) }
     var batchProbeJob by remember { mutableStateOf<Job?>(null) }
     var batchProbeProgress by remember { mutableIntStateOf(0) }
     var batchProbeTotal by remember { mutableIntStateOf(0) }
@@ -185,10 +166,8 @@ internal fun ModelProviderListScreen(
         savingOrder = true
         scope.launch {
             try {
-                RuntimeConfigRepository.setModelCandidateSettings(ModelCandidateSettings(candidates = order, globalOrder = true))
-                candidateSettings = RuntimeConfigRepository.modelCandidateSettings()
-                withContext(Dispatchers.IO) { RuntimeConfigRepository.syncToRemotePreferences(NexoApp.serviceInstance) }
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                NexoModelCatalog.updateFallbackChain(order)
+            } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 Toast.makeText(context, "模型顺序未保存，请重试", Toast.LENGTH_LONG).show()
@@ -201,7 +180,7 @@ internal fun ModelProviderListScreen(
     suspend fun saveRoleSettings(save: suspend () -> Unit) {
         try {
             save()
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
             Toast.makeText(context, failure.message ?: "处理模型未保存，请重新选择", Toast.LENGTH_LONG).show()
@@ -209,7 +188,6 @@ internal fun ModelProviderListScreen(
     }
     val providerListState = rememberLazyListState()
     val strategyListState = rememberLazyListState()
-    val runtimeListState = rememberLazyListState()
 
     fun runModelProbeBatch() {
         if (batchProbeJob?.isActive == true) {
@@ -237,8 +215,9 @@ internal fun ModelProviderListScreen(
                     val currentModel = currentProvider?.models?.firstOrNull { it.id == target.model.id }
                     if (currentProvider == null || currentModel == null || currentModel != target.model ||
                         !currentProvider.isEnabled || !currentModel.isEnabled ||
-                        !currentModel.isChatModel() || currentModel.source == io.github.mangi.nexo.data.model.ModelSource.LOCAL ||
-                        io.github.mangi.nexo.data.model.ProviderEndpoint.isLocalOrPrivate(currentProvider.baseUrl)) {
+                        !currentModel.isChatModel() || currentModel.source == ModelSource.LOCAL ||
+                        ProviderEndpoint.isLocalOrPrivate(currentProvider.baseUrl)
+                    ) {
                         skipped += 1
                     } else {
                         val result = ProviderConnectionProbe.test(context, currentProvider, currentModel)
@@ -247,13 +226,13 @@ internal fun ModelProviderListScreen(
                 }
                 Toast.makeText(
                     context,
-                    "模型检测完成：成功 $succeeded，失败 $failed，跳过 $skipped；本地及非文本模型未检测",
+                    "检测完成：通过 $succeeded，失败 $failed，跳过 $skipped",
                     Toast.LENGTH_LONG,
                 ).show()
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                Toast.makeText(context, "模型检测中断；已完成结果已同步到模型列表", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, "模型检测中断；已完成结果已同步", Toast.LENGTH_LONG).show()
             } finally {
                 batchProbeJob = null
                 batchProbeProgress = 0
@@ -266,32 +245,28 @@ internal fun ModelProviderListScreen(
         RuntimeConfigRepository.ensureDefaults(NexoApp.serviceInstance)
     }
 
+    val unavailableModels = remember(providers, modelHealth) {
+        collectUnavailableModels(providers, modelHealth)
+    }
     val filteredProviders = remember(providers, searchQuery) {
         val query = searchQuery.trim()
         providers.filter { provider ->
             query.isBlank() ||
                 provider.name.contains(query, ignoreCase = true) ||
-                provider.baseUrl.contains(query, ignoreCase = true) ||
+                maskGatewayDisplayUrl(provider.baseUrl).contains(query, ignoreCase = true) ||
                 provider.typeLabel.contains(query, ignoreCase = true)
         }.sortedByDescending { it.usesMagpieGateway || it.usesEmbeddedMagpie }
     }
     val usableProviders = remember(providers, providerCredentialState) {
         providers.filter { provider ->
-            provider.isEnabled && providerCredentialState[provider.id] == true
+            provider.isEnabled && provider.hasUsableConnection() && providerCredentialState[provider.id] == true
         }.mapNotNull { provider ->
-            provider.models.filter(Model::isEnabled).takeIf(List<Model>::isNotEmpty)
+            provider.models.filter { it.isEnabled && provider.isMagpieModelCompatible(it) }
+                .takeIf(List<Model>::isNotEmpty)
                 ?.let { FallbackProviderChoice(provider, it) }
         }
     }
-    val primary = remember(usableProviders, candidateSettings.candidates) {
-        candidateSettings.candidates.firstNotNullOfOrNull { binding ->
-            if (!binding.enabled) null else usableProviders.firstOrNull { it.provider.id == binding.providerId }?.let { choice ->
-                choice.models.firstOrNull { it.id == binding.modelId && it.isChatModel() }
-                    ?.let { FallbackModelSelection(choice.provider, it) }
-            }
-        }
-    }
-    val primarySummary = primary?.model?.displayName ?: "按全局顺序选择"
+    val primary = catalogSnapshot.primaryChat?.let { FallbackModelSelection(it.provider, it.model) }
     val candidateRows = remember(candidateSettings.candidates, providers, providerCredentialState, candidateReliability, modelHealth) {
         candidateSettings.candidates.map { binding ->
             val provider = providers.firstOrNull { it.id == binding.providerId }
@@ -299,7 +274,7 @@ internal fun ModelProviderListScreen(
             val status = when {
                 provider == null || model == null -> "模型已移除"
                 !provider.isEnabled || !model.isEnabled || !binding.enabled -> "已停用"
-                providerCredentialState[provider.id] == false -> "服务商连接未配置"
+                providerCredentialState[provider.id] == false -> "连接未配置"
                 else -> null
             }
             val health = modelHealth[ModelHealthKey(binding.providerId, binding.modelId)]?.takeIf { it.wireModelId == model?.modelId }
@@ -329,82 +304,125 @@ internal fun ModelProviderListScreen(
                 ?.let { FallbackProviderChoice(choice.provider, it) }
         }
     }
-    val selectedAuxiliary = remember(textRoleProviders, modelRoleSettings.auxiliaryModelId, modelRoleSettings.auxiliaryProviderId) {
-        textRoleProviders.firstNotNullOfOrNull { choice ->
-            if (modelRoleSettings.auxiliaryProviderId != null && choice.provider.id != modelRoleSettings.auxiliaryProviderId) {
-                return@firstNotNullOfOrNull null
-            }
-            choice.models.firstOrNull { it.id == modelRoleSettings.auxiliaryModelId }
-                ?.let { FallbackModelSelection(choice.provider, it) }
-        }
-    }
     fun chooseRole(modelId: String?, providerId: String?): FallbackModelSelection? =
         textRoleProviders.firstNotNullOfOrNull { choice ->
             if (providerId != null && choice.provider.id != providerId) return@firstNotNullOfOrNull null
             choice.models.firstOrNull { it.id == modelId }
                 ?.let { FallbackModelSelection(choice.provider, it) }
         }
-    val selectedMemory = remember(textRoleProviders, modelRoleSettings.memoryModelId, modelRoleSettings.memoryProviderId) {
-        chooseRole(modelRoleSettings.memoryModelId, modelRoleSettings.memoryProviderId)
+
+    EntryBackHandler(enabled = showLocalVoicePicker) { showLocalVoicePicker = false }
+    if (showLocalVoicePicker) {
+        val voiceModels = catalogSnapshot.localModels.filter(ModelRoleRouter::isLocalSpeechRecord)
+        MiuixScaffoldPage(title = "选择本地语音模型", onBack = { showLocalVoicePicker = false }) {
+            item(key = "clear_voice") {
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 6.dp),
+                    insideMargin = PaddingValues(0.dp),
+                ) {
+                    FallbackPickerRow(
+                        title = "清除本地语音绑定",
+                        subtitle = "跟随语音设置中的默认 ASR / TTS",
+                        selected = modelRoleSettings.localVoiceModelId == null,
+                        logoRes = null,
+                        fallbackIcon = Icons.Rounded.Block,
+                        trailingCheck = true,
+                        onClick = {
+                            showLocalVoicePicker = false
+                            scope.launch { saveRoleSettings { NexoModelCatalog.updateLocalVoiceModel(null) } }
+                        },
+                    )
+                }
+            }
+            if (voiceModels.isEmpty()) {
+                item(key = "voice_empty") {
+                    Card(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 4.dp),
+                        insideMargin = PaddingValues(0.dp),
+                    ) {
+                        ArrowPreference(
+                            title = "前往本地模型下载语音模型",
+                            onClick = {
+                                showLocalVoicePicker = false
+                                onNavigate(AppRoute.LocalModels)
+                            },
+                        )
+                    }
+                }
+            } else {
+                item(key = "voice_models_card") {
+                    Card(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 4.dp),
+                        insideMargin = PaddingValues(0.dp),
+                    ) {
+                        voiceModels.forEachIndexed { index, record ->
+                            if (index > 0) NexoHairlineDivider(startInset = 58.dp, endInset = 16.dp)
+                            FallbackPickerRow(
+                                title = record.displayName,
+                                subtitle = if (ModelRoleRouter.isLocalAsrRecord(record)) "本地语音识别（ASR）" else "本地语音合成（TTS）",
+                                selected = modelRoleSettings.localVoiceModelId == record.id,
+                                logoRes = providerBrandLogoRes("local-runtime"),
+                                trailingCheck = true,
+                                onClick = {
+                                    showLocalVoicePicker = false
+                                    scope.launch { saveRoleSettings { NexoModelCatalog.updateLocalVoiceModel(record.id) } }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        return
     }
-    val selectedLearning = remember(textRoleProviders, modelRoleSettings.learningModelId, modelRoleSettings.learningProviderId) {
-        chooseRole(modelRoleSettings.learningModelId, modelRoleSettings.learningProviderId)
-    }
-    val selectedTranscript = remember(textRoleProviders, modelRoleSettings.transcriptModelId, modelRoleSettings.transcriptProviderId) {
-        chooseRole(modelRoleSettings.transcriptModelId, modelRoleSettings.transcriptProviderId)
-    }
-    fun effectiveRole(explicit: String?, selected: FallbackModelSelection?): FallbackModelSelection? =
-        if (explicit != null) selected ?: primary else selectedAuxiliary ?: primary
-    fun inheritedRole(title: String, explicit: String?, selected: FallbackModelSelection?): String = when {
-        selected != null -> title
-        explicit != null -> "$title · 已回退到全局顺序"
-        selectedAuxiliary != null -> "$title · 继承辅助模型"
-        else -> "$title · 跟随全局顺序"
-    }
-    val effectiveCompaction = effectiveRole(modelRoleSettings.compactionModelId,
-        chooseRole(modelRoleSettings.compactionModelId, modelRoleSettings.compactionProviderId))
-    val effectiveMemory = effectiveRole(modelRoleSettings.memoryModelId, selectedMemory)
-    val effectiveLearning = effectiveRole(modelRoleSettings.learningModelId, selectedLearning)
-    val effectiveTranscript = effectiveRole(modelRoleSettings.transcriptModelId, selectedTranscript)
-    fun selectedEntryModel(role: EntryTextModelRole): FallbackModelSelection? {
-        val binding = modelRoleSettings.entryBinding(role) ?: return null
-        return chooseRole(binding.modelId, binding.providerId)?.takeIf { role.accepts(it.model) }
-    }
+    EntryBackHandler(enabled = rolePickerTarget != null) { rolePickerTarget = null }
     if (rolePickerTarget != null) {
         val target = rolePickerTarget ?: return
         val entryRole = target.entryRole
-        val pickerProviders = if (entryRole == null) textRoleProviders else textRoleProviders.mapNotNull { choice ->
-            choice.models.filter(entryRole::accepts).takeIf(List<Model>::isNotEmpty)
-                ?.let { FallbackProviderChoice(choice.provider, it) }
+        val pickerProviders = when {
+            target.requiresVision -> textRoleProviders.mapNotNull { choice ->
+                choice.models.filter(Model::supportsVision).takeIf(List<Model>::isNotEmpty)
+                    ?.let { FallbackProviderChoice(choice.provider, it) }
+            }
+            entryRole != null -> textRoleProviders.mapNotNull { choice ->
+                choice.models.filter(entryRole::accepts).takeIf(List<Model>::isNotEmpty)
+                    ?.let { FallbackProviderChoice(choice.provider, it) }
+            }
+            else -> textRoleProviders
         }
         fun updateBinding(binding: ModelRoleBinding?) {
             rolePickerTarget = null
             scope.launch {
                 saveRoleSettings {
-                    RuntimeConfigRepository.setModelRoleBinding(target.keyPrefix, binding)
+                    if (target == ModelRolePickerTarget.VISION_FALLBACK) {
+                        NexoModelCatalog.updateVisionFallback(binding)
+                    } else {
+                        NexoModelCatalog.updateRoleBinding(target.keyPrefix, binding)
+                    }
                 }
             }
         }
-        val explicitCompaction = chooseRole(modelRoleSettings.compactionModelId, modelRoleSettings.compactionProviderId)
         FallbackModelPickerPage(
             providers = pickerProviders,
             selected = when (target) {
-                ModelRolePickerTarget.AUXILIARY -> selectedAuxiliary
-                ModelRolePickerTarget.COMPACTION -> explicitCompaction
-                ModelRolePickerTarget.MEMORY -> selectedMemory
-                ModelRolePickerTarget.LEARNING -> selectedLearning
-                ModelRolePickerTarget.TRANSCRIPT -> selectedTranscript
-                ModelRolePickerTarget.NOTEBOOK -> selectedEntryModel(EntryTextModelRole.NOTEBOOK)
-                ModelRolePickerTarget.APP_MANAGER -> selectedEntryModel(EntryTextModelRole.APP_MANAGER)
-                ModelRolePickerTarget.FLOATING_ASSISTANT -> selectedEntryModel(EntryTextModelRole.FLOATING_ASSISTANT)
+                ModelRolePickerTarget.AUXILIARY -> chooseRole(modelRoleSettings.auxiliaryModelId, modelRoleSettings.auxiliaryProviderId)
+                ModelRolePickerTarget.VISION_FALLBACK -> chooseRole(modelRoleSettings.visionFallbackModelId, modelRoleSettings.visionFallbackProviderId)
+                ModelRolePickerTarget.COMPACTION -> chooseRole(modelRoleSettings.compactionModelId, modelRoleSettings.compactionProviderId)
+                ModelRolePickerTarget.MEMORY -> chooseRole(modelRoleSettings.memoryModelId, modelRoleSettings.memoryProviderId)
+                ModelRolePickerTarget.LEARNING -> chooseRole(modelRoleSettings.learningModelId, modelRoleSettings.learningProviderId)
+                ModelRolePickerTarget.TRANSCRIPT -> chooseRole(modelRoleSettings.transcriptModelId, modelRoleSettings.transcriptProviderId)
+                ModelRolePickerTarget.NOTEBOOK -> modelRoleSettings.entryBinding(EntryTextModelRole.NOTEBOOK)?.let { chooseRole(it.modelId, it.providerId) }
+                ModelRolePickerTarget.APP_MANAGER -> modelRoleSettings.entryBinding(EntryTextModelRole.APP_MANAGER)?.let { chooseRole(it.modelId, it.providerId) }
+                ModelRolePickerTarget.FLOATING_ASSISTANT -> modelRoleSettings.entryBinding(EntryTextModelRole.FLOATING_ASSISTANT)?.let { chooseRole(it.modelId, it.providerId) }
             },
             clearTitle = when (target) {
-                ModelRolePickerTarget.AUXILIARY -> "清除辅助模型"
+                ModelRolePickerTarget.AUXILIARY -> "清除后台轻量模型"
+                ModelRolePickerTarget.VISION_FALLBACK -> "清除视觉补位，自动取备用链"
                 ModelRolePickerTarget.COMPACTION -> "清除压缩模型，恢复继承"
                 ModelRolePickerTarget.MEMORY -> "清除记忆模型，恢复继承"
                 ModelRolePickerTarget.LEARNING -> "清除自学习模型，恢复继承"
                 ModelRolePickerTarget.TRANSCRIPT -> "清除语音整理模型，恢复继承"
-                ModelRolePickerTarget.NOTEBOOK, ModelRolePickerTarget.APP_MANAGER, ModelRolePickerTarget.FLOATING_ASSISTANT -> "清除专属模型，跟随全局顺序"
+                ModelRolePickerTarget.NOTEBOOK, ModelRolePickerTarget.APP_MANAGER, ModelRolePickerTarget.FLOATING_ASSISTANT -> "清除专属模型，跟随主力"
             },
             onDismissRequest = { rolePickerTarget = null },
             onSelect = { provider, model -> updateBinding(ModelRoleBinding(model.id, provider.id)) },
@@ -412,6 +430,7 @@ internal fun ModelProviderListScreen(
         )
         return
     }
+    EntryBackHandler(enabled = candidatePickerOpen) { candidatePickerOpen = false }
     if (candidatePickerOpen) {
         FallbackModelPickerPage(
             providers = candidatePickerProviders,
@@ -432,41 +451,19 @@ internal fun ModelProviderListScreen(
     if (showCandidateModels) {
         val canAdd = candidatePickerProviders.isNotEmpty() && !savingOrder &&
             candidateRows.size < ModelCandidateSettings.MAX_CANDIDATES
-        MiuixScaffoldPage(title = "全局模型顺序", onBack = closeCandidates) {
-            item(key = "info") {
-                ProviderSection(title = "按顺序使用") {
-                    Text("第一位是首选。会话、会议和自动任务会跳过不支持本次能力的模型。专用模型不可用时也沿此顺序选择。",
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                        style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                    FailoverModelRow(
-                        role = "添加模型", provider = null, model = null,
-                        fallbackText = if (canAdd) "选择模型，添加到队尾" else "暂无可添加模型",
-                        enabled = canAdd, onClick = { candidatePickerOpen = true },
-                    )
-                }
-            }
-            items(candidateRows, key = { "${it.binding.providerId}:${it.binding.modelId}" }) { row ->
-                val index = candidateRows.indexOf(row)
-                fun move(offset: Int) {
-                    val updated = candidateSettings.candidates.toMutableList()
-                    val targetIndex = index + offset
-                    if (index in updated.indices && targetIndex in updated.indices) {
-                        updated.add(targetIndex, updated.removeAt(index))
-                        saveOrder(updated)
-                    }
-                }
-                CandidateModelRow(
-                    row = row, position = index + 1,
-                    onMoveUp = if (index > 0 && !savingOrder) { { move(-1) } } else null,
-                    onMoveDown = if (index < candidateRows.lastIndex && !savingOrder) { { move(1) } } else null,
-                    onRemove = if (candidateRows.size > 1 && !savingOrder) {
-                        { saveOrder(candidateSettings.candidates.filterNot { it == row.binding }) }
-                    } else null,
-                )
-            }
-        }
+        GlobalModelOrderPage(
+            candidateSettings = candidateSettings,
+            providers = providers,
+            candidateRows = candidateRows,
+            canAdd = canAdd,
+            savingOrder = savingOrder,
+            onAddClick = { candidatePickerOpen = true },
+            onSaveOrder = ::saveOrder,
+            onBack = closeCandidates,
+        )
         return
     }
+
     MiuixScaffoldPage(
         title = stringResource(R.string.ui_model_provider_e8c7f5),
         onBack = onBack,
@@ -474,32 +471,23 @@ internal fun ModelProviderListScreen(
             if (pageTab == 0) {
                 val running = batchProbeJob?.isActive == true
                 NexoCompactAction(
-                    text = if (running) "取消 $batchProbeProgress/$batchProbeTotal" else "检测文本模型（可能计费）",
+                    text = if (running) "取消 $batchProbeProgress/$batchProbeTotal" else "检测",
                     icon = if (running) Icons.Rounded.Block else Icons.Rounded.Refresh,
-                    enabled = running || providerLoadState is io.github.mangi.nexo.ui.ProviderSettingsLoadState.Loaded,
+                    enabled = running || catalogSnapshot.loadState == CatalogLoadState.LOADED,
                     onClick = ::runModelProbeBatch,
                     modifier = Modifier.padding(end = 12.dp),
                 )
             }
         },
-        listState = when (pageTab) {
-            1 -> strategyListState
-            2 -> runtimeListState
-            else -> providerListState
-        },
+        listState = if (pageTab == 1) strategyListState else providerListState,
         aboveContent = {
             NexoSettingsTabs(
                 tabs = listOf(
                     stringResource(R.string.settings_tab_providers),
-                    "本地模型",
-                    "模型策略",
-                    stringResource(R.string.settings_tab_runtime),
+                    "模型策略与推理",
                 ),
-                selectedTab = if (pageTab == 0) 0 else pageTab + 1,
-                onTabSelected = { index ->
-                    if (index == 1) onNavigate(AppRoute.LocalModels)
-                    else selectedTab = if (index == 0) 0 else index - 1
-                },
+                selectedTab = pageTab,
+                onTabSelected = { selectedTab = it },
             )
         },
     ) {
@@ -514,107 +502,27 @@ internal fun ModelProviderListScreen(
                     label = stringResource(R.string.ui_search_provider_74e049),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
+                        .padding(horizontal = pageHorizontal)
                         .padding(top = 8.dp, bottom = 4.dp),
                 )
             }
         }
 
         if (pageTab == 1) {
-            item(key = "model_order") {
-                ProviderSection(title = "运行与容灾") {
-                    val first = candidateRows.firstOrNull()
-                    FailoverModelRow(
-                        role = "全局模型顺序",
-                        provider = first?.provider,
-                        model = first?.model,
-                        fallbackText = "选择首选和后续备用模型",
-                        onClick = { showCandidateModels = true },
-                    )
-                }
-            }
-        }
-        if (pageTab == 1) {
             item(key = "model_roles") {
-                ProviderSection(title = "处理模型") {
-                    FailoverModelRow(
-                        role = "辅助模型",
-                        provider = selectedAuxiliary?.provider,
-                        model = selectedAuxiliary?.model,
-                        fallbackText = "未指定，使用全局顺序",
-                        onClick = { rolePickerTarget = ModelRolePickerTarget.AUXILIARY },
-                    )
-                    FailoverModelRow(
-                        role = if (modelRoleSettings.compactionModelId != null) {
-                            "上下文压缩"
-                        } else if (modelRoleSettings.auxiliaryModelId != null) {
-                            "上下文压缩 · 继承辅助模型"
-                        } else {
-                            "上下文压缩 · 跟随全局顺序"
-                        },
-                        provider = effectiveCompaction?.provider,
-                        model = effectiveCompaction?.model,
-                        fallbackText = primarySummary,
-                        onClick = { rolePickerTarget = ModelRolePickerTarget.COMPACTION },
-                    )
-                    FailoverModelRow(
-                        role = inheritedRole("记忆提取", modelRoleSettings.memoryModelId, selectedMemory),
-                        provider = effectiveMemory?.provider,
-                        model = effectiveMemory?.model,
-                        fallbackText = primarySummary,
-                        onClick = { rolePickerTarget = ModelRolePickerTarget.MEMORY },
-                    )
-                    FailoverModelRow(
-                        role = inheritedRole("自学习", modelRoleSettings.learningModelId, selectedLearning),
-                        provider = effectiveLearning?.provider,
-                        model = effectiveLearning?.model,
-                        fallbackText = primarySummary,
-                        onClick = { rolePickerTarget = ModelRolePickerTarget.LEARNING },
-                    )
-                    FailoverModelRow(
-                        role = inheritedRole("语音整理", modelRoleSettings.transcriptModelId, selectedTranscript),
-                        provider = effectiveTranscript?.provider,
-                        model = effectiveTranscript?.model,
-                        fallbackText = primarySummary,
-                        onClick = { rolePickerTarget = ModelRolePickerTarget.TRANSCRIPT },
-                    )
-                    listOf(
-                        "记事本" to ModelRolePickerTarget.NOTEBOOK,
-                        "软件管家" to ModelRolePickerTarget.APP_MANAGER,
-                        "悬浮助手" to ModelRolePickerTarget.FLOATING_ASSISTANT,
-                    ).forEach { (title, target) ->
-                        val role = requireNotNull(target.entryRole)
-                        val selected = selectedEntryModel(role)
-                        val label = when {
-                            selected != null -> title
-                            modelRoleSettings.entryBinding(role) != null -> "$title · 已回退到全局顺序"
-                            else -> "$title · 跟随全局顺序"
-                        }
-                        FailoverModelRow(
-                            role = label,
-                            provider = (selected ?: primary)?.provider,
-                            model = (selected ?: primary)?.model,
-                            fallbackText = primarySummary,
-                            onClick = { rolePickerTarget = target },
-                        )
-                    }
-                    val floatingEfforts = listOf(null, ReasoningEffort.OFF, ReasoningEffort.DEFAULT, ReasoningEffort.LOW,
-                        ReasoningEffort.MEDIUM, ReasoningEffort.HIGH)
-                    io.github.mangi.nexo.ui.components.NexoSettingsDropdownPreference(
-                        title = "悬浮助手思考等级",
-                        items = floatingEfforts.map { it?.displayName ?: "跟随模型" },
-                        selectedIndex = floatingEfforts.indexOf(ReasoningEffort.fromWireValue(modelRoleSettings.floatingAssistantEffort)).coerceAtLeast(0),
-                        onSelectedIndexChange = { index -> scope.launch {
-                            saveRoleSettings { RuntimeConfigRepository.setFloatingAssistantEffort(floatingEfforts[index]) }
-                        } },
-                    )
-                }
+                ModelRoleRoutingSection(
+                    snapshot = catalogSnapshot,
+                    textRoleProviders = textRoleProviders,
+                    onOpenFallbackChain = { showCandidateModels = true },
+                    onPickRole = { rolePickerTarget = it },
+                    onPickLocalVoice = { showLocalVoicePicker = true },
+                    onFloatingEffortChange = { effort ->
+                        scope.launch { saveRoleSettings { NexoModelCatalog.updateFloatingAssistantEffort(effort) } }
+                    },
+                )
             }
-        }
-
-        if (pageTab == 2) {
             item(key = "default_runtime") {
-                ProviderSection(title = "默认运行") {
+                ProviderSection(title = "默认推理与运行") {
                     ProviderRuntimeSwitch(
                         title = stringResource(R.string.ui_deep_thinking_enabled_by_default_c032d6),
                         prefKey = Prefs.Keys.AGENT_THINKING_ENABLED,
@@ -631,121 +539,182 @@ internal fun ModelProviderListScreen(
             if (searchQuery.isBlank()) {
                 item(key = "account_connections") {
                     ProviderSection(title = "账号接入") {
-                        ArrowPreference(
+                        ProviderActionRow(
                             title = stringResource(R.string.magpie_accounts_title),
-                            summary = "内置喜鹊常驻反代网关 · Codex / ChatGPT / Copilot / Gemini / Antigravity / Grok 多账号融合",
+                            summary = "多账号反代网关",
+                            leadingIcon = { ProviderBrandIcon("magpie") },
                             onClick = { onNavigate(AppRoute.MagpieAccounts) },
                         )
-                        ArrowPreference(
-                            title = "服务账户与凭据",
-                            onClick = { onNavigate(AppRoute.ServiceConnections()) },
-                        )
                         if (mediaSettings?.onlineImage?.enabled == true) {
-                            ArrowPreference(
+                            NexoHairlineDivider(startInset = 60.dp, endInset = 16.dp)
+                            ProviderActionRow(
                                 title = "已有独立图片连接",
-                                summary = "查看或关闭以前配置的图片接口；新模型请加到所属提供商",
+                                summary = "旧版图片接口",
+                                leadingIcon = {
+                                    NexoIconTile(Icons.Rounded.Image, tone = NexoIconTone.TOOL, size = 32.dp, glyphSize = 18.dp)
+                                },
                                 onClick = { onNavigate(AppRoute.ExistingImageConnection) },
                             )
                         }
                     }
                 }
             }
+            if (unavailableModels.isNotEmpty()) {
+                item(key = "unavailable_cleanup") {
+                    UnavailableModelsBanner(
+                        count = unavailableModels.size,
+                        busy = deletingUnavailable || batchProbeJob?.isActive == true,
+                        onDeleteClick = { showDeleteUnavailableDialog = true },
+                        modifier = Modifier
+                            .padding(horizontal = pageHorizontal)
+                            .padding(top = 4.dp, bottom = 2.dp),
+                    )
+                }
+            }
             item(key = "list_heading") {
                 SmallTitle(
                     text = pluralStringResource(R.plurals.provider_configured_count, filteredProviders.size, filteredProviders.size),
-                    modifier = Modifier.padding(start = 4.dp, bottom = 2.dp),
                 )
             }
-            if (providerLoadState is io.github.mangi.nexo.ui.ProviderSettingsLoadState.Loading) {
+            if (catalogSnapshot.loadState == CatalogLoadState.LOADING) {
                 item(key = "providers_loading") {
-                        Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
-                            Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
-                                Text("正在加载模型服务商…", style = MiuixTheme.textStyles.body2,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                            }
+                    Card(Modifier.fillMaxWidth().padding(horizontal = pageHorizontal).padding(bottom = 8.dp)) {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                "正在加载模型服务商…",
+                                style = MiuixTheme.textStyles.body2,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
                         }
+                    }
                 }
-            } else if (providerLoadState is io.github.mangi.nexo.ui.ProviderSettingsLoadState.Failed) {
+            } else if (catalogSnapshot.loadState == CatalogLoadState.FAILED) {
                 item(key = "providers_error") {
-                        Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
-                            Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
-                                Text("模型服务商加载失败，请稍后重试", style = MiuixTheme.textStyles.body2,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                            }
+                    Card(Modifier.fillMaxWidth().padding(horizontal = pageHorizontal).padding(bottom = 8.dp)) {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                "模型服务商加载失败，请稍后重试",
+                                style = MiuixTheme.textStyles.body2,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
                         }
+                    }
                 }
             } else if (filteredProviders.isEmpty()) {
                 item(key = "providers_empty") {
-                        Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
-                            Box(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = if (searchQuery.isBlank()) stringResource(R.string.provider_empty) else stringResource(R.string.provider_no_matches),
-                                    style = MiuixTheme.textStyles.body2,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                )
-                            }
+                    Card(Modifier.fillMaxWidth().padding(horizontal = pageHorizontal).padding(bottom = 8.dp)) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (searchQuery.isBlank()) stringResource(R.string.provider_empty)
+                                else stringResource(R.string.provider_no_matches),
+                                style = MiuixTheme.textStyles.body2,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
                         }
+                    }
                 }
             } else {
-                items(filteredProviders, key = { "provider-${it.id}" }) { provider ->
-                    Box(Modifier.padding(horizontal = 16.dp)) {
-                        ProviderListItem(
-                            provider = provider,
-                            isSelected = provider.id == primary?.provider?.id,
-                            credentialsReady = providerCredentialState[provider.id] == true,
-                            health = connectionHealth[provider.id],
-                            onOpen = { onNavigate(AppRoute.ModelProviderDetail(provider.id)) },
-                            onDelete = if (!provider.isBuiltIn) ({ providerToDelete = provider }) else null,
-                            onSelect = {
-                                scope.launch {
-                                    try {
-                                        RuntimeConfigRepository.setSelectedProviderId(provider.id)
-                                        RuntimeConfigRepository.syncToRemotePreferences(NexoApp.serviceInstance)
-                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                        throw cancelled
-                                    } catch (_: Exception) {
-                                        Toast.makeText(context, "没有切换模型，请检查提供商连接或模型顺序容量", Toast.LENGTH_LONG).show()
+                item(key = "providers_group_card") {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = pageHorizontal)
+                            .padding(bottom = 8.dp),
+                    ) {
+                        filteredProviders.forEachIndexed { index, provider ->
+                            if (index > 0) {
+                                NexoHairlineDivider(startInset = 60.dp, endInset = 16.dp)
+                            }
+                            ProviderListItem(
+                                provider = provider,
+                                isSelected = provider.id == primary?.provider?.id,
+                                credentialsReady = providerCredentialState[provider.id] == true,
+                                health = connectionHealth[provider.id],
+                                onOpen = { onNavigate(AppRoute.ModelProviderDetail(provider.id)) },
+                                onDelete = if (!provider.isBuiltIn) ({ providerToDelete = provider }) else null,
+                                onSelect = {
+                                    scope.launch {
+                                        try {
+                                            if (!NexoModelCatalog.selectProvider(provider.id)) {
+                                                Toast.makeText(context, "没有切换模型，请检查提供商连接或模型顺序容量", Toast.LENGTH_LONG).show()
+                                            }
+                                        } catch (cancelled: CancellationException) {
+                                            throw cancelled
+                                        } catch (_: Exception) {
+                                            Toast.makeText(context, "没有切换模型，请检查提供商连接或模型顺序容量", Toast.LENGTH_LONG).show()
+                                        }
                                     }
-                                }
-                            },
-                        )
+                                },
+                            )
+                        }
                     }
                 }
             }
             item(key = "create_section") {
                 ProviderSection(title = stringResource(R.string.ui_add_new_provider_74df54)) {
-                    ArrowPreference(
+                    ProviderActionRow(
                         title = "从 models.dev 添加",
-                        startAction = {
-                            PreferenceIcon(Icons.Rounded.TravelExplore, NexoIconTone.MODEL)
+                        leadingIcon = {
+                            NexoIconTile(Icons.Rounded.TravelExplore, tone = NexoIconTone.MODEL, size = 32.dp, glyphSize = 18.dp)
                         },
                         onClick = { onNavigate(AppRoute.CommunityCatalog) },
                     )
-                    ArrowPreference(
+                    NexoHairlineDivider(startInset = 60.dp, endInset = 16.dp)
+                    ProviderActionRow(
                         title = stringResource(R.string.ui_added_openai_compatible_6bd471),
-                        startAction = {
-                            ProviderBrandIcon(ProviderSourceTypes.OPENAI)
-                        },
+                        leadingIcon = { ProviderBrandIcon(ProviderSourceTypes.OPENAI) },
                         onClick = { onNavigate(AppRoute.ModelProviderNew(NewProviderType.OpenAiCompatible)) },
                     )
-                    ArrowPreference(
+                    NexoHairlineDivider(startInset = 60.dp, endInset = 16.dp)
+                    ProviderActionRow(
                         title = stringResource(R.string.ui_new_anthropic_db6098),
-                        startAction = {
-                            ProviderBrandIcon(ProviderSourceTypes.ANTHROPIC)
-                        },
+                        leadingIcon = { ProviderBrandIcon(ProviderSourceTypes.ANTHROPIC) },
                         onClick = { onNavigate(AppRoute.ModelProviderNew(NewProviderType.Anthropic)) },
                     )
-                    ArrowPreference(
+                    NexoHairlineDivider(startInset = 60.dp, endInset = 16.dp)
+                    ProviderActionRow(
                         title = "新增 Gemini",
-                        startAction = { ProviderBrandIcon(ProviderSourceTypes.GEMINI) },
+                        leadingIcon = { ProviderBrandIcon(ProviderSourceTypes.GEMINI) },
                         onClick = { onNavigate(AppRoute.ModelProviderNew(NewProviderType.Gemini)) },
+                    )
+                    NexoHairlineDivider(startInset = 60.dp, endInset = 16.dp)
+                    ProviderActionRow(
+                        title = "新增本地 / 局域网服务",
+                        summary = "Ollama · LM Studio · llama.cpp",
+                        leadingIcon = { ProviderBrandIcon("local-runtime") },
+                        onClick = { onNavigate(AppRoute.ModelProviderNew(NewProviderType.LocalRuntime)) },
                     )
                 }
             }
         }
+    }
+
+    if (showDeleteUnavailableDialog) {
+        UnavailableModelsConfirmDialog(
+            refs = unavailableModels,
+            deleting = deletingUnavailable,
+            onDismiss = { showDeleteUnavailableDialog = false },
+            onConfirm = {
+                if (deletingUnavailable) return@UnavailableModelsConfirmDialog
+                deletingUnavailable = true
+                scope.launch {
+                    try {
+                        val deleted = deleteUnavailableModels(context, unavailableModels)
+                        showDeleteUnavailableDialog = false
+                        Toast.makeText(context, "已删除 $deleted 个不可用模型", Toast.LENGTH_SHORT).show()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        Toast.makeText(context, "删除失败，请稍后重试", Toast.LENGTH_LONG).show()
+                    } finally {
+                        deletingUnavailable = false
+                    }
+                }
+            },
+        )
     }
 
     if (providerToDelete != null) {
@@ -762,11 +731,10 @@ internal fun ModelProviderListScreen(
                 onConfirm = {
                     scope.launch {
                         providerToDelete?.let { provider ->
-                            ProviderRepository.deleteProvider(provider.id)
+                            NexoModelCatalog.deleteProvider(provider.id)
                             withContext(Dispatchers.IO) {
                                 ProviderConnectionHealthStore.clear(context, provider.id)
                             }
-                            RuntimeConfigRepository.syncToRemotePreferences(NexoApp.serviceInstance)
                         }
                         providerToDelete = null
                     }
@@ -774,226 +742,6 @@ internal fun ModelProviderListScreen(
             )
         }
     }
-
-}
-
-@Composable
-private fun FailoverModelRow(
-    role: String,
-    provider: ProviderSetting?,
-    model: Model?,
-    fallbackText: String,
-    enabled: Boolean = true,
-    onClick: (() -> Unit)? = null,
-) {
-    val modelLabel = model?.displayName ?: fallbackText
-    val providerName = provider?.name?.takeIf { it.isNotBlank() && it != modelLabel }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .then(
-                if (onClick != null) Modifier.clickable(enabled = enabled, onClick = onClick)
-                else Modifier
-            )
-            .graphicsLayer { alpha = if (enabled) 1f else 0.5f }
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .squircleSurface(MiuixTheme.colorScheme.secondaryContainer, 10.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (provider != null || model != null) {
-                ModelBrandMark(
-                    modelId = model?.id,
-                    sourceType = provider?.sourceType,
-                    size = 20.dp,
-                )
-            } else {
-                Icon(
-                    Icons.Rounded.SwapHoriz,
-                    contentDescription = null,
-                    modifier = Modifier.size(17.dp),
-                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                )
-            }
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(
-                text = role,
-                style = MiuixTheme.textStyles.footnote2,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = modelLabel,
-                style = MiuixTheme.textStyles.body1,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            providerName?.let { providerName ->
-                Text(
-                    text = providerName,
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        if (onClick != null) {
-            Icon(
-                Icons.Rounded.ChevronRight,
-                contentDescription = null,
-                modifier = Modifier.size(17.dp),
-                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            )
-        } else {
-            Icon(
-                Icons.Rounded.Check,
-                contentDescription = "当前模型",
-                modifier = Modifier.size(18.dp),
-                tint = MiuixTheme.colorScheme.primary,
-            )
-        }
-    }
-}
-
-private data class CandidateModelRowUi(
-    val binding: ModelCandidateBinding,
-    val provider: ProviderSetting?,
-    val model: Model?,
-    val details: String,
-    val stats: AgentCandidateReliabilityStats? = null,
-)
-
-@Composable
-private fun CandidateModelRow(
-    row: CandidateModelRowUi,
-    position: Int,
-    onMoveUp: (() -> Unit)?,
-    onMoveDown: (() -> Unit)?,
-    onRemove: (() -> Unit)?,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 72.dp)
-            .padding(horizontal = 16.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .squircleSurface(MiuixTheme.colorScheme.secondaryContainer, 10.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            ModelBrandMark(
-                modelId = row.model?.id ?: row.binding.modelId,
-                sourceType = row.provider?.sourceType,
-                size = 21.dp,
-            )
-        }
-        Column(
-            Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = "$position. ${row.model?.displayName ?: row.binding.modelId}",
-                style = MiuixTheme.textStyles.body1,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = row.provider?.name ?: row.binding.providerId,
-                style = MiuixTheme.textStyles.footnote1,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(row.details, style = MiuixTheme.textStyles.footnote2,
-                maxLines = 2, overflow = TextOverflow.Ellipsis, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-            Text(
-                text = row.stats?.reliabilitySummary() ?: "最近 30 天暂无终态请求",
-                style = MiuixTheme.textStyles.footnote2,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        ModelOrderIcon(Icons.Rounded.ArrowUpward, "向前移动", onMoveUp)
-        ModelOrderIcon(Icons.Rounded.ArrowDownward, "向后移动", onMoveDown)
-        ModelOrderIcon(Icons.Rounded.Delete, "从模型顺序移除", onRemove)
-    }
-}
-
-@Composable
-private fun ModelOrderIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, description: String, click: (() -> Unit)?) {
-    Icon(icon, contentDescription = description,
-        modifier = Modifier.size(36.dp).clickable(enabled = click != null) { click?.invoke() }.padding(8.dp),
-        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = if (click != null) 1f else 0.35f))
-}
-
-internal fun candidateContextWindowInputError(value: String): String? {
-    val normalized = value.trim()
-    if (normalized.isEmpty()) return null
-    val parsed = normalized.toIntOrNull()
-    return if (parsed != null && parsed in 1..ModelCandidateBinding.MAX_CONTEXT_WINDOW) {
-        null
-    } else {
-        "最低上下文窗口必须是 1 到 10,000,000 之间的整数"
-    }
-}
-
-private fun AgentCandidateReliabilityStats.reliabilitySummary(): String {
-    if (sampleCount == 0) return "最近 30 天暂无终态请求"
-    val details = buildList {
-        add("30 天 $sampleCount 次")
-        successRate?.let { add("成功率 ${(it * 100).roundToInt()}%") }
-        medianTotalMs?.let { add("中位 ${it.latencyLabel()}") }
-        priceCoverage?.let { coverage ->
-            val priced = "价格覆盖 ${(coverage * 100).roundToInt()}%"
-            if (costs.isEmpty()) add(priced) else add(
-                "$priced · " + costs.joinToString(" + ") { cost ->
-                    "${cost.amount.stripTrailingZeros().toPlainString()} ${cost.currency}"
-                },
-            )
-        }
-    }
-    val prefix = if (dataSufficient) ""
-    else "数据不足（$sampleCount/${AgentCandidateReliability.MINIMUM_SAMPLES}）· "
-    return prefix + details.joinToString(" · ")
-}
-
-private fun Long.latencyLabel(): String = if (this < 1_000) "${this}ms" else "${(this / 100.0).roundToInt() / 10.0}s"
-
-private data class FallbackProviderChoice(
-    val provider: ProviderSetting,
-    val models: List<Model>,
-)
-
-private data class FallbackModelSelection(
-    val provider: ProviderSetting,
-    val model: Model,
-)
-
-private enum class ModelRolePickerTarget(val keyPrefix: String, val entryRole: EntryTextModelRole? = null) {
-    AUXILIARY("auxiliary"),
-    COMPACTION("compaction"),
-    MEMORY("memory"),
-    LEARNING("learning"),
-    TRANSCRIPT("transcript"),
-    NOTEBOOK(EntryTextModelRole.NOTEBOOK.keyPrefix, EntryTextModelRole.NOTEBOOK),
-    APP_MANAGER(EntryTextModelRole.APP_MANAGER.keyPrefix, EntryTextModelRole.APP_MANAGER),
-    FLOATING_ASSISTANT(EntryTextModelRole.FLOATING_ASSISTANT.keyPrefix, EntryTextModelRole.FLOATING_ASSISTANT),
 }
 
 @Composable
@@ -1005,148 +753,104 @@ private fun FallbackModelPickerPage(
     onSelect: (ProviderSetting, Model) -> Unit,
     onClear: () -> Unit,
 ) {
-    var selectedProviderId by remember { mutableStateOf<String?>(null) }
+    EntryBackHandler(enabled = true, onBack = onDismissRequest)
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
     var searchQuery by remember { mutableStateOf("") }
-    val activeProvider = providers.firstOrNull { it.provider.id == selectedProviderId }
-    val query = searchQuery.trim()
-    val filteredProviders = remember(providers, query) {
-        if (query.isBlank()) providers
-        else providers.filter { choice ->
-            choice.provider.name.contains(query, ignoreCase = true) ||
-                choice.models.any { it.displayName.contains(query, ignoreCase = true) || it.modelId.contains(query, ignoreCase = true) }
+    val expandedByProvider = remember { mutableStateMapOf<String, Boolean>() }
+    val choiceByProvider = remember(providers) { providers.associateBy { it.provider.id } }
+    val allGroups = remember(providers) {
+        providers.map { choice ->
+            val sourceType = io.github.mangi.nexo.data.provider.ProviderSourceRegistry.resolve(choice.provider)
+            UnifiedModelPickerGroup(
+                providerId = choice.provider.id,
+                providerName = choice.provider.name,
+                providerSourceType = sourceType,
+                providerLogoRes = providerBrandLogoRes(choice.provider),
+                models = choice.models.map { model ->
+                    UnifiedModelPickerItem(
+                        id = model.id,
+                        providerId = choice.provider.id,
+                        providerName = choice.provider.name,
+                        providerSourceType = sourceType,
+                        modelId = model.modelId,
+                        displayName = model.displayName.ifBlank { model.modelId },
+                        contextWindow = model.effectiveContextWindow ?: model.contextWindow,
+                        supportsTools = model.supportsTools,
+                        supportsVision = model.supportsVision,
+                        supportsReasoning = model.supportsReasoning,
+                    )
+                },
+            )
         }
     }
-    val filteredModels = remember(activeProvider, query) {
-        val models = activeProvider?.models.orEmpty()
-        if (query.isBlank()) models
-        else models.filter { it.displayName.contains(query, ignoreCase = true) || it.modelId.contains(query, ignoreCase = true) }
+    val filteredGroups = remember(allGroups, searchQuery) {
+        UnifiedModelPickerCatalog.filterByQuery(allGroups, searchQuery)
     }
+    val hasSearch = searchQuery.isNotBlank()
+    val singleProvider = filteredGroups.size == 1
 
     MiuixScaffoldPage(
-        title = if (activeProvider == null) "选择供应商" else "选择模型",
-        onBack = {
-            if (activeProvider == null) onDismissRequest() else {
-                selectedProviderId = null
-                searchQuery = ""
-            }
-        },
+        title = "选择模型",
+        onBack = onDismissRequest,
     ) {
         item(key = "picker_search") {
-            InputField(
+            UnifiedModelSearchBar(
                 query = searchQuery,
                 onQueryChange = { searchQuery = it },
-                onSearch = {},
-                expanded = false,
-                onExpandedChange = {},
-                label = if (activeProvider == null) "搜索供应商或模型" else "搜索模型",
+                placeholder = "搜索供应商或模型",
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                    .padding(horizontal = pageHorizontal)
+                    .padding(top = 8.dp, bottom = 6.dp),
             )
         }
-        item(key = "clear") {
-            FallbackPickerRow(
-                title = clearTitle,
-                subtitle = null,
-                selected = selected == null,
-                modelId = null,
-                sourceType = activeProvider?.provider?.sourceType,
-                leadingIcon = Icons.Rounded.Block,
-                trailingCheck = activeProvider != null,
-                trailingChevron = activeProvider == null,
-                onClick = onClear,
-            )
+        if (!hasSearch) {
+            item(key = "clear") {
+                UnifiedSpecialOptionCard(
+                    option = UnifiedModelSpecialOption(
+                        title = clearTitle,
+                        selected = selected == null,
+                        icon = Icons.Rounded.Block,
+                        onClick = onClear,
+                    ),
+                    modifier = Modifier.padding(horizontal = pageHorizontal, vertical = 4.dp),
+                )
+            }
         }
-        if (activeProvider == null) {
-            items(filteredProviders, key = { "provider:${it.provider.id}" }) { choice ->
-                val isSelected = selected?.provider?.id == choice.provider.id
-                val rowInteraction = remember { MutableInteractionSource() }
-                val rowPressed by rowInteraction.collectIsPressedAsState()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 64.dp)
-                        .padding(horizontal = 16.dp, vertical = 3.dp)
-                        .nexoPressScale(rowInteraction, enabled = true, pressedScale = 0.97f, label = "prov-pick-${choice.provider.id}")
-                        .nexoControlSurface(
-                            cornerRadius = 14.dp,
-                            accent = MiuixTheme.colorScheme.primary,
-                            elevated = false,
-                            selected = isSelected,
-                            pressed = rowPressed,
-                            shadowElevation = 0.dp,
-                        )
-                        .clickable(interactionSource = rowInteraction, indication = null) { selectedProviderId = choice.provider.id }
-                        .padding(horizontal = 14.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier.size(34.dp).nexoControlSurface(
-                            cornerRadius = 10.dp,
-                            elevated = false,
-                            shadowElevation = 0.dp,
-                        ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        ProviderIcon(choice.provider)
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            choice.provider.name,
-                            style = MiuixTheme.textStyles.body1,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            "${choice.models.size} 个可用模型",
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
-                    }
-                    Icon(
-                        Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        modifier = Modifier.size(17.dp),
-                        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
-                }
+        if (filteredGroups.isEmpty()) {
+            item(key = "picker_empty") {
+                Text(
+                    text = "未找到匹配的可用模型",
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 32.dp),
+                )
             }
         } else {
-            item(key = "provider_header") {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(
-                        modifier = Modifier.size(32.dp).nexoControlSurface(
-                            cornerRadius = 10.dp,
-                            elevated = false,
-                            shadowElevation = 0.dp,
-                        ),
-                        contentAlignment = Alignment.Center,
-                    ) { ProviderIcon(activeProvider.provider) }
-                    Text(
-                        activeProvider.provider.name,
-                        style = MiuixTheme.textStyles.body1,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f),
+            filteredGroups.forEach { group ->
+                item(key = "fallback_provider:${group.providerId}") {
+                    val expanded = hasSearch || singleProvider || (expandedByProvider[group.providerId] == true)
+                    val containsSelection = selected != null && selected.provider.id == group.providerId &&
+                        group.models.any { it.id == selected.model.id }
+                    UnifiedModelProviderAccordionCard(
+                        group = group,
+                        expanded = expanded,
+                        containsSelection = containsSelection,
+                        selectedProviderId = selected?.provider?.id,
+                        selectedModelId = selected?.model?.id,
+                        onToggleExpand = {
+                            if (!hasSearch && !singleProvider) {
+                                expandedByProvider[group.providerId] = !(expandedByProvider[group.providerId] == true)
+                            }
+                        },
+                        onSelect = { item ->
+                            val choice = choiceByProvider[item.providerId] ?: return@UnifiedModelProviderAccordionCard
+                            val model = choice.models.firstOrNull { it.id == item.id } ?: return@UnifiedModelProviderAccordionCard
+                            onSelect(choice.provider, model)
+                        },
+                        modifier = Modifier.padding(horizontal = pageHorizontal, vertical = 4.dp),
                     )
                 }
-            }
-            items(filteredModels, key = { "model:${it.id}" }) { model ->
-                FallbackPickerRow(
-                    title = model.displayName,
-                    subtitle = model.id.takeIf { !it.equals(model.displayName, ignoreCase = true) },
-                    selected = selected?.provider?.id == activeProvider.provider.id &&
-                        selected.model.id == model.id,
-                    modelId = model.id,
-                    sourceType = activeProvider.provider.sourceType,
-                    trailingCheck = true,
-                    onClick = { onSelect(activeProvider.provider, model) },
-                )
             }
         }
     }
@@ -1157,84 +861,44 @@ private fun FallbackPickerRow(
     title: String,
     subtitle: String?,
     selected: Boolean,
-    modelId: String?,
-    sourceType: String?,
-    leadingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    @DrawableRes logoRes: Int?,
+    fallbackIcon: ImageVector = Icons.Rounded.Dns,
+    avatarSize: Dp = 30.dp,
     trailingCheck: Boolean = false,
     trailingChevron: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val rowInteraction = remember { MutableInteractionSource() }
-    val rowPressed by rowInteraction.collectIsPressedAsState()
+    val scheme = MiuixTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .padding(horizontal = 2.dp, vertical = 2.dp)
-            .nexoPressScale(rowInteraction, enabled = true, pressedScale = 0.97f, label = "fallback-pick-$title")
-            .nexoControlSurface(
-                cornerRadius = 14.dp,
-                accent = MiuixTheme.colorScheme.primary,
-                elevated = false,
-                selected = selected,
-                pressed = rowPressed,
-                shadowElevation = 0.dp,
-            )
-            .clickable(interactionSource = rowInteraction, indication = null, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .heightIn(min = 54.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (leadingIcon != null) {
-            Box(
-                modifier = Modifier.size(26.dp).nexoControlSurface(
-                    cornerRadius = 8.dp,
-                    elevated = false,
-                    shadowElevation = 0.dp,
-                ),
-                contentAlignment = Alignment.Center,
-            ) {
-                NexoSculptedIcon(
-                    icon = leadingIcon,
-                    contentDescription = null,
-                    size = 15.dp,
-                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                )
-            }
-        } else if (modelId != null) {
-            ModelBrandMark(modelId = modelId, sourceType = sourceType, size = 22.dp)
-        } else {
-            Box(
-                modifier = Modifier.size(22.dp).nexoControlSurface(
-                    cornerRadius = 7.dp,
-                    elevated = false,
-                    shadowElevation = 0.dp,
-                ),
-                contentAlignment = Alignment.Center,
-            ) {
-                NexoSculptedIcon(
-                    icon = Icons.Rounded.Dns,
-                    contentDescription = null,
-                    size = 14.dp,
-                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                )
-            }
-        }
+        UnifiedBrandAvatar(
+            logoRes = logoRes,
+            fallbackIcon = fallbackIcon,
+            tint = if (fallbackIcon == Icons.Rounded.Block) scheme.onSurfaceVariantSummary else scheme.primary,
+            size = avatarSize,
+            cornerRadius = if (avatarSize >= 34.dp) 10.dp else 9.dp,
+        )
         Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                title,
+                text = title,
                 style = MiuixTheme.textStyles.body1,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (selected) MiuixTheme.colorScheme.onTertiaryContainer
-                else MiuixTheme.colorScheme.onSurface,
+                color = if (selected) scheme.primary else scheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (!subtitle.isNullOrBlank()) {
                 Text(
-                    subtitle,
+                    text = subtitle,
                     style = MiuixTheme.textStyles.footnote2,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    color = scheme.onSurfaceVariantSummary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1242,16 +906,17 @@ private fun FallbackPickerRow(
         }
         if (selected && trailingCheck) {
             Icon(
-                Icons.Rounded.Check,
+                imageVector = Icons.Rounded.Check,
                 contentDescription = null,
-                tint = MiuixTheme.colorScheme.onTertiaryContainer,
+                tint = scheme.primary,
                 modifier = Modifier.size(18.dp),
             )
         } else if (trailingChevron) {
-            Text(
-                "›",
-                style = MiuixTheme.textStyles.body1,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = scheme.onSurfaceVariantSummary.copy(alpha = 0.72f),
+                modifier = Modifier.size(17.dp),
             )
         }
     }
@@ -1281,9 +946,11 @@ private fun ProviderListItem(
             currentHealth?.state == ProviderHealthState.FAILED -> "故障"
             else -> "待检查"
         },
-        statusTone = when (currentHealth?.state) {
-            ProviderHealthState.HEALTHY, ProviderHealthState.CATALOG_AVAILABLE -> ProviderListStatusTone.Positive
-            ProviderHealthState.FAILED -> ProviderListStatusTone.Error
+        statusTone = when {
+            !provider.isEnabled || !credentialsReady -> ProviderListStatusTone.Neutral
+            currentHealth?.state == ProviderHealthState.HEALTHY ||
+                currentHealth?.state == ProviderHealthState.CATALOG_AVAILABLE -> ProviderListStatusTone.Positive
+            currentHealth?.state == ProviderHealthState.FAILED -> ProviderListStatusTone.Error
             else -> ProviderListStatusTone.Neutral
         },
         positiveStatusColor = NexoIconTone.SYSTEM.accent,
@@ -1291,7 +958,7 @@ private fun ProviderListItem(
         onOpen = onOpen,
         onDelete = onDelete,
         onSelect = onSelect,
-        surface = { modifier, content -> NexoSettingsSurface(modifier, content) },
+        surface = { modifier, content -> Box(modifier) { content() } },
         icon = { ProviderIcon(provider) },
         selectedBadge = { TagChip(text = stringResource(R.string.ui_current_25e74d), tone = TagChipTone.Emphasized) },
     )
@@ -1299,7 +966,7 @@ private fun ProviderListItem(
 
 @Composable
 private fun ProviderRuntimeSwitch(title: String, prefKey: String) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var saving by remember(prefKey) { mutableStateOf(false) }
     val preferences = remember { Prefs.localAgentPreferences() }
@@ -1326,23 +993,14 @@ private fun ProviderRuntimeSwitch(title: String, prefKey: String) {
                 try {
                     io.github.mangi.nexo.agent.control.NexoSettingsControlPlane.get(context).setRuntimePreferenceFromUi(prefKey, enabled)
                     checked = enabled
-                } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                catch (_: Exception) { Toast.makeText(context, R.string.settings_write_failed, Toast.LENGTH_SHORT).show() }
-                finally { saving = false }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    Toast.makeText(context, R.string.settings_write_failed, Toast.LENGTH_SHORT).show()
+                } finally {
+                    saving = false
+                }
             }
         },
     )
-}
-
-private fun ProviderSetting.hasUsableCredentials(): Boolean {
-    if (io.github.mangi.nexo.agent.packages.PackageAiRegistry.isPackageProvider(id))
-        return isEnabled && baseUrl != "https://plugin.nexo.invalid" && runCatching {
-            io.github.mangi.nexo.agent.packages.PackageAiRegistry(io.github.mangi.nexo.data.datastore.SettingsDataStore.applicationContext()).available(id)
-        }.getOrDefault(false)
-    if (!ProviderAuthModes.isOAuth(authMode)) return hasUsableConnection()
-    return runCatching {
-        ProviderCredentialRepository.account(id, authMode)?.let { account ->
-            !account.needsReauthentication && account.planEnabled
-        } == true
-    }.getOrDefault(false) && isEnabled
 }

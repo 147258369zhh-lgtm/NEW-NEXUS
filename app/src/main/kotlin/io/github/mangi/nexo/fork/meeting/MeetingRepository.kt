@@ -2,24 +2,18 @@ package io.github.mangi.nexo.fork.meeting
 
 import android.content.Context
 import androidx.room.withTransaction
-import io.github.mangi.nexo.agent.accessibility.AccessibilityWaitPhase
-import io.github.mangi.nexo.agent.accessibility.textResource
 import io.github.mangi.nexo.agent.runtime.AgentEvent
 import io.github.mangi.nexo.agent.model.AgentContextSnapshot
-import io.github.mangi.nexo.agent.model.AgentFileReferencePromptCodec
 import io.github.mangi.nexo.agent.model.AgentModelClient
-import io.github.mangi.nexo.agent.model.AutomaticTitleGenerator
 import io.github.mangi.nexo.data.model.ConversationSubject
 import io.github.mangi.nexo.data.repository.ConversationAttachmentDrafts
 import io.github.mangi.nexo.data.repository.ConversationAttachments
 import io.github.mangi.nexo.data.repository.ConversationDraftRepository
-import io.github.mangi.nexo.data.repository.NexoBackupOperations
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import io.github.mangi.nexo.R
@@ -36,136 +30,24 @@ internal data class CommittedMeetingPlan(val participants: List<MeetingParticipa
 
 internal object MeetingRepository {
     val lifecycleMutex = Mutex()
-    private const val TITLE_PLACEHOLDER_KEY = "system_title_placeholder"
-    private const val TITLE_ATTEMPT_EVENT = "room_auto_title_attempt"
-    private const val TITLE_APPLIED_EVENT = "room_auto_titled"
+
     /** Save acceptance before the composer can clear input. Recovery never runs this work again. */
-    suspend fun persistPendingTurn(context: Context, roomId: String, turn: QueuedMeetingTurn): QueuedMeetingTurn {
-        val drafts = ConversationAttachmentDrafts.get(context)
-        val owned = turn.copy(attachments = drafts.materialize(turn.attachments))
-        val db = MeetingDatabase.get(context)
-        db.withTransaction {
-            checkNotNull(db.meetingDao().room(roomId)) { "会议室不存在" }
-            appendEvent(context, roomId, null, "pending_turn:${turn.id}",
-                JSONObject().put("text", owned.text).put("attachments", drafts.encode(owned.attachments)))
-        }
-        return owned
-    }
+    suspend fun persistPendingTurn(context: Context, roomId: String, turn: QueuedMeetingTurn): QueuedMeetingTurn =
+        MeetingJobRecovery.persistPendingTurn(context, roomId, turn)
 
     suspend fun forgetPendingTurn(context: Context, roomId: String, id: String) =
-        MeetingDatabase.get(context).meetingDao().deleteEventType(roomId, "pending_turn:$id")
-
-    private suspend fun recoverPendingTurnInputs(context: Context) {
-        val drafts = ConversationAttachmentDrafts.get(context)
-        MeetingDatabase.get(context).meetingDao().pendingTurnEvents().groupBy { it.roomId }.forEach { (room, events) ->
-            if (MeetingRunCoordinator.isRunning(room)) return@forEach
-            val turns = events.map { event ->
-                val payload = JSONObject(event.payloadJson)
-                QueuedMeetingTurn(payload.getString("text"), drafts.decode(payload.getString("attachments")),
-                    event.type.removePrefix("pending_turn:"))
-            }
-            retainUnstartedTurns(context, room, turns)
-        }
-    }
+        MeetingJobRecovery.forgetPendingTurn(context, roomId, id)
 
     /** Stopped follow-ups remain visible with their attachments, but are never silently executed. */
-    suspend fun retainUnstartedTurns(context: Context, roomId: String, turns: List<QueuedMeetingTurn>) {
-        if (turns.isEmpty()) return
-        val dao = MeetingDatabase.get(context).meetingDao()
-        if (dao.room(roomId) == null) return
-        var retained = 0
-        turns.forEach { turn ->
-            if (dao.message(turn.id) != null) {
-                forgetPendingTurn(context, roomId, turn.id)
-                return@forEach
-            }
-            appendMessage(context, roomId, MeetingAuthorType.USER, null, "You",
-                AgentFileReferencePromptCodec.format(turn.text, turn.attachments.files.map { it.reference }),
-                attachments = turn.attachments, messageId = turn.id)
-            retained++
-        }
-        if (retained > 0) appendMessage(context, roomId, MeetingAuthorType.SYSTEM, null, "Meeting",
-            "以上 $retained 条排队消息尚未执行，内容和附件已保留。请核对后重新发送需要继续的任务。")
-    }
+    suspend fun retainUnstartedTurns(context: Context, roomId: String, turns: List<QueuedMeetingTurn>) =
+        MeetingJobRecovery.retainUnstartedTurns(context, roomId, turns)
 
     /**
      * A previous process cannot prove that an interrupted participant run produced no side effects.
      * Reopen the room for an explicit user retry instead of silently replaying the turn.
      */
-    suspend fun recoverInterruptedRuns(context: Context): Int = lifecycleMutex.withLock {
-        val dao = MeetingDatabase.get(context).meetingDao()
-        // A room can already be failed/waiting while one of its tasks retained a queued,
-        // running or unknown status after process death. The task itself is authoritative for
-        // recovery ownership; room status alone must not hide that unresolved work.
-        val rooms = dao.recoverableRooms()
-        var recovered = 0
-        rooms.forEach { room ->
-            if (MeetingRunCoordinator.isRunning(room.id)) return@forEach
-            dao.streamActivityEvents(room.id).forEach { event ->
-                val message = dao.message(event.type.removePrefix(MeetingStreamActivity.EVENT_PREFIX))
-                val activity = message?.let { MeetingStreamActivity.decode(event.payloadJson, it.content) }
-                if (activity?.phase == MeetingStreamPhase.STREAMING && activity.eventType == event.type) {
-                    recordStreamActivity(context, room.id, message.authorProfile.orEmpty(), message.authorName,
-                        JSONObject(event.payloadJson).optBoolean("is_host"), message.taskId,
-                        activity.copy(phase = MeetingStreamPhase.INTERRUPTED))
-                }
-            }
-            dao.toolActivityEvents(room.id).groupBy { it.type }.values.forEach { history ->
-                val event = history.last()
-                val tool = MeetingToolActivity.decode(event.payloadJson)
-                if (tool?.phase == MeetingToolPhase.RUNNING && tool.eventType == event.type) {
-                    val payload = JSONObject(event.payloadJson)
-                    val message = dao.message(tool.messageId)
-                    recordToolActivity(context, room.id, message?.authorProfile.orEmpty(), message?.authorName.orEmpty(),
-                        payload.optBoolean("is_host"), message?.taskId, tool.copy(phase = MeetingToolPhase.INTERRUPTED))
-                }
-            }
-            dao.accessibilityWaitEvents(room.id).groupBy { it.type }.values.forEach { history ->
-                val latest = JSONObject(history.last().payloadJson)
-                if (latest.optString("phase") == AccessibilityWaitPhase.WAITING.wireValue) {
-                    recordAccessibilityWait(context, room.id, latest.optString("profile"), latest.optString("author"),
-                        latest.optString("run_id"), AgentEvent.AccessibilityWaiting(latest.optInt("outage"), AccessibilityWaitPhase.CANCELLED), history.last().taskId)
-                }
-            }
-            dao.unfinishedTasks(room.id).forEach { task ->
-                updateTask(
-                    context = context,
-                    task = task,
-                    status = MeetingTaskStatus.FAILED,
-                    errorMessage = "应用进程中断，未自动重放可能产生外部副作用的任务",
-                )
-            }
-            dao.workflowCheckpoints(room.id).groupBy { event -> JSONObject(event.payloadJson).optString("run_id") }
-                .filterKeys(String::isNotBlank).forEach { (runId, checkpoints) ->
-                    val terminal = checkpoints.any { event ->
-                        val body = JSONObject(event.payloadJson)
-                        body.optString("stage_id") == "run" && body.optString("state") in setOf("completed", "partial", "interrupted", "cancelled", "failed")
-                    }
-                    if (!terminal) appendEvent(context, room.id, null, "workflow_checkpoint:$runId:run:1:interrupted",
-                        JSONObject().put("run_id", runId).put("stage_id", "run").put("state", "interrupted")
-                            .put("attempt", 1).put("retry", "user_required").put("committed_outputs_preserved", true))
-                }
-            appendMessage(
-                context = context,
-                roomId = room.id,
-                authorType = MeetingAuthorType.SYSTEM,
-                authorProfile = null,
-                authorName = "Meeting",
-                content = "上一轮在应用退出时中断。为避免重复执行外部操作，本轮没有自动重放；请检查已有结果后明确再次发送。",
-            )
-            appendEvent(
-                context = context,
-                roomId = room.id,
-                taskId = null,
-                type = "interrupted_run_recovered",
-                payload = JSONObject().put("retry", "user_required"),
-            )
-            dao.updateRoomStatus(room.id, MeetingRoomStatus.WAITING_FOR_USER, System.currentTimeMillis())
-            recovered++
-        }
-        recoverPendingTurnInputs(context)
-        recovered
-    }
+    suspend fun recoverInterruptedRuns(context: Context): Int =
+        MeetingJobRecovery.recoverInterruptedRuns(context)
 
     fun rooms(context: Context): Flow<List<MeetingRoomSummaryRow>> =
         MeetingDatabase.get(context).meetingDao().roomSummariesFlow()
@@ -277,7 +159,7 @@ internal object MeetingRepository {
                         .put("participants", JSONArray(normalizedParticipants.map { it.profileName }))
                         .apply {
                             hostOverride?.let { put("host_override", it.encode()) }
-                            if (systemSuppliedTitle) put(TITLE_PLACEHOLDER_KEY, title.trim())
+                            if (systemSuppliedTitle) put(MeetingAutoTitle.TITLE_PLACEHOLDER_KEY, title.trim())
                         }
                         .toString(),
                     createdAt = now,
@@ -291,31 +173,7 @@ internal object MeetingRepository {
     suspend fun recordAccessibilityWait(
         context: Context, roomId: String, profile: String, author: String, runId: String,
         event: AgentEvent.AccessibilityWaiting, taskId: String? = null,
-    ) {
-        val database = MeetingDatabase.get(context)
-        database.withTransaction {
-            val dao = database.meetingDao()
-            val room = dao.room(roomId) ?: return@withTransaction
-            if (event.phase == AccessibilityWaitPhase.WAITING && room.status != MeetingRoomStatus.RUNNING) return@withTransaction
-            val messageId = "accessibility-$runId-${event.outage}"
-            val type = "accessibility_wait:$messageId"
-            val previousEvent = dao.latestEvent(roomId, type)
-            val previous = previousEvent?.let { JSONObject(it.payloadJson).optString("phase") }
-            if (previous == event.phase.wireValue || (previous != null && previous != "waiting")) return@withTransaction
-            val existing = dao.message(messageId)
-            val now = System.currentTimeMillis()
-            val content = context.getString(io.github.mangi.nexo.R.string.accessibility_wait_title) + "\n" + context.getString(event.phase.textResource())
-            dao.insertMessage(existing?.copy(content = content, taskId = taskId ?: existing.taskId) ?: MeetingMessageEntity(
-                id = messageId, roomId = roomId, sortIndex = dao.maxMessageSortIndex(roomId) + 1,
-                authorType = MeetingAuthorType.SYSTEM, authorProfile = profile, authorName = author,
-                content = content, taskId = taskId, createdAt = now,
-            ))
-            dao.insertEvent(MeetingEventEntity(roomId = roomId, taskId = taskId ?: previousEvent?.taskId, type = type,
-                payloadJson = JSONObject().put("run_id", runId).put("profile", profile).put("author", author)
-                    .put("outage", event.outage).put("phase", event.phase.wireValue).toString(), createdAt = now))
-            dao.updateRoom(room.copy(updatedAt = now))
-        }
-    }
+    ) = MeetingJobRecovery.recordAccessibilityWait(context, roomId, profile, author, runId, event, taskId)
 
     /** A tool lifecycle updates one readable transcript position and a small typed journal. */
     suspend fun recordToolActivity(
@@ -471,8 +329,7 @@ internal object MeetingRepository {
         onDeviceOnly: Boolean? = null,
     ): MeetingMessageEntity {
         val database = MeetingDatabase.get(context)
-        var persisted = false
-        val result = database.withTransaction {
+        return database.withTransaction {
             val dao = database.meetingDao()
             suspend fun recordOrigin(message: MeetingMessageEntity) {
                 if (authorType !in setOf(MeetingAuthorType.USER, MeetingAuthorType.HOST, MeetingAuthorType.AGENT)) return
@@ -513,7 +370,6 @@ internal object MeetingRepository {
                     val message = existing.copy(authorType = authorType, authorName = authorName, content = content,
                         mentionsJson = JSONArray(mentions.distinct()).toString(), taskId = taskId)
                     dao.insertMessage(message)
-                    persisted = true
                     dao.updateEvent(candidate.first.copy(payloadJson = candidate.second.copy(phase = MeetingStreamPhase.SETTLED,
                         truncated = false).encode(authorType == MeetingAuthorType.HOST)))
                     dao.room(roomId)?.let { dao.updateRoom(it.copy(updatedAt = now)) }
@@ -536,7 +392,6 @@ internal object MeetingRepository {
             )
             dao.insertMessage(message)
             if (authorType == MeetingAuthorType.USER) dao.deleteEventType(roomId, "pending_turn:$messageId")
-            persisted = true
             if (!attachments.isEmpty) {
                 require(authorType == MeetingAuthorType.USER) { "Only user messages accept attachments" }
                 dao.insertEvent(MeetingEventEntity(roomId = roomId, taskId = taskId, type = "message_attachments:${message.id}",
@@ -546,12 +401,6 @@ internal object MeetingRepository {
             dao.room(roomId)?.let { dao.updateRoom(it.copy(updatedAt = now)) }
             message
         }
-        if (persisted && authorType in setOf(MeetingAuthorType.USER, MeetingAuthorType.AGENT, MeetingAuthorType.HOST)) {
-            io.github.mangi.nexo.agent.packages.PackageMessageEvents.committed(context, listOf(
-                io.github.mangi.nexo.agent.packages.PackagePersistedMessage(io.github.mangi.nexo.data.model.ConversationSubject.meeting(roomId),
-                    result.id, if (authorType == MeetingAuthorType.USER) "user" else "ai", result.content, now)))
-        }
-        return result
     }
 
     suspend fun createTask(
@@ -739,59 +588,22 @@ internal object MeetingRepository {
         appendEvent(context, roomId, null, "room_$status", JSONObject(), now)
     }
 
-    internal data class TitleCandidate(val attemptId: String, val expected: String, val reply: MeetingMessageEntity)
-
     /** Claim at most one title request per explicitly system-named room, only using committed messages. */
     suspend fun claimAutomaticTitle(
         context: Context,
         roomId: String,
         userMessageId: String,
         eligibleReplyIds: Set<String>,
-    ): TitleCandidate? {
-        if (NexoBackupOperations.dataOperationActive) return null
-        val db = MeetingDatabase.get(context)
-        return db.withTransaction {
-            if (NexoBackupOperations.dataOperationActive) return@withTransaction null
-            val dao = db.meetingDao()
-            val room = dao.room(roomId) ?: return@withTransaction null
-            if (room.archivedAt != null || dao.latestEvent(roomId, "room_renamed") != null ||
-                dao.latestEvent(roomId, TITLE_ATTEMPT_EVENT) != null) return@withTransaction null
-            val created = dao.latestEvent(roomId, "room_created") ?: return@withTransaction null
-            val expected = JSONObject(created.payloadJson).optString(TITLE_PLACEHOLDER_KEY)
-            if (expected.isBlank() || room.title != expected) return@withTransaction null
-            val user = dao.message(userMessageId)?.takeIf {
-                it.roomId == roomId && it.authorType == MeetingAuthorType.USER
-            } ?: return@withTransaction null
-            val reply = dao.lastTitleReply(roomId, user.sortIndex)?.takeIf {
-                it.id in eligibleReplyIds
-            } ?: return@withTransaction null
-            val attemptId = UUID.randomUUID().toString()
-            dao.insertEvent(MeetingEventEntity(roomId = roomId, type = TITLE_ATTEMPT_EVENT,
-                payloadJson = JSONObject().put("attempt_id", attemptId).toString(), createdAt = System.currentTimeMillis()))
-            TitleCandidate(attemptId, expected, reply)
-        }
-    }
+    ): MeetingAutoTitle.TitleCandidate? =
+        MeetingAutoTitle.claim(context, roomId, userMessageId, eligibleReplyIds)
 
     /** A rename to exactly the old placeholder still revokes automatic ownership. */
-    suspend fun applyAutomaticTitle(context: Context, roomId: String, candidate: TitleCandidate, title: String): Boolean {
-        val sanitized = AutomaticTitleGenerator.sanitize(title) ?: return false
-        if (NexoBackupOperations.dataOperationActive) return false
-        val db = MeetingDatabase.get(context)
-        return db.withTransaction {
-            if (NexoBackupOperations.dataOperationActive) return@withTransaction false
-            val dao = db.meetingDao()
-            val room = dao.room(roomId) ?: return@withTransaction false
-            if (room.archivedAt != null || room.title != candidate.expected || room.title == sanitized ||
-                dao.latestEvent(roomId, "room_renamed") != null || dao.latestEvent(roomId, TITLE_APPLIED_EVENT) != null
-            ) return@withTransaction false
-            val attempt = dao.latestEvent(roomId, TITLE_ATTEMPT_EVENT) ?: return@withTransaction false
-            if (JSONObject(attempt.payloadJson).optString("attempt_id") != candidate.attemptId) return@withTransaction false
-            dao.updateRoom(room.copy(title = sanitized))
-            dao.insertEvent(MeetingEventEntity(roomId = roomId, type = TITLE_APPLIED_EVENT,
-                payloadJson = "{}", createdAt = System.currentTimeMillis()))
-            true
-        }
-    }
+    suspend fun applyAutomaticTitle(
+        context: Context,
+        roomId: String,
+        candidate: MeetingAutoTitle.TitleCandidate,
+        title: String,
+    ): Boolean = MeetingAutoTitle.apply(context, roomId, candidate, title)
 
     suspend fun renameRoom(
         context: Context,
@@ -816,6 +628,25 @@ internal object MeetingRepository {
             )
         }
     }
+
+    suspend fun hasCompletedWorkflowDelivery(
+        context: Context,
+        roomId: String,
+        templateId: String,
+    ): Boolean = MeetingRoomEditorRepository.hasCompletedWorkflowDelivery(context, roomId, templateId)
+
+    suspend fun requestNewWorkflowRound(
+        context: Context,
+        roomId: String,
+        now: Long = System.currentTimeMillis(),
+    ) = MeetingRoomEditorRepository.requestNewWorkflowRound(context, roomId, now)
+
+    suspend fun updateRoomConfiguration(
+        context: Context,
+        roomId: String,
+        spec: MeetingRoomEditSpec,
+        now: Long = System.currentTimeMillis(),
+    ) = MeetingRoomEditorRepository.updateRoomConfiguration(context, roomId, spec, now)
 
     suspend fun setRoomArchived(
         context: Context,

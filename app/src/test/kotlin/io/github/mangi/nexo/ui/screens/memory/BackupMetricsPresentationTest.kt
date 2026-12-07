@@ -6,9 +6,11 @@ import io.github.zhh_lgtm.nexo.metrics.AgentTokenPrice
 import io.github.mangi.nexo.fork.tasks.TaskTestApplication
 import androidx.compose.runtime.*
 import io.github.mangi.nexo.agent.runtime.*
+import io.github.mangi.nexo.fork.a2a.A2ADatabase
 import io.github.mangi.nexo.ui.screens.backup.*
 import io.github.mangi.nexo.ui.screens.metrics.*
 import kotlinx.coroutines.*
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -28,6 +30,12 @@ class BackupMetricsPresentationTest {
         org.robolectric.Shadows.shadowOf(app).declareComponentUnbindable(
             android.content.ComponentName(app, "androidx.room.MultiInstanceInvalidationService"),
         )
+    }
+
+    @After fun closeDatabases() {
+        AgentRunMetricsStore.flush()
+        AgentMetricsDatabase.closeForTests()
+        A2ADatabase.closeForTests()
     }
     @Test fun visiblePeriodControlChangesTheCalendarRange() {
         MemoryLearningPresentationTest.Panel {
@@ -99,7 +107,7 @@ class BackupMetricsPresentationTest {
         MemoryLearningPresentationTest.Panel {
             AgentMetricsScreen({}, {}, {})
         }.use { panel ->
-            panel.await { panel.texts().any { it.startsWith("缓存命中 ") && it.contains("91.7%") } }
+            panel.await { "缓存命中" in panel.texts() && "91.7%" in panel.texts() }
             panel.capture("metrics-overview")
         }
         MemoryLearningPresentationTest.Panel(dark = true, fontScale = 1.2f) {

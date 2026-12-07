@@ -20,6 +20,7 @@ import io.github.zhh_lgtm.nexo.kernel.api.ItemKind
 import io.github.zhh_lgtm.nexo.kernel.api.RunRequest
 import io.github.zhh_lgtm.nexo.kernel.api.RunEventType
 import io.github.zhh_lgtm.nexo.kernel.api.RunState
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
@@ -84,7 +85,7 @@ class AgentRuntimeLocalFallbackTest {
     }
 
     @Test
-    fun fallbackPublishesNoToolSchemasAndDisablesHostedSearch() {
+    fun fallbackPublishesNoToolSchemasAndDisablesHostedSearch() = runBlocking {
         var calls = 0
         val events = mutableListOf<AgentEvent>()
         val result = AgentRuntimeLocalFallback.run(request, AgentRunController(), store, provider { outgoing ->
@@ -104,7 +105,7 @@ class AgentRuntimeLocalFallbackTest {
     }
 
     @Test
-    fun stopBeforeFallbackPreventsAnyProviderCall() {
+    fun stopBeforeFallbackPreventsAnyProviderCall() = runBlocking {
         val controller = AgentRunController().apply { cancel() }
         var calls = 0
         val result = AgentRuntimeLocalFallback.run(request, controller, store, provider {
@@ -116,7 +117,7 @@ class AgentRuntimeLocalFallbackTest {
     }
 
     @Test
-    fun fallbackCommitsAnIndependentRunTimelineWithoutToolItems() {
+    fun fallbackCommitsAnIndependentRunTimelineWithoutToolItems() = runBlocking {
         val ledgerId = NexoRunMapper.fromLegacy(
             request.copy(runId = "${request.runId}:local-fallback"),
         ).request.runId

@@ -1,18 +1,26 @@
 package io.github.mangi.nexo.agent.runtime
 
 import android.content.Context
+import androidx.annotation.VisibleForTesting
 import androidx.room.Dao
-import androidx.room.Database
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
-import androidx.room.Room
-import androidx.room.RoomDatabase
+import io.github.mangi.nexo.storage.DatabaseRegistry
+import io.github.mangi.nexo.storage.NexoMetricsDatabase
 import kotlinx.coroutines.flow.Flow
 
-@Entity(tableName = "local_model_metric_samples")
+@Entity(
+    tableName = "local_model_metric_samples",
+    indices = [
+        Index(value = ["modelId", "completedAt"]),
+        Index(value = ["runId", "completedAt"]),
+        Index(value = ["completedAt"]),
+    ],
+)
 internal data class LocalModelMetricEntity(
     @PrimaryKey val sampleId: String,
     val runId: String,
@@ -102,35 +110,22 @@ internal interface LocalModelMetricsDao {
     @Query("DELETE FROM local_model_metric_samples") fun clear()
 }
 
-@Database(entities = [LocalModelMetricEntity::class], version = 2, exportSchema = false)
-internal abstract class LocalModelMetricsDatabase : RoomDatabase() {
-    abstract fun dao(): LocalModelMetricsDao
+internal class LocalModelMetricsDatabase private constructor(
+    private val backing: NexoMetricsDatabase,
+) {
+    fun dao(): LocalModelMetricsDao = backing.localModelMetricsDao()
+
+    fun runInTransaction(body: () -> Unit) = backing.runInTransaction(Runnable { body() })
+
+    val openHelper get() = backing.openHelper
 
     companion object {
-        const val NAME = "nexo_local_model_metrics.db"
+        const val NAME: String = DatabaseRegistry.METRICS_DB_NAME
 
-        val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
-            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE local_model_metric_samples ADD COLUMN observedFirstTokenMs INTEGER")
-                db.execSQL("ALTER TABLE local_model_metric_samples ADD COLUMN engineFirstTokenMs INTEGER")
-                db.execSQL("ALTER TABLE local_model_metric_samples ADD COLUMN decodeRateSource TEXT")
-            }
-        }
+        fun get(context: Context): LocalModelMetricsDatabase =
+            LocalModelMetricsDatabase(NexoMetricsDatabase.get(context))
 
-        @Volatile private var instance: LocalModelMetricsDatabase? = null
-
-        fun get(context: Context): LocalModelMetricsDatabase = instance ?: synchronized(this) {
-            instance ?: Room.databaseBuilder(
-                context.applicationContext,
-                LocalModelMetricsDatabase::class.java,
-                NAME,
-            ).addMigrations(MIGRATION_1_2).build().also { instance = it }
-        }
-
-        @androidx.annotation.VisibleForTesting
-        internal fun closeForTests() = synchronized(this) {
-            instance?.close()
-            instance = null
-        }
+        @VisibleForTesting
+        internal fun closeForTests() = NexoMetricsDatabase.closeForTests()
     }
 }

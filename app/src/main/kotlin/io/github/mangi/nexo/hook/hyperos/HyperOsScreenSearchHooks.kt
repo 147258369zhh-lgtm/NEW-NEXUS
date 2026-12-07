@@ -8,6 +8,8 @@ import io.github.mangi.nexo.core.HookRegistrar
 import io.github.mangi.nexo.core.HookSupport
 import io.github.mangi.nexo.core.ModuleLogger
 import io.github.mangi.nexo.core.safeLogType
+import io.github.mangi.nexo.hook.HookCircuitGuards
+import io.github.zhh_lgtm.nexo.kernel.api.HookModuleId
 
 internal object HyperOsScreenSearchHooks {
     private const val SERVICE_CLASS = "com.xiaomi.voiceassistant.VoiceService"
@@ -40,12 +42,14 @@ internal object HyperOsScreenSearchHooks {
                 )
                 return@install
             }
-            intercept(
-                "hyperos.screen-search-service",
-                method,
-                "VoiceService.onStartCommand",
+            hooks.interceptGuarded(
+                moduleId = HookModuleId.XIAOAI_TAKEOVER,
+                id = "hyperos.screen-search-service",
+                executable = method,
+                description = "VoiceService.onStartCommand",
+                guard = HookCircuitGuards.hyperOsGesture,
             ) { chain ->
-                if (!HyperOsSearchTrigger.isEnabled()) return@intercept chain.proceed()
+                if (!HyperOsSearchTrigger.isEnabled()) return@interceptGuarded chain.proceed()
                 val intent = chain.getArg(0) as? Intent
                 val matches = try {
                     HyperOsScreenSearchRequest.matches(intent)
@@ -55,13 +59,13 @@ internal object HyperOsScreenSearchHooks {
                     }
                     false
                 }
-                if (!matches) return@intercept chain.proceed()
+                if (!matches) return@interceptGuarded chain.proceed()
                 val service = chain.getThisObject() as Service
                 if (!HyperOsSearchTrigger.trigger(service, hooks.logger)) {
                     hooks.logger.warnThrottled("hyperos_screen_search_dispatch_failed") {
                         "HyperOS: 导航识屏搜索请求未发出，回退小爱识屏"
                     }
-                    return@intercept chain.proceed()
+                    return@interceptGuarded chain.proceed()
                 }
                 finishHandledStart(service, chain.getArg(2) as Int, hooks.logger)
                 hooks.logger.debug { "HyperOS: 导航识屏请求已交给 Nexo" }

@@ -48,8 +48,7 @@ internal object McpTransportType {
 internal object McpExecutionTarget {
     const val ANDROID = "android"
     const val DEBIAN = "debian"
-    const val ALPINE = "alpine"
-    val values = setOf(ANDROID, DEBIAN, ALPINE)
+    val values = setOf(ANDROID, DEBIAN)
     val backends = setOf("chroot", "proot")
 }
 

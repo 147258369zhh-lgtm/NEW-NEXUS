@@ -88,7 +88,8 @@ internal class AgentFileOperations(private val backend: FileToolBackend) {
                     .put("start_line_reached", false).put("truncated", true).put("stop_reason", "scan_limit")
             }
         }
-        val chunk = textReader.read(stat, offset, maxBytes.coerceAtMost(16_000))
+        val maxReadBytes = FileToolTextReader.maxReadLimitBytes()
+        val chunk = textReader.read(stat, offset, maxBytes.coerceAtMost(maxReadBytes))
         var end = chunk.text.length
         var newlineCount = 0
         for (index in chunk.text.indices) {

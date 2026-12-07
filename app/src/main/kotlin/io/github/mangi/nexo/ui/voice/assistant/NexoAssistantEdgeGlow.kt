@@ -3,7 +3,7 @@ package io.github.mangi.nexo.ui.voice.assistant
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -15,6 +15,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -57,164 +58,172 @@ internal fun NexoAssistantEdgeGlow(
     modifier: Modifier = Modifier,
 ) {
     var entranceNotified by remember { mutableStateOf(false) }
-    var firstWakeComplete by remember { mutableStateOf(false) }
+    val firstWakeCompleteState = remember { mutableStateOf(false) }
     val entranceFinished by rememberUpdatedState(onEntranceFinished)
     val opacity = animateFloatAsState(
-        targetValue = if (active || !firstWakeComplete) 1f else 0f,
-        animationSpec = tween(if (active || !firstWakeComplete) 110 else 200),
+        targetValue = if (active || !firstWakeCompleteState.value) 1f else 0f,
+        animationSpec = tween(if (active || !firstWakeCompleteState.value) 110 else 200),
         label = "assistant_edge_glow",
     )
-    var seconds by remember { mutableFloatStateOf(0f) }
+    val secondsState = remember { mutableFloatStateOf(0f) }
     val clock = remember { longArrayOf(0L) }
     LaunchedEffect(active) {
-        if (!active && firstWakeComplete) return@LaunchedEffect
+        if (!active && firstWakeCompleteState.value) return@LaunchedEffect
         while (isActive) {
             withFrameNanos { now ->
                 if (clock[0] == 0L) clock[0] = now
-                seconds = (now - clock[0]) / 1_000_000_000f
-                if (!entranceNotified && seconds >= wakeHandoffSeconds) {
+                val sec = (now - clock[0]) / 1_000_000_000f
+                secondsState.floatValue = sec
+                if (!entranceNotified && sec >= wakeHandoffSeconds) {
                     entranceNotified = true
                     entranceFinished()
                 }
-                if (!firstWakeComplete && seconds >= entranceDurationSeconds) {
-                    firstWakeComplete = true
+                if (!firstWakeCompleteState.value && sec >= entranceDurationSeconds) {
+                    firstWakeCompleteState.value = true
                 }
             }
-            if (!active && firstWakeComplete) break
+            if (!active && firstWakeCompleteState.value) break
         }
     }
-    Canvas(modifier.fillMaxSize()) {
-        val alpha = opacity.value
-        if (alpha <= 0f) return@Canvas
-        val width = size.width
-        val height = size.height
-        val wakeEntry = !firstWakeComplete && height > width
-        val powerOrigin = Offset(width, height * POWER_BUTTON_HEIGHT_RATIO)
-        val edgeProgress = ((seconds - EDGE_TRAIL_START_SECONDS) /
-            (edgeArrivalSeconds - EDGE_TRAIL_START_SECONDS)).coerceIn(0f, 1f)
-        val bottomEntry = if (wakeEntry) {
-            ((seconds - edgeArrivalSeconds) / BOTTOM_REVEAL_SECONDS).coerceIn(0f, 1f)
-        } else {
-            1f
-        }
-
-        if (wakeEntry && seconds < POWER_HALO_END_SECONDS) {
-            val earlyProgress = (seconds / POWER_HALO_HOLD_SECONDS).coerceIn(0f, 1f)
-            val lateProgress = haloEasing.transform(
-                ((seconds - POWER_HALO_HOLD_SECONDS) /
-                    (POWER_HALO_END_SECONDS - POWER_HALO_HOLD_SECONDS)).coerceIn(0f, 1f),
-            )
-            val haloSpace = if (seconds < POWER_HALO_HOLD_SECONDS) {
-                200f + 650f * earlyProgress
-            } else {
-                850f + 950f * lateProgress
+    val glowDrawMod = remember(opacity, secondsState, firstWakeCompleteState) {
+        Modifier.drawWithCache {
+            val width = size.width
+            val height = size.height
+            val glowHeight = (90f * density).coerceAtLeast(1f)
+            val edgeHeadRadius = (23f * density).coerceAtLeast(1f)
+            val edgeHeadBrush = Brush.radialGradient(edgeHeadColors, center = Offset.Zero, radius = edgeHeadRadius)
+            val bottomGlowBrushes = Array(bottomGlowColors.size) { index ->
+                Brush.radialGradient(bottomGlowColors[index], center = Offset.Zero, radius = glowHeight)
             }
-            val haloFeather = if (seconds < POWER_HALO_HOLD_SECONDS) {
-                150f + 50f * earlyProgress
-            } else {
-                200f + 1000f * lateProgress
-            }
+            val bottomLineBrush = Brush.horizontalGradient(bottomLineColors, startX = 0f, endX = width.coerceAtLeast(1f))
+            val powerOrigin = Offset(width, height * POWER_BUTTON_HEIGHT_RATIO)
             val radiusScale = density / 3f
-            val radius = (haloSpace + haloFeather) * radiusScale
-            val centerYProgress = haloEasing.transform((seconds / POWER_HALO_MOVE_SECONDS).coerceIn(0f, 1f))
-            val center = Offset(
-                width * 1.325f,
-                powerOrigin.y + (height * 0.5f - powerOrigin.y) * 0.6f * centerYProgress,
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0f to powerWashColor,
-                        haloSpace / (haloSpace + haloFeather) to powerWashColor,
-                        1f to Color.Transparent,
-                    ),
-                    center = center,
-                    radius = radius,
-                ),
-                center = center,
-                radius = radius,
-                alpha = alpha * (if (seconds < POWER_HALO_HOLD_SECONDS) 1f else 1f - lateProgress),
-            )
-        }
-        if (wakeEntry && seconds >= EDGE_TRAIL_START_SECONDS && seconds < edgeArrivalSeconds + 0.10f) {
-            val travel = 1f - (1f - edgeProgress) * (1f - edgeProgress)
-            val headY = powerOrigin.y + (height - powerOrigin.y) * travel
-            val tailY = (headY - height * 0.43f).coerceAtLeast(powerOrigin.y - height * 0.04f)
-            val trailFade = (1f - (seconds - edgeArrivalSeconds) / 0.10f).coerceIn(0f, 1f)
-            drawLine(
-                brush = Brush.verticalGradient(
-                    edgeTrailColors,
-                    startY = tailY,
-                    endY = headY.coerceAtLeast(tailY + 1f),
-                ),
-                start = Offset(width - 2f * density, tailY),
-                end = Offset(width - 2f * density, headY),
-                strokeWidth = 18f * density,
-                alpha = alpha * trailFade * 0.38f,
-            )
-            drawLine(
-                brush = Brush.verticalGradient(
-                    edgeCoreColors,
-                    startY = tailY,
-                    endY = headY.coerceAtLeast(tailY + 1f),
-                ),
-                start = Offset(width - 2f * density, tailY),
-                end = Offset(width - 2f * density, headY),
-                strokeWidth = 4f * density,
-                alpha = alpha * trailFade * 0.85f,
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = edgeHeadColors,
-                    center = Offset(width, headY),
-                    radius = 23f * density,
-                ),
-                center = Offset(width, headY),
-                radius = 23f * density,
-                alpha = alpha * trailFade * 0.60f,
-            )
-        }
-
-        if (bottomEntry <= 0f) return@Canvas
-        val drift = sin(seconds * 0.85f) * 0.02f
-        val glowHeight = 90f * density
-        val revealLeft = width * (1f - bottomEntry)
-        clipRect(left = revealLeft, top = height - glowHeight, right = width, bottom = height) {
-            for (index in bottomGlowColors.indices) {
-                val centerX = when (index) {
-                    0 -> (0.08f + drift) * width
-                    1 -> (0.52f - drift * 0.5f) * width
-                    else -> (0.86f + drift) * width
+            val trailX = width - 2f * density
+            val lineY = height - 2f * density
+            onDrawBehind {
+                if (width <= 1f || height <= 1f) return@onDrawBehind
+                val alpha = opacity.value
+                if (alpha <= 0f) return@onDrawBehind
+                val seconds = secondsState.floatValue
+                val wakeEntry = !firstWakeCompleteState.value && height > width
+                val edgeProgress = ((seconds - EDGE_TRAIL_START_SECONDS) /
+                    (edgeArrivalSeconds - EDGE_TRAIL_START_SECONDS)).coerceIn(0f, 1f)
+                val bottomEntry = if (wakeEntry) {
+                    ((seconds - edgeArrivalSeconds) / BOTTOM_REVEAL_SECONDS).coerceIn(0f, 1f)
+                } else {
+                    1f
                 }
-                val center = Offset(centerX, height)
-                val horizontalRadius = width * (if (index == 1) 0.42f else 0.30f)
-                withTransform({ scale(horizontalRadius / glowHeight, 1f, pivot = center) }) {
+
+                if (wakeEntry && seconds < POWER_HALO_END_SECONDS) {
+                    val earlyProgress = (seconds / POWER_HALO_HOLD_SECONDS).coerceIn(0f, 1f)
+                    val lateProgress = haloEasing.transform(
+                        ((seconds - POWER_HALO_HOLD_SECONDS) /
+                            (POWER_HALO_END_SECONDS - POWER_HALO_HOLD_SECONDS)).coerceIn(0f, 1f),
+                    )
+                    val haloSpace = if (seconds < POWER_HALO_HOLD_SECONDS) {
+                        200f + 650f * earlyProgress
+                    } else {
+                        850f + 950f * lateProgress
+                    }
+                    val haloFeather = if (seconds < POWER_HALO_HOLD_SECONDS) {
+                        150f + 50f * earlyProgress
+                    } else {
+                        200f + 1000f * lateProgress
+                    }
+                    val radius = (haloSpace + haloFeather) * radiusScale
+                    val centerYProgress = haloEasing.transform((seconds / POWER_HALO_MOVE_SECONDS).coerceIn(0f, 1f))
+                    val center = Offset(
+                        width * 1.325f,
+                        powerOrigin.y + (height * 0.5f - powerOrigin.y) * 0.6f * centerYProgress,
+                    )
                     drawCircle(
                         brush = Brush.radialGradient(
-                            colors = bottomGlowColors[index],
+                            colorStops = arrayOf(
+                                0f to powerWashColor,
+                                haloSpace / (haloSpace + haloFeather) to powerWashColor,
+                                1f to Color.Transparent,
+                            ),
                             center = center,
-                            radius = glowHeight,
+                            radius = radius,
                         ),
                         center = center,
-                        radius = glowHeight,
-                        alpha = alpha * bottomEntry,
+                        radius = radius,
+                        alpha = alpha * (if (seconds < POWER_HALO_HOLD_SECONDS) 1f else 1f - lateProgress),
+                    )
+                }
+                if (wakeEntry && seconds >= EDGE_TRAIL_START_SECONDS && seconds < edgeArrivalSeconds + 0.10f) {
+                    val travel = 1f - (1f - edgeProgress) * (1f - edgeProgress)
+                    val headY = powerOrigin.y + (height - powerOrigin.y) * travel
+                    val tailY = (headY - height * 0.43f).coerceAtLeast(powerOrigin.y - height * 0.04f)
+                    val trailFade = (1f - (seconds - edgeArrivalSeconds) / 0.10f).coerceIn(0f, 1f)
+                    drawLine(
+                        brush = Brush.verticalGradient(
+                            edgeTrailColors,
+                            startY = tailY,
+                            endY = headY.coerceAtLeast(tailY + 1f),
+                        ),
+                        start = Offset(trailX, tailY),
+                        end = Offset(trailX, headY),
+                        strokeWidth = 18f * density,
+                        alpha = alpha * trailFade * 0.38f,
+                    )
+                    drawLine(
+                        brush = Brush.verticalGradient(
+                            edgeCoreColors,
+                            startY = tailY,
+                            endY = headY.coerceAtLeast(tailY + 1f),
+                        ),
+                        start = Offset(trailX, tailY),
+                        end = Offset(trailX, headY),
+                        strokeWidth = 4f * density,
+                        alpha = alpha * trailFade * 0.85f,
+                    )
+                    withTransform({ translate(left = width, top = headY) }) {
+                        drawCircle(
+                            brush = edgeHeadBrush,
+                            center = Offset.Zero,
+                            radius = edgeHeadRadius,
+                            alpha = alpha * trailFade * 0.60f,
+                        )
+                    }
+                }
+
+                if (bottomEntry <= 0f) return@onDrawBehind
+                val drift = sin(seconds * 0.85f) * 0.02f
+                val revealLeft = width * (1f - bottomEntry)
+                clipRect(left = revealLeft, top = height - glowHeight, right = width, bottom = height) {
+                    for (index in bottomGlowBrushes.indices) {
+                        val centerX = when (index) {
+                            0 -> (0.08f + drift) * width
+                            1 -> (0.52f - drift * 0.5f) * width
+                            else -> (0.86f + drift) * width
+                        }
+                        val horizontalRadius = width * (if (index == 1) 0.42f else 0.30f)
+                        withTransform({
+                            translate(left = centerX, top = height)
+                            scale(scaleX = horizontalRadius / glowHeight, scaleY = 1f, pivot = Offset.Zero)
+                        }) {
+                            drawCircle(
+                                brush = bottomGlowBrushes[index],
+                                center = Offset.Zero,
+                                radius = glowHeight,
+                                alpha = alpha * bottomEntry,
+                            )
+                        }
+                    }
+                }
+                val entryLineFade = (1f - (seconds - bottomRevealEndSeconds) / 0.24f).coerceIn(0f, 1f)
+                if (entryLineFade > 0f) {
+                    drawLine(
+                        brush = bottomLineBrush,
+                        start = Offset(revealLeft, lineY),
+                        end = Offset(width + 2f * density, lineY),
+                        strokeWidth = 3.5f * density,
+                        alpha = alpha * bottomEntry * entryLineFade * 0.8f,
                     )
                 }
             }
         }
-        val entryLineFade = (1f - (seconds - bottomRevealEndSeconds) / 0.24f).coerceIn(0f, 1f)
-        if (entryLineFade > 0f) {
-            drawLine(
-                brush = Brush.horizontalGradient(
-                    bottomLineColors,
-                    startX = 0f,
-                    endX = width,
-                ),
-                start = Offset(revealLeft, height - 2f * density),
-                end = Offset(width + 2f * density, height - 2f * density),
-                strokeWidth = 3.5f * density,
-                alpha = alpha * bottomEntry * entryLineFade * 0.8f,
-            )
-        }
     }
+    Spacer(modifier.fillMaxSize().then(glowDrawMod))
 }

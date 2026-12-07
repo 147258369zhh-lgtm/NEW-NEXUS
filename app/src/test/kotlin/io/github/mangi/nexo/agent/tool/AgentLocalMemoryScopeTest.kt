@@ -32,14 +32,14 @@ class AgentLocalMemoryScopeTest {
         AgentMemoryRepository.resetForTests(context)
         SettingsDataStore.init(context)
         LearningDatabase.closeForTests()
-        context.deleteDatabase("nexo_learning.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         try {
             AgentMemoryRepository.setEnabled(true)
             for (scope in listOf(AgentMemoryScope.GLOBAL, current, project)) AgentMemoryRepository.replaceAll(scope, original)
             block()
         } finally {
             LearningDatabase.closeForTests()
-            context.deleteDatabase("nexo_learning.db")
+            io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
             for (scope in listOf(AgentMemoryScope.GLOBAL, current, project)) AgentMemoryRepository.replaceAll(scope, "")
             AgentMemoryRepository.resetForTests(context)
         }
@@ -78,7 +78,7 @@ class AgentLocalMemoryScopeTest {
         assertTrue(MemoryReviewRepository.open(context).active(listOf(current)).isEmpty())
     }
 
-    private fun request(executor: AgentLocalTools, name: String, args: JSONObject): JSONObject {
+    private suspend fun request(executor: AgentLocalTools, name: String, args: JSONObject): JSONObject {
         if (name == "memory_write") args.put("topic", "项目验收约定").put("content", content)
             .put("evidence", "请将项目验收约定记录为离线使用小样例完成验证。").put("kind", "stated")
         return JSONObject(executor.execute(AgentModelClient.ToolCall(name, name, args.toString())).content)

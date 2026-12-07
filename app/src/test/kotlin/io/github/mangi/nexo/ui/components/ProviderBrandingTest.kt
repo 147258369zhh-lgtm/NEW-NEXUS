@@ -1,8 +1,16 @@
 package io.github.mangi.nexo.ui.components
 
 import io.github.mangi.nexo.R
+import io.github.mangi.nexo.data.model.CustomProviderSetting
+import io.github.mangi.nexo.data.model.EmbeddedMagpieConnection
+import io.github.mangi.nexo.data.model.Model
+import io.github.mangi.nexo.data.model.ModelSource
+import io.github.mangi.nexo.data.model.OpenAiCompatibleProviderSetting
 import io.github.mangi.nexo.data.model.ProviderSourceTypes
+import io.github.mangi.nexo.data.provider.BuiltinProviders
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -74,5 +82,135 @@ class ProviderBrandingTest {
             modelOrProviderBrandLogoRes("vendor/unknown-chat", ProviderSourceTypes.BAILIAN),
         )
         assertNull(modelOrProviderBrandLogoRes("vendor/unknown-chat", ProviderSourceTypes.CUSTOM))
+    }
+
+    @Test
+    fun resolvesEveryMagpieOAuthAndCnAccountToDedicatedBrandLogo() {
+        val oauthAndCnCases = mapOf(
+            // Overseas OAuth / device-code accounts
+            "codex" to R.drawable.provider_logo_openai,
+            "codex-oauth" to R.drawable.provider_logo_openai,
+            "codex-device" to R.drawable.provider_logo_openai,
+            "chatgpt-api" to R.drawable.provider_logo_openai,
+            "copilot" to R.drawable.brand_logo_github_copilot,
+            "gemini" to R.drawable.model_logo_gemini,
+            "antigravity" to R.drawable.brand_logo_antigravity,
+            "claude" to R.drawable.model_logo_claude,
+            "grok" to R.drawable.model_logo_grok,
+            // CN software accounts
+            "workbuddy" to R.drawable.brand_logo_workbuddy,
+            "workbuddy-ai" to R.drawable.brand_logo_workbuddy,
+            "trae-cn" to R.drawable.brand_logo_trae,
+            "trae-cn-ent" to R.drawable.brand_logo_trae,
+            "qoder-cn" to R.drawable.brand_logo_qoder,
+            "qoder" to R.drawable.brand_logo_qoder,
+            "qwenwork" to R.drawable.model_logo_qwen,
+            "mimo-app" to R.drawable.provider_logo_mimo,
+            "zcode" to R.drawable.model_logo_zai,
+            "zcode-bigmodel" to R.drawable.model_logo_zai,
+            "zcode-zai" to R.drawable.model_logo_zai,
+        )
+
+        oauthAndCnCases.forEach { (idOrAgent, expectedLogo) ->
+            val actual = magpieBrandLogoRes(idOrAgent)
+            assertEquals(idOrAgent, expectedLogo, actual)
+            assertNotEquals("$idOrAgent should not fall back to generic magpie logo", R.drawable.brand_logo_magpie, actual)
+        }
+        assertEquals(R.drawable.brand_logo_github_copilot, magpieBrandLogoRes("  COPILOT  "))
+    }
+
+    @Test
+    fun resolvesEveryMajorMagpiePresetToRealBrandLogo() {
+        val presetCases = mapOf(
+            "deepseek" to R.drawable.provider_logo_deepseek,
+            "moonshot-cn" to R.drawable.provider_logo_kimi,
+            "kimi-code-cn" to R.drawable.provider_logo_kimi,
+            "zhipu" to R.drawable.model_logo_zai,
+            "minimax-cn" to R.drawable.provider_logo_minimax,
+            "stepfun-cn" to R.drawable.provider_logo_stepfun,
+            "xiaomi" to R.drawable.provider_logo_mimo,
+            "longcat" to R.drawable.brand_logo_longcat,
+            "baidu-qianfan" to R.drawable.brand_logo_baidu,
+            "tencent-cloud" to R.drawable.model_logo_hunyuan,
+            "huaweicloud" to R.drawable.brand_logo_huawei,
+            "volcengine" to R.drawable.model_logo_doubao,
+            "volcengine-decision" to R.drawable.model_logo_doubao,
+            "meta" to R.drawable.model_logo_meta,
+            "mistral" to R.drawable.model_logo_mistral,
+            "qwen-cn" to R.drawable.model_logo_qwen,
+            "qwen-token-plan" to R.drawable.model_logo_qwen,
+            "bailian-token-plan" to R.drawable.provider_logo_bailian,
+            "bailian-decision" to R.drawable.provider_logo_bailian,
+            "bailian" to R.drawable.provider_logo_bailian,
+            "siliconflow" to R.drawable.provider_logo_siliconflow,
+            "modelscope" to R.drawable.brand_logo_modelscope,
+            "302ai" to R.drawable.brand_logo_302ai,
+            "aihubmix" to R.drawable.brand_logo_aihubmix,
+            "cherryin" to R.drawable.brand_logo_cherryin,
+            "yylx" to R.drawable.brand_logo_yylx,
+            "openai" to R.drawable.provider_logo_openai,
+            "anthropic" to R.drawable.model_logo_claude,
+            "google" to R.drawable.model_logo_gemini,
+            "openrouter" to R.drawable.provider_logo_openrouter,
+            "magpie" to R.drawable.brand_logo_magpie,
+            "gateway" to R.drawable.brand_logo_magpie,
+        )
+
+        presetCases.forEach { (presetId, expectedLogo) ->
+            assertEquals(presetId, expectedLogo, magpieBrandLogoRes(presetId))
+        }
+        assertEquals(R.drawable.brand_logo_magpie, magpieBrandLogoRes("unknown-custom-relay"))
+    }
+
+    @Test
+    fun resolvesMagpieGatewayLocalRuntimeAndBuiltInProviders() {
+        assertEquals(R.drawable.brand_logo_magpie, providerBrandLogoRes("magpie"))
+        assertEquals(R.drawable.brand_logo_magpie, providerBrandLogoRes("MAGPIE"))
+        assertEquals(R.drawable.brand_logo_local, providerBrandLogoRes("local"))
+
+        val gateway = OpenAiCompatibleProviderSetting(
+            id = EmbeddedMagpieConnection.GATEWAY_PROVIDER_ID,
+            name = "喜鹊网关 · Magpie",
+            baseUrl = EmbeddedMagpieConnection.GATEWAY_DEFAULT_BASE_URL,
+            endpointMode = EmbeddedMagpieConnection.GATEWAY_MODE,
+        )
+        assertEquals(R.drawable.brand_logo_magpie, providerBrandLogoRes(gateway))
+
+        val embeddedRelay = OpenAiCompatibleProviderSetting(
+            id = "relay-1",
+            name = "Magpie Relay",
+            baseUrl = "https://relay.example.com/v1",
+            endpointMode = EmbeddedMagpieConnection.MODE,
+        )
+        assertEquals(R.drawable.brand_logo_magpie, providerBrandLogoRes(embeddedRelay))
+
+        val magpieLocalHost = CustomProviderSetting(
+            id = "custom-magpie",
+            name = "Magpie Local",
+            baseUrl = "https://magpie.local/v1",
+        )
+        assertEquals(R.drawable.brand_logo_magpie, providerBrandLogoRes(magpieLocalHost))
+
+        val localRuntime = CustomProviderSetting(
+            id = "nexo-local-model-runtime-gguf",
+            name = "本地模型运行时",
+            baseUrl = "http://127.0.0.1:9380/v1",
+            models = listOf(Model(id = "m1", modelId = "qwen3-1.7b", displayName = "Qwen3", source = ModelSource.LOCAL)),
+        )
+        assertEquals(R.drawable.brand_logo_local, providerBrandLogoRes(localRuntime))
+
+        val builtinLogos = BuiltinProviders.PROVIDERS.map { provider ->
+            val logo = providerBrandLogoRes(provider)
+            assertNotNull(provider.id, logo)
+            logo
+        }
+        assertEquals(BuiltinProviders.PROVIDERS.size, builtinLogos.toSet().size)
+
+        val unknownRemote = CustomProviderSetting(
+            id = "custom-remote",
+            name = "Unknown Remote",
+            baseUrl = "https://api.example.com/v1",
+        )
+        assertNull(providerBrandLogoRes(unknownRemote))
     }
 }

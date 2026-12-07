@@ -44,6 +44,7 @@ object OpenAiResponsesRequest {
     }
 
     private fun buildInput(messages: JSONArray): JSONArray = JSONArray().also { input ->
+        val lastObjectIndex = (messages.length() - 1 downTo 0).firstOrNull { messages.optJSONObject(it) != null } ?: -1
         for (index in 0 until messages.length()) {
             val message = messages.optJSONObject(index) ?: continue
             ResponsesEphemeralState.outputItems(message)?.let { items ->
@@ -57,8 +58,24 @@ object OpenAiResponsesRequest {
                         .put("call_id", message.optString("tool_call_id"))
                         .put("output", message.optString("content")),
                 )
-                "assistant" -> appendAssistantInput(input, message)
-                "system", "developer" -> Unit
+                "assistant" -> {
+                    val isInjected = message.optBoolean("_nexo_prompt_injection")
+                    if (!isInjected || index == lastObjectIndex) {
+                        appendAssistantInput(input, message)
+                    }
+                }
+                "developer" -> {
+                    val text = providerMessageText(message.opt("content")).trim()
+                    if (text.isNotEmpty()) {
+                        input.put(
+                            JSONObject()
+                                .put("type", "message")
+                                .put("role", "developer")
+                                .put("content", text),
+                        )
+                    }
+                }
+                "system" -> Unit
                 else -> input.put(
                     JSONObject()
                         .put("type", "message")

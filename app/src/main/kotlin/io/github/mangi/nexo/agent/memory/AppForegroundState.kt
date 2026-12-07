@@ -17,9 +17,15 @@ internal object AppForegroundState {
     fun install(app: Application) {
         app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityResumed(activity: Activity) {
-                resumed.incrementAndGet()
+                val count = resumed.incrementAndGet()
                 // A foreground visit is user activity: restart the idle quiet window.
                 runCatching { MemoryAutomationSettingsStore.touch(activity.applicationContext) }
+                if (count == 1) {
+                    runCatching {
+                        io.github.mangi.nexo.agent.accessibility.RootAccessibilityRecovery
+                            .onUserForeground(activity.applicationContext)
+                    }
+                }
             }
 
             override fun onActivityPaused(activity: Activity) {

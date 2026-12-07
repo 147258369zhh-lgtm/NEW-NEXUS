@@ -42,7 +42,7 @@ internal object MeetingDirectMedia {
         // The room composable can disappear while the Runtime is waiting for approval or a provider.
         scope.launch {
             try {
-                val result = AgentExecutionPort.run(app, request, onEvent = {}, controller = controller)
+                val result = AgentExecutionPort.runSuspend(app, request, onEvent = {}, controller = controller)
                 if (result.contextSnapshotRef.isBlank() && result.runId == request.runId) {
                     consume(app, AgentRuntimeClient(app, AndroidAgentLogger), subject, result)
                 }

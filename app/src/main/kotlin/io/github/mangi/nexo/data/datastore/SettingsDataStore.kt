@@ -332,9 +332,31 @@ internal object SettingsDataStore {
         )
     }
 
+    fun agentProtectedPackagesFlow(): Flow<Set<String>> {
+        ensureInitialized()
+        return dataStore.data
+            .catch { cause -> if (cause is IOException) emit(emptyPreferences()) else throw cause }
+            .map { prefs ->
+                prefs[AGENT_PROTECTED_PACKAGES].orEmpty()
+                    .mapNotNull { it.trim().lowercase().takeIf(String::isNotEmpty) }
+                    .toSet()
+            }
+            .distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
+    }
+
+    suspend fun agentProtectedPackages(): Set<String> = agentProtectedPackagesFlow().first()
+
+    suspend fun setAgentProtectedPackages(packages: Set<String>) {
+        ensureInitialized()
+        val normalized = packages.mapNotNull { it.trim().lowercase().takeIf(String::isNotEmpty) }.toSet()
+        dataStore.edit { it[AGENT_PROTECTED_PACKAGES] = normalized }
+    }
+
     private val AGENT_PERMISSION_REVISION = androidx.datastore.preferences.core.longPreferencesKey("agent_permission_revision_v1")
     private val AGENT_PERMISSION_SMART_RESTRICTION = androidx.datastore.preferences.core.longPreferencesKey("agent_permission_smart_restriction_v1")
     private val AGENT_PERMISSION_MANUAL_RESTRICTION = androidx.datastore.preferences.core.longPreferencesKey("agent_permission_manual_restriction_v1")
+    private val AGENT_PROTECTED_PACKAGES = androidx.datastore.preferences.core.stringSetPreferencesKey("agent_protected_packages_v1")
 
     private const val STORE_NAME = "nexo_settings"
 
@@ -397,6 +419,10 @@ internal object SettingsDataStore {
 
     @Synchronized
     fun init(context: Context) {
+        val processName = runCatching { android.app.Application.getProcessName() }.getOrNull()
+        check(!io.github.mangi.nexo.AppProcessPolicy.isSecondaryProcess(processName)) {
+            "SettingsDataStore.init(context) must only be called in the main process (process=$processName)"
+        }
         val application = context.applicationContext
         val file = application.preferencesDataStoreFile(STORE_NAME)
         val path = file.absolutePath
@@ -622,18 +648,18 @@ internal object SettingsDataStore {
     private fun Preferences.toAppearanceSettings(): AppearanceSettings {
         val base = this[APPEARANCE_DIY_SNAPSHOT_JSON]?.let { raw ->
             val migratedRaw = raw
-                .replace("\"GLASS_BADGE\"", "\"DUOTONE\"")
-                .replace("\"SOLID_BADGE\"", "\"DUOTONE\"")
-                .replace("\"MINIMAL\"", "\"DUOTONE\"")
-                .replace("\"DOPAMINE_CLASH\"", "\"CLASSIC_WARM_HARMONY\"")
-                .replace("\"NEON_PRISM\"", "\"CLASSIC_CRYSTAL_RELIEF\"")
-                .replace("\"CANDY_POP\"", "\"CLASSIC_CRYSTAL_RELIEF\"")
-                .replace("\"NOTO_SERIF_SC\"", "\"SYSTEM\"")
-                .replace("\"FANGSONG_GB2312\"", "\"SYSTEM\"")
-                .replace("\"KAITI_GB2312\"", "\"SYSTEM\"")
-                .replace("\"YOUYUAN\"", "\"SANS_CLEAN_SQUARE\"")
-                .replace("\"HUMANIST\"", "\"SANS_GEOMETRIC_STD\"")
-                .replace("\"EDITORIAL\"", "\"SYSTEM\"")
+                .replace("\"iconStyle\":\"GLASS_BADGE\"", "\"iconStyle\":\"DUOTONE\"")
+                .replace("\"iconStyle\":\"SOLID_BADGE\"", "\"iconStyle\":\"DUOTONE\"")
+                .replace("\"iconStyle\":\"MINIMAL\"", "\"iconStyle\":\"DUOTONE\"")
+                .replace("\"iconStyle\":\"DOPAMINE_CLASH\"", "\"iconStyle\":\"CLASSIC_WARM_HARMONY\"")
+                .replace("\"iconStyle\":\"NEON_PRISM\"", "\"iconStyle\":\"CLASSIC_CRYSTAL_RELIEF\"")
+                .replace("\"iconStyle\":\"CANDY_POP\"", "\"iconStyle\":\"CLASSIC_CRYSTAL_RELIEF\"")
+                .replace("\"NOTO_SERIF_SC\"", "\"OPPO_SANS\"")
+                .replace("\"FANGSONG_GB2312\"", "\"OPPO_SANS\"")
+                .replace("\"KAITI_GB2312\"", "\"OPPO_SANS\"")
+                .replace("\"YOUYUAN\"", "\"OPPO_SANS\"")
+                .replace("\"HUMANIST\"", "\"HARMONYOS_SANS\"")
+                .replace("\"EDITORIAL\"", "\"OPPO_SANS\"")
             runCatching { speechJson.decodeFromString<AppearanceSettings>(migratedRaw) }.getOrNull()
         } ?: AppearanceSettings()
         return base.copy(

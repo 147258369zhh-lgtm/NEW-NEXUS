@@ -33,7 +33,7 @@ class MeetingToolActivityTest {
     }
 
     @Test fun sensitiveToolPreviewsAndNestedSubagentProgressNeverEnterTheArchive() {
-        listOf("mcp_remote_query", "read_sms_code", "memory_get").forEach { name ->
+        listOf("wifi_credentials", "read_sms_code", "search_contacts", "get_clipboard").forEach { name ->
             val tool = MeetingToolActivity("run", 1, "call", false, name, MeetingToolPhase.SUCCESS,
                 arguments = "private arguments", command = "private command", result = "private result", imageCount = 2).durable()
             assertEquals("", tool.arguments)

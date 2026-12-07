@@ -3,6 +3,7 @@ package io.github.mangi.nexo.ui.screens.memory
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -17,6 +18,9 @@ import io.github.mangi.nexo.agent.memory.NexoMemoryWorkspace
 import io.github.mangi.nexo.ui.components.*
 import io.github.zhh_lgtm.nexo.memory.AgentMemoryScope
 import io.github.zhh_lgtm.nexo.memory.AgentMemoryScopeType
+import io.github.zhh_lgtm.nexo.memory.LayeredMemoryRouting
+import io.github.zhh_lgtm.nexo.memory.MemoryDomain
+import io.github.zhh_lgtm.nexo.memory.MemoryTier
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -28,15 +32,15 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal enum class MemoryWorkspacePage(val title: String) {
     Home("记忆与自学习"), Persona("人格设定"), Roles("角色档案"), Layer("分层记忆"), Project("项目记忆"),
-    Learning("自学习"), Skills("自学 Skill"), Sources("历史与导入"), Document("旧 MEMORY.md"), Import("导入记忆"),
+    Learning("自学习"), Skills("Skill 进化与版本"), Sources("历史与导入"), Document("旧 MEMORY.md"), Import("导入记忆"),
     Settings("自动学习设置"), Library("全部记忆"), Review("待确认记忆"), Usage("使用记录"), Jobs("写入动态"),
 }
 
 internal enum class MemoryWorkspaceLayer(val title: String, val summary: String, val icon: ImageVector) {
-    Personal("个人记忆", "全局事实与偏好", Icons.Rounded.PersonOutline),
-    Project("项目记忆", "按项目保留约定与结论", Icons.Rounded.FolderOpen),
-    Working("工作记忆", "会话、会议和任务的上下文", Icons.Rounded.Forum),
-    Experience("知识与经验", "从实际结果积累，保留适用范围", Icons.Rounded.Lightbulb),
+    Personal("个人长期记忆", "长期事实、偏好与身份设定", Icons.Rounded.PersonOutline),
+    Project("项目记忆", "按项目沉淀架构、约定与结论", Icons.Rounded.FolderOpen),
+    Episodic("情景与事件", "每日情景胶囊与重要时间线事件", Icons.Rounded.EventNote),
+    Working("工作与经验", "会话上下文、任务进展与可复用经验", Icons.Rounded.Lightbulb),
 }
 
 internal fun memoryWorkspaceScopeType(key: String): AgentMemoryScopeType? = when (key) {
@@ -44,12 +48,36 @@ internal fun memoryWorkspaceScopeType(key: String): AgentMemoryScopeType? = when
     else -> AgentMemoryScope.fromPath(key.substringBefore(':'), key.substringAfter(':', ""))?.type
 }
 
+/**
+ * Unified CoALA 4-tier classifier using both `scope` and `layer`/`domain`/`tier`:
+ * 1. Personal (`个人长期记忆`): global durable facts/preferences/identity/knowledge
+ * 2. Project (`项目记忆`): `project:*` scope OR `layer == "project"` OR `domain == "project"`
+ * 3. Episodic (`情景与事件`): `layer == "episodic"` OR global `event`/`l3_event`
+ * 4. Working (`工作与经验`): active session/meeting/task working notes + procedural `experience` lessons
+ */
 internal fun MemoryEntry.workspaceLayer(): MemoryWorkspaceLayer? {
     val scopeType = memoryWorkspaceScopeType(scope) ?: return null
-    return if (layer == "experience") MemoryWorkspaceLayer.Experience else when (scopeType) {
-        AgentMemoryScopeType.GLOBAL -> MemoryWorkspaceLayer.Personal
-        AgentMemoryScopeType.PROJECT -> MemoryWorkspaceLayer.Project
-        AgentMemoryScopeType.CONVERSATION, AgentMemoryScopeType.MEETING, AgentMemoryScopeType.TASK -> MemoryWorkspaceLayer.Working
+    val normLayer = layer.trim().lowercase()
+    val normDomain = domain.trim().lowercase()
+    val normTier = tier.trim().lowercase()
+    return when {
+        normLayer == LayeredMemoryRouting.EXPERIENCE || normDomain == MemoryDomain.EXPERIENCE.wire ->
+            MemoryWorkspaceLayer.Working
+        normLayer == LayeredMemoryRouting.EPISODIC ||
+            (scopeType == AgentMemoryScopeType.GLOBAL &&
+                (normDomain == MemoryDomain.EVENT.wire || normTier == MemoryTier.L3_EVENT.wire) &&
+                normLayer != "working" && normLayer != "task") ->
+            MemoryWorkspaceLayer.Episodic
+        scopeType == AgentMemoryScopeType.PROJECT ||
+            normLayer == "project" ||
+            normDomain == MemoryDomain.PROJECT.wire ->
+            MemoryWorkspaceLayer.Project
+        normLayer == "working" || normLayer == "task" ||
+            scopeType in setOf(AgentMemoryScopeType.CONVERSATION, AgentMemoryScopeType.MEETING, AgentMemoryScopeType.TASK) ->
+            MemoryWorkspaceLayer.Working
+        scopeType == AgentMemoryScopeType.GLOBAL ->
+            MemoryWorkspaceLayer.Personal
+        else -> MemoryWorkspaceLayer.Working
     }
 }
 
@@ -98,7 +126,7 @@ internal fun LazyListScope.memoryWorkspaceHome(
     item("home_learning") {
         NexoSettingsSmallTitle("自学习")
         MemoryWorkspaceChromeCard {
-            DetailListRow("自学 Skill", "方法与版本", Icons.Rounded.AutoAwesome,
+            DetailListRow("Skill 进化与版本", "演进提案与版本历史", Icons.Rounded.AutoAwesome,
                 tone = NexoIconTone.MEMORY, onClick = { navigate(MemoryWorkspacePage.Skills) })
             MemoryWorkspaceDivider()
             DetailListRow("学习动态", when {
@@ -169,9 +197,9 @@ internal fun LazyListScope.memoryWorkspaceLearning(
 ) {
     item("learning_intro") { MemoryWorkspaceCaption("从实际使用中积累经验与方法") }
     item("learning_skills") {
-        NexoSettingsSmallTitle("自学 Skill")
+        NexoSettingsSmallTitle("Skill 进化与版本")
         MemoryWorkspaceCard {
-            DetailListRow("查看自学 Skill", "查看学习状态、已发布版本和版本历史", Icons.Rounded.AutoAwesome,
+            DetailListRow("查看 Skill 进化与版本", "查看自学与已安装 Skill 的版本演进与历史回滚", Icons.Rounded.AutoAwesome,
                 tone = NexoIconTone.MEMORY, onClick = { navigate(MemoryWorkspacePage.Skills) })
         }
     }
@@ -179,7 +207,7 @@ internal fun LazyListScope.memoryWorkspaceLearning(
         NexoSettingsSmallTitle("经验记忆")
         MemoryWorkspaceCard {
             DetailListRow("打开经验记忆", latestExperience?.topic ?: "查看学到的经验和适用范围",
-                MemoryWorkspaceLayer.Experience.icon, tone = NexoIconTone.MEMORY, onClick = openExperience)
+                MemoryWorkspaceLayer.Working.icon, tone = NexoIconTone.MEMORY, onClick = openExperience)
         }
     }
     item("learning_feedback_title") { NexoSettingsSmallTitle("反馈记录") }
@@ -196,7 +224,10 @@ internal fun LazyListScope.memoryWorkspaceLearning(
             }
         }
     } else {
-        items(events) { event ->
+        itemsIndexed(
+            items = events,
+            key = { index, event -> "feedback:$index:${event.scope}:${event.updatedAt}:${event.title.hashCode()}" },
+        ) { _, event ->
             MemoryWorkspaceCard {
                 DetailListRow(event.title, "${memoryScopeName(event.scope, names)} · ${memoryDate(event.updatedAt)}",
                     Icons.Rounded.Feedback, tone = NexoIconTone.MEMORY)

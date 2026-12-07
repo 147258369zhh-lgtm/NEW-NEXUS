@@ -13,6 +13,10 @@ import io.github.mangi.nexo.fork.tasks.AgentTaskRunEntity
 import io.github.mangi.nexo.fork.tasks.AgentTaskScheduleEntity
 import io.github.mangi.nexo.fork.tasks.AutomationRepository
 import io.github.mangi.nexo.fork.tasks.AutomationTriggerEntity
+import io.github.mangi.nexo.fork.tasks.TaskExecutionTrace
+import io.github.mangi.nexo.fork.tasks.TaskExecutionTraceReport
+import io.github.mangi.nexo.fork.tasks.TaskWakeupLadder
+import io.github.mangi.nexo.fork.tasks.TaskWakeupPlan
 import kotlinx.coroutines.flow.Flow
 
 /** Read streams for the automation center and run details, kept independent of Compose. */
@@ -75,6 +79,12 @@ internal object AutomationTaskReads {
 
     suspend fun savedOutput(context: Context, runId: String): String? =
         AutomationRepository(AgentTaskDatabase.get(context)).savedOutput(context, runId)
+
+    suspend fun executionTrace(context: Context, runId: String): TaskExecutionTraceReport? =
+        TaskExecutionTrace.build(context, runId)
+
+    fun currentWakeupPlan(context: Context): TaskWakeupPlan =
+        TaskWakeupLadder.lastPlan() ?: TaskWakeupLadder.resolve(context)
 
     suspend fun definitionsNow(context: Context): List<AgentTaskDefinitionEntity> =
         AgentTaskDatabase.get(context).agentTaskDao().definitionsNow()

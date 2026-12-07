@@ -38,7 +38,9 @@ class RelayCompatibilityTest {
                 return action(request, onEvent)
             }
         }
-        return AgentModelRetry(wait).complete(1, request, BudgetedAgentProvider.wrap(provider), controller, {}, { _, _ -> }, {})
+        return kotlinx.coroutines.runBlocking {
+            AgentModelRetry(wait).complete(1, request, BudgetedAgentProvider.wrap(provider), controller, {}, { _, _ -> }, {})
+        }
     }
 
     @Test fun emptyCompletionReplaysTheSameRequestOnceThenReturnsSuccess() {

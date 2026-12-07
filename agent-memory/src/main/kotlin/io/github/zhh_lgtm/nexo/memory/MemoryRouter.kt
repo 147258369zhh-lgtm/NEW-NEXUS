@@ -1,5 +1,9 @@
 package io.github.zhh_lgtm.nexo.memory
 
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+
 data class MemoryRouterCandidate<E : MemoryRetrievalEntry>(
     val entry: E,
     val tier: MemoryTier,
@@ -15,6 +19,8 @@ data class MemoryRouterCandidate<E : MemoryRetrievalEntry>(
     val crossProject: Boolean = false,
     val bridgeEntities: List<String> = emptyList(),
     val residentHint: Boolean? = null,
+    val graphBoost: Double = 0.0,
+    val pinned: Boolean = false,
 )
 
 data class MemoryRoutedEntry<E : MemoryRetrievalEntry>(
@@ -42,6 +48,12 @@ data class MemoryRouteResult<E : MemoryRetrievalEntry>(
  */
 object MemoryRouter {
     private const val CROSS_PROJECT_FACTOR = 0.72
+    private const val GRAPH_BOOST_WEIGHT = 0.22
+    private const val GRAPH_SIGNAL_THRESHOLD = 0.20
+    private val ISO_DATE: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE.withZone(ZoneOffset.UTC)
+
+    fun formatDate(epochMs: Long): String =
+        ISO_DATE.format(Instant.ofEpochMilli(epochMs.coerceAtLeast(0L)))
 
     suspend fun <E : MemoryRetrievalEntry> route(
         candidates: List<MemoryRouterCandidate<E>>,
@@ -112,18 +124,24 @@ object MemoryRouter {
                 MemoryTier.L2_SPECIALIZED -> 0.12
                 MemoryTier.L3_EVENT -> 0.04
             }
-            val baseScore = 0.55 * relevance + 0.30 * lifecycle + tierBonus
+            val graphScore = candidate.graphBoost.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0
+            val pinBonus = if (candidate.pinned) 0.18 else 0.0
+            val baseScore = 0.55 * relevance + 0.30 * lifecycle + GRAPH_BOOST_WEIGHT * graphScore + tierBonus + pinBonus
             val finalScore = if (candidate.crossProject) baseScore * CROSS_PROJECT_FACTOR else baseScore
+            val isPinnedCore = candidate.pinned || candidate.tier == MemoryTier.L0_CORE
             val resident = !candidate.crossProject && (
-                candidate.residentHint ?: (
-                    candidate.tier == MemoryTier.L0_CORE ||
-                        (e.scope == AgentMemoryScope.GLOBAL.key && candidate.tier == MemoryTier.L1_LONG_TERM) ||
-                        (e.scope in allowedScopes && !e.scope.startsWith("conversation:") && candidate.tier == MemoryTier.L2_SPECIALIZED)
+                candidate.pinned || (
+                    candidate.residentHint ?: (
+                        isPinnedCore ||
+                            (e.scope == AgentMemoryScope.GLOBAL.key && candidate.tier == MemoryTier.L1_LONG_TERM) ||
+                            (e.scope in allowedScopes && !e.scope.startsWith("conversation:") && candidate.tier == MemoryTier.L2_SPECIALIZED)
+                        )
                     )
                 )
             Triple(candidate, finalScore, resident)
         }.sortedWith(
-            compareByDescending<Triple<MemoryRouterCandidate<E>, Double, Boolean>> { it.third && it.first.tier == MemoryTier.L0_CORE }
+            compareByDescending<Triple<MemoryRouterCandidate<E>, Double, Boolean>> { it.third && (it.first.pinned || it.first.tier == MemoryTier.L0_CORE) }
+                .thenByDescending { it.first.pinned }
                 .thenByDescending { it.third }
                 .thenByDescending { !it.first.crossProject }
                 .thenByDescending { it.second }
@@ -141,6 +159,7 @@ object MemoryRouter {
             val dedup = MemoryAutomationPolicy.dedupKey(e.content)
             val hasSignal = (retrievalScores[e.id] ?: 0.0) > 0.0 ||
                 TaskMemorySelector.relevance(query, "${e.topic}\n${e.content}") > 0 ||
+                (candidate.graphBoost.takeIf { it.isFinite() } ?: 0.0) >= GRAPH_SIGNAL_THRESHOLD ||
                 query.isBlank()
             val rendered = renderEntry(candidate)
             val size = rendered.length + 2
@@ -186,21 +205,23 @@ object MemoryRouter {
 
     fun <E : MemoryRetrievalEntry> renderEntry(candidate: MemoryRouterCandidate<E>): String {
         val e = candidate.entry
+        val dateStamp = if (e.updatedAt > 0L) "[${formatDate(e.updatedAt)}]" else ""
         val taskRendered = TaskMemorySelector.render(
             TaskMemoryItem(
                 id = e.id,
                 scope = e.scope,
                 content = e.content,
-                source = "${e.source}@${e.updatedAt}",
-                core = candidate.tier == MemoryTier.L0_CORE,
+                source = e.source,
+                core = candidate.pinned || candidate.tier == MemoryTier.L0_CORE,
                 title = e.topic,
                 layer = MemoryTaxonomy.toLegacyLayer(candidate.tier, candidate.domain),
             ),
         )
+        val stamped = if (dateStamp.isNotEmpty()) "$dateStamp $taskRendered" else taskRendered
         return if (candidate.crossProject && candidate.bridgeEntities.isNotEmpty()) {
-            "[跨项目关联·桥接:${candidate.bridgeEntities.joinToString("→")}] $taskRendered"
+            "[跨项目关联·桥接:${candidate.bridgeEntities.joinToString("→")}] $stamped"
         } else {
-            taskRendered
+            stamped
         }
     }
 }

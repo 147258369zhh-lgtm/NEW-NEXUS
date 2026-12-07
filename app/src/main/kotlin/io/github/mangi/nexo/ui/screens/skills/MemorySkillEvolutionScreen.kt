@@ -13,6 +13,7 @@ import androidx.compose.material.icons.automirrored.rounded.FactCheck
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -22,9 +23,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import io.github.mangi.nexo.ui.components.toolDisplayName
 import io.github.mangi.nexo.agent.skill.SkillEvolution
+import io.github.mangi.nexo.agent.skill.SkillEvolutionEngine
+import io.github.mangi.nexo.agent.skill.SkillEvolutionOverviewItem
 import io.github.mangi.nexo.agent.skill.SkillExperience
 import io.github.mangi.nexo.agent.skill.SkillRecipe
 import io.github.mangi.nexo.agent.skill.SkillRecipeVersion
+import io.github.zhh_lgtm.nexo.kernel.api.SkillEvolutionDiffDraft
+import io.github.zhh_lgtm.nexo.kernel.api.SkillImmutableVersion
 import io.github.mangi.nexo.fork.learning.LearningDatabase
 import io.github.mangi.nexo.ui.app.LocalNexoDesignTokens
 import io.github.mangi.nexo.ui.components.*
@@ -46,11 +51,33 @@ private val inactiveSkillStates = setOf("rejected", "merged", "conflict")
 internal fun MemorySkillEvolutionScreen(onBack: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val dao = remember(context) { LearningDatabase.get(context).skillEvolutionDao() }
-    val observed by dao.observe().collectAsState(initial = null)
+    val observed by dao.observe().collectAsStateWithLifecycle(initialValue = null)
     val recipes = observed.orEmpty()
     val listState = rememberLazyListState()
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var notice by remember(context) { mutableStateOf(SkillEvolution.notice(context)) }
+    val scope = rememberCoroutineScope()
+    var diffRefresh by remember { mutableIntStateOf(0) }
+    var activeDraft by remember { mutableStateOf<SkillEvolutionDiffDraft?>(null) }
+    var activeHistoryTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var activeDraftVersions by remember { mutableStateOf<List<SkillImmutableVersion>>(emptyList()) }
+    var diffBusy by remember { mutableStateOf(false) }
+    val pendingDrafts by produceState<List<SkillEvolutionDiffDraft>>(emptyList(), recipes, diffRefresh) {
+        value = withContext(Dispatchers.IO) { SkillEvolution.pendingDiffDrafts(context) }
+    }
+    val trackedSkills by produceState<List<SkillEvolutionOverviewItem>>(emptyList(), recipes, diffRefresh) {
+        value = SkillEvolutionEngine.listTrackedSkills(context)
+    }
+    val evolvedInstalled = remember(trackedSkills, recipes) {
+        filterEvolvedInstalledSkills(trackedSkills, recipes.mapTo(mutableSetOf()) { it.id })
+    }
+    val sheetSkillId = activeDraft?.skillId ?: activeHistoryTarget?.first
+    val sheetSkillTitle = activeDraft?.title ?: activeHistoryTarget?.second.orEmpty()
+    LaunchedEffect(sheetSkillId, diffRefresh) {
+        activeDraftVersions = if (sheetSkillId == null) emptyList() else withContext(Dispatchers.IO) {
+            SkillEvolution.immutableVersions(context, sheetSkillId)
+        }
+    }
     val glass = LocalNexoDesignTokens.current.skin.isGlass
     val published = remember(recipes) { recipes.filter { it.version > 0 } }
     val learning = remember(recipes) { recipes.filter { it.version == 0 && it.state !in inactiveSkillStates } }
@@ -65,11 +92,73 @@ internal fun MemorySkillEvolutionScreen(onBack: () -> Unit) {
         return
     }
     MiuixScaffoldPage(
-        title = "自学 Skill",
+        title = "Skill 进化与版本",
         onBack = onBack,
         compactTitle = true,
         listState = listState,
+        overlay = {
+            if (sheetSkillId != null) {
+                SkillEvolutionDiffSheet(
+                    show = true,
+                    skillTitle = sheetSkillTitle,
+                    draft = activeDraft,
+                    versions = activeDraftVersions,
+                    busy = diffBusy,
+                    onAdoptDraft = { targetDraft ->
+                        if (diffBusy) return@SkillEvolutionDiffSheet
+                        diffBusy = true
+                        scope.launch {
+                            val res = SkillEvolution.adoptDiffDraft(context, targetDraft.draftId)
+                            notice = res.message
+                            if (res.ok) {
+                                activeHistoryTarget = targetDraft.skillId to targetDraft.title
+                                activeDraft = null
+                            }
+                            diffRefresh++
+                            diffBusy = false
+                        }
+                    },
+                    onDismissDraft = { targetDraft ->
+                        if (diffBusy) return@SkillEvolutionDiffSheet
+                        notice = SkillEvolution.dismissDiffDraft(context, targetDraft.draftId).message
+                        activeDraft = null
+                        diffRefresh++
+                    },
+                    onRollbackVersion = { ver ->
+                        if (diffBusy) return@SkillEvolutionDiffSheet
+                        diffBusy = true
+                        scope.launch {
+                            notice = SkillEvolution.rollbackImmutableVersion(context, sheetSkillId, ver.version).message
+                            diffRefresh++
+                            diffBusy = false
+                        }
+                    },
+                    onDismissRequest = {
+                        activeDraft = null
+                        activeHistoryTarget = null
+                    },
+                )
+            }
+        },
     ) {
+        if (pendingDrafts.isNotEmpty()) {
+            item("heading:diff-drafts") { NexoSettingsSmallTitle("证据驱动 Diff 提案 · ${pendingDrafts.size}") }
+            item("card:diff-drafts") {
+                SkillCard {
+                    pendingDrafts.forEachIndexed { index, draft ->
+                        if (index > 0) SkillDivider(inset = 58.dp)
+                        SkillEvolutionPendingDraftRow(draft = draft, onClick = {
+                            activeHistoryTarget = draft.skillId to draft.title
+                            activeDraft = draft
+                        })
+                    }
+                }
+            }
+        }
+        skillEvolvedInstalledSection(evolvedInstalled) { item ->
+            activeDraft = pendingDrafts.firstOrNull { it.skillId == item.skillId }
+            activeHistoryTarget = item.skillId to item.title.ifBlank { item.skillId }
+        }
         notice?.let { current ->
             item("notice") {
                 SkillCard {
@@ -89,9 +178,9 @@ internal fun MemorySkillEvolutionScreen(onBack: () -> Unit) {
                 }
             }
         }
-        if (observed == null) item("loading") { SkillMessage("正在读取自学 Skill") }
-        else if (recipes.isEmpty()) item("empty") {
-            SkillCard { ListEmptyState(title = "暂无自学 Skill", summary = "完成任务后可积累方法，也可在会话中要求生成 Skill。", icon = Icons.Rounded.AutoAwesome) }
+        if (observed == null) item("loading") { SkillMessage("正在读取 Skill 进化与版本") }
+        else if (recipes.isEmpty() && evolvedInstalled.isEmpty()) item("empty") {
+            SkillCard { ListEmptyState(title = "暂无 Skill 进化与版本记录", summary = "完成任务或采纳 Diff 提案后将在此保留不可变版本历史，也可在会话中要求生成 Skill。", icon = Icons.Rounded.AutoAwesome) }
         }
         memorySkillGroup("published", "已发布", published, glass) { selectedId = it }
         memorySkillGroup("learning", "学习中", learning, glass) { selectedId = it }
@@ -177,6 +266,14 @@ private fun MemorySkillRecipeDetail(recipe: SkillRecipe, recipes: List<SkillReci
     var editing by rememberSaveable(recipe.updatedAt) { mutableStateOf(false) }
     var body by rememberSaveable(recipe.updatedAt) { mutableStateOf(recipe.body) }
     var selectedVersion by rememberSaveable(recipe.updatedAt) { mutableStateOf<Int?>(null) }
+    var showDiffSheet by remember { mutableStateOf(false) }
+    var detailDiffRefresh by remember { mutableIntStateOf(0) }
+    val detailDrafts by produceState<List<SkillEvolutionDiffDraft>>(emptyList(), recipe.id, recipe.updatedAt, detailDiffRefresh) {
+        value = withContext(Dispatchers.IO) { SkillEvolution.pendingDiffDrafts(context, recipe.id) }
+    }
+    val immutableVersions by produceState<List<SkillImmutableVersion>>(emptyList(), recipe.id, recipe.updatedAt, detailDiffRefresh) {
+        value = withContext(Dispatchers.IO) { SkillEvolution.immutableVersions(context, recipe.id) }
+    }
     var message by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var awaitingRevision by remember { mutableStateOf<Long?>(null) }
@@ -227,6 +324,58 @@ private fun MemorySkillRecipeDetail(recipe: SkillRecipe, recipes: List<SkillReci
         onBack = returnToList,
         compactTitle = true,
         overlay = {
+            if (showDiffSheet) {
+                SkillEvolutionDiffSheet(
+                    show = true,
+                    skillTitle = recipe.title,
+                    draft = detailDrafts.firstOrNull(),
+                    versions = immutableVersions,
+                    busy = busy,
+                    onAdoptDraft = { draft ->
+                        if (busy) return@SkillEvolutionDiffSheet
+                        busy = true
+                        scope.launch {
+                            try {
+                                val res = SkillEvolution.adoptDiffDraft(context, draft.draftId)
+                                message = res.message
+                                detailDiffRefresh++
+                                if (res.ok) showDiffSheet = false
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (failure: Exception) {
+                                message = failure.message ?: "采纳失败，请重试"
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    },
+                    onDismissDraft = { draft ->
+                        if (busy) return@SkillEvolutionDiffSheet
+                        message = SkillEvolution.dismissDiffDraft(context, draft.draftId).message
+                        detailDiffRefresh++
+                        if (detailDrafts.size <= 1) showDiffSheet = false
+                    },
+                    onRollbackVersion = { ver ->
+                        if (busy) return@SkillEvolutionDiffSheet
+                        busy = true
+                        scope.launch {
+                            try {
+                                val res = SkillEvolution.rollbackImmutableVersion(context, recipe.id, ver.version)
+                                message = res.message
+                                detailDiffRefresh++
+                                if (res.ok) showDiffSheet = false
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (failure: Exception) {
+                                message = failure.message ?: "回滚失败，请重试"
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    },
+                    onDismissRequest = { showDiffSheet = false },
+                )
+            }
             if (version != null) {
                 val restoreAllowed = canRestore(recipe, version.version)
                 NexoWindowDialog(
@@ -361,6 +510,12 @@ private fun MemorySkillRecipeDetail(recipe: SkillRecipe, recipes: List<SkillReci
         }
         item("versions") {
             SkillCard {
+                SkillImmutableHistoryEntryRow(
+                    pendingDraftCount = detailDrafts.size,
+                    versionCount = immutableVersions.size,
+                    onClick = { showDiffSheet = true },
+                )
+                SkillDivider(inset = 58.dp)
                 DetailListRow(
                     title = "版本记录",
                     icon = Icons.Rounded.History,

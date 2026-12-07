@@ -41,8 +41,8 @@ class TerminalExecutionContextTest {
     @Test fun chrootAndProotShareTheSameAuthorizedWorkspace() {
         val workspace = File(temporary.root, "terminal-user/workspace").path
         val context = TerminalExecutionContext(
-            linuxEnvironment = TerminalEnvironment.ALPINE,
-            linuxRootfsPath = File(temporary.root, "terminal/alpine/rootfs").path,
+            linuxEnvironment = TerminalEnvironment.DEBIAN,
+            linuxRootfsPath = File(temporary.root, "terminal/debian/rootfs").path,
             userWorkspacePath = workspace,
         )
 
@@ -80,9 +80,13 @@ class TerminalExecutionContextTest {
         assertFalse(description.contains(workspace))
         assertFalse(description.contains(rootfs.path))
 
-        File(rootfs, AlpineEnvironmentPaths.COMMON_TOOLS_MARKER).writeText("toolset=${AlpineEnvironmentPaths.TOOLSET_REVISION}\n")
-        File(rootfs, AlpineEnvironmentPaths.PYTHON_TOOLS_MARKER).writeText("profile=${AlpineEnvironmentPaths.PYTHON_TOOLS_REVISION}\n")
-        File(rootfs, AlpineEnvironmentPaths.APK_ANALYSIS_MARKER).writeText("profile=${AlpineEnvironmentPaths.APK_ANALYSIS_REVISION}\n")
+        File(rootfs, LinuxEnvironmentPaths.COMMON_TOOLS_MARKER).writeText(
+            "toolset=${LinuxEnvironmentPaths.TOOLSET_REVISION}\ndebian_toolset=${LinuxEnvironmentPaths.DEBIAN_TOOLSET_REVISION}\n",
+        )
+        File(rootfs, LinuxEnvironmentPaths.PYTHON_TOOLS_MARKER).writeText(
+            "schema=2\nprofile=${LinuxEnvironmentPaths.PYTHON_TOOLS_REVISION}\nready=true\nversion=3.13\n",
+        )
+        File(rootfs, LinuxEnvironmentPaths.APK_ANALYSIS_MARKER).writeText("profile=${LinuxEnvironmentPaths.APK_ANALYSIS_REVISION}\n")
         assertTrue(context.linuxCommonToolsReady)
         assertEquals(listOf("python", "apk_analysis"), context.linuxInstalledProfiles)
         assertTrue(
@@ -105,5 +109,30 @@ class TerminalExecutionContextTest {
         assertTrue(description.contains("\"/workspace/mounts/Download\" <-> \"/sdcard/Download\""))
         assertTrue(description.contains("\"/workspace/mounts/repos\" <-> \"/sdcard/Projects\""))
         assertTrue(description.contains("同一物理文件夹"))
+    }
+
+    @Test fun sharedUbuntuRootfsUsesExplicitBackendOverrideAndCompactCliInventory() {
+        val rootfs = File(temporary.root, "terminal-user/ubuntu/rootfs").apply { mkdirs() }
+        File(rootfs, LinuxEnvironmentPaths.READY_MARKER).writeText("version=24.04.5\n")
+        File(rootfs, "usr/local/bin").apply {
+            mkdirs()
+            File(this, "nexo").writeText("#!/bin/sh\n")
+            File(this, "uv").writeText("")
+            File(this, "node").writeText("")
+        }
+        val prootCtx = TerminalExecutionContext(
+            linuxEnvironment = TerminalEnvironment.UBUNTU,
+            linuxRootfsPath = rootfs.path,
+            userWorkspacePath = "/nexo/workspace",
+            linuxBackendOverride = LinuxExecutionBackend.PROOT,
+        )
+        val chrootCtx = prootCtx.copy(linuxBackendOverride = LinuxExecutionBackend.CHROOT)
+        assertEquals(LinuxExecutionBackend.PROOT, prootCtx.linuxBackend)
+        assertEquals("user", prootCtx.linuxIdentity)
+        assertEquals(LinuxExecutionBackend.CHROOT, chrootCtx.linuxBackend)
+        assertEquals("root", chrootCtx.linuxIdentity)
+        val desc = prootCtx.description(rootAvailable = false)
+        assertTrue(desc.contains("ubuntu，backend=proot"))
+        assertTrue(desc.contains("已装CLI: nexo,uv,node"))
     }
 }

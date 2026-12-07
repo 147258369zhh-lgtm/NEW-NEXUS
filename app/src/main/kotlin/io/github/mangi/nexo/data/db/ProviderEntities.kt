@@ -23,6 +23,7 @@ import io.github.mangi.nexo.data.model.ProviderAuthModes
 import io.github.mangi.nexo.data.model.ProviderTypes
 import io.github.mangi.nexo.data.provider.ProviderSourceRegistry
 import io.github.mangi.nexo.data.provider.ProviderConnectionProfile
+import io.github.mangi.nexo.data.repository.normalizeGatewayDisplayName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -78,6 +79,8 @@ internal data class ProviderEntity @Ignore constructor(
     indices = [
         Index("provider_id"),
         Index(value = ["provider_id", "sort_order"]),
+        Index(value = ["provider_id", "is_enabled", "sort_order"]),
+        Index(value = ["provider_id", "model_id"]),
     ],
 )
 internal data class ProviderModelEntity(
@@ -159,10 +162,15 @@ internal fun ProviderWithModels.toDomain(apiKey: String = ""): ProviderSetting {
         baseUrl = provider.baseUrl,
         providerType = provider.type,
     )
+    val displayName = normalizeGatewayDisplayName(
+        id = provider.id,
+        endpointMode = provider.endpointMode,
+        rawName = provider.name,
+    )
     return when (provider.type) {
         ProviderTypes.ANTHROPIC -> AnthropicProviderSetting(
             id = provider.id,
-            name = provider.name,
+            name = displayName,
             baseUrl = provider.baseUrl,
             sourceType = sourceType,
             apiKey = apiKey.takeIf { provider.authMode == ProviderAuthModes.API_KEY }.orEmpty(),
@@ -183,7 +191,7 @@ internal fun ProviderWithModels.toDomain(apiKey: String = ""): ProviderSetting {
         ProviderTypes.GEMINI -> GeminiProviderSetting(
             geminiEndpointMode = provider.endpointMode,
             id = provider.id,
-            name = provider.name,
+            name = displayName,
             baseUrl = provider.baseUrl,
             sourceType = sourceType,
             apiKey = apiKey.takeIf { provider.authMode == ProviderAuthModes.API_KEY }.orEmpty(),
@@ -200,7 +208,7 @@ internal fun ProviderWithModels.toDomain(apiKey: String = ""): ProviderSetting {
 
         ProviderTypes.CUSTOM -> CustomProviderSetting(
             id = provider.id,
-            name = provider.name,
+            name = displayName,
             baseUrl = provider.baseUrl,
             sourceType = sourceType,
             apiKey = apiKey.takeIf { provider.authMode == ProviderAuthModes.API_KEY }.orEmpty(),
@@ -219,7 +227,7 @@ internal fun ProviderWithModels.toDomain(apiKey: String = ""): ProviderSetting {
 
         else -> OpenAiCompatibleProviderSetting(
             id = provider.id,
-            name = provider.name,
+            name = displayName,
             baseUrl = provider.baseUrl,
             sourceType = sourceType,
             apiKey = apiKey.takeIf { provider.authMode == ProviderAuthModes.API_KEY }.orEmpty(),

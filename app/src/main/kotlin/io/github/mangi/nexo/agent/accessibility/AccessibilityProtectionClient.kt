@@ -48,7 +48,7 @@ internal object AccessibilityProtectionClient {
     fun setEnabled(
         context: Context,
         enabled: Boolean,
-        onResult: (ControlResult) -> Unit,
+        onResult: (ControlResult) -> Unit = {},
     ) {
         sendRequest(
             context = context.applicationContext,

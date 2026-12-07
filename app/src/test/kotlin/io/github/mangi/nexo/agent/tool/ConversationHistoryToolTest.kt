@@ -2,18 +2,19 @@ package io.github.mangi.nexo.agent.tool
 
 import io.github.mangi.nexo.agent.model.AgentConversationCodec
 import io.github.mangi.nexo.agent.model.AgentModelClient
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
 class ConversationHistoryToolTest {
-    @Test fun privateCursorAndSearchCannotExposeEntriesAfterSwitchingToCloud() {
+    @Test fun privateCursorAndSearchCannotExposeEntriesAfterSwitchingToCloud() = runBlocking {
         val restricted = AgentModelClient.ConversationMessage("user", "PRIVATE".repeat(150), onDeviceOnly = true)
         val visible = AgentModelClient.ConversationMessage("user", "PUBLIC".repeat(150), onDeviceOnly = false)
         var local = true
         var privateReads = 0
         val tool = ConversationHistoryTool({ local }, { privateReads++ }) { listOf(restricted, visible) }
-        fun read(args: JSONObject) = JSONObject(tool.execute(AgentModelClient.ToolCall("r", "conversation_history", args.toString())).content)
+        suspend fun read(args: JSONObject) = JSONObject(tool.execute(AgentModelClient.ToolCall("r", "conversation_history", args.toString())).content)
         val first = read(JSONObject().put("max_chars", 256))
         assertTrue(first.toString().contains("PRIVATE"))
         assertEquals(2, first.getInt("total_messages"))
@@ -26,7 +27,7 @@ class ConversationHistoryToolTest {
         assertEquals(1, privateReads)
     }
 
-    @Test fun pagesReconstructEveryCharacterOfLargeMessage() {
+    @Test fun pagesReconstructEveryCharacterOfLargeMessage() = runBlocking {
         val message = AgentModelClient.ConversationMessage("assistant", "事实😀".repeat(15_000))
         var loads = 0
         val tool = ConversationHistoryTool { loads++; listOf(message) }
@@ -45,7 +46,7 @@ class ConversationHistoryToolTest {
         assertEquals(1, loads)
     }
 
-    @Test fun searchReturnsOnlyMatchingCurrentSessionMessages() {
+    @Test fun searchReturnsOnlyMatchingCurrentSessionMessages() = runBlocking {
         val tool = ConversationHistoryTool { listOf(
             AgentModelClient.ConversationMessage("user", "旧请求"),
             AgentModelClient.ConversationMessage("tool", "关键标识 FileABC"),

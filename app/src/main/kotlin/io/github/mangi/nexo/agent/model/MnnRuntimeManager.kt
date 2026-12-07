@@ -26,7 +26,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -51,24 +50,29 @@ internal object MnnRuntimeManager {
     private val mutex = Mutex()
 
     @Volatile private var appContext: Context? = null
-    private var active: ActiveRuntime? = null
-    private var idleJob: Job? = null
+    @Volatile private var active: ActiveRuntime? = null
+    @Volatile private var busy: Boolean = false
     @Volatile private var requestJournal: MnnRequestJournal? = null
 
     fun initialize(context: Context) {
         appContext = context.applicationContext
+        NexoLocalEngines.bindContext(context.applicationContext)
         LocalModelRepository.init(context.applicationContext)
         LocalModelNativeCrashGuard.initialize(context.applicationContext)
         requestJournal = MnnRequestJournal(MnnFileRequestJournalPersistence(context.applicationContext))
     }
+
+    fun activeRecordId(): String? = active?.takeIf { it.loaded && it.session.alive }?.recordId
+    fun activeHostPid(): Int? = active?.takeIf { it.loaded && it.session.alive }?.session?.pid
+    fun isBusy(): Boolean = busy
+    fun idleTimeoutMs(): Long = (active?.settings?.idleUnloadMinutes ?: 10).coerceIn(1, 120) * 60_000L
 
     suspend fun warmUp(
         recordId: String,
         launchKind: NativeLaunchKind = NativeLaunchKind.USER,
     ): LocalModelRuntimeSnapshot = withContext(inferenceDispatcher) {
         mutex.withLock {
-            val runtime = acquire(recordId, forceReload = false, launchKind = launchKind)
-            scheduleIdleUnload(recordId, runtime)
+            acquire(recordId, forceReload = false, launchKind = launchKind)
             LocalModelRepository.runtime.value
         }
     }
@@ -77,8 +81,6 @@ internal object MnnRuntimeManager {
         mutex.withLock {
             val current = active ?: return@withLock
             if (recordId != null && current.recordId != recordId) return@withLock
-            idleJob?.cancelAndJoin()
-            idleJob = null
             active = null
             closeRuntime(current)
             LocalModelRepository.publishRuntimeSnapshot(
@@ -90,7 +92,7 @@ internal object MnnRuntimeManager {
         }
     }
 
-    fun complete(
+    suspend fun complete(
         recordId: String,
         systemPrompt: String,
         messages: JSONArray,
@@ -109,8 +111,10 @@ internal object MnnRuntimeManager {
         val journal = checkNotNull(requestJournal) { "MNN_REQUEST_JOURNAL_NOT_INITIALIZED" }
         check(journal.admit(request) == MnnRequestAdmission.NEW) { "MNN_RUN_NO_REPLAY_OR_ID_CONFLICT" }
         return try {
-            val completion = runBlocking(inferenceDispatcher) {
+            val completion = withContext(inferenceDispatcher) {
         mutex.withLock {
+            busy = true
+            try {
             checkResources(recordId)
             val runtime = acquire(recordId, forceReload = false, launchKind = NativeLaunchKind.USER)
             val parsedTurns = parseTurns(messages, systemPrompt)
@@ -255,7 +259,6 @@ internal object MnnRuntimeManager {
                     elapsedMs = metrics.totalMs ?: (SystemClock.elapsedRealtime() - generationStartedAt),
                     stop = stop.toString(),
                 )
-                scheduleIdleUnload(recordId, runtime)
                 LocalModelRepository.publishRuntimeSnapshot(
                     LocalModelRuntimeSnapshot(
                         recordId = recordId,
@@ -316,6 +319,9 @@ internal object MnnRuntimeManager {
                 cancellation.close()
                 runCatching { runtime.session.clearCancel() }
             }
+            } finally {
+                busy = false
+            }
             }
             }
             journal.finish(runId, MnnRequestOutcome.SUCCESS)
@@ -347,16 +353,13 @@ internal object MnnRuntimeManager {
         val requestedSettings = descriptor.settings.validated()
         active?.let { current ->
             if (!forceReload && current.recordId == recordId &&
-                !current.requestedSettings.requiresNativeEngineReload(requestedSettings) && current.loaded
+                !current.requestedSettings.requiresNativeEngineReload(requestedSettings) &&
+                current.loaded && current.session.alive
             ) {
                 current.requestedSettings = requestedSettings
                 current.settings = requestedSettings.withLoadedNativeConstraints(current.settings)
-                idleJob?.cancel()
-                idleJob = null
                 return current
             }
-            idleJob?.cancelAndJoin()
-            idleJob = null
             active = null
             closeRuntime(current)
         }
@@ -491,7 +494,6 @@ internal object MnnRuntimeManager {
                             loadedAt = loaded.loadedAt,
                         ),
                     )
-                    scheduleIdleUnload(recordId, loaded)
                     return@trackRuntimeStartup loaded
                 } catch (failure: Throwable) {
                     if (failure is android.os.DeadObjectException || !session.alive) {
@@ -565,8 +567,6 @@ internal object MnnRuntimeManager {
                 val current = active ?: return@withLock
                 if (current.session.alive) return@withLock
                 active = null
-                idleJob?.cancel()
-                idleJob = null
                 closeRuntime(current)
                 LocalModelRepository.publishRuntimeSnapshot(LocalModelRuntimeSnapshot(
                     recordId = current.recordId,
@@ -601,25 +601,14 @@ internal object MnnRuntimeManager {
         }
     }
 
-    private fun scheduleIdleUnload(recordId: String, runtime: ActiveRuntime) {
-        idleJob?.cancel()
-        idleJob = scope.launch {
-            delay(runtime.settings.idleUnloadMinutes.coerceIn(1, 120) * 60_000L)
-            idleJob = null
-            stop(recordId)
-        }
-    }
-
     fun requestMemoryRelief(critical: Boolean) {
         val recordId = active?.recordId ?: return
-        if (!critical && idleJob == null) return
+        if (!critical && isBusy()) return
         scope.launch {
             mutex.withLock {
                 val current = active ?: return@withLock
                 if (current.recordId != recordId) return@withLock
-                if (!critical && idleJob == null) return@withLock
-                idleJob?.cancelAndJoin()
-                idleJob = null
+                if (!critical && isBusy()) return@withLock
                 active = null
                 closeRuntime(current)
                 LocalModelRepository.publishRuntimeSnapshot(
@@ -638,7 +627,7 @@ internal object MnnRuntimeManager {
     }
 
     private fun closeRuntime(runtime: ActiveRuntime) {
-        runtime.session.close()
+        runCatching { runtime.session.close() }
         runtime.loaded = false
     }
 

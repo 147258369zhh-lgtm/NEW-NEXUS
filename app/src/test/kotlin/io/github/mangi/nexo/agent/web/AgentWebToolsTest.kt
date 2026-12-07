@@ -364,5 +364,6 @@ class AgentWebToolsTest {
     }
 
     private fun tools() = AgentWebTools(WebHttpTransport(OkHttpClient()), now = { Instant.parse("2026-10-05T08:00:00Z") })
-    private fun call(tools: AgentWebTools, name: String, args: JSONObject): JSONObject = JSONObject(tools.execute(name, args))
+    private fun call(tools: AgentWebTools, name: String, args: JSONObject): JSONObject =
+        JSONObject(kotlinx.coroutines.runBlocking { tools.execute(name, args) })
 }

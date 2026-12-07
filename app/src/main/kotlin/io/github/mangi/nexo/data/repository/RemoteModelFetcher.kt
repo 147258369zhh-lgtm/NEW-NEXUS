@@ -76,15 +76,13 @@ internal object RemoteModelFetcher {
                         io.github.mangi.nexo.data.datastore.SettingsDataStore.applicationContext(), provider.id, provider.baseUrl,
                     )
                 }
-                if (io.github.mangi.nexo.agent.packages.PackageAiRegistry.isPackageProvider(provider.id)) {
-                    val models = io.github.mangi.nexo.agent.packages.PackageAiCatalog(context = io.github.mangi.nexo.data.datastore.SettingsDataStore.applicationContext()).list(provider, controller)
-                    continuation.resume(Result.success(RemoteModelCatalog(models, provider, null)))
-                    return@suspendCancellableCoroutine
+                if (provider.id.startsWith("package-ai-")) {
+                    error("旧插件模型服务商已移除，请切换至其他可用模型服务商")
                 }
                 if (provider.usesEmbeddedMagpie && (provider.authMode != ProviderAuthModes.API_KEY ||
                         !EmbeddedMagpieConnection.validEndpoint(provider.baseUrl) ||
                         !EmbeddedMagpieConnection.validKey(provider.apiKey.trim()) || provider.customHeaders.isNotEmpty())) {
-                    error("内置喜鹊目录需要公网 HTTPS API 地址和授权 API Key，不接受自定义请求头。")
+                    error("内置网关目录需要公网 HTTPS API 地址和授权 API Key，不接受自定义请求头。")
                 }
                 val profile = ProviderConnectionProfile.forAuthMode(provider.authMode)
                 val binding = profile?.let { credentials.binding(provider.id, provider.authMode) }
@@ -200,7 +198,7 @@ internal object RemoteModelFetcher {
         val body = try {
             call.execute().use { response ->
                 val text = response.body?.string().orEmpty()
-                if (!response.isSuccessful) error("喜鹊网关模型目录请求失败（HTTP ${response.code}）：${text.take(180)}")
+                if (!response.isSuccessful) error("账号网关模型目录请求失败（HTTP ${response.code}）：${text.take(180)}")
                 text
             }
         } finally {

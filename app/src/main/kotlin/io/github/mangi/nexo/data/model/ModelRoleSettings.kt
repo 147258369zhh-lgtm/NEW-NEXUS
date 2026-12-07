@@ -59,6 +59,11 @@ internal data class ModelRoleSettings(
     val floatingAssistantModelId: String? = null,
     val floatingAssistantProviderId: String? = null,
     val floatingAssistantEffort: String? = null,
+    /** Explicit vision-capable fallback model used when the primary model lacks vision. */
+    val visionFallbackModelId: String? = null,
+    val visionFallbackProviderId: String? = null,
+    /** Optional preferred installed local voice model id (ASR/TTS) for the local voice role. */
+    val localVoiceModelId: String? = null,
 ) {
     fun entryBinding(role: EntryTextModelRole): ModelRoleBinding? = when (role) {
         EntryTextModelRole.NOTEBOOK -> notebookModelId?.let { ModelRoleBinding(it, notebookProviderId) }
@@ -90,6 +95,9 @@ internal data class ModelRoleSettings(
         floatingAssistantModelId = floatingAssistantModelId.normalizedId(),
         floatingAssistantProviderId = floatingAssistantProviderId.normalizedId(),
         floatingAssistantEffort = ReasoningEffort.fromWireValue(floatingAssistantEffort)?.wireValue,
+        visionFallbackModelId = visionFallbackModelId.normalizedId(),
+        visionFallbackProviderId = visionFallbackProviderId.normalizedId(),
+        localVoiceModelId = localVoiceModelId.normalizedId(),
     ).let { value ->
         // A provider guard without a model cannot select anything and would create a misleading
         // "configured" state in settings.
@@ -103,6 +111,7 @@ internal data class ModelRoleSettings(
             notebookProviderId = value.notebookProviderId.takeIf { value.notebookModelId != null },
             appManagerProviderId = value.appManagerProviderId.takeIf { value.appManagerModelId != null },
             floatingAssistantProviderId = value.floatingAssistantProviderId.takeIf { value.floatingAssistantModelId != null },
+            visionFallbackProviderId = value.visionFallbackProviderId.takeIf { value.visionFallbackModelId != null },
         )
     }
 

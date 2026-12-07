@@ -22,6 +22,7 @@ internal class UserTerminalController(
     private val linuxSharedMountsProvider: () -> List<SharedFolderMount> = { emptyList() },
     private val rootAvailable: () -> Boolean = { TerminalRuntime.rootAvailable },
     private val onSessionExit: (String) -> Unit = {},
+    private val linuxBackendProvider: ((TerminalEnvironment) -> LinuxExecutionBackend)? = null,
 ) : AutoCloseable {
 
     private companion object {
@@ -86,10 +87,14 @@ internal class UserTerminalController(
         cwd: String? = null,
         identity: String? = null,
         linuxRootfsPathOverride: String? = null,
+        linuxBackendOverride: LinuxExecutionBackend? = null,
     ): OpenResult {
         val environmentRootfsPath = linuxRootfsPathOverride ?: rootfsPath(environment)
+        val effectiveBackend = linuxBackendOverride
+            ?: linuxBackendProvider?.invoke(environment)
+            ?: LinuxEnvironmentPaths.backendOf(environmentRootfsPath)
         val selectedIdentity = identity ?: if (environment.isLinux) {
-            TerminalRuntime.defaultIdentity(environment, environmentRootfsPath)
+            TerminalRuntime.defaultIdentity(environment, environmentRootfsPath, effectiveBackend)
         } else if (rootAvailable()) "root" else "user"
         synchronized(sessionLock) {
             pruneDeadSessionsLocked()
@@ -99,7 +104,7 @@ internal class UserTerminalController(
             if (selectedIdentity != "root" && selectedIdentity != "user") {
                 return OpenResult.Failed("INVALID_ARGUMENT", "identity 仅支持 root/user")
             }
-            if (environment.isLinux && selectedIdentity != "root" && LinuxEnvironmentPaths.backendOf(environmentRootfsPath) != LinuxExecutionBackend.PROOT) {
+            if (environment.isLinux && selectedIdentity != "root" && effectiveBackend != LinuxExecutionBackend.PROOT) {
                 return OpenResult.Failed("LINUX_ENVIRONMENT_REQUIRES_ROOT", "Linux 工具环境仅支持 root identity")
             }
             if (selectedIdentity == "root" && !rootAvailable()) return OpenResult.Failed("ROOT_REQUIRED", "Root 授权不可用")
@@ -120,6 +125,7 @@ internal class UserTerminalController(
                 } else {
                     emptyList()
                 },
+                linuxBackend = if (environment.isLinux) effectiveBackend else null,
             ) ?: return OpenResult.Failed("PROCESS_START_FAILED", "无法启动终端进程")
             val newSession = Session(
                 identity = selectedIdentity,
@@ -138,10 +144,14 @@ internal class UserTerminalController(
             }
             val sessionId = "s${++nextSessionNumber}"
             newSession.waiterThread = thread(name = "user-terminal-waiter", isDaemon = true) {
-                runCatching { process.waitFor() }
-                newSession.closed = true
-                processSupervisor.retireExitedProcess(process)
-                onSessionExit(sessionId)
+                try {
+                    runCatching { process.waitFor() }
+                } finally {
+                    newSession.closed = true
+                    processSupervisor.fixupWorkspaceOwnershipForProcess(process)
+                    processSupervisor.retireExitedProcess(process)
+                    onSessionExit(sessionId)
+                }
             }
             if (!processSupervisor.transferActiveProcess(process) { sessions[sessionId] = newSession }) {
                 processSupervisor.terminateProcessTree(process)
@@ -253,12 +263,16 @@ internal class UserTerminalController(
     private fun closeSessionLocked(sessionId: String) {
         val current = sessions.remove(sessionId) ?: return
         current.closed = true
-        runCatching { current.process.outputStream.close() }
-        processSupervisor.terminateAndReap(current.process)
-        runCatching { current.stdoutThread.join(500) }
-        runCatching { current.stderrThread.join(500) }
-        runCatching { current.waiterThread.join(500) }
-        processSupervisor.unregisterProcess(current.process)
+        try {
+            runCatching { current.process.outputStream.close() }
+            processSupervisor.terminateAndReap(current.process)
+            runCatching { current.stdoutThread.join(500) }
+            runCatching { current.stderrThread.join(500) }
+            runCatching { current.waiterThread.join(500) }
+        } finally {
+            processSupervisor.fixupWorkspaceOwnershipForProcess(current.process)
+            processSupervisor.unregisterProcess(current.process)
+        }
     }
 
     /** 回收已退出的会话槽位，避免死会话占用并发上限。 */

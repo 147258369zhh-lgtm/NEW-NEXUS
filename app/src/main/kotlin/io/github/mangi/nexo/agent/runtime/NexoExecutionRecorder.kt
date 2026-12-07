@@ -98,6 +98,8 @@ internal class NexoExecutionRecorder(
 
     fun abort(failure: RuntimeException) { controller?.abort(failure) }
 
+    internal fun currentWorkflowMode(): RunMode? = controller?.workflowPolicy?.mode
+
     @Synchronized fun extendResourceBudget(approval: ApprovedRunBudgetExtension) {
         if (finished) return
         val current = store.find(request.runId) ?: error("RUN_NOT_FOUND")
@@ -206,7 +208,11 @@ internal class NexoExecutionRecorder(
         saveCheckpoint(emptyList(),null)
     }
 
-    @Synchronized fun saveCheckpoint(transcript: List<AgentModelClient.ConversationMessage>, context: AgentContextSnapshot?) {
+    @Synchronized fun saveCheckpoint(
+        transcript: List<AgentModelClient.ConversationMessage>,
+        context: AgentContextSnapshot?,
+        pendingApproval: PendingApprovalRequest? = null,
+    ) {
         val run = store.find(request.runId) ?: error("RUN_NOT_FOUND")
         val cleanContext=context?.copy(messages=AgentConversationCodec.decodeTranscript(
             AgentConversationCodec.encodeTranscriptForStorage(context.messages)))
@@ -221,8 +227,64 @@ internal class NexoExecutionRecorder(
             .put("omitted_input_images",omittedInputImages)
             .put("transcript",JSONArray(AgentConversationCodec.encodeTranscriptForStorage(transcript)))
             .put("context",cleanContext?.let { JSONObject(it.encode()) } ?: JSONObject.NULL)
+            .apply {
+                if (pendingApproval != null) {
+                    put("on_device_only", controller?.isOnDeviceOnly == true)
+                    put("pending_approval", JSONObject()
+                        .put("approval_id", pendingApproval.approvalId)
+                        .put("tool_name", pendingApproval.toolName)
+                        .put("origin", pendingApproval.origin)
+                        .put("risk_class", pendingApproval.riskClass)
+                        .put("tool_call_id", pendingApproval.toolCallId ?: JSONObject.NULL)
+                        .put("arguments_digest", pendingApproval.argumentsDigest)
+                        .put("created_at_ms", pendingApproval.createdAtMs)
+                        .put("expires_at_ms", pendingApproval.expiresAtMs))
+                    controller?.workflowPolicy?.takeIf { it.mode in setOf(RunMode.PLAN, RunMode.GOAL) }?.let { wp ->
+                        put("workflow_resume", JSONObject()
+                            .put("mode", wp.mode.name)
+                            .put("suspended_run_id", request.runId.value)
+                            .apply {
+                                wp.activeGoalSnapshot()?.let { (gid, rev) ->
+                                    put("active_goal_id", gid.value)
+                                    put("active_goal_revision", rev)
+                                }
+                            })
+                    }
+                }
+            }
             .toString()
         store.saveCheckpoint(request.runId,run.lastSequence,body,now())
+    }
+
+    /**
+     * Commits a 0-thread `WAITING_FOR_APPROVAL` checkpoint and unbinds active execution listeners
+     * WITHOUT marking the run terminal. A later `RunCommand.Approve` / `Reject` resumes or fails it.
+     */
+    @Synchronized fun suspendForApproval(
+        pending: PendingApprovalRequest,
+        transcript: List<AgentModelClient.ConversationMessage>,
+        context: AgentContextSnapshot?,
+    ) {
+        if (finished) return
+        try {
+            saveCheckpoint(transcript, context, pendingApproval = pending)
+            publish(store.append(request.runId, ExecutionFact(
+                key = "approval:suspended:${pending.approvalId}",
+                type = RunEventType.APPROVAL_SUSPENDED,
+                createdAt = now(),
+                itemId = ItemId(identity("approval:suspended:${pending.approvalId}")),
+                state = RunState.WAITING_FOR_APPROVAL,
+                toolName = pending.toolName.take(256),
+                payloadRef = "nexo-approval://${pending.approvalId}",
+            )))
+        } finally {
+            finished = true
+            approvalBinding?.close()
+            pauseBinding?.close()
+            workflowBinding?.close()
+            inputBinding?.close()
+            onTerminal()
+        }
     }
 
     @Synchronized fun finish(result: AgentRuntimeWire.RunResult, cancelled: Boolean, receiptReference: String? = null) {

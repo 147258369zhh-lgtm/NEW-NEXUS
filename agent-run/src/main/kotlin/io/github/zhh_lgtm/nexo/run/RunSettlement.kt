@@ -29,7 +29,6 @@ object RunSettlement {
         onCancelArchiveFailure: (Throwable) -> Unit = {},
     ): Outcome<Result, Request, Response> {
         if (surface == Surface.CONVERSATION && cancelled && isTerminal()) {
-            // The observed terminal belongs to another publisher; keep this worker's recovery artifacts only.
             runCatching { archiveCancelled(result) }.onFailure(onCancelArchiveFailure)
             return Outcome(result, shouldUpdateHost = true)
         }
@@ -38,6 +37,42 @@ object RunSettlement {
         val request = snapshotRequest()
         val committed = complete(result) { publishResult ->
             runCatching(sealCheckpoint).onFailure(onSealFailure)
+            runCatching { persist(request, publishResult) }.onFailure(onPersistFailure)
+        }
+        return Outcome(
+            result = terminalResult() ?: result,
+            completedRequest = request.takeIf { committed },
+            response = response.takeIf { committed && terminalResult()?.let(succeeded) == true },
+            shouldUpdateHost = committed && surface == Surface.CONVERSATION,
+        )
+    }
+
+    suspend fun <Result : Any, Request : Any, Response : Any> settleSuspend(
+        surface: Surface,
+        result: Result,
+        response: Response?,
+        isTerminal: () -> Boolean,
+        terminalResult: () -> Result?,
+        succeeded: (Result) -> Boolean,
+        snapshotRequest: () -> Request,
+        complete: suspend (Result, suspend (Result) -> Unit) -> Boolean,
+        persist: suspend (Request, Result) -> Unit,
+        onPersistFailure: (Throwable) -> Unit,
+        sealCheckpoint: suspend () -> Unit = {},
+        onSealFailure: (Throwable) -> Unit = {},
+        cancelled: Boolean = false,
+        archiveCancelled: suspend (Result) -> Unit = {},
+        onCancelArchiveFailure: (Throwable) -> Unit = {},
+    ): Outcome<Result, Request, Response> {
+        if (surface == Surface.CONVERSATION && cancelled && isTerminal()) {
+            runCatching { archiveCancelled(result) }.onFailure(onCancelArchiveFailure)
+            return Outcome(result, shouldUpdateHost = true)
+        }
+        if (surface == Surface.AUXILIARY && isTerminal()) return Outcome(terminalResult() ?: result)
+
+        val request = snapshotRequest()
+        val committed = complete(result) { publishResult ->
+            runCatching { sealCheckpoint() }.onFailure(onSealFailure)
             runCatching { persist(request, publishResult) }.onFailure(onPersistFailure)
         }
         return Outcome(

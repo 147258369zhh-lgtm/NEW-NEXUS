@@ -37,6 +37,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.semantics
@@ -114,14 +115,15 @@ open class NexoWebArtworkActivity : ComponentActivity() {
                 Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 6.dp)
-                    .nexoGlassSurface(cornerRadius = 22.dp, elevated = true)
+                    .nexoGlassSurface(cornerRadius = if (bundle.entry.endsWith(".html", true)) 26.dp else 22.dp, elevated = true)
                     .heightIn(min = 48.dp)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 MiuixBackButton(onClick = { if (showSource) showSource = false else finish() })
-                Text(bundle.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MiuixTheme.textStyles.headline2)
+                Text(bundle.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = if (bundle.entry.endsWith(".html", true)) MiuixTheme.textStyles.body1.copy(fontWeight = FontWeight.Normal) else MiuixTheme.textStyles.headline2)
                 NexoCompactAction(text = if (showSource) "预览" else "源码", onClick = { showSource = !showSource })
                 NexoCompactAction(text = "", icon = Icons.Rounded.Download, modifier = Modifier.semantics { contentDescription = "保存完整作品" }, enabled = !busy, onClick = { save.launch("Nexo-作品-${bundle.id.take(10)}.zip") })
                 NexoCompactAction(text = "", icon = Icons.Rounded.Share, modifier = Modifier.semantics { contentDescription = "分享作品" }, enabled = !busy, onClick = {

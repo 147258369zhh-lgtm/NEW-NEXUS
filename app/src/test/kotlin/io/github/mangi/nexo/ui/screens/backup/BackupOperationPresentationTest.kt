@@ -39,4 +39,11 @@ class BackupOperationPresentationTest {
         assertFalse(isExportOperation(null))
         assertFalse(isImportOperation(null))
     }
+
+    @Test fun switchPhonePhaseLabelsAndDetailsReflectLogicalModularBackup() {
+        assertEquals("打包模块资源", backupPhaseLabel("private_data"))
+        assertEquals("加密迁移凭据", backupPhaseLabel("portable_secrets"))
+        assertTrue(backupPhaseDetail("private_data").contains("Linux"))
+        assertTrue(backupPhaseDetail("portable_secrets").contains("内存"))
+    }
 }

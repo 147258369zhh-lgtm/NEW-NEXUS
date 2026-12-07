@@ -12,6 +12,7 @@ import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -43,8 +44,8 @@ internal fun SettingsHistoryDialog(onDismiss: () -> Unit) {
     var busy by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var loaded by remember { mutableStateOf(false) }
-    val pendingApproval by NexoAppControlConfirmation.pending.collectAsState()
-    val pendingInputs by io.github.mangi.nexo.agent.runtime.RunUserInput.pending.collectAsState()
+    val pendingApproval by NexoAppControlConfirmation.pending.collectAsStateWithLifecycle()
+    val pendingInputs by io.github.mangi.nexo.agent.runtime.RunUserInput.pending.collectAsStateWithLifecycle()
     val titles = remember { plane.list().associate { it.id to it.title } }
     suspend fun refresh() { entries = withContext(Dispatchers.IO) { plane.audit().filter { it.optString("operation") in setOf("execute", "undo") } } }
     LaunchedEffect(plane) {

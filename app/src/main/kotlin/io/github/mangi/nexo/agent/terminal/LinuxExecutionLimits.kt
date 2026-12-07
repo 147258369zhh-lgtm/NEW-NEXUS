@@ -11,8 +11,11 @@ internal data class LinuxExecutionLimits(val cpuSeconds: Int = 300, val memoryMb
      * deliberately not capped on 64-bit ARM64 guests because OpenJDK, V8 (Node.js), Rust LLVM, and
      * Chromium reserve multi-gigabyte virtual mappings while using modest physical RSS.
      */
-    fun command(command: String?): String = "ulimit -t $cpuSeconds || exit 125; " +
-        if (command == null) "exec /bin/sh" else command
+    fun command(command: String?, forDaemon: Boolean = false): String {
+        if (forDaemon) return command ?: "exec /bin/sh"
+        return "ulimit -t $cpuSeconds || exit 125; " +
+            if (command == null) "exec /bin/sh" else command
+    }
     fun json() = JSONObject().put("cpu_seconds", cpuSeconds).put("memory_mb", memoryMb).put("max_shells", maxShells)
 }
 

@@ -10,9 +10,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -512,13 +511,15 @@ fun AgentSkillsScreen(
             summary = "${skill.name} · 最多保留 3 个更新前版本",
             onDismissRequest = { versionTarget = null },
         ) {
-            Column(
+            LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .heightIn(max = 420.dp),
             ) {
-                skill.versions.forEach { version ->
+                items(
+                    items = skill.versions,
+                    key = { it.id },
+                ) { version ->
                     val time = SimpleDateFormat("yyyy年M月d日 HH:mm", locale)
                         .format(Date(version.createdAt))
                     Card(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
@@ -538,17 +539,19 @@ fun AgentSkillsScreen(
                     }
                 }
                 if (skill.versions.isEmpty()) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        NexoIconTile(Icons.Rounded.VerifiedUser, tone = NexoIconTone.TOOL)
-                        Text(
-                            text = "暂无历史版本",
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
+                    item(key = "versions_empty") {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            NexoIconTile(Icons.Rounded.VerifiedUser, tone = NexoIconTone.TOOL)
+                            Text(
+                                text = "暂无历史版本",
+                                style = MiuixTheme.textStyles.footnote1,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                        }
                     }
                 }
             }

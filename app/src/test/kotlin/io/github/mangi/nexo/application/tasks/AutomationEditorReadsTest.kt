@@ -16,7 +16,7 @@ class AutomationEditorReadsTest {
     @Test fun editExcludesSelfButDuplicateKeepsSourceAsDependencyAndReadsItsSchedule() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         AgentTaskDatabase.closeForTests()
-        context.deleteDatabase("nexo_task.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         try {
             val repo = AutomationRepository(AgentTaskDatabase.get(context))
             val id = repo.save(null, "Source", "Original prompt", AutomationSpec(), null,

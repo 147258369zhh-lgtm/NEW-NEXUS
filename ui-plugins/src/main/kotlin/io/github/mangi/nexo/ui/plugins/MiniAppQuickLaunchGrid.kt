@@ -24,6 +24,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalNexoThemeTokens
+import io.github.zhh_lgtm.nexo.ui.foundation.nexoTokenCardSurface
 import kotlin.math.abs
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
@@ -77,9 +79,13 @@ fun MiniAppQuickLaunchGrid(
     title: String = "Mini App 快捷启动",
 ) {
     val colors = MiuixTheme.colorScheme
+    val themeTokens = LocalNexoThemeTokens.current
     Card(
-        modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.defaultColors(colors.surfaceContainer, colors.onSurface),
+        modifier = modifier
+            .fillMaxWidth()
+            .nexoTokenCardSurface(cornerRadius = themeTokens.radius.card),
+        cornerRadius = themeTokens.radius.card,
+        colors = CardDefaults.defaultColors(Color.Transparent, colors.onSurface),
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -149,12 +155,14 @@ private fun LauncherTileCell(
     modifier: Modifier = Modifier,
 ) {
     val colors = MiuixTheme.colorScheme
+    val themeTokens = LocalNexoThemeTokens.current
+    val tileShape = RoundedCornerShape(themeTokens.radius.sm)
     val accent = accentColorFor(tile.accentKey)
-    val badgeBg = if (tile.operational) accent.copy(alpha = 0.14f) else colors.outline.copy(alpha = 0.14f)
+    val badgeBg = if (tile.operational) accent.copy(alpha = if (themeTokens.isDark) 0.20f else 0.14f) else themeTokens.surface.nestedWell
     val badgeFg = if (tile.operational) accent else colors.onSurfaceVariantSummary
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(tileShape)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(vertical = 6.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -164,12 +172,12 @@ private fun LauncherTileCell(
             Box(
                 modifier = Modifier
                     .size(46.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(tileShape)
                     .background(badgeBg)
                     .border(
-                        width = if (tile.pinned) 1.2.dp else 0.5.dp,
-                        color = if (tile.pinned) accent.copy(alpha = 0.55f) else colors.outline.copy(alpha = 0.16f),
-                        shape = RoundedCornerShape(14.dp),
+                        width = if (tile.pinned) 1.2.dp else themeTokens.border.hairlineWidth,
+                        color = if (tile.pinned) accent.copy(alpha = 0.55f) else themeTokens.border.hairlineColor,
+                        shape = tileShape,
                     ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -209,9 +217,11 @@ private fun CenterActionTile(
     modifier: Modifier = Modifier,
 ) {
     val colors = MiuixTheme.colorScheme
+    val themeTokens = LocalNexoThemeTokens.current
+    val tileShape = RoundedCornerShape(themeTokens.radius.sm)
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(tileShape)
             .combinedClickable(onClick = onClick)
             .padding(vertical = 6.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -220,9 +230,9 @@ private fun CenterActionTile(
         Box(
             modifier = Modifier
                 .size(46.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(colors.primary.copy(alpha = 0.10f))
-                .border(0.8.dp, colors.primary.copy(alpha = 0.25f), RoundedCornerShape(14.dp)),
+                .clip(tileShape)
+                .background(colors.primary.copy(alpha = if (themeTokens.isDark) 0.16f else 0.10f))
+                .border(themeTokens.border.hairlineWidth, colors.primary.copy(alpha = 0.30f), tileShape),
             contentAlignment = Alignment.Center,
         ) {
             Text(

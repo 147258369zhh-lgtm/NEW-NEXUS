@@ -16,6 +16,11 @@ import io.github.zhh_lgtm.nexo.approval.AgentPermissionMode
 import io.github.mangi.nexo.fork.tasks.AgentTaskDatabase
 import io.github.mangi.nexo.fork.tasks.AgentTaskWorkScheduler
 import io.github.mangi.nexo.fork.tasks.AutomationRepository
+import io.github.mangi.nexo.fork.tasks.ProactiveProposalCategory
+import io.github.mangi.nexo.fork.tasks.ProactiveProposalDraft
+import io.github.mangi.nexo.fork.tasks.ProactiveProposalEntity
+import io.github.mangi.nexo.fork.tasks.ProactiveProposalRepository
+import io.github.mangi.nexo.fork.tasks.ProactiveProposalUrgency
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -124,6 +129,43 @@ internal object NotebookAutomation {
 
     suspend fun markDay(context: Context, settings: NotebookAutoSettings, day: LocalDate) = configGate.withLock {
         if (read(context) == settings) prefs(context).edit().putString("daily_done", day.toString()).apply()
+    }
+
+    /**
+     * When permission mode != FULL_ACCESS (or auto-reminders disabled), route extracted
+     * reminders into the Proactive Proposal Inbox instead of silently dropping them.
+     */
+    internal suspend fun emitReminderProposal(
+        context: Context,
+        noteId: String,
+        quote: String,
+        dueAt: Long?,
+        zoneId: String,
+        repository: ProactiveProposalRepository = ProactiveProposalRepository.forContext(context),
+    ): ProactiveProposalEntity? {
+        val cleanQuote = quote.trim()
+        if (cleanQuote.isEmpty()) return null
+        val payload = JSONObject()
+            .put("noteId", noteId)
+            .put("quote", cleanQuote.take(200))
+            .put("zoneId", zoneId)
+            .apply { if (dueAt != null) put("dueAt", dueAt) }
+            .toString()
+        val dedup = "notebook:$noteId:${dueAt ?: 0L}:${cleanQuote.hashCode()}"
+        val draft = ProactiveProposalDraft(
+            dedupKey = dedup,
+            category = ProactiveProposalCategory.NOTEBOOK,
+            urgency = ProactiveProposalUrgency.NORMAL,
+            title = "笔记提醒建议",
+            shortSummary = cleanQuote.take(12),
+            actionType = ProactiveProposalRepository.ACTION_CREATE_REMINDER_TASK,
+            actionPayloadJson = payload,
+            ttlMs = 72L * 60L * 60L * 1_000L,
+            cooldownMs = 12L * 60L * 60L * 1_000L,
+        )
+        return runCatching {
+            repository.submit(draft, allowHeadsUpNotification = false).proposal
+        }.getOrNull()
     }
 }
 
@@ -253,8 +295,14 @@ internal class NotebookAutoWorker(context: Context, parameters: WorkerParameters
                     val key = UUID.nameUUIDFromBytes("notebook:${note.id}:$time:$quote".toByteArray(Charsets.UTF_8)).toString()
                     if (AutomationRepository(AgentTaskDatabase.get(ctx)).createNotebookReminder(key, quote, time, now.zone.id)) {
                         "已加入定时任务 · $quote"
-                    } else "待确认 · $quote"
-                } else "待确认 · $quote"
+                    } else {
+                        NotebookAutomation.emitReminderProposal(ctx, note.id, quote, time, now.zone.id)
+                        "待确认 · $quote"
+                    }
+                } else {
+                    NotebookAutomation.emitReminderProposal(ctx, note.id, quote, time, now.zone.id)
+                    "待确认 · $quote"
+                }
             }
             if (labels.any { it.startsWith("已加入定时任务") }) AgentTaskWorkScheduler.refreshNextDeadline(ctx)
             NotebookAutoResult(plan.summary, labels)

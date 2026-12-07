@@ -11,11 +11,17 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalAppearanceSettings
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalNexoThemeTokens
+import io.github.zhh_lgtm.nexo.ui.foundation.NexoTokenSwitch
+import io.github.zhh_lgtm.nexo.ui.foundation.nexoTokenCardSurface
+import io.github.zhh_lgtm.nexo.ui.foundation.resolveNexoFieldCornerRadius
 import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.Switch
+import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -69,12 +75,22 @@ fun Plugin2PreferencesPage(
 
         state.fields.forEach { def ->
             item(key = def.key) {
+                val themeTokens = LocalNexoThemeTokens.current
+                val appearance = LocalAppearanceSettings.current
+                val fieldRadius = resolveNexoFieldCornerRadius(14.dp, appearance.cornerRadiusScale, appearance.inputCornerScale)
                 val cur = values[def.key].orEmpty()
                 val update = { value: String ->
                     values[def.key] = value
                     onValueChanged(def, value)
                 }
-                Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = themeTokens.spacing.pageHorizontal, vertical = themeTokens.spacing.groupGap / 2)
+                        .nexoTokenCardSurface(cornerRadius = themeTokens.radius.card),
+                    cornerRadius = themeTokens.radius.card,
+                    colors = CardDefaults.defaultColors(Color.Transparent, MiuixTheme.colorScheme.onSurface),
+                ) {
                     Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         val title = def.title
                         val desc = def.description
@@ -91,7 +107,7 @@ fun Plugin2PreferencesPage(
                                             Text(desc, fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                                         }
                                     }
-                                    Switch(
+                                    NexoTokenSwitch(
                                         checked = cur.toBooleanStrictOrNull() ?: false,
                                         onCheckedChange = { checked -> update(checked.toString()) },
                                     )
@@ -117,6 +133,7 @@ fun Plugin2PreferencesPage(
                                     value = cur,
                                     onValueChange = update,
                                     label = def.inputLabel,
+                                    cornerRadius = fieldRadius,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                             }

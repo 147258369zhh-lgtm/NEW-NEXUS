@@ -67,18 +67,51 @@ class A2AUrlPolicyTest {
     }
 
     @Test
-    fun `A2A transport accepts only the approved origin and numeric loopback HTTP`() {
+    fun `A2A transport allows approved origin with LAN and Tailscale HTTP while keeping public hosts HTTPS only`() {
         val url = "https://agents.example.com:8443/card"
         val policy = a2aPeerPolicyForManualEndpoint(url)
         assertEquals("/rpc", policy.validateA2AUrl("https://agents.example.com:8443/rpc").encodedPath)
         listOf("http://agents.example.com:8443/rpc", "https://agents.example.com/rpc", "https://other.example.com:8443/rpc").forEach {
             assertThrows(A2AProtocolException::class.java) { policy.validateA2AUrl(it) }
         }
-        listOf("http://192.168.1.20/rpc", "http://100.88.20.10/rpc", "http://localhost/rpc", "http://127.0.0.2/rpc").forEach {
+        // Public hosts must remain HTTPS-only even when allowHttpForDebug is explicitly set.
+        val debugPublicOrigin = okhttp3.HttpUrl.Builder().scheme("http").host("agents.example.com").build()
+        val debugPublicPolicy = A2APeerPolicy(
+            allowedHosts = setOf("agents.example.com"),
+            allowHttpForDebug = true,
+            approvedA2AOrigin = debugPublicOrigin,
+        )
+        assertThrows(A2AProtocolException::class.java) {
+            debugPublicPolicy.validateA2AUrl("http://agents.example.com/rpc")
+        }
+        // Loopback, RFC1918 LAN, and Tailscale (100.64.0.0/10 & *.ts.net) HTTP endpoints succeed when approved.
+        listOf(
+            "http://127.0.0.1:43121/rpc",
+            "http://[::1]:43121/rpc",
+            "http://192.168.1.20:43121/rpc",
+            "http://10.0.0.5:43121/rpc",
+            "http://172.16.0.5:43121/rpc",
+            "http://100.88.20.10:43121/rpc",
+            "http://node.example.ts.net:43121/rpc",
+        ).forEach {
+            assertEquals(43121, a2aPeerPolicyForManualEndpoint(it).validateA2AUrl(it).port)
+        }
+        // Non-standard loopback literal and link-local/metadata addresses remain rejected.
+        listOf("http://127.0.0.2/rpc", "http://169.254.169.254/rpc").forEach {
             assertThrows(A2AProtocolException::class.java) { a2aPeerPolicyForManualEndpoint(it).validateA2AUrl(it) }
         }
-        listOf("http://127.0.0.1:43121/rpc", "http://[::1]:43121/rpc").forEach {
-            assertEquals(43121, a2aPeerPolicyForManualEndpoint(it).validateA2AUrl(it).port)
+    }
+
+    @Test
+    fun `A2A DNS skips local system lookup for ts net when Tailscale proxy is active`() {
+        val policy = a2aPeerPolicyForManualEndpoint("http://node.example.ts.net:43121/a2a")
+        val throwingDns = object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> = error("system DNS should be skipped")
+        }
+        val resolved = policy.a2aDns(delegate = throwingDns, skipSystemDns = { true }).lookup("node.example.ts.net")
+        assertEquals(1, resolved.size)
+        assertThrows(A2AProtocolException::class.java) {
+            policy.a2aDns(delegate = throwingDns, skipSystemDns = { true }).lookup("other.example.ts.net")
         }
     }
 

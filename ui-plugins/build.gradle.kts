@@ -32,6 +32,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":ui-foundation"))
     api(libs.miuix.ui)
     implementation(libs.kotlinx.coroutines.core)
     testImplementation(libs.junit)

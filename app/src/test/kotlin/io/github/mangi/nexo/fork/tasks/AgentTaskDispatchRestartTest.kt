@@ -4,6 +4,7 @@ import android.app.Application
 import io.github.mangi.nexo.agent.runtime.AgentRuntimeResultStore
 import io.github.mangi.nexo.agent.runtime.AgentRuntimeWire
 import io.github.mangi.nexo.data.db.NexoDatabase
+import io.github.mangi.nexo.storage.DatabaseRegistry
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.runBlocking
@@ -24,8 +25,7 @@ class AgentTaskDispatchRestartTest {
     private val dao get() = AgentTaskDatabase.get(context).agentTaskDao()
 
     @After fun closeDatabases() {
-        AgentTaskDatabase.closeForTests()
-        NexoDatabase.closeForTests()
+        DatabaseRegistry.closeAllForTests(context)
     }
 
     @Test fun acceptedSubmissionWithDelayedReceiptDoesNotRestartAcrossDatabaseReopens() = verifyDelayedReceipt(true)

@@ -32,6 +32,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":ui-foundation"))
     implementation(libs.material.icons.extended)
     api(libs.miuix.ui)
     testImplementation(libs.kotlinx.coroutines.core)

@@ -5,9 +5,16 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import kotlinx.coroutines.CancellationException
 
-internal class SpeechPcmOutput : SpeechAudioOutput {
+internal class SpeechPcmOutput(
+    voiceCommunication: Boolean = SpeechBargeInMonitor.isCommunicationCaptureActive,
+) : SpeechAudioOutput {
+    internal val audioUsage: Int = if (voiceCommunication) {
+        AudioAttributes.USAGE_VOICE_COMMUNICATION
+    } else {
+        AudioAttributes.USAGE_ASSISTANT
+    }
     private var track: AudioTrack? = AudioTrack.Builder()
-        .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT)
+        .setAudioAttributes(AudioAttributes.Builder().setUsage(audioUsage)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
         .setAudioFormat(AudioFormat.Builder().setSampleRate(SAMPLE_RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
@@ -17,6 +24,8 @@ internal class SpeechPcmOutput : SpeechAudioOutput {
     private var frames = 0L
     private var started = false
     private var finished = false
+    private var ducked = false
+    private var fading = false
 
     override fun write(bytes: ByteArray) {
         var offset = 0
@@ -56,17 +65,27 @@ internal class SpeechPcmOutput : SpeechAudioOutput {
         finished && (it.playbackHeadPosition.toLong() and 0xffffffffL) >= frames
     } ?: true
 
+    @Synchronized override fun setDucked(ducked: Boolean) {
+        this.ducked = ducked
+        if (!fading) {
+            track?.setVolume(if (ducked) DUCK_VOLUME else 1f)
+        }
+    }
+
     /**
      * 打断用的音量斜坡。AudioTrack 的音量按缓冲区生效，线性收 8 档就足够听不出台阶；
      * 方法会在调用线程上停留 [durationMs]，调用方负责放到 IO 线程。
      */
     override fun fadeOut(durationMs: Int) {
-        val started = synchronized(this) { started && !finished && track != null }
-        if (!started) return
+        val initialGain = synchronized(this) {
+            if (!started || finished || track == null) return
+            fading = true
+            if (ducked) DUCK_VOLUME else 1f
+        }
         val total = durationMs.coerceIn(MIN_FADE_MS, MAX_FADE_MS)
         val stepMs = (total / FADE_STEPS).coerceAtLeast(1)
         for (step in FADE_STEPS - 1 downTo 0) {
-            setVolume(step / FADE_STEPS.toFloat())
+            setVolume(initialGain * (step / FADE_STEPS.toFloat()))
             Thread.sleep(stepMs.toLong())
         }
         setVolume(0f)
@@ -97,5 +116,6 @@ internal class SpeechPcmOutput : SpeechAudioOutput {
         const val FADE_STEPS = 8
         const val MIN_FADE_MS = 40
         const val MAX_FADE_MS = 400
+        const val DUCK_VOLUME = 0.25f
     }
 }

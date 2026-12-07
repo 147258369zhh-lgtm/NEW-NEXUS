@@ -40,12 +40,14 @@ class ContextCompactionMultiRangeTest {
         }
         val compactor = AgentContextCompactor(config, provider, AgentRunController())
         // systemCount = 1; turn1 = 1..2, turn2 = 3..4, turn3 = 5..6 (preserved!), turn4 = 7..8, turn5 = 9..10, turn6 = 11..12 (preserved!)
-        val result = compactor.compactMultiple(
-            messages = messages,
-            systemCount = 1,
-            sensitiveIds = emptySet(),
-            selections = listOf(1..4, 7..10),
-        )
+        val result = kotlinx.coroutines.runBlocking {
+            compactor.compactMultiple(
+                messages = messages,
+                systemCount = 1,
+                sensitiveIds = emptySet(),
+                selections = listOf(1..4, 7..10),
+            )
+        }
         assertEquals(2, provider.calls)
         val combined = (0 until result.length()).joinToString("\n") { result.getJSONObject(it).optString("content") }
         assertTrue(combined.contains("分段摘要#1"))
@@ -68,11 +70,13 @@ class ContextCompactionMultiRangeTest {
             override fun complete(request: ProviderRequest, runController: AgentRunController, onEvent: (ProviderEvent) -> Unit): ProviderResponse =
                 ProviderResponse(JSONObject().put("role", "assistant").put("content", "ok").put("finish_reason", "stop"))
         }
-        AgentContextCompactor(config, provider, AgentRunController()).compactMultiple(
-            messages = messages,
-            systemCount = 1,
-            sensitiveIds = emptySet(),
-            selections = listOf(1..4, 4..6),
-        )
+        kotlinx.coroutines.runBlocking {
+            AgentContextCompactor(config, provider, AgentRunController()).compactMultiple(
+                messages = messages,
+                systemCount = 1,
+                sensitiveIds = emptySet(),
+                selections = listOf(1..4, 4..6),
+            )
+        }
     }
 }

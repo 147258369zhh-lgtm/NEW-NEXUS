@@ -1,7 +1,6 @@
 package io.github.mangi.nexo.fork.learning
 
 import io.github.mangi.nexo.agent.model.AgentModelClient
-import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -13,16 +12,14 @@ internal class AgentLearningTools(
     private val sourceRef: String = "agent-proposal",
     private val observedEvidence: (() -> String)? = null,
 ) {
-    fun execute(call: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
+    suspend fun execute(call: AgentModelClient.ToolCall): AgentModelClient.ToolResult {
         val arguments = runCatching { JSONObject(call.argumentsJson.ifBlank { "{}" }) }
             .getOrElse { throwable -> return failure("LEARNING_ARGUMENTS_INVALID", throwable.message) }
         return when (call.name) {
             SEARCH_TOOL -> {
                 val query = arguments.optString("query").trim()
                 if (query.isBlank()) return failure("LEARNING_QUERY_REQUIRED", "query 不能为空")
-                val rules = runBlocking {
-                    repository.search(query, arguments.optInt("limit", 12), scopes)
-                }
+                val rules = repository.search(query, arguments.optInt("limit", 12), scopes)
                 AgentModelClient.ToolResult(JSONObject().put("ok", true).put(
                     "rules",
                     JSONArray().also { array ->
@@ -41,17 +38,15 @@ internal class AgentLearningTools(
             PROPOSE_TOOL -> {
                 val kind = LearningKind.fromWire(arguments.optString("kind"))
                     ?: return failure("LEARNING_KIND_INVALID", "kind 必须是 fact、preference、procedure 或 failure_fix")
-                val result = runBlocking {
-                    repository.propose(LearningProposalInput(
-                        kind = kind,
-                        title = arguments.optString("title"),
-                        content = arguments.optString("content"),
-                        // Runtime-owned evidence/source cannot be replaced by model assertions.
-                        evidence = observedEvidence?.invoke() ?: arguments.optString("evidence"),
-                        sourceRef = sourceRef,
-                        scope = writeScope.also { require(it in scopes && LearningScope.valid(it)) },
-                    ))
-                }
+                val result = repository.propose(LearningProposalInput(
+                    kind = kind,
+                    title = arguments.optString("title"),
+                    content = arguments.optString("content"),
+                    // Runtime-owned evidence/source cannot be replaced by model assertions.
+                    evidence = observedEvidence?.invoke() ?: arguments.optString("evidence"),
+                    sourceRef = sourceRef,
+                    scope = writeScope.also { require(it in scopes && LearningScope.valid(it)) },
+                ))
                 proposalResult(result)
             }
             else -> failure("LEARNING_TOOL_UNKNOWN", "未知学习工具")

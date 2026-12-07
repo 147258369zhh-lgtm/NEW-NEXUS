@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
@@ -33,13 +34,15 @@ import androidx.compose.material.icons.automirrored.outlined.ShortText
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -68,16 +72,20 @@ import io.github.mangi.nexo.data.repository.SpeechSettingsRepository
 import io.github.mangi.nexo.fork.meeting.MeetingRoomSummaryRow
 import io.github.mangi.nexo.ui.components.AdaptiveTopAppBar
 import io.github.mangi.nexo.ui.components.CharacterAvatar
+import io.github.mangi.nexo.ui.components.ChatWallpaperLayer
 import io.github.mangi.nexo.ui.components.ConversationSidePaneScaffold
+import io.github.mangi.nexo.ui.components.LocalHomeWallpaperHostedInShell
 import io.github.mangi.nexo.ui.components.NexoMotion
 import io.github.mangi.nexo.ui.components.MiuixBackButton
 import io.github.mangi.nexo.ui.components.RoleplayChatUi
 import io.github.mangi.nexo.ui.components.TopBarBackdrop
 import io.github.mangi.nexo.ui.components.NexoGlassIconButton
 import io.github.mangi.nexo.ui.components.NexoSculptedIcon
+import io.github.mangi.nexo.ui.components.hasActiveChatWallpaper
 import io.github.mangi.nexo.ui.components.nexoCardSurface
 import io.github.mangi.nexo.ui.components.nexoPageAtmosphere
 import io.github.mangi.nexo.ui.components.nexoPressScale
+import io.github.mangi.nexo.ui.components.nexoRippleIndication
 import io.github.mangi.nexo.ui.components.nexoControlSurface
 import io.github.mangi.nexo.ui.components.nexoGlassSurface
 import io.github.mangi.nexo.ui.components.smoothShape
@@ -132,6 +140,7 @@ internal fun AgentAppShell(
     onConversationRename: (ConversationSummaryUi) -> Unit,
     onConversationExport: (ConversationSummaryUi) -> Unit,
     onConversationDelete: (ConversationSummaryUi) -> Unit,
+    onConversationSwipeDelete: (String) -> Unit,
     onConversationArchive: (ConversationSummaryUi) -> Unit,
     onConversationRestore: (ConversationSummaryUi) -> Unit,
     onConversationMoveToFolder: (ConversationSummaryUi) -> Unit,
@@ -164,71 +173,117 @@ internal fun AgentAppShell(
     onOpenCharacter: () -> Unit = {},
     content: @Composable (PaddingValues) -> Unit,
 ) {
-    val scrollBehavior = MiuixScrollBehavior()
     val glass = LocalNexoDesignTokens.current.skin.isGlass
+    val appearance = LocalAppearanceSettings.current
     // 首页内容区位于顶栏下方独立裁剪区域，不会滚入顶栏背后；跳过外层整屏二次 LayerBackdrop 录制与重复氛围绘制，消除双倍 FBO 带宽开销
     val isHomeStage = currentRoute is AppRoute.Home
-    val backdrop = rememberTopBarBackdrop(skipCapture = isHomeStage)
-    val topBarColor = topBarContainerColor(backdrop)
+    // 首页与设置页不挂载绑定 scrollBehavior 的 Miuix TopAppBar/SmallTopAppBar，必须禁用并跳过 nestedScroll，
+    // 否则未初始化的 heightOffsetLimit (-Float.MAX_VALUE) 会吃掉聊天与会议室向下的全部拖拽位移。
+    val attachesTopBarScrollBehavior = !isHomeStage && currentRoute !is AppRoute.Settings
+    val scrollBehavior = MiuixScrollBehavior(canScroll = { attachesTopBarScrollBehavior })
+    val hasActiveHomeWallpaper = isHomeStage && hasActiveChatWallpaper(appearance)
+    val backdrop = rememberTopBarBackdrop(skipCapture = false)
+    val topBarColor = topBarContainerColor(backdrop, transparentWallpaperMode = hasActiveHomeWallpaper)
     val pageContent: @Composable () -> Unit = {
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            contentWindowInsets = WindowInsets.safeDrawing.only(
-                WindowInsetsSides.Top + WindowInsetsSides.Horizontal,
-            ),
-            topBar = {
-                if (currentRoute !is AppRoute.Settings) {
-                    TopBarBackdrop(backdrop) {
-                        Box {
-                            AgentTopBar(
-                                route = currentRoute,
-                                scrollBehavior = scrollBehavior,
-                                color = topBarColor,
-                                onBack = onBack,
-                                onOpenConversationPane = onOpenConversationPane,
-                                onOpenTerminal = onOpenTerminal,
-                                onOpenBrowser = onOpenBrowser,
-                                onOpenBranches = onOpenBranches,
-                                homeTitle = homeTitle,
-                                homeCharacter = homeCharacter,
-                                onOpenCharacter = onOpenCharacter,
-                                onOpenAppControl = onOpenAppControl,
-                                onOpenNotepad = onOpenNotepad,
-                            )
-                            if (currentRoute is AppRoute.Home) {
-                                Box(
-                                    modifier = Modifier
-                                        .matchParentSize()
-                                        .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    HomeModeSwitch(
-                                        showMeetings = showMeetingsByDefault,
-                                        onSelect = { onConversationPaneModeChange(it, null) },
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Capture the full-bleed wallpaper or glass page atmosphere once in `backdrop` on Home
+            // so the top bar, chat bubbles, meeting cards and popups all render real GPU Liquid Glass.
+            if (isHomeStage) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .captureForTopBar(backdrop)
+                        .then(
+                            when {
+                                hasActiveHomeWallpaper -> Modifier
+                                glass || LocalNexoDesignTokens.current.atmosphereIntensity > 0.02f -> Modifier.nexoPageAtmosphere()
+                                else -> Modifier.background(MiuixTheme.colorScheme.background)
+                            },
+                        ),
+                ) {
+                    if (hasActiveHomeWallpaper) {
+                        ChatWallpaperLayer(
+                            isConversationEmpty = false,
+                            renderClock = false,
+                            modifier = Modifier.matchParentSize(),
+                        )
+                    }
+                }
+            }
+            CompositionLocalProvider(
+                LocalHomeWallpaperHostedInShell provides hasActiveHomeWallpaper,
+                io.github.mangi.nexo.ui.components.LocalNexoBackdrop provides if (isHomeStage) backdrop else io.github.mangi.nexo.ui.components.LocalNexoBackdrop.current,
+            ) {
+                Scaffold(
+                    modifier = Modifier.fillMaxSize(),
+                    containerColor = if (isHomeStage) Color.Transparent else MiuixTheme.colorScheme.background,
+                    contentWindowInsets = WindowInsets.safeDrawing.only(
+                        WindowInsetsSides.Top + WindowInsetsSides.Horizontal,
+                    ),
+                    topBar = {
+                        if (currentRoute !is AppRoute.Settings) {
+                            TopBarBackdrop(
+                                backdrop = backdrop,
+                                transparentWallpaperMode = hasActiveHomeWallpaper,
+                            ) {
+                                Box {
+                                    AgentTopBar(
+                                        route = currentRoute,
+                                        scrollBehavior = scrollBehavior,
+                                        color = topBarColor,
+                                        overWallpaper = hasActiveHomeWallpaper,
+                                        onBack = onBack,
+                                        onOpenConversationPane = onOpenConversationPane,
+                                        onOpenTerminal = onOpenTerminal,
+                                        onOpenBrowser = onOpenBrowser,
+                                        onOpenBranches = onOpenBranches,
+                                        homeTitle = homeTitle,
+                                        homeCharacter = homeCharacter,
+                                        onOpenCharacter = onOpenCharacter,
+                                        onOpenAppControl = onOpenAppControl,
+                                        onOpenNotepad = onOpenNotepad,
                                     )
+                                    if (currentRoute is AppRoute.Home) {
+                                        Box(
+                                            modifier = Modifier
+                                                .matchParentSize()
+                                                .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            HomeModeSwitch(
+                                                showMeetings = showMeetingsByDefault,
+                                                overWallpaper = hasActiveHomeWallpaper,
+                                                onSelect = { onConversationPaneModeChange(it, null) },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
+                    },
+                ) { padding ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(if (!isHomeStage) Modifier.captureForTopBar(backdrop) else Modifier)
+                            .then(
+                                when {
+                                    isHomeStage -> Modifier
+                                    glass || LocalNexoDesignTokens.current.atmosphereIntensity > 0.02f -> Modifier.nexoPageAtmosphere()
+                                    else -> Modifier.background(MiuixTheme.colorScheme.background)
+                                },
+                            )
+                            .then(
+                                if (attachesTopBarScrollBehavior) {
+                                    Modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                    ) {
+                        content(padding)
                     }
                 }
-            },
-        ) { padding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .captureForTopBar(backdrop)
-                    .then(
-                        if (isHomeStage) {
-                            Modifier.background(MiuixTheme.colorScheme.background)
-                        } else if (glass || LocalNexoDesignTokens.current.atmosphereIntensity > 0.02f) {
-                            Modifier.nexoPageAtmosphere()
-                        } else {
-                            Modifier.background(MiuixTheme.colorScheme.background)
-                        },
-                    )
-                    .nestedScroll(scrollBehavior.nestedScrollConnection),
-            ) {
-                content(padding)
             }
         }
     }
@@ -247,6 +302,7 @@ internal fun AgentAppShell(
                 onConversationRename = onConversationRename,
                 onConversationExport = onConversationExport,
                 onConversationDelete = onConversationDelete,
+                onConversationSwipeDelete = onConversationSwipeDelete,
                 onConversationArchive = onConversationArchive,
                 onConversationRestore = onConversationRestore,
                 onConversationMoveToFolder = onConversationMoveToFolder,
@@ -286,6 +342,7 @@ private fun AgentTopBar(
     route: AppRoute?,
     scrollBehavior: ScrollBehavior,
     color: Color,
+    overWallpaper: Boolean = false,
     onBack: () -> Unit,
     onOpenConversationPane: () -> Unit,
     onOpenTerminal: () -> Unit,
@@ -303,19 +360,23 @@ private fun AgentTopBar(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 NexoGlassIconButton(
                     onClick = onOpenConversationPane,
-                    modifier = Modifier.padding(start = 6.dp),
-                    size = 38.dp,
+                    modifier = Modifier.wallpaperTopBarPillBacking(overWallpaper),
+                    size = 36.dp,
                 ) {
                     NexoSculptedIcon(
                         icon = Icons.AutoMirrored.Outlined.ShortText,
                         contentDescription = stringResource(R.string.action_conversation_history),
                         tint = MiuixTheme.colorScheme.onSurface,
-                        size = 21.dp,
+                        size = 20.dp,
                     )
                 }
                 // 角色对话的身份标识放在顶栏左侧，点按进入角色详情；普通对话保持空标题。
                 homeCharacter?.let { character ->
-                    CharacterTopBarIdentity(character = character, onClick = onOpenCharacter)
+                    CharacterTopBarIdentity(
+                        character = character,
+                        overWallpaper = overWallpaper,
+                        onClick = onOpenCharacter,
+                    )
                 }
             }
         } else {
@@ -329,9 +390,10 @@ private fun AgentTopBar(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 onOpenNotepad?.let { openNotepad ->
-                    NotepadQuickButton(onClick = openNotepad)
+                    NotepadQuickButton(onClick = openNotepad, overWallpaper = overWallpaper)
                 }
                 TopBarOverflowMenu(
+                    overWallpaper = overWallpaper,
                     onOpenTerminal = onOpenTerminal,
                     onOpenBrowser = onOpenBrowser,
                     onOpenBranches = onOpenBranches,
@@ -341,13 +403,27 @@ private fun AgentTopBar(
         }
     }
 
-    // 首页聊天舞台与终端这类整屏工具页没有可驱动折叠的滚动列表，大标题会一直展开、
-    // 白占一屏顶部；它们使用紧凑标题，其余二级内容页统一使用可折叠大标题。
-    val compactTitle = isHome || route is AppRoute.Terminal
-    // The centered mode capsules own the home title slot. A room name in the
-    // underlying app bar otherwise shows through underneath those controls.
+    // 首页聊天舞台采用紧凑 48dp 顶栏让内容更靠上；终端使用紧凑标题，其余二级页使用可折叠大标题。
     val topBarTitle = if (isHome) "" else titleForRoute(route)
-    if (compactTitle) {
+    if (isHome) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(color)
+                .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
+                .height(48.dp)
+                .padding(horizontal = 12.dp),
+        ) {
+            Box(modifier = Modifier.align(Alignment.CenterStart)) {
+                navigationIcon()
+            }
+            Row(
+                modifier = Modifier.align(Alignment.CenterEnd),
+                verticalAlignment = Alignment.CenterVertically,
+                content = actions,
+            )
+        }
+    } else if (route is AppRoute.Terminal) {
         SmallTopAppBar(
             title = topBarTitle,
             color = color,
@@ -373,18 +449,20 @@ private fun AgentTopBar(
 @Composable
 private fun HomeModeSwitch(
     showMeetings: Boolean,
+    overWallpaper: Boolean = false,
     onSelect: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MiuixTheme.colorScheme
     val tokens = LocalNexoDesignTokens.current
+    val themeTokens = LocalNexoThemeTokens.current
     val glass = tokens.skin.isGlass
     val clear = glass && tokens.glassStyle == AppearanceGlassStyle.CLEAR
-    val dark = colors.surface.luminance() < 0.42f
+    val dark = themeTokens.isDark
     val haptic = LocalHapticFeedback.current
-    val trackWidth = 136.dp
-    val trackHeight = 38.dp
-    val innerPad = 3.dp
+    val trackWidth = 132.dp
+    val trackHeight = 34.dp
+    val innerPad = 2.5.dp
     val pillWidth = (trackWidth - innerPad * 2) / 2
     val density = LocalDensity.current
     val targetOffset = if (showMeetings) pillWidth else 0.dp
@@ -395,11 +473,20 @@ private fun HomeModeSwitch(
         animationSpec = if (clear) NexoMotion.liquidSpring() else NexoMotion.frostedSpring(),
         label = "home-mode-pill-slide",
     )
-    val trackShape = remember { smoothShape(19.dp) }
+    val trackShape = remember { smoothShape(17.dp) }
     val trackFill = when {
-        !glass -> colors.surfaceContainerHigh.copy(alpha = 0.94f)
+        overWallpaper && dark -> Color(0xFF121620).copy(alpha = 0.62f)
+        overWallpaper -> Color.White.copy(alpha = 0.70f)
+        !glass -> themeTokens.surface.nestedWell
         dark -> Color.White.copy(alpha = if (clear) 0.11f else 0.14f)
         else -> Color(0xFF0F172A).copy(alpha = if (clear) 0.055f else 0.050f)
+    }
+    val trackBorderColor = when {
+        overWallpaper && dark -> Color.White.copy(alpha = 0.22f)
+        overWallpaper -> Color(0xFF0F172A).copy(alpha = 0.14f)
+        !glass -> themeTokens.border.hairlineColor
+        dark -> themeTokens.border.hairlineColor
+        else -> themeTokens.border.specularTop.copy(alpha = if (clear) 0.62f else 0.54f)
     }
 
     // 直接透出顶栏模糊底图，零额外 GPU 模糊 pass 与零暗区错位，并匹配水滴弹性形变动效
@@ -410,12 +497,8 @@ private fun HomeModeSwitch(
             .clip(trackShape)
             .background(trackFill, trackShape)
             .border(
-                width = 0.65.dp,
-                color = if (dark) {
-                    Color.White.copy(alpha = if (clear) 0.22f else 0.16f)
-                } else {
-                    Color.White.copy(alpha = if (clear) 0.72f else 0.64f)
-                },
+                width = themeTokens.border.hairlineWidth,
+                color = trackBorderColor,
                 shape = trackShape,
             )
             .padding(innerPad),
@@ -432,10 +515,10 @@ private fun HomeModeSwitch(
                 .width(pillWidth)
                 .height(trackHeight - innerPad * 2)
                 .nexoControlSurface(
-                    cornerRadius = 16.dp,
+                    cornerRadius = themeTokens.radius.innerFor(17.dp, innerPad),
                     elevated = true,
                     selected = false,
-                    shadowElevation = if (clear) 1.5.dp else 2.dp,
+                    shadowElevation = if (glass) 1.5.dp else 1.dp,
                 ),
         )
         Row(
@@ -445,6 +528,7 @@ private fun HomeModeSwitch(
             HomeModeSwitchItem(
                 label = "会话",
                 selected = !showMeetings,
+                overWallpaper = overWallpaper,
                 onClick = {
                     if (showMeetings) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -456,6 +540,7 @@ private fun HomeModeSwitch(
             HomeModeSwitchItem(
                 label = "会议室",
                 selected = showMeetings,
+                overWallpaper = overWallpaper,
                 onClick = {
                     if (!showMeetings) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -471,33 +556,19 @@ private fun HomeModeSwitch(
 @Composable
 private fun NotepadQuickButton(
     onClick: () -> Unit,
+    overWallpaper: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val colors = MiuixTheme.colorScheme
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    Box(
-        modifier = modifier
-            .size(38.dp)
-            .nexoPressScale(interaction, enabled = true, pressedScale = 0.91f, label = "notepad-quick")
-            .nexoControlSurface(
-                cornerRadius = 19.dp,
-                elevated = true,
-                pressed = pressed,
-                shadowElevation = 1.5.dp,
-            )
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
+    NexoGlassIconButton(
+        onClick = onClick,
+        modifier = modifier.wallpaperTopBarPillBacking(overWallpaper),
+        size = 36.dp,
     ) {
         NexoSculptedIcon(
             icon = Icons.Rounded.EditNote,
             contentDescription = "打开记事本",
-            size = 19.dp,
-            tint = colors.onSurface,
+            size = 18.dp,
+            tint = MiuixTheme.colorScheme.onSurface,
         )
     }
 }
@@ -506,6 +577,7 @@ private fun NotepadQuickButton(
 private fun HomeModeSwitchItem(
     label: String,
     selected: Boolean,
+    overWallpaper: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -515,6 +587,7 @@ private fun HomeModeSwitchItem(
     val textColor by animateColorAsState(
         targetValue = when {
             selected -> colors.onSurface
+            overWallpaper -> colors.onSurface.copy(alpha = 0.80f)
             glass -> colors.onSurface.copy(alpha = 0.72f)
             else -> colors.onSurfaceVariantSummary
         },
@@ -525,9 +598,10 @@ private fun HomeModeSwitchItem(
         modifier = modifier
             .fillMaxSize()
             .nexoPressScale(interaction, enabled = true, pressedScale = 0.95f, label = "home-mode-$label")
+            .clip(CircleShape)
             .clickable(
                 interactionSource = interaction,
-                indication = null,
+                indication = nexoRippleIndication(),
                 onClick = onClick,
             ),
         contentAlignment = Alignment.Center,
@@ -542,7 +616,7 @@ private fun HomeModeSwitchItem(
     }
 }
 
-private val TopBarMenuIconSize = 20.dp
+private val TopBarMenuIconSize = 18.dp
 
 /**
  * 首页顶栏溢出菜单。WindowListPopup 以父布局为锚点，因此与触发按钮包在同一个 Box 中，
@@ -550,121 +624,139 @@ private val TopBarMenuIconSize = 20.dp
  */
 @Composable
 private fun TopBarOverflowMenu(
+    overWallpaper: Boolean = false,
     onOpenTerminal: () -> Unit,
     onOpenBrowser: () -> Unit,
     onOpenBranches: () -> Unit,
     onOpenAppControl: () -> Unit,
 ) {
     var showMenu by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    val speechSettings by remember { SpeechSettingsRepository.settingsFlow() }.collectAsState(initial = null)
-    val hasSpeechPlayback = speechSettings?.let { it.tts != TtsProvider.NONE } == true
-    val autoReadEnabled = speechSettings?.chatAutoSpeak == true
+    var menuMounted by remember { mutableStateOf(false) }
     Box {
         NexoGlassIconButton(
-            onClick = { showMenu = true },
-            modifier = Modifier.padding(end = 6.dp),
-            size = 38.dp,
+            onClick = {
+                menuMounted = true
+                showMenu = true
+            },
+            modifier = Modifier.wallpaperTopBarPillBacking(overWallpaper),
+            size = 36.dp,
         ) {
             NexoSculptedIcon(
                 icon = Icons.Outlined.MoreHoriz,
                 contentDescription = stringResource(R.string.action_more),
                 tint = MiuixTheme.colorScheme.onSurface,
-                size = 21.dp,
+                size = 20.dp,
             )
         }
-        WindowListPopup(
-            show = showMenu,
-            alignment = PopupPositionProvider.Align.End,
-            enableWindowDim = false,
-            onDismissRequest = { showMenu = false },
-        ) {
-            val openTerminalText = stringResource(R.string.action_open_terminal)
-            val appControlText = "软件管家"
-            val openBrowserText = stringResource(R.string.action_open_browser)
-            val branchesText = stringResource(R.string.branch_graph_title)
-            val autoReadText = stringResource(
-                if (autoReadEnabled) R.string.speech_disable_auto_read else R.string.speech_enable_auto_read,
-            )
-            val menuItems = remember(
-                openTerminalText,
-                appControlText,
-                openBrowserText,
-                branchesText,
-                autoReadText,
-                hasSpeechPlayback,
-                autoReadEnabled,
+        if (showMenu || menuMounted) {
+            val scope = rememberCoroutineScope()
+            val speechSettings by remember { SpeechSettingsRepository.settingsFlow() }
+                .collectAsStateWithLifecycle(initialValue = null)
+            val hasSpeechPlayback = speechSettings?.let { it.tts != TtsProvider.NONE } == true
+            val autoReadEnabled = speechSettings?.chatAutoSpeak == true
+            WindowListPopup(
+                show = showMenu,
+                alignment = PopupPositionProvider.Align.End,
+                enableWindowDim = false,
+                onDismissRequest = { showMenu = false },
+                onDismissFinished = { menuMounted = false },
             ) {
-                listOf(
-                    DropdownItem(
-                        text = appControlText,
-                        icon = { modifier ->
-                            Icon(
-                                imageVector = Icons.Rounded.SupportAgent,
-                                contentDescription = null,
-                                modifier = modifier.size(TopBarMenuIconSize),
-                            )
-                        },
-                    ),
-                    DropdownItem(
-                        text = openTerminalText,
-                        icon = { modifier ->
-                            Icon(
-                                imageVector = Icons.Rounded.Terminal,
-                                contentDescription = null,
-                                modifier = modifier.size(TopBarMenuIconSize),
-                            )
-                        },
-                    ),
-                    DropdownItem(
-                        text = openBrowserText,
-                        icon = { modifier ->
-                            Icon(
-                                imageVector = Icons.Rounded.Language,
-                                contentDescription = null,
-                                modifier = modifier.size(TopBarMenuIconSize),
-                            )
-                        },
-                    ),
-                    DropdownItem(text = branchesText),
-                ) + if (hasSpeechPlayback) {
+                val openTerminalText = stringResource(R.string.action_open_terminal)
+                val appControlText = "软件管家"
+                val openBrowserText = stringResource(R.string.action_open_browser)
+                val branchesText = stringResource(R.string.branch_graph_title)
+                val autoReadText = stringResource(
+                    if (autoReadEnabled) R.string.speech_disable_auto_read else R.string.speech_enable_auto_read,
+                )
+                val menuItems = remember(
+                    openTerminalText,
+                    appControlText,
+                    openBrowserText,
+                    branchesText,
+                    autoReadText,
+                    hasSpeechPlayback,
+                    autoReadEnabled,
+                ) {
                     listOf(
                         DropdownItem(
-                            text = autoReadText,
+                            text = appControlText,
                             icon = { modifier ->
                                 Icon(
-                                    imageVector = if (autoReadEnabled) Icons.AutoMirrored.Rounded.VolumeUp
-                                        else Icons.AutoMirrored.Rounded.VolumeOff,
+                                    imageVector = Icons.Rounded.SupportAgent,
                                     contentDescription = null,
                                     modifier = modifier.size(TopBarMenuIconSize),
                                 )
                             },
                         ),
-                    )
-                } else emptyList()
-            }
-            ListPopupColumn {
-                menuItems.forEachIndexed { index, item ->
-                    DropdownImpl(
-                        item = item,
-                        optionSize = menuItems.size,
-                        isSelected = false,
-                        index = index,
-                        onSelectedIndexChange = {
-                            showMenu = false
-                            when {
-                                index == 0 -> onOpenAppControl()
-                                index == 1 -> onOpenTerminal()
-                                index == 2 -> onOpenBrowser()
-                                index == 3 -> onOpenBranches()
-                                hasSpeechPlayback && index == menuItems.lastIndex -> speechSettings?.let { current ->
-                                    scope.launch {
-                                        SpeechSettingsRepository.save(current.copy(chatAutoSpeak = !current.chatAutoSpeak))
+                        DropdownItem(
+                            text = openTerminalText,
+                            icon = { modifier ->
+                                Icon(
+                                    imageVector = Icons.Rounded.Terminal,
+                                    contentDescription = null,
+                                    modifier = modifier.size(TopBarMenuIconSize),
+                                )
+                            },
+                        ),
+                        DropdownItem(
+                            text = openBrowserText,
+                            icon = { modifier ->
+                                Icon(
+                                    imageVector = Icons.Rounded.Language,
+                                    contentDescription = null,
+                                    modifier = modifier.size(TopBarMenuIconSize),
+                                )
+                            },
+                        ),
+                        DropdownItem(
+                            text = branchesText,
+                            icon = { modifier ->
+                                Icon(
+                                    imageVector = Icons.Rounded.AccountTree,
+                                    contentDescription = null,
+                                    modifier = modifier.size(TopBarMenuIconSize),
+                                )
+                            },
+                        ),
+                    ) + if (hasSpeechPlayback) {
+                        listOf(
+                            DropdownItem(
+                                text = autoReadText,
+                                icon = { modifier ->
+                                    Icon(
+                                        imageVector = if (autoReadEnabled) Icons.AutoMirrored.Rounded.VolumeUp
+                                        else Icons.AutoMirrored.Rounded.VolumeOff,
+                                        contentDescription = null,
+                                        modifier = modifier.size(TopBarMenuIconSize),
+                                    )
+                                },
+                            ),
+                        )
+                    } else emptyList()
+                }
+                ListPopupColumn {
+                    menuItems.forEachIndexed { index, item ->
+                        DropdownImpl(
+                            item = item,
+                            optionSize = menuItems.size,
+                            isSelected = false,
+                            index = index,
+                            onSelectedIndexChange = {
+                                showMenu = false
+                                when {
+                                    index == 0 -> onOpenAppControl()
+                                    index == 1 -> onOpenTerminal()
+                                    index == 2 -> onOpenBrowser()
+                                    index == 3 -> onOpenBranches()
+                                    hasSpeechPlayback && index == menuItems.lastIndex -> speechSettings?.let { current ->
+                                        scope.launch {
+                                            SpeechSettingsRepository.save(current.copy(chatAutoSpeak = !current.chatAutoSpeak))
+                                        }
                                     }
                                 }
-                            }
-                        },
-                    )
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -690,6 +782,8 @@ private fun titleForRoute(route: AppRoute?): String = when (route) {
     is AppRoute.ApiConnectors -> "REST API 连接"
     is AppRoute.Subagents -> "Subagent"
     is AppRoute.TaskCenter -> stringResource(R.string.route_task_center)
+    is AppRoute.ProactiveAssistant -> "主动助手"
+    is AppRoute.TailscaleNetwork -> "Tailscale 组网"
     is AppRoute.A2AAgents -> stringResource(R.string.route_a2a_agents)
     is AppRoute.SelfLearning -> stringResource(R.string.route_self_learning)
     is AppRoute.Characters -> "角色库"
@@ -706,11 +800,12 @@ private fun titleForRoute(route: AppRoute?): String = when (route) {
     is AppRoute.SearchGestureSettings -> stringResource(R.string.settings_search_gestures_title)
     is AppRoute.SpeechSettings -> stringResource(R.string.speech_settings_title)
     is AppRoute.SpeechRecognition -> stringResource(R.string.speech_recognition_title)
-    is AppRoute.SpeechWakeAndVoiceprint -> "唤醒词和声纹"
     is AppRoute.SpeechSynthesis -> stringResource(R.string.speech_synthesis_title)
     is AppRoute.SpeechOss -> stringResource(R.string.speech_oss_title)
     is AppRoute.AppearanceSettings -> stringResource(R.string.appearance_title)
     is AppRoute.MessageTypography -> stringResource(R.string.message_typography_title)
+    is AppRoute.LanguageAndGestures -> "语言与导航手势"
+    is AppRoute.About -> stringResource(R.string.ui_about_bed172)
     is AppRoute.ConversationArchiveSettings -> stringResource(R.string.conversation_archive_settings_title)
     is AppRoute.MeetingRooms -> stringResource(R.string.meeting_rooms_title)
     is AppRoute.MeetingRoom -> stringResource(R.string.meeting_room_title)
@@ -744,10 +839,32 @@ private fun titleForRoute(route: AppRoute?): String = when (route) {
 }
 
 @Composable
-private fun CharacterTopBarIdentity(character: RoleplayChatUi, onClick: () -> Unit) {
+private fun Modifier.wallpaperTopBarPillBacking(
+    overWallpaper: Boolean,
+    shape: Shape = CircleShape,
+): Modifier {
+    if (!overWallpaper) return this
+    val dark = LocalNexoThemeTokens.current.isDark
+    val fill = if (dark) Color(0xFF121620).copy(alpha = 0.56f) else Color.White.copy(alpha = 0.68f)
+    val rim = if (dark) Color.White.copy(alpha = 0.20f) else Color(0xFF0F172A).copy(alpha = 0.12f)
+    return this
+        .clip(shape)
+        .background(fill, shape)
+        .border(0.6.dp, rim, shape)
+}
+
+@Composable
+private fun CharacterTopBarIdentity(
+    character: RoleplayChatUi,
+    overWallpaper: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val chipShape = remember { smoothShape(20.dp) }
     Row(
         modifier = Modifier
-            .clip(smoothShape(20.dp))
+            .padding(start = if (overWallpaper) 6.dp else 0.dp)
+            .wallpaperTopBarPillBacking(overWallpaper, chipShape)
+            .clip(chipShape)
             .clickable(onClick = onClick)
             .padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -755,7 +872,7 @@ private fun CharacterTopBarIdentity(character: RoleplayChatUi, onClick: () -> Un
         CharacterAvatar(
             name = character.characterName,
             avatarPath = character.avatarPath,
-            size = 32.dp,
+            size = 30.dp,
             shape = CircleShape,
         )
         Spacer(Modifier.width(8.dp))

@@ -15,7 +15,9 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import io.github.mangi.nexo.config.Prefs
+import io.github.mangi.nexo.hook.HookCircuitGuards
 import io.github.libxposed.api.XposedModule
+import io.github.zhh_lgtm.nexo.kernel.api.HookModuleId
 import java.lang.reflect.Field
 import java.util.WeakHashMap
 
@@ -61,10 +63,12 @@ internal object GoogleAppHooks {
                 }.getOrNull()
             }
         if (floatyOnResumeMethod != null) {
-            hooks.intercept(
+            hooks.interceptGuarded(
+                moduleId = HookModuleId.VIRTUAL_DISPLAY_UNLOCK,
                 id = "google.floaty-on-resume",
                 executable = floatyOnResumeMethod,
-                description = "FloatyActivity.onResume(Google voice command)"
+                description = "FloatyActivity.onResume(Google voice command)",
+                guard = HookCircuitGuards.googleVoiceCommand,
             ) { chain ->
                 val result = chain.proceed()
                 val activity = chain.getThisObject() as? Activity
@@ -86,10 +90,12 @@ internal object GoogleAppHooks {
             return
         }
 
-        hooks.intercept(
+        hooks.interceptGuarded(
+            moduleId = HookModuleId.VIRTUAL_DISPLAY_UNLOCK,
             id = "google.floaty-on-resume",
             executable = onResumeMethod,
-            description = "Activity.onResume(Google Floaty voice command)"
+            description = "Activity.onResume(Google Floaty voice command)",
+            guard = HookCircuitGuards.googleVoiceCommand,
         ) { chain ->
             val result = chain.proceed()
             val activity = chain.getThisObject() as? Activity

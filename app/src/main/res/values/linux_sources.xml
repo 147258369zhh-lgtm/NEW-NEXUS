@@ -6,7 +6,6 @@
   <string name="linux_sources_priority_tab">Sources &amp; priority</string>
   <string name="linux_sources_custom_tab">Custom</string>
   <string name="linux_sources_latest_tab">Latest stable</string>
-  <string name="linux_sources_distribution">Linux system</string>
   <string name="linux_sources_purpose">Source purpose</string>
   <string name="linux_sources_transport_note">Choose a preferred source for each purpose. Other sources are tried on failure. System and tool archives retain official checksum verification.</string>
   <string name="linux_sources_china">China source</string>
@@ -14,7 +13,7 @@
   <string name="linux_sources_preferred">Preferred</string>
   <string name="linux_sources_prefer">Prefer</string>
   <string name="linux_sources_delete">Delete</string>
-  <string name="linux_sources_jdk_note">Official OpenJDK archives support Debian glibc. Alpine uses its compatible APK version. Missing mirror releases fall back to the official source.</string>
+  <string name="linux_sources_jdk_note">Official OpenJDK archives support Debian glibc. Missing mirror releases fall back to the official source.</string>
   <string name="linux_sources_name">Source name</string>
   <string name="linux_sources_url">HTTPS URL or archive path template</string>
   <string name="linux_sources_security">APT security HTTPS URL</string>
@@ -27,7 +26,6 @@
   <string name="linux_sources_save">Save and prefer</string>
   <string name="linux_sources_invalid">Invalid source</string>
   <string name="linux_sources_rootfs">RootFS system image</string>
-  <string name="linux_sources_apk">APK packages</string>
   <string name="linux_sources_apt">APT packages</string>
   <string name="linux_sources_uv">uv tool archive</string>
   <string name="linux_sources_node">Node.js archive</string>

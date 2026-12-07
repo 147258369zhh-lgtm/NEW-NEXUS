@@ -1,7 +1,6 @@
 package io.github.mangi.nexo.agent.tool
 
 import android.content.Context
-import io.github.mangi.nexo.agent.packages.PackageWorkshopRecipe
 import io.github.mangi.nexo.agent.plugin2.GitHubPluginProject
 import io.github.mangi.nexo.agent.plugin2.Plugin2ManifestParser
 import io.github.mangi.nexo.agent.runtime.AgentRunCancelledException
@@ -11,7 +10,10 @@ import io.github.mangi.nexo.agent.skill.GitHubSkillRepositoryParser
 import io.github.mangi.nexo.agent.skill.GitHubSkillSourceException
 import io.github.mangi.nexo.agent.skill.PublicGitHubSkillSource
 import io.github.mangi.nexo.agent.skill.SkillCompatibilityChecker
+import io.github.mangi.nexo.agent.skill.SkillDiffEngine
+import io.github.mangi.nexo.agent.skill.SkillEvolutionEngine
 import io.github.mangi.nexo.agent.skill.SkillIndexService
+import io.github.zhh_lgtm.nexo.kernel.api.SkillEvolutionDraftStatus
 import io.github.mangi.nexo.agent.skill.SkillInstallErrorCode
 import io.github.mangi.nexo.agent.skill.SkillInstallResult
 import io.github.mangi.nexo.agent.skill.SkillLoader
@@ -127,6 +129,8 @@ internal class AgentSkillToolsHandler(
         resolved.loadedReferences.forEach { references.put(it) }
         val frontmatter = JSONObject()
         resolved.frontmatter.forEach { (k, v) -> frontmatter.put(k, v) }
+        val pendingDraftCount = SkillEvolutionEngine.listPendingDrafts(context, entry.id).size
+        val immutableVersionCount = SkillEvolutionEngine.listVersionsBlocking(context, entry.id).size
         return JSONObject()
             .put("ok", true)
             .put("id", entry.id)
@@ -147,6 +151,84 @@ internal class AgentSkillToolsHandler(
             .put("bodyMarkdown", page.text)
             .put("offset", page.offset).put("next_offset", page.nextOffset ?: JSONObject.NULL)
             .put("offsetUnit", "utf16-code-unit").put("totalChars", page.totalChars).put("truncated", page.truncated)
+            .put("pendingEvolutionDraftCount", pendingDraftCount)
+            .put("immutableVersionCount", immutableVersionCount)
+            .toString()
+    }
+
+    /** Read-only inspection of evidence-gated Skill evolution Diff drafts. */
+    fun skillsListEvolutionDrafts(args: JSONObject): String {
+        if (skillTreeMutationUncertain.get()) return nextTurnRequired("Skill 树")
+        val skillId = args.optString("skillId").trim().takeIf(String::isNotBlank)
+        if (skillId != null && runAvailableSkillIds.isNotEmpty() && !isVisibleInCurrentRun(skillId)) {
+            return nextTurnRequired(skillId)
+        }
+        val statusArg = args.optString("status").trim().lowercase()
+        val statusFilter = when (statusArg) {
+            "", "pending" -> SkillEvolutionDraftStatus.PENDING
+            "all" -> null
+            else -> SkillEvolutionDraftStatus.fromWireValue(statusArg)
+        }
+        val limit = args.optInt("limit", 20).coerceIn(1, 100)
+        val drafts = SkillEvolutionEngine.listDrafts(context, skillId = skillId, status = statusFilter)
+            .filter { runAvailableSkillIds.isEmpty() || isVisibleInCurrentRun(it.skillId) }
+            .take(limit)
+        val items = JSONArray()
+        drafts.forEach { draft ->
+            items.put(
+                JSONObject()
+                    .put("draftId", draft.draftId)
+                    .put("skillId", draft.skillId)
+                    .put("baseVersion", draft.baseVersion)
+                    .put("title", draft.title)
+                    .put("status", draft.status.wireValue)
+                    .put("triggerKind", draft.evidence.triggerKind.wireValue)
+                    .put("evidenceRunId", draft.evidence.runId)
+                    .put("errorCodes", JSONArray(draft.evidence.errorCodes))
+                    .put("correctionExcerpt", draft.evidence.correctionExcerpt)
+                    .put("addedLines", draft.addedLines)
+                    .put("removedLines", draft.removedLines)
+                    .put("summary", draft.summary)
+                    .put("unifiedDiff", SkillDiffEngine.formatUnifiedDiff(draft.hunks))
+                    .put("createdAtMs", draft.createdAtMs),
+            )
+        }
+        return JSONObject()
+            .put("ok", true)
+            .put("count", drafts.size)
+            .put("drafts", items)
+            .toString()
+    }
+
+    /** Read-only inspection of SHA-256 verified immutable Skill versions. */
+    fun skillsListVersions(args: JSONObject): String {
+        if (skillTreeMutationUncertain.get()) return nextTurnRequired("Skill 树")
+        val skillId = args.optString("skillId").trim()
+        if (skillId.isBlank()) return errorResult("MISSING_PARAM", "缺少 skillId")
+        if (runAvailableSkillIds.isNotEmpty() && !isVisibleInCurrentRun(skillId)) {
+            return nextTurnRequired(skillId)
+        }
+        val limit = args.optInt("limit", 30).coerceIn(1, 200)
+        val versions = SkillEvolutionEngine.listVersionsBlocking(context, skillId).take(limit)
+        val items = JSONArray()
+        versions.forEach { version ->
+            items.put(
+                JSONObject()
+                    .put("version", version.version)
+                    .put("title", version.title)
+                    .put("description", version.description)
+                    .put("contentSha256", version.contentSha256)
+                    .put("parentVersion", version.parentVersion ?: JSONObject.NULL)
+                    .put("triggerKind", version.triggerKind.wireValue)
+                    .put("evidenceRunId", version.evidenceRunId ?: JSONObject.NULL)
+                    .put("createdAtMs", version.createdAtMs),
+            )
+        }
+        return JSONObject()
+            .put("ok", true)
+            .put("skillId", skillId)
+            .put("count", versions.size)
+            .put("versions", items)
             .toString()
     }
 
@@ -270,7 +352,7 @@ internal class AgentSkillToolsHandler(
                 if (selected) {
                     try {
                         val text = source.readPluginManifest(repository, candidate)
-                        require(PackageWorkshopRecipe.safeJsonDepth(text, 32))
+                        require(Plugin2ManifestParser.safeJsonDepth(text, 32))
                         val manifest = Plugin2ManifestParser.parse(text)
                         item.put("status", "nexo_plugin_manifest").put("id", manifest.id).put("version", manifest.version)
                         if (args.optBoolean("preparePlugin") && candidate.directory == (repository.path ?: ".")) {

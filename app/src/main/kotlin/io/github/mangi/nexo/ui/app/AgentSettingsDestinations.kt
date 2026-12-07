@@ -2,22 +2,24 @@ package io.github.mangi.nexo.ui.app
 
 import android.content.Context
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import io.github.mangi.nexo.agent.device.RootAccess
 import io.github.mangi.nexo.agent.plugin2.Plugin2Store
-import top.yukonga.miuix.kmp.nav.core.NavEntryBuilder
-import top.yukonga.miuix.kmp.nav.transition.NavTransition
 import io.github.mangi.nexo.ui.AppearanceSettingsScreen
 import io.github.mangi.nexo.ui.SettingsScreen
 import io.github.mangi.nexo.ui.components.NexoSettingsTheme
+import io.github.mangi.nexo.ui.model.AgentSystemEnhanceAction
 import io.github.mangi.nexo.ui.navigation.AppRoute
 import io.github.mangi.nexo.ui.pages.providers.CapabilitySettingsScreen
+import io.github.mangi.nexo.ui.screens.enhance.SystemEnhanceScreen
 import io.github.mangi.nexo.ui.voice.SpeechOssScreen
 import io.github.mangi.nexo.ui.voice.SpeechRecognitionScreen
-import io.github.mangi.nexo.ui.voice.SpeechSettingsScreen
 import io.github.mangi.nexo.ui.voice.SpeechSynthesisScreen
+import top.yukonga.miuix.kmp.nav.core.NavEntryBuilder
 import top.yukonga.miuix.kmp.nav.transition.NavSwipeDirection
+import top.yukonga.miuix.kmp.nav.transition.NavTransition
 
 /** Static settings destinations. The shell retains navigation and back-stack ownership. */
 internal fun NavEntryBuilder.registerSettingsDestinations(
@@ -43,7 +45,7 @@ internal fun NavEntryBuilder.registerSettingsDestinations(
     entry<AppRoute.Settings>(swipeDismiss = swipeDismiss, transition = transition) {
         val appContext = context.applicationContext
         val selections = remember { Plugin2Store.settingsTakeoverFlow() }
-        val selection by selections.collectAsState()
+        val selection by selections.collectAsStateWithLifecycle()
         // Restored navigation may compose this destination before the app's prewarm finishes.
         LaunchedEffect(appContext) { Plugin2Store.awaitSettingsTakeover(appContext) }
         selection?.takeIf { it.appContext === appContext }?.let { resolved ->
@@ -59,8 +61,16 @@ internal fun NavEntryBuilder.registerSettingsDestinations(
     }
     entry<AppRoute.DigitalAssistantSettings>(swipeDismiss = swipeDismiss, transition = transition) {
         NexoSettingsTheme {
-            io.github.mangi.nexo.ui.DigitalAssistantSettingsScreen(
-                onBack = popRoute, onNavigate = { pushRoute(it) },
+            SystemEnhanceScreen(
+                initialTab = 2,
+                onNavigate = pushRoute,
+                onAction = { action ->
+                    when (action) {
+                        AgentSystemEnhanceAction.NavigateBack -> popRoute()
+                        AgentSystemEnhanceAction.RequestRoot -> { RootAccess.request(context) }
+                        AgentSystemEnhanceAction.RefreshRoot -> { RootAccess.refresh(context) }
+                    }
+                },
             )
         }
     }
@@ -73,15 +83,12 @@ internal fun NavEntryBuilder.registerSettingsDestinations(
     }
     entry<AppRoute.CapabilitySettings>(swipeDismiss = swipeDismiss, transition = transition) {
         NexoSettingsTheme {
-            CapabilitySettingsScreen(onBack = popRoute, onNavigate = pushRoute)
+            CapabilitySettingsScreen(onBack = popRoute, onNavigate = pushRoute, initialTab = 0)
         }
     }
     entry<AppRoute.SpeechSettings>(swipeDismiss = swipeDismiss, transition = transition) {
         NexoSettingsTheme {
-            SpeechSettingsScreen(
-                onBack = popRoute,
-                onNavigate = { route -> pushRoute(route) },
-            )
+            CapabilitySettingsScreen(onBack = popRoute, onNavigate = pushRoute, initialTab = 0)
         }
     }
     entry<AppRoute.SpeechRecognition>(swipeDismiss = swipeDismiss, transition = transition) {
@@ -90,16 +97,6 @@ internal fun NavEntryBuilder.registerSettingsDestinations(
                 onBack = popRoute,
                 onOpenOss = { pushRoute(AppRoute.SpeechOss) },
                 onOpenLocalModels = { pushRoute(AppRoute.LocalModels) },
-            )
-        }
-    }
-    entry<AppRoute.SpeechWakeAndVoiceprint>(swipeDismiss = swipeDismiss, transition = transition) {
-        NexoSettingsTheme {
-            SpeechRecognitionScreen(
-                onBack = popRoute,
-                onOpenOss = { pushRoute(AppRoute.SpeechOss) },
-                onOpenLocalModels = { pushRoute(AppRoute.LocalModels) },
-                wakeAndVoiceprintOnly = true,
             )
         }
     }
@@ -125,6 +122,11 @@ internal fun NavEntryBuilder.registerSettingsDestinations(
     entry<AppRoute.MessageTypography>(swipeDismiss = swipeDismiss, transition = transition) {
         NexoSettingsTheme {
             io.github.mangi.nexo.ui.MessageTypographyScreen(onBack = popRoute)
+        }
+    }
+    entry<AppRoute.LanguageAndGestures>(swipeDismiss = swipeDismiss, transition = transition) {
+        NexoSettingsTheme {
+            io.github.mangi.nexo.ui.LanguageAndGesturesScreen(onBack = popRoute, onNavigate = pushRoute)
         }
     }
 }

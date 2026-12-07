@@ -135,7 +135,7 @@ internal object SedimentReviewPolicy {
 
     private fun hasUsefulEvidence(evidence: String): Boolean {
         val clean = evidence.trim()
-        return clean.length >= 6 && !genericEvidence.matches(clean)
+        return clean.length >= 4 && !genericEvidence.matches(clean)
     }
 
     private fun decision(approved: Boolean, score: Double, reasons: List<String>): SedimentReviewDecision {

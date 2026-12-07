@@ -1,10 +1,14 @@
 package io.github.mangi.nexo.agent.workflow
 
-import android.content.Context
-import androidx.room.*
-import androidx.room.migration.Migration
-import androidx.sqlite.db.SupportSQLiteDatabase
-import java.io.File
+import androidx.room.Dao
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.Update
+import io.github.mangi.nexo.storage.NexoCoreDatabase
 import kotlinx.coroutines.flow.Flow
 import org.json.JSONArray
 import org.json.JSONObject
@@ -35,6 +39,8 @@ internal data class NotebookVersion(
 
 internal data class NotebookVersionSummary(val id: String, val createdAt: Long, val reason: String)
 
+internal data class NotebookAttachmentReferenceRow(val position: Long, val json: String)
+
 @Entity(tableName = "notebook_metadata")
 internal data class NotebookMetadata(@PrimaryKey val key: String, val value: String)
 
@@ -62,7 +68,9 @@ internal interface NotebookDao {
     suspend fun autoCandidates(since: Long, id: String?, limit: Int): List<NotebookNote>
     @Query("SELECT * FROM notebook_metadata WHERE `key` = :key") fun observeMetadata(key: String): Flow<NotebookMetadata?>
     @Query("SELECT * FROM notes") suspend fun allNotes(): List<NotebookNote>
-    @Query("SELECT * FROM notes WHERE deletedAt IS NOT NULL AND deletedAt < :before") suspend fun expired(before: Long): List<NotebookNote>
+    @Query("SELECT id FROM notes WHERE deletedAt IS NOT NULL AND deletedAt < :before") suspend fun expiredIds(before: Long): List<String>
+    @Query("SELECT rowid AS position, attachments AS json FROM notes WHERE rowid > :after AND attachments != '[]' ORDER BY rowid LIMIT :limit")
+    suspend fun noteAttachmentRows(after: Long, limit: Int): List<NotebookAttachmentReferenceRow>
     @Query("SELECT source FROM notes WHERE source != ''") suspend fun sources(): List<String>
     @Query("SELECT * FROM folders ORDER BY name COLLATE NOCASE") fun folders(): Flow<List<NotebookFolder>>
     @Query("SELECT * FROM folders WHERE id = :id") suspend fun folder(id: String): NotebookFolder?
@@ -80,34 +88,12 @@ internal interface NotebookDao {
     @Query("SELECT id, createdAt, reason FROM versions WHERE noteId = :id ORDER BY createdAt DESC, id DESC")
     suspend fun versions(id: String): List<NotebookVersionSummary>
     @Query("SELECT * FROM versions WHERE id = :id") suspend fun version(id: String): NotebookVersion?
-    @Query("SELECT * FROM versions") suspend fun allVersions(): List<NotebookVersion>
+    @Query("SELECT rowid AS position, snapshot AS json FROM versions WHERE rowid > :after ORDER BY rowid LIMIT :limit")
+    suspend fun versionAttachmentRows(after: Long, limit: Int): List<NotebookAttachmentReferenceRow>
     @Query("DELETE FROM versions WHERE noteId = :id") suspend fun deleteVersions(id: String)
 }
 
-@Database(entities = [NotebookNote::class, NotebookFolder::class, NotebookVersion::class, NotebookMetadata::class],
-    version = 2, exportSchema = false)
-internal abstract class NotebookDatabase : RoomDatabase() {
-    abstract fun notebook(): NotebookDao
-    companion object {
-        @Volatile private var instance: NotebookDatabase? = null
-        fun get(context: Context): NotebookDatabase = instance ?: synchronized(this) {
-            instance ?: open(context).also { instance = it }
-        }
-        private fun open(context: Context): NotebookDatabase {
-            // Keep the database under the existing backup scope, including preserveNotepad restores.
-            val root = File(context.applicationContext.filesDir, "independent-notepad").apply { mkdirs() }
-            return Room.databaseBuilder(context.applicationContext, NotebookDatabase::class.java, File(root, "notebook.db").path)
-                .addMigrations(MIGRATION_1_2).setJournalMode(JournalMode.TRUNCATE).build()
-        }
-        internal val MIGRATION_1_2 = object : Migration(1, 2) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE notes ADD COLUMN onDeviceOnly INTEGER")
-                db.execSQL("UPDATE notes SET onDeviceOnly = 0 WHERE source = '' OR (source GLOB 'recording:*' AND id != 'recording-' || substr(source, 11))")
-            }
-        }
-        internal fun closeForTests() = synchronized(this) { instance?.close(); instance = null }
-    }
-}
+internal typealias NotebookDatabase = NexoCoreDatabase
 
 private val NotebookAttachmentMarkup = Regex("!?\\[[^]]*]\\(notepad:[^)]+\\)")
 private val NotebookPreviewMarkup = Regex("(?m)^#{1,6} |\\*\\*|^- \\[[ xX]] ")

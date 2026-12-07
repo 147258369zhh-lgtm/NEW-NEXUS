@@ -70,10 +70,16 @@ private const val maxCloudDriveResponseBytes = 4L * 1024 * 1024
 
 internal suspend fun OkHttpClient.cloudDriveJson(request: Request): JSONObject = suspendCancellableCoroutine { cont ->
     val call = newCall(request)
-    cont.invokeOnCancellation { call.cancel() }
+    val controllerBinding = io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope.controller?.register(call::cancel)
+    fun finish() { controllerBinding?.close() }
+    cont.invokeOnCancellation {
+        call.cancel()
+        finish()
+    }
     call.enqueue(object : Callback {
         override fun onFailure(call: Call, e: IOException) {
-            cont.resumeWithException(cloudDriveIoError(e))
+            finish()
+            if (cont.isActive) cont.resumeWithException(cloudDriveIoError(e))
         }
 
         override fun onResponse(call: Call, response: Response) {
@@ -96,16 +102,20 @@ internal suspend fun OkHttpClient.cloudDriveJson(request: Request): JSONObject =
                     obj
                 }
             } catch (e: CloudDriveProtocolException) {
-                cont.resumeWithException(e)
+                finish()
+                if (cont.isActive) cont.resumeWithException(e)
                 return
             } catch (e: IOException) {
-                cont.resumeWithException(cloudDriveIoError(e))
+                finish()
+                if (cont.isActive) cont.resumeWithException(cloudDriveIoError(e))
                 return
             } catch (_: JSONException) {
-                cont.resumeWithException(CloudDriveProtocolException(CloudDriveProtocolException.Kind.MALFORMED_RESPONSE))
+                finish()
+                if (cont.isActive) cont.resumeWithException(CloudDriveProtocolException(CloudDriveProtocolException.Kind.MALFORMED_RESPONSE))
                 return
             }
-            cont.resume(parsed)
+            finish()
+            if (cont.isActive) cont.resume(parsed)
         }
     })
 }

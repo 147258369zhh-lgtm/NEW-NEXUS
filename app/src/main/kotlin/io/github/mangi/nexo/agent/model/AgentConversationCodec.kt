@@ -4,6 +4,7 @@ import java.io.InputStream
 import io.github.mangi.nexo.agent.prompt.PROMPT_INJECTION_MARKER
 import io.github.mangi.nexo.agent.approval.PluginChatAudit
 import io.github.mangi.nexo.agent.runtime.RunDataBoundary
+import io.github.zhh_lgtm.nexo.approval.OtpPlaceholderVault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -105,7 +106,7 @@ internal object AgentConversationCodec {
 
     fun isActualUserInput(message: JSONObject): Boolean =
         message.optString("role") == "user" && !message.optBoolean(PROMPT_INJECTION_MARKER) &&
-            !message.optBoolean("_nexo_observation")
+            !message.optBoolean("_nexo_observation") && !message.optBoolean("_nexo_context_summary")
 
     fun writePluginSources(message: JSONObject, ids: Set<String>, requestIds: Set<String> = emptySet()) {
         if (ids.isNotEmpty()) message.put(PLUGIN_SOURCES, JSONArray(ids.sorted()))
@@ -265,7 +266,7 @@ internal object AgentConversationCodec {
         val redactedIds = sensitiveToolCallIds.toMutableSet()
         for (index in startIndex until messages.length()) {
             val message = messages.optJSONObject(index) ?: continue
-            parseToolCalls(message).filter { AgentSensitiveToolPolicy.isSensitive(it.name) }
+            parseToolCalls(message).filter { AgentSensitiveToolPolicy.isSensitive(it.name, it.argumentsJson) }
                 .forEach { redactedIds += it.id }
         }
         return buildList {
@@ -313,11 +314,11 @@ internal object AgentConversationCodec {
     ): AgentModelClient.ConversationMessage =
         message.copy(
             role = message.role,
-            content = message.content,
-            contentJson = sanitizeContentJson(message.contentJson),
+            content = OtpPlaceholderVault.Default.redactForPersistence(message.content),
+            contentJson = OtpPlaceholderVault.Default.redactForPersistence(sanitizeContentJson(message.contentJson)),
             toolCallId = message.toolCallId,
-            reasoningContent = message.reasoningContent,
-            toolCallsJson = message.toolCallsJson,
+            reasoningContent = OtpPlaceholderVault.Default.redactForPersistence(message.reasoningContent),
+            toolCallsJson = OtpPlaceholderVault.Default.redactForPersistence(message.toolCallsJson),
         )
 
     private fun sanitizeContentJson(raw: String): String {

@@ -102,6 +102,7 @@ internal fun MemoryLayerPresentation(
     onImport: (() -> Unit)?,
     onEditEntry: (String) -> Unit,
     onManageEntry: (String) -> Unit,
+    trailingFilterAction: Pair<String, () -> Unit>? = null,
 ) {
     val coroutine = rememberCoroutineScope()
     val tabLabels = remember { MemoryLayerTab.entries.map { it.label } }
@@ -162,11 +163,12 @@ internal fun MemoryLayerPresentation(
                 },
                 modifier = Modifier.padding(horizontal = sidePadding),
             )
-            if (filters.isNotEmpty()) {
+            if (filters.isNotEmpty() || trailingFilterAction != null) {
                 LazyRow(
                     modifier = Modifier.fillMaxWidth(),
                     contentPadding = PaddingValues(horizontal = sidePadding + 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     items(filters, key = { it.key.orEmpty() }) { filter ->
                         NexoChoiceChip(
@@ -175,6 +177,15 @@ internal fun MemoryLayerPresentation(
                             enabled = canNavigate && !pager.isScrollInProgress,
                             onClick = { onSelectScope(filter.key) },
                         )
+                    }
+                    if (trailingFilterAction != null) {
+                        item(key = "trailing_action") {
+                            NexoCompactAction(
+                                text = trailingFilterAction.first,
+                                enabled = canNavigate && !pager.isScrollInProgress,
+                                onClick = trailingFilterAction.second,
+                            )
+                        }
                     }
                 }
             }

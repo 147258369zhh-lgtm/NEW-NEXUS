@@ -1,18 +1,23 @@
 package io.github.mangi.nexo.ui.voice
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.dp
+import io.github.mangi.nexo.ui.components.rememberIsForegroundAnimationActive
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -24,6 +29,12 @@ private val FluidPalette = listOf(
     Color(0xFFA855F7), // 极光流光紫
     Color(0xFFEC4899), // 多巴胺珊瑚粉
     Color(0xFFF59E0B), // 暖阳星芒金
+)
+
+private val OrbGlowBaseColors = listOf(
+    FluidPalette[0].copy(alpha = 0.34f),
+    FluidPalette[2].copy(alpha = 0.20f),
+    Color.Transparent,
 )
 
 private class VoiceFluidParticle(
@@ -67,96 +78,110 @@ internal fun ComposerVoiceOrb(
         }
     }
 
-    LaunchedEffect(active) {
+    val animate = active && rememberIsForegroundAnimationActive()
+    LaunchedEffect(animate) {
+        if (!animate) {
+            smoothEnergy.floatValue = 0f
+            return@LaunchedEffect
+        }
         val start = withFrameNanos { it }
         while (true) {
             withFrameNanos { now ->
                 phase.floatValue = ((now - start) / 1_000_000_000.0).toFloat()
-                val rawLevel = if (active) sqrt(level().coerceIn(0f, 1f)) else 0f
+                val rawLevel = sqrt(level().coerceIn(0f, 1f))
                 val current = smoothEnergy.floatValue
                 smoothEnergy.floatValue = current + (rawLevel - current) * if (rawLevel > current) 0.36f else 0.12f
             }
         }
     }
 
-    Canvas(modifier) {
-        val minDim = size.minDimension
-        if (minDim <= 4f) return@Canvas
-        val cx = size.width * 0.5f
-        val cy = size.height * 0.5f
-        val t = phase.floatValue
-        val energy = smoothEnergy.floatValue
-        val bright = emphasis().coerceIn(0f, 1f)
-        val maxR = minDim * (0.44f + 0.08f * energy + 0.04f * bright)
+    val emphasisProvider = rememberUpdatedState(emphasis)
+    val orbDrawMod = remember(active, particles, phase, smoothEnergy, emphasisProvider) {
+        Modifier.drawWithCache {
+            val minDim = size.minDimension
+            val cx = size.width * 0.5f
+            val cy = size.height * 0.5f
+            val baseHaloR = (minDim * 0.506f).coerceAtLeast(1f)
+            val haloBrush = Brush.radialGradient(OrbGlowBaseColors, center = Offset(cx, cy), radius = baseHaloR)
+            val minDotPx = 0.9.dp.toPx()
+            val maxDotPx = 4.2.dp.toPx()
+            onDrawBehind {
+                if (minDim <= 4f) return@onDrawBehind
+                val t = phase.floatValue
+                val energy = smoothEnergy.floatValue
+                val bright = emphasisProvider.value().coerceIn(0f, 1f)
+                val maxR = minDim * (0.44f + 0.08f * energy + 0.04f * bright)
+                val haloScale = (maxR * 1.15f) / baseHaloR
+                val haloAlpha = if (active) (0.53f + 0.47f * energy).coerceIn(0f, 1f) else 0.24f
 
-        // 柔和星云流体中心氛围微晕（无硬边、无绿底）
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    FluidPalette[0].copy(alpha = if (active) (0.18f + 0.16f * energy) else 0.08f),
-                    FluidPalette[2].copy(alpha = if (active) (0.10f + 0.10f * energy) else 0.04f),
-                    Color.Transparent,
-                ),
-                center = Offset(cx, cy),
-                radius = maxR * 1.15f,
-            ),
-            radius = maxR * 1.15f,
-            center = Offset(cx, cy),
-        )
+                // 柔和星云流体中心氛围微晕（无硬边、无绿底）
+                withTransform({ scale(haloScale, haloScale, pivot = Offset(cx, cy)) }) {
+                    drawCircle(
+                        brush = haloBrush,
+                        radius = baseHaloR,
+                        center = Offset(cx, cy),
+                        alpha = haloAlpha,
+                    )
+                }
 
-        val speed = if (active) (1.35f + energy * 2.1f + bright * 0.6f) else 0.45f
-        val flowTime = t * speed
+                val speed = if (active) (1.35f + energy * 2.1f + bright * 0.6f) else 0.45f
+                val flowTime = t * speed
 
-        for (p in particles) {
-            val theta = p.seedAngle + flowTime * p.speedMul
-            val curlWave = sin(theta * 2f + p.phaseOffset) * 0.28f +
-                cos(flowTime * 1.4f + p.seedAngle) * (0.16f + 0.34f * energy)
-            val rNorm = (p.radiusScale + curlWave * 0.26f).coerceIn(0.10f, 1.05f)
-            // 3D 莫比乌斯扭转流体轨迹
-            val tilt = p.seedBand * 1.1f + sin(flowTime * 0.7f + p.phaseOffset) * 0.45f
-            val x3d = cos(theta) * rNorm
-            val y3d = sin(theta) * rNorm * cos(tilt) + sin(theta * 3f + flowTime) * (0.12f + 0.22f * energy)
-            val z3d = sin(theta) * rNorm * sin(tilt)
+                for (p in particles) {
+                    val theta = p.seedAngle + flowTime * p.speedMul
+                    val curlWave = sin(theta * 2f + p.phaseOffset) * 0.28f +
+                        cos(flowTime * 1.4f + p.seedAngle) * (0.16f + 0.34f * energy)
+                    val rNorm = (p.radiusScale + curlWave * 0.26f).coerceIn(0.10f, 1.05f)
+                    // 3D 莫比乌斯扭转流体轨迹
+                    val tilt = p.seedBand * 1.1f + sin(flowTime * 0.7f + p.phaseOffset) * 0.45f
+                    val cosTilt = cos(tilt)
+                    val sinTheta = sin(theta)
+                    val x3d = cos(theta) * rNorm
+                    val y3d = sinTheta * rNorm * cosTilt + sin(theta * 3f + flowTime) * (0.12f + 0.22f * energy)
+                    val z3d = sinTheta * rNorm * sin(tilt)
 
-            val perspective = 1.65f / (1.65f - z3d * 0.55f)
-            val px = cx + x3d * maxR * perspective
-            val py = cy + y3d * maxR * perspective
+                    val perspective = 1.65f / (1.65f - z3d * 0.55f)
+                    val px = cx + x3d * maxR * perspective
+                    val py = cy + y3d * maxR * perspective
 
-            val depthAlpha = ((z3d + 1f) * 0.5f).coerceIn(0.15f, 1f)
-            val baseColor = FluidPalette[p.colorIndex]
-            val nextColor = FluidPalette[(p.colorIndex + 1) % FluidPalette.size]
-            val particleColor = lerp(baseColor, nextColor, 0.5f + 0.5f * sin(flowTime + p.phaseOffset))
-            val alpha = (if (active) (0.38f + 0.58f * depthAlpha) else (0.18f + 0.28f * depthAlpha)).coerceIn(0.08f, 0.98f)
-            val dotRadius = (minDim * 0.028f * p.sizeMul * perspective * (1f + 0.38f * energy)).coerceIn(0.9.dp.toPx(), 4.2.dp.toPx())
+                    val depthAlpha = ((z3d + 1f) * 0.5f).coerceIn(0.15f, 1f)
+                    val baseColor = FluidPalette[p.colorIndex]
+                    val nextColor = FluidPalette[(p.colorIndex + 1) % FluidPalette.size]
+                    val particleColor = lerp(baseColor, nextColor, 0.5f + 0.5f * sin(flowTime + p.phaseOffset))
+                    val alpha = (if (active) (0.38f + 0.58f * depthAlpha) else (0.18f + 0.28f * depthAlpha)).coerceIn(0.08f, 0.98f)
+                    val dotRadius = (minDim * 0.028f * p.sizeMul * perspective * (1f + 0.38f * energy)).coerceIn(minDotPx, maxDotPx)
 
-            // 流体拖尾微影
-            if (active && (energy > 0.08f || depthAlpha > 0.65f)) {
-                val tailAngle = theta - 0.18f * p.speedMul
-                val tx = cx + cos(tailAngle) * rNorm * maxR * perspective * 0.96f
-                val ty = cy + (sin(tailAngle) * rNorm * cos(tilt)) * maxR * perspective * 0.96f
-                drawCircle(
-                    color = particleColor.copy(alpha = alpha * 0.28f),
-                    radius = dotRadius * 1.15f,
-                    center = Offset(tx, ty),
-                )
-            }
+                    // 流体拖尾微影
+                    if (active && (energy > 0.08f || depthAlpha > 0.65f)) {
+                        val tailAngle = theta - 0.18f * p.speedMul
+                        val tx = cx + cos(tailAngle) * rNorm * maxR * perspective * 0.96f
+                        val ty = cy + (sin(tailAngle) * rNorm * cosTilt) * maxR * perspective * 0.96f
+                        drawCircle(
+                            color = particleColor.copy(alpha = alpha * 0.28f),
+                            radius = dotRadius * 1.15f,
+                            center = Offset(tx, ty),
+                        )
+                    }
 
-            // 粒子本体
-            drawCircle(
-                color = particleColor.copy(alpha = alpha),
-                radius = dotRadius,
-                center = Offset(px, py),
-            )
-            // 前景高光星核
-            if (z3d > 0.22f && active) {
-                drawCircle(
-                    color = Color.White.copy(alpha = alpha * 0.72f),
-                    radius = dotRadius * 0.42f,
-                    center = Offset(px, py),
-                )
+                    // 粒子本体
+                    drawCircle(
+                        color = particleColor.copy(alpha = alpha),
+                        radius = dotRadius,
+                        center = Offset(px, py),
+                    )
+                    // 前景高光星核
+                    if (z3d > 0.22f && active) {
+                        drawCircle(
+                            color = Color.White.copy(alpha = alpha * 0.72f),
+                            radius = dotRadius * 0.42f,
+                            center = Offset(px, py),
+                        )
+                    }
+                }
             }
         }
     }
+    Spacer(modifier.then(orbDrawMod))
 }
 
 /**
@@ -176,13 +201,18 @@ internal fun NexoFluidSpectrumWave(
     val phaseSec = remember { mutableFloatStateOf(0f) }
     val smoothLevel = remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(active) {
+    val animate = active && rememberIsForegroundAnimationActive()
+    LaunchedEffect(animate) {
+        if (!animate) {
+            smoothLevel.floatValue = 0f
+            return@LaunchedEffect
+        }
         val start = withFrameNanos { it }
         while (true) {
             withFrameNanos { now ->
                 frameTick.longValue = now
                 phaseSec.floatValue = ((now - start) / 1_000_000_000.0).toFloat()
-                val target = if (active) sqrt(level().coerceIn(0f, 1f)) else 0f
+                val target = sqrt(level().coerceIn(0f, 1f))
                 val cur = smoothLevel.floatValue
                 smoothLevel.floatValue = cur + (target - cur) * if (target > cur) 0.42f else 0.14f
             }

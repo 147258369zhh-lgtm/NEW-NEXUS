@@ -8,13 +8,26 @@ import android.graphics.drawable.AnimatedImageDrawable
 import android.net.Uri
 import android.util.LruCache
 import android.widget.ImageView
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInWindow
@@ -22,12 +35,14 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.caverock.androidsvg.SVG
+import io.github.mangi.nexo.storage.MediaArtifactStore
 import io.github.mangi.nexo.ui.components.NexoImagePreview
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -39,13 +54,20 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.Jsoup
 import org.jsoup.parser.Parser
+import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import io.github.mangi.nexo.ui.components.NexoTextButton as TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** Every source uses intrinsic size, a transparent canvas and the same bounded decoder. */
 @Composable
-internal fun MarkdownImageBlock(block: MarkdownImage, modifier: Modifier = Modifier, onInternalOpen: (() -> Unit)? = null) {
+internal fun MarkdownImageBlock(
+    block: MarkdownImage,
+    modifier: Modifier = Modifier,
+    onInternalOpen: (() -> Unit)? = null,
+    fillContainer: Boolean = false,
+    cornerRadius: Dp = 14.dp,
+) {
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val hostView = LocalView.current
@@ -59,18 +81,29 @@ internal fun MarkdownImageBlock(block: MarkdownImage, modifier: Modifier = Modif
         }
     }
     val label = block.alt.ifBlank { "图片" }
+    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
+    val borderColor = MiuixTheme.colorScheme.outline.copy(alpha = 0.24f)
     BoxWithConstraints(modifier.onGloballyPositioned { coordinates ->
         val bounds = coordinates.boundsInWindow()
         visible = coordinates.isAttached && bounds.width > 0 && bounds.height > 0 && bounds.right > 0 && bounds.bottom > 0 && bounds.left < hostView.rootView.width && bounds.top < hostView.rootView.height
     }, contentAlignment = Alignment.TopStart) {
         when (val current = state) {
-            ImageLoadState.Loading -> Text("正在加载图片", style = MiuixTheme.textStyles.footnote2, modifier = Modifier.padding(8.dp))
+            ImageLoadState.Loading -> ImageSkeletonPlaceholder(
+                shape = shape,
+                borderColor = borderColor,
+                modifier = if (fillContainer) Modifier.fillMaxSize() else Modifier.fillMaxWidth().height(172.dp),
+            )
             is ImageLoadState.Ready -> {
                 val density = LocalDensity.current
-                val intrinsicWidth = with(density) { current.bitmap.width.toDp() }
-                val intrinsicHeight = with(density) { current.bitmap.height.toDp() }
-                val factor = minOf(1f, maxWidth.value / intrinsicWidth.value, 360f / intrinsicHeight.value)
-                val imageModifier = Modifier.size(intrinsicWidth * factor, intrinsicHeight * factor)
+                val imageModifier = if (fillContainer) {
+                    Modifier.fillMaxSize()
+                } else {
+                    val intrinsicWidth = with(density) { current.bitmap.width.toDp() }
+                    val intrinsicHeight = with(density) { current.bitmap.height.toDp() }
+                    val factor = minOf(1f, maxWidth.value / intrinsicWidth.value, 360f / intrinsicHeight.value)
+                    Modifier.size(intrinsicWidth * factor, intrinsicHeight * factor)
+                }.clip(shape)
+                    .border(0.5.dp, borderColor, shape)
                     .clickable { if (onInternalOpen != null) onInternalOpen() else preview = true }
                 val animation = current.animation
                 if (animation != null) {
@@ -84,21 +117,82 @@ internal fun MarkdownImageBlock(block: MarkdownImage, modifier: Modifier = Modif
                         lifecycle.addObserver(observer)
                         onDispose { lifecycle.removeObserver(observer); animation.stop() }
                     }
-                    AndroidView(factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.FIT_START; setImageDrawable(animation) } },
-                        update = { it.setImageDrawable(animation) }, onRelease = { animation.stop(); it.setImageDrawable(null) }, modifier = imageModifier)
-                } else Image(current.bitmap.asImageBitmap(), label, imageModifier, contentScale = ContentScale.Fit, alignment = Alignment.TopStart)
+                    AndroidView(
+                        factory = {
+                            ImageView(it).apply {
+                                scaleType = if (fillContainer) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_START
+                                setImageDrawable(animation)
+                            }
+                        },
+                        update = { it.setImageDrawable(animation) },
+                        onRelease = { animation.stop(); it.setImageDrawable(null) },
+                        modifier = imageModifier,
+                    )
+                } else Image(
+                    bitmap = current.bitmap.asImageBitmap(),
+                    contentDescription = label,
+                    modifier = imageModifier,
+                    contentScale = if (fillContainer) ContentScale.Crop else ContentScale.Fit,
+                    alignment = if (fillContainer) Alignment.Center else Alignment.TopStart,
+                )
             }
-            is ImageLoadState.Failed -> Column(Modifier.padding(8.dp)) {
-                Text("图片无法解码，原文件仍可保存或打开", style = MiuixTheme.textStyles.footnote2)
-                Row {
-                    TextButton(text = "重试", onClick = { retry++ })
-                    TextButton(text = "查看 / 保存", onClick = { if (onInternalOpen != null) onInternalOpen() else preview = true })
-                    if (block.url.startsWith("https://") || block.url.startsWith("http://")) TextButton(text = "外部打开", onClick = { runCatching { uriHandler.openUri(block.url) } })
+            is ImageLoadState.Failed -> Column(
+                modifier = (if (fillContainer) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
+                    .clip(shape)
+                    .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f))
+                    .border(0.5.dp, borderColor, shape)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+                horizontalAlignment = if (fillContainer) Alignment.CenterHorizontally else Alignment.Start,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Rounded.BrokenImage, null, Modifier.size(16.dp), tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    Text(
+                        text = if (fillContainer) "无法加载" else "图片无法解码，原文件仍可保存或打开",
+                        style = MiuixTheme.textStyles.footnote2,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+                if (!fillContainer) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(text = "重试", onClick = { retry++ })
+                        TextButton(text = "查看 / 保存", onClick = { if (onInternalOpen != null) onInternalOpen() else preview = true })
+                        if (block.url.startsWith("https://") || block.url.startsWith("http://")) {
+                            TextButton(text = "外部打开", onClick = { runCatching { uriHandler.openUri(block.url) } })
+                        }
+                    }
                 }
             }
         }
     }
     NexoImagePreview(block.url, label, preview, { preview = false })
+}
+
+@Composable
+private fun ImageSkeletonPlaceholder(
+    shape: RoundedCornerShape,
+    borderColor: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier,
+) {
+    val alphaState = if (io.github.mangi.nexo.ui.components.rememberIsForegroundAnimationActive()) {
+        val transition = rememberInfiniteTransition(label = "img_skeleton")
+        transition.animateFloat(
+            initialValue = 0.42f,
+            targetValue = 0.82f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(900, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "img_skeleton_alpha",
+        )
+    } else null
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .graphicsLayer { this.alpha = alphaState?.value ?: 0.62f }
+            .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+            .border(0.5.dp, borderColor, shape),
+    )
 }
 
 internal sealed interface ImageLoadState {
@@ -116,21 +210,26 @@ internal object MarkdownImageLoader {
     // Lock striping also prevents duplicate downloads/decodes for the same source.
     private val locks = Array(16) { kotlinx.coroutines.sync.Mutex() }
 
+    fun evictAll() {
+        cache.evictAll()
+    }
+
     suspend fun load(context: Context, rawUrl: String): ImageLoadState = withContext(Dispatchers.IO) {
-        cache.get(rawUrl)?.let { return@withContext ImageLoadState.Ready(it) }
-        val lock = locks[(rawUrl.hashCode() and Int.MAX_VALUE) % locks.size]
+        val resolvedUrl = MediaArtifactStore.resolveToFileUri(context, rawUrl)
+        cache.get(resolvedUrl)?.let { return@withContext ImageLoadState.Ready(it) }
+        val lock = locks[(resolvedUrl.hashCode() and Int.MAX_VALUE) % locks.size]
         lock.lock()
         try {
-            cache.get(rawUrl)?.let { return@withContext ImageLoadState.Ready(it) }
+            cache.get(resolvedUrl)?.let { return@withContext ImageLoadState.Ready(it) }
             decoding.withPermit {
                 try {
-                    val local = decodeLargeLocal(context, rawUrl)
+                    val local = decodeLargeLocal(context, resolvedUrl)
                     if (local != null) {
                         currentCoroutineContext().ensureActive()
-                        cache.put(rawUrl, local)
+                        cache.put(resolvedUrl, local)
                         return@withPermit ImageLoadState.Ready(local)
                     }
-                    val bytes = readBytes(context, rawUrl)
+                    val bytes = readBytes(context, resolvedUrl)
                     currentCoroutineContext().ensureActive()
                     val head = bytes.take(4096).toByteArray().toString(Charsets.UTF_8).removePrefix("\uFEFF").trimStart()
                     val svg = head.startsWith("<svg") || head.startsWith("<?xml") && head.contains("<svg")
@@ -146,7 +245,7 @@ internal object MarkdownImageLoader {
                             decoder.setTargetSize(bitmap.width, bitmap.height)
                         } as? AnimatedImageDrawable }.getOrNull()
                     } else null
-                    if (animation == null) cache.put(rawUrl, bitmap)
+                    if (animation == null) cache.put(resolvedUrl, bitmap)
                     ImageLoadState.Ready(bitmap, animation)
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (failure: Exception) { ImageLoadState.Failed(failure.message ?: "图片解码失败") }
@@ -227,16 +326,17 @@ internal object MarkdownImageLoader {
                 sink.write(buffer, 0, count)
             }
         }
+        val resolvedUrl = MediaArtifactStore.resolveToFileUri(context, rawUrl)
         try {
             val output = context.contentResolver.openOutputStream(destination, "wt") ?: error("无法创建保存文件")
             output.use { sink ->
-                when (Uri.parse(rawUrl).scheme?.lowercase()) {
-                    "http", "https" -> client.newCall(Request.Builder().url(rawUrl).build()).execute().use { response ->
+                when (Uri.parse(resolvedUrl).scheme?.lowercase()) {
+                    "http", "https" -> client.newCall(Request.Builder().url(resolvedUrl).build()).execute().use { response ->
                         check(response.isSuccessful)
                         response.body.byteStream().use { copy(it, sink) }
                     }
-                    "content", "file" -> (context.contentResolver.openInputStream(Uri.parse(rawUrl)) ?: error("无法读取图片")).use { copy(it, sink) }
-                    "data" -> sink.write(readBytes(context, rawUrl))
+                    "content", "file" -> (context.contentResolver.openInputStream(Uri.parse(resolvedUrl)) ?: error("无法读取图片")).use { copy(it, sink) }
+                    "data" -> sink.write(readBytes(context, resolvedUrl))
                     else -> error("不支持的图片地址")
                 }
                 sink.flush()
@@ -254,8 +354,8 @@ internal object MarkdownImageLoader {
                 val response = suspendCancellableCoroutine<okhttp3.Response> { continuation ->
                     continuation.invokeOnCancellation { call.cancel() }
                     call.enqueue(object : okhttp3.Callback {
-                        override fun onFailure(call: okhttp3.Call, failure: java.io.IOException) {
-                            if (continuation.isActive) continuation.resumeWith(Result.failure(failure))
+                        override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                            if (continuation.isActive) continuation.resumeWith(Result.failure(e))
                         }
                         override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
                             continuation.resume(response) { _, orphaned, _ -> orphaned.close() }

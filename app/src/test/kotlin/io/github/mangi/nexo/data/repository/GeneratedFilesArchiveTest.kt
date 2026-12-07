@@ -30,6 +30,7 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.RandomAccessFile
 import java.security.MessageDigest
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -279,7 +280,7 @@ class GeneratedFilesArchiveTest {
         status = ArtifactStatus.VERIFIED, createdAt = 1L, verifiedAt = 1L, location = "content",
     )
 
-    @Test fun workspaceWriteCreatesParentsAndArchivesForTheDrawingWithoutAProject() {
+    @Test fun workspaceWriteCreatesParentsAndArchivesForTheDrawingWithoutAProject(): Unit = runBlocking {
         val tree = DocumentsContract.buildTreeDocumentUri(AUTHORITY, "root")
         GeneratedFilesArchiveSettingsStore.selectTree(context, tree, "Nexo outputs")
         val target = TerminalPrivateStorage.workspace(context.filesDir).resolve("samples/new-parent/result.txt")
@@ -293,10 +294,10 @@ class GeneratedFilesArchiveTest {
             val controller = AgentRunController()
             recorder.bindController(controller)
             recorder.start()
-            RuntimeInvocationScope.withController(controller) {
+            RuntimeInvocationScope.withControllerSuspend(controller) {
                 AgentLocalTools(context = context, logger = AndroidAgentLogger, terminalToolsEnabled = { true },
                     rootAvailable = { false }, artifactSubjectType = "conversation", artifactSubjectId = "drawing-1").use { tools ->
-                    fun write(id: String, path: String) = JSONObject(tools.execute(AgentModelClient.ToolCall(id, "write_file",
+                    suspend fun write(id: String, path: String) = JSONObject(tools.execute(AgentModelClient.ToolCall(id, "write_file",
                         JSONObject().put("path", path).put("content", "本地样本").put("identity", "user").toString())).content)
                     val rejected = write("uri-as-path", tree.toString())
                     assertFalse(rejected.toString(), rejected.getBoolean("ok"))
@@ -325,7 +326,7 @@ class GeneratedFilesArchiveTest {
         assertTrue(provider.fileNames().isEmpty())
     }
 
-    @Test fun deliverFileToolRegistersWorkspaceOutputAndReportsVisibleLocation() {
+    @Test fun deliverFileToolRegistersWorkspaceOutputAndReportsVisibleLocation(): Unit = runBlocking {
         val tree = DocumentsContract.buildTreeDocumentUri(AUTHORITY, "root")
         GeneratedFilesArchiveSettingsStore.selectTree(context, tree, "Nexo outputs")
         val source = TerminalPrivateStorage.workspace(context.filesDir).resolve("terminal-output/report.md").apply {
@@ -344,7 +345,7 @@ class GeneratedFilesArchiveTest {
             val controller = AgentRunController()
             recorder.bindController(controller)
             recorder.start()
-            val result = RuntimeInvocationScope.withController(controller) {
+            val result = RuntimeInvocationScope.withControllerSuspend(controller) {
                 AgentLocalTools(
                     context = context,
                     logger = AndroidAgentLogger,
@@ -366,7 +367,7 @@ class GeneratedFilesArchiveTest {
         }
     }
 
-    @Test fun largeWorkspaceOutputStreamsToSelectedTreeWithoutTruncation() {
+    @Test fun largeWorkspaceOutputStreamsToSelectedTreeWithoutTruncation(): Unit = runBlocking {
         selectArchiveRoot()
         val path = "terminal-output/large.mp4"
         val source = TerminalPrivateStorage.workspace(context.filesDir).resolve(path)
@@ -383,7 +384,7 @@ class GeneratedFilesArchiveTest {
             NexoExecutionRecorder(store, request).apply { bindController(controller); start() }
             AgentLocalTools(context, AndroidAgentLogger, terminalToolsEnabled = { true }, rootAvailable = { false }).use { tools ->
                 val call = AgentModelClient.ToolCall("large-file", "deliver_file", JSONObject().put("path", path).toString())
-                val result = RuntimeInvocationScope.withController(controller) { JSONObject(tools.execute(call).content) }
+                val result = RuntimeInvocationScope.withControllerSuspend(controller) { JSONObject(tools.execute(call).content) }
                 assertEquals("published", result.getString("publication"))
                 val publicFile = provider.sourceFile(Uri.parse(result.getString("visible_uri")))
                 assertEquals(source.length(), result.getLong("bytes"))
@@ -398,7 +399,7 @@ class GeneratedFilesArchiveTest {
         }
     }
 
-    @Test fun replayedPdfDeliveryPublishesOncePerSelectedTree() {
+    @Test fun replayedPdfDeliveryPublishesOncePerSelectedTree(): Unit = runBlocking {
         val path = "terminal-output/report.pdf"
         val bytes = "%PDF-1.7\nfinal report\n%%EOF".toByteArray()
         val source = TerminalPrivateStorage.workspace(context.filesDir).resolve(path)
@@ -411,7 +412,7 @@ class GeneratedFilesArchiveTest {
                 hostId = HostId("native-android"), budget = RunBudget(hardToolCalls = 8))
             NexoExecutionRecorder(store, request).apply { bindController(controller); start() }
             AgentLocalTools(context, AndroidAgentLogger, terminalToolsEnabled = { true }, rootAvailable = { false }).use { tools ->
-                fun deliver() = RuntimeInvocationScope.withController(controller) { JSONObject(tools.execute(call).content) }
+                suspend fun deliver() = RuntimeInvocationScope.withControllerSuspend(controller) { JSONObject(tools.execute(call).content) }
                 fun select(id: String) = GeneratedFilesArchiveSettingsStore.selectTree(context,
                     DocumentsContract.buildTreeDocumentUri(AUTHORITY, id), "Outputs")
                 fun verify(result: JSONObject, rootId: String): Uri {
@@ -554,7 +555,7 @@ class GeneratedFilesArchiveTest {
         assertEquals(listOf("replay.txt"), provider.fileNames())
     }
 
-    @Test fun deliverFileRegistersMeetingOutputWithoutExternalArchive() {
+    @Test fun deliverFileRegistersMeetingOutputWithoutExternalArchive(): Unit = runBlocking {
         val source = TerminalPrivateStorage.workspace(context.filesDir).resolve("terminal-output/meeting-report.md").apply {
             parentFile!!.mkdirs()
             writeText("# Meeting report")
@@ -568,7 +569,7 @@ class GeneratedFilesArchiveTest {
             val controller = AgentRunController()
             recorder.bindController(controller)
             recorder.start()
-            val result = RuntimeInvocationScope.withController(controller) {
+            val result = RuntimeInvocationScope.withControllerSuspend(controller) {
                 AgentLocalTools(context = context, logger = AndroidAgentLogger, terminalToolsEnabled = { true },
                     rootAvailable = { false }, artifactSubjectType = "meeting", artifactSubjectId = "room-1").use { tools ->
                     tools.execute(AgentModelClient.ToolCall("meeting-call", "deliver_file",
@@ -580,7 +581,7 @@ class GeneratedFilesArchiveTest {
             assertEquals("not_configured", payload.getString("publication"))
             val records = NexoArtifactLedger(context).forSubject("meeting", "room-1")
             assertEquals(payload.getString("artifact_id"), records.single().id)
-            assertEquals(source.readText(), kotlinx.coroutines.runBlocking { NexoArtifactAccess(context).readText(records.single().id) })
+            assertEquals(source.readText(), NexoArtifactAccess(context).readText(records.single().id))
             assertTrue(NexoArtifactLedger(context).forSubject("meeting", "room-2").isEmpty())
         }
     }

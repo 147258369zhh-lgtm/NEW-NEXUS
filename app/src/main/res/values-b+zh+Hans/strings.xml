@@ -712,7 +712,6 @@
   <string name="page_root_environment_is_missing_available_busybox_or_nec_76f454">Root 环境缺少可用的 BusyBox 或必要 applet</string>
   <string name="page_ready_7cca0c">} 已就绪</string>
   <string name="page_context_unknown_b6ae7b">上下文未知</string>
-  <string name="page_download_the_alpine_base_environment_8433ea">下载 Alpine 基础环境</string>
   <string name="page_download_and_install_f4df99">下载并安装</string>
   <string name="page_not_supported_ef8274">不支持</string>
   <string name="page_import_from_zip_41cc5e">从 ZIP 导入</string>
@@ -1132,8 +1131,6 @@
   <string name="linux_installing">安装中</string>
   <string name="linux_ready">已就绪</string>
   <string name="linux_distribution_title">Linux 发行版</string>
-  <string name="linux_distribution_alpine">Alpine</string>
-  <string name="linux_distribution_alpine_summary">轻量的 musl 环境</string>
   <string name="linux_distribution_debian">Debian</string>
   <string name="linux_distribution_debian_summary">推荐：Debian 13 (Trixie) 完整 glibc 环境，完整支持 APT 生态与桌面工具链</string>
   <string name="linux_install_base">安装基础环境</string>
@@ -1182,7 +1179,6 @@
   <string name="linux_install">安装</string>
   <string name="linux_not_installed">尚未安装</string>
   <string name="linux_base_ready">基础环境已就绪</string>
-  <string name="linux_alpine_ready">Alpine %1$s 已就绪</string>
   <string name="linux_debian_not_installed">Debian glibc 环境尚未安装</string>
   <string name="linux_debian_base_ready">Debian 基础环境已就绪</string>
   <string name="linux_debian_ready">Debian %1$s 已就绪</string>
@@ -1190,7 +1186,6 @@
   <string name="linux_debian_tools_incomplete">Debian 基础环境已就绪，下一步安装常用工具</string>
   <string name="linux_debian_agent_ready_summary">Debian Trixie 基础工具已就绪，Python、Node.js 与 SSH 可继续按需单独安装</string>
   <string name="linux_requirements">需要 Root 与 Magisk、KernelSU 或 APatch BusyBox</string>
-  <string name="linux_tools_incomplete">Alpine 基础环境已就绪，下一步安装常用工具</string>
   <string name="linux_tools_upgrade_summary">基础环境可用，升级后补齐新版 Agent 工具集</string>
   <string name="linux_agent_ready_summary">已安装 rg、fd、Git、SSH、curl、jq、SQLite 等基础工具，Agent 使用当前选中的 Linux 环境在 /workspace 工作</string>
   <string name="linux_health_ok">环境正常</string>
@@ -1209,8 +1204,6 @@
   <string name="linux_tool_progress_percent">%1$s · %2$s %3$d%%</string>
   <string name="linux_tool">工具</string>
   <string name="linux_already_ready">Linux 工具环境已经就绪</string>
-  <string name="linux_base_install_complete">Alpine %1$s 基础环境安装完成</string>
-  <string name="linux_install_complete">Alpine %1$s 与常用工具安装完成</string>
   <string name="linux_debian_already_ready">Debian glibc 环境已经就绪</string>
   <string name="linux_debian_base_install_complete">Debian %1$s 基础环境安装完成</string>
   <string name="linux_debian_install_complete">Debian %1$s 与常用工具安装完成</string>
@@ -1653,23 +1646,6 @@
   <string name="speech_voice_minimax_executive">沉稳高管</string>
   <string name="speech_voice_minimax_news">新闻女声</string>
   <string name="speech_recognition_enabled">启用语音识别</string>
-  <string name="speech_wake_word_title">后台唤醒词</string>
-  <string name="speech_wake_word_enabled">启用自定义唤醒词</string>
-  <string name="speech_wake_word_summary">支持多个唤醒词，使用顿号、逗号或分号分隔</string>
-  <string name="speech_wake_word_field">唤醒词</string>
-  <string name="speech_wake_word_note">当前先保存唤醒词和声纹配置，系统助手入口与流式识别可复用。ColorOS 后台麦克风仍受系统电池策略影响。</string>
-  <string name="speech_wake_word_not_detected">未检测到唤醒词，请先说出设定的唤醒词</string>
-  <string name="speech_voiceprint_enabled">启用声纹校验（实验）</string>
-  <string name="speech_voiceprint_summary">在唤醒后校验本人声纹；只保存特征向量，不保存录音</string>
-  <string name="speech_voiceprint_unavailable">当前语音服务无法验证说话人，请关闭声纹校验后重试</string>
-  <string name="speech_voiceprint_profile_required">已启用声纹校验，但尚未注册声纹；请先完成声纹注册</string>
-  <string name="speech_voiceprint_verified">声纹校验通过</string>
-  <string name="speech_voiceprint_rejected">未通过声纹校验，已忽略这次语音请求</string>
-  <string name="speech_voiceprint_profile_ready_simple">声纹已录入</string>
-  <string name="speech_voiceprint_delete">删除声纹档案</string>
-  <string name="speech_voiceprint_profile">声纹档案</string>
-  <string name="speech_voiceprint_profile_missing">未录入；点击开始采集 5 秒自然语音</string>
-  <string name="speech_voiceprint_profile_ready">已注册：%1$s（点击删除）</string>
   <string name="speech_recognition_disabled">已关闭</string>
   <string name="speech_recognition_disabled_note">保存后隐藏聊天和助手浮窗中的麦克风入口。全局唤醒会在入场动画结束后打开文字输入和键盘，可使用输入法自带的语音输入。原服务配置会保留。</string>
   <string name="web_tools_settings_title">网页搜索与读取</string>
@@ -1853,7 +1829,6 @@
   <string name="settings_tab_triggers">触发与条件</string>
   <string name="settings_tab_steps">执行步骤</string>
   <string name="settings_tab_installed">已安装</string>
-  <string name="settings_tab_bundled">预置</string>
   <string name="settings_tab_tools_permissions">工具与权限</string>
   <string name="settings_tab_runtime_events">运行与事件</string>
   <string name="settings_tab_configuration">配置</string>

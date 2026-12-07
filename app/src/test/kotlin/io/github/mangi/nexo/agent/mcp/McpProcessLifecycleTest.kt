@@ -26,7 +26,7 @@ import org.robolectric.annotation.Config
 class McpProcessLifecycleTest {
     private val context get() = RuntimeEnvironment.getApplication()
 
-    @Test fun cachedToolStartsLocalServiceAndIndividualCloseKeepsItAlive() {
+    @Test fun cachedToolStartsLocalServiceAndIndividualCloseKeepsItAlive() = runBlocking {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             createContext("/mcp") { exchange ->
                 val bytes = """{"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","content":[{"type":"text","text":"done"}]}}""".toByteArray()
@@ -60,8 +60,8 @@ class McpProcessLifecycleTest {
         val controller = AgentRunController()
         val task = async(Dispatchers.IO) {
             runCatching {
-                RuntimeInvocationScope.withController(controller) {
-                    runBlocking(RuntimeInvocationScope.coroutineContext()) { McpProcessManager.ensureReady(context, setting) }
+                RuntimeInvocationScope.withControllerSuspend(controller) {
+                    McpProcessManager.ensureReady(context, setting)
                 }
             }
         }

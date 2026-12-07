@@ -1,36 +1,105 @@
 package io.github.mangi.nexo.ui.components
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.ZoomIn
+import androidx.compose.material.icons.rounded.ZoomOut
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import java.io.File
+import java.util.Locale
 import java.util.zip.ZipFile
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import top.yukonga.miuix.kmp.basic.*
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import io.github.mangi.nexo.ui.components.NexoIconButton as IconButton
 import io.github.mangi.nexo.ui.components.NexoWindowDialog as WindowDialog
+
+internal enum class DocumentCardKind(val badge: String, val typeLabel: String, val accentHex: Long) {
+    PDF("PDF", "PDF 文档", 0xFFD9383A),
+    WORD("DOC", "Word / WPS 文档", 0xFF2B6CB0),
+    EXCEL("XLS", "Excel / ET 表格", 0xFF2F855A),
+    PPT("PPT", "PPT / DPS 演示文稿", 0xFFD97706),
+    GENERIC("FILE", "文件", 0xFF64748B),
+}
+
+internal fun classifyDocumentKind(mime: String, fileName: String): DocumentCardKind {
+    val ext = fileName.substringBefore('?').substringBefore('#').substringAfterLast('.', "").lowercase(Locale.ROOT)
+    val m = mime.substringBefore(';').trim().lowercase(Locale.ROOT)
+    return when {
+        ext == "pdf" || m == "application/pdf" -> DocumentCardKind.PDF
+        ext in setOf("doc", "docx", "wps", "odt", "rtf") ||
+            m in setOf(
+                "application/msword",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "application/vnd.ms-works",
+                "application/rtf",
+                "application/vnd.oasis.opendocument.text",
+            ) -> DocumentCardKind.WORD
+        ext in setOf("xls", "xlsx", "et", "ods") ||
+            m in setOf(
+                "application/vnd.ms-excel",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "application/vnd.oasis.opendocument.spreadsheet",
+            ) -> DocumentCardKind.EXCEL
+        ext in setOf("ppt", "pptx", "dps", "odp") ||
+            m in setOf(
+                "application/vnd.ms-powerpoint",
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                "application/vnd.oasis.opendocument.presentation",
+            ) -> DocumentCardKind.PPT
+        else -> DocumentCardKind.GENERIC
+    }
+}
+
+internal fun isOfficeDocumentKind(kind: DocumentCardKind): Boolean =
+    kind == DocumentCardKind.WORD || kind == DocumentCardKind.EXCEL || kind == DocumentCardKind.PPT
+
+private fun documentExtensionBadge(kind: DocumentCardKind, fileName: String): String {
+    val ext = fileName.substringBefore('?').substringBefore('#').substringAfterLast('.', "").uppercase(Locale.ROOT)
+    return if (ext.length in 2..4 && ext.all(Char::isLetterOrDigit)) ext else kind.badge
+}
 
 @Composable
 internal fun NexoFileCard(source: NexoAttachmentSource, modifier: Modifier = Modifier, allowPreview: Boolean = true, compact: Boolean = false) {
@@ -38,6 +107,11 @@ internal fun NexoFileCard(source: NexoAttachmentSource, modifier: Modifier = Mod
     val scope = rememberCoroutineScope()
     var preview by remember(source.uri) { mutableStateOf(false) }
     var busy by remember(source.uri) { mutableStateOf(false) }
+    val docKind = remember(source.mime, source.label) { classifyDocumentKind(source.mime, source.label) }
+    val isOffice = isOfficeDocumentKind(docKind)
+    val isPdf = docKind == DocumentCardKind.PDF
+    val badgeText = remember(docKind, source.label) { documentExtensionBadge(docKind, source.label) }
+    val accent = Color(docKind.accentHex)
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(source.mime)) { destination ->
         if (destination != null) scope.launch {
             busy = true
@@ -47,24 +121,97 @@ internal fun NexoFileCard(source: NexoAttachmentSource, modifier: Modifier = Mod
             finally { busy = false }
         }
     }
-    Column(modifier.fillMaxWidth().padding(vertical = if (compact) 2.dp else 8.dp)) {
-        if (!compact) Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.InsertDriveFile, null, Modifier.size(24.dp))
-            Column(Modifier.weight(1f).padding(start = 8.dp)) {
-                Text(source.label, style = MiuixTheme.textStyles.footnote1, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(source.mime + (source.byteCount?.let { " · ${fileSize(it)}" } ?: ""), style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+    fun launchExternal(share: Boolean) {
+        scope.launch {
+            busy = true
+            try { source.launch(context, share = share) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                Toast.makeText(
+                    context,
+                    if (share) "无法分享文件" else "没有可打开此文件的应用，请选择保存",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+            finally { busy = false }
+        }
+    }
+    val html = source.mime.substringBefore(';').equals("text/html", true) || source.label.substringAfterLast('.').lowercase() in setOf("htm", "html")
+    val shape = RoundedCornerShape(if (html) 18.dp else 14.dp)
+    val colors = MiuixTheme.colorScheme
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (compact) Modifier.padding(vertical = 2.dp)
+                else Modifier
+                    .clip(shape)
+                    .background(colors.surfaceContainer.copy(alpha = 0.72f))
+                    .border(0.5.dp, colors.outline.copy(alpha = 0.32f), shape)
+                    .padding(12.dp),
+            ),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (!compact) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(accent.copy(alpha = 0.14f))
+                        .border(0.5.dp, accent.copy(alpha = 0.30f), RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (docKind == DocumentCardKind.GENERIC) {
+                        Icon(Icons.Rounded.InsertDriveFile, null, Modifier.size(20.dp), tint = colors.primary)
+                    } else {
+                        Text(
+                            text = badgeText,
+                            style = MiuixTheme.textStyles.footnote2.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                            color = accent,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = source.label,
+                        style = MiuixTheme.textStyles.body2.copy(fontWeight = if (html) FontWeight.Normal else FontWeight.Medium),
+                        color = colors.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val detail = buildString {
+                        append(if (docKind == DocumentCardKind.GENERIC) source.mime else docKind.typeLabel)
+                        source.byteCount?.let { append(" · ").append(fileSize(it)) }
+                    }
+                    Text(detail, style = MiuixTheme.textStyles.footnote2, color = colors.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (allowPreview) NexoMediaPill("预览", onClick = { preview = true }, icon = Icons.Rounded.Visibility)
-            NexoMediaPill("打开", icon = Icons.Rounded.OpenInNew, enabled = !busy, onClick = { scope.launch {
-                busy = true
-                try { source.launch(context) }
-                catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { Toast.makeText(context, "没有可打开此文件的应用，请选择保存", Toast.LENGTH_LONG).show() }
-                finally { busy = false }
-            } })
-            NexoMediaPill(if (busy) "处理中" else "保存", icon = Icons.Rounded.Download, enabled = !busy, onClick = { save.launch(safeAttachmentName(source.label)) })
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            when {
+                isOffice -> {
+                    NexoMediaPill("用 WPS / 系统应用打开", onClick = { launchExternal(false) }, icon = Icons.Rounded.OpenInNew, enabled = !busy, selected = true)
+                    NexoMediaPill(if (busy) "处理中" else "保存", icon = Icons.Rounded.Download, iconOnly = true, enabled = !busy, onClick = { save.launch(safeAttachmentName(source.label)) })
+                    NexoMediaPill("分享", icon = Icons.Rounded.Share, iconOnly = true, enabled = !busy, onClick = { launchExternal(true) })
+                }
+                isPdf -> {
+                    if (allowPreview) NexoMediaPill("预览 PDF", onClick = { preview = true }, icon = Icons.Rounded.Visibility, selected = true)
+                    NexoMediaPill("外部打开", icon = Icons.Rounded.OpenInNew, enabled = !busy, onClick = { launchExternal(false) })
+                    NexoMediaPill(if (busy) "处理中" else "保存", icon = Icons.Rounded.Download, iconOnly = true, enabled = !busy, onClick = { save.launch(safeAttachmentName(source.label)) })
+                    NexoMediaPill("分享", icon = Icons.Rounded.Share, iconOnly = true, enabled = !busy, onClick = { launchExternal(true) })
+                }
+                else -> {
+                    if (allowPreview) NexoMediaPill("预览", onClick = { preview = true }, icon = Icons.Rounded.Visibility)
+                    NexoMediaPill("打开", icon = Icons.Rounded.OpenInNew, enabled = !busy, onClick = { launchExternal(false) })
+                    NexoMediaPill(if (busy) "处理中" else "保存", icon = Icons.Rounded.Download, enabled = !busy, onClick = { save.launch(safeAttachmentName(source.label)) })
+                }
+            }
         }
     }
     if (preview) NexoBoundedFilePreview(source, { preview = false })
@@ -83,6 +230,10 @@ private sealed interface FilePreview {
 
 @Composable
 internal fun NexoBoundedFilePreview(source: NexoAttachmentSource, dismiss: () -> Unit) {
+    if (classifyDocumentKind(source.mime, source.label) == DocumentCardKind.PDF) {
+        NexoPdfNativePreview(source, dismiss)
+        return
+    }
     val context = androidx.compose.ui.platform.LocalContext.current
     var page by remember(source.uri) { mutableIntStateOf(0) }
     val preview by produceState<FilePreview?>(null, source.uri, page) {
@@ -102,7 +253,7 @@ internal fun NexoBoundedFilePreview(source: NexoAttachmentSource, dismiss: () ->
                     val columns = content.rows.maxOfOrNull { it.size } ?: 1
                     Box(Modifier.fillMaxWidth().height(420.dp).horizontalScroll(rememberScrollState())) {
                         LazyColumn(Modifier.width((columns.coerceAtMost(128) * 148).dp)) {
-                            items(content.rows.size) { row -> Row {
+                            items(count = content.rows.size, key = { row -> "csv_row_$row" }) { row -> Row {
                                 repeat(columns.coerceAtMost(128)) { column -> SelectionContainer {
                                     Text(content.rows[row].getOrNull(column).orEmpty(), Modifier.width(148.dp).background(if (row % 2 == 0) MiuixTheme.colorScheme.surfaceContainer else MiuixTheme.colorScheme.surface).padding(8.dp),
                                         style = MiuixTheme.textStyles.footnote1, maxLines = 6, overflow = TextOverflow.Ellipsis)
@@ -111,10 +262,14 @@ internal fun NexoBoundedFilePreview(source: NexoAttachmentSource, dismiss: () ->
                         }
                     }
                 }
-                is FilePreview.Json -> LazyColumn(Modifier.fillMaxWidth().height(440.dp)) { item { JsonBranch("根", content.root, 0) } }
+                is FilePreview.Json -> LazyColumn(Modifier.fillMaxWidth().height(440.dp)) { item(key = "json_root") { JsonBranch("根", content.root, 0) } }
                 is FilePreview.Archive -> {
                     Text("ZIP 只读目录；不会解压或执行${if (content.limited) " · 目录已截断" else ""}", style = MiuixTheme.textStyles.footnote2)
-                    LazyColumn(Modifier.fillMaxWidth().height(420.dp)) { items(content.entries) { entry -> SelectionContainer { Text(entry, Modifier.padding(6.dp), style = MiuixTheme.textStyles.footnote1) } } }
+                    LazyColumn(Modifier.fillMaxWidth().height(420.dp)) {
+                        itemsIndexed(content.entries, key = { index, entry -> "zip_${index}_$entry" }) { _, entry ->
+                            SelectionContainer { Text(entry, Modifier.padding(6.dp), style = MiuixTheme.textStyles.footnote1) }
+                        }
+                    }
                 }
                 is FilePreview.Text -> {
                     SelectionContainer { Text(content.text, Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()).padding(8.dp), style = MiuixTheme.textStyles.footnote1.copy(fontFamily = FontFamily.Monospace)) }
@@ -149,6 +304,9 @@ private fun JsonBranch(label: String, element: JsonElement, depth: Int) {
 }
 
 private suspend fun readPreview(context: Context, source: NexoAttachmentSource, page: Int): FilePreview {
+    if (classifyDocumentKind(source.mime, source.label) == DocumentCardKind.PDF) {
+        return FilePreview.Failure("请使用内置 PDF 预览或外部应用打开")
+    }
     if (source.mime == "application/zip") return zipDirectory(context, source)
     if (source.mime == "text/csv" || source.mime == "text/tab-separated-values") {
         val bytes = source.input(context).use { it.readNBytes(2 * 1024 * 1024 + 1) }
@@ -241,3 +399,195 @@ private fun jsonDepthWithinBudget(text: String): Boolean {
     return true
 }
 private const val TEXT_PAGE = 16 * 1024
+private const val MAX_PDF_PREVIEW_BYTES = 64L * 1024 * 1024
+
+private data class PdfSession(val file: File, val pfd: ParcelFileDescriptor, val renderer: PdfRenderer, val pageCount: Int) {
+    fun close() {
+        runCatching { renderer.close() }
+        runCatching { pfd.close() }
+        runCatching { file.delete() }
+    }
+}
+
+@Composable
+private fun NexoPdfNativePreview(source: NexoAttachmentSource, onDismiss: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    val colors = MiuixTheme.colorScheme
+    var page by remember(source.uri) { mutableIntStateOf(0) }
+    var zoom by remember(source.uri) { mutableFloatStateOf(1f) }
+    var session by remember(source.uri) { mutableStateOf<PdfSession?>(null) }
+    var error by remember(source.uri) { mutableStateOf<String?>(null) }
+    var loading by remember(source.uri) { mutableStateOf(true) }
+
+    DisposableEffect(source.uri) {
+        val job = scope.launch {
+            loading = true
+            error = null
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val temp = File.createTempFile("nexo-pdf-", ".pdf", context.cacheDir)
+                    try {
+                        source.input(context).use { input ->
+                            temp.outputStream().use { out ->
+                                val buf = ByteArray(64 * 1024)
+                                var total = 0L
+                                while (true) {
+                                    currentCoroutineContext().ensureActive()
+                                    val n = input.read(buf)
+                                    if (n < 0) break
+                                    total += n
+                                    require(total <= MAX_PDF_PREVIEW_BYTES) { "PDF 文件超过 64 MiB，请使用外部应用打开" }
+                                    out.write(buf, 0, n)
+                                }
+                            }
+                        }
+                        val pfd = ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY)
+                        val renderer = PdfRenderer(pfd)
+                        val count = renderer.pageCount
+                        require(count > 0) { "PDF 没有可显示的页面" }
+                        PdfSession(temp, pfd, renderer, count)
+                    } catch (e: Throwable) {
+                        temp.delete()
+                        throw e
+                    }
+                }
+            }
+            result.onSuccess { session = it }.onFailure { failure ->
+                if (failure is CancellationException) throw failure
+                error = when (failure) {
+                    is SecurityException -> "该 PDF 受密码保护，请用 WPS 或系统 PDF 应用打开"
+                    else -> failure.message ?: "无法预览此 PDF，请用外部应用打开"
+                }
+            }
+            loading = false
+        }
+        onDispose {
+            job.cancel()
+            val current = session
+            session = null
+            if (current != null) current.close()
+        }
+    }
+
+    val pageBitmap by produceState<Bitmap?>(null, session, page, zoom) {
+        val active = session ?: return@produceState
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                synchronized(active) {
+                    active.renderer.openPage(page.coerceIn(0, active.pageCount - 1)).use { pdfPage ->
+                        val baseWidth = 1080f
+                        val scale = (baseWidth / pdfPage.width.coerceAtLeast(1)) * zoom.coerceIn(1f, 2.5f)
+                        val w = (pdfPage.width * scale).toInt().coerceIn(120, 2600)
+                        val h = (pdfPage.height * scale).toInt().coerceIn(120, 3600)
+                        Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { bmp ->
+                            Canvas(bmp).drawColor(AndroidColor.WHITE)
+                            pdfPage.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        }
+                    }
+                }
+            }.getOrNull()
+        }
+    }
+
+    NexoMediaPreviewWindow(onDismiss) {
+        Column(Modifier.fillMaxSize().background(Color(0xF2101318)).safeDrawingPadding()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+                    .nexoGlassSurface(cornerRadius = 20.dp, elevated = true)
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(source.label, Modifier.weight(1f), style = MiuixTheme.textStyles.footnote1, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                session?.let {
+                    Text(
+                        text = "${page + 1} / ${it.pageCount}",
+                        style = MiuixTheme.textStyles.footnote2.copy(fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum"),
+                        color = colors.onSurfaceVariantSummary,
+                    )
+                }
+                IconButton(onClick = {
+                    scope.launch {
+                        runCatching { source.launch(context) }.onFailure {
+                            Toast.makeText(context, "没有可打开 PDF 的外部应用", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }, minWidth = 36.dp, minHeight = 36.dp) {
+                    Icon(Icons.Rounded.OpenInNew, "外部打开", Modifier.size(18.dp), tint = colors.onSurface)
+                }
+                IconButton(onClick = onDismiss, minWidth = 36.dp, minHeight = 36.dp) {
+                    Icon(Icons.Rounded.Close, "关闭预览", Modifier.size(20.dp), tint = colors.onSurface)
+                }
+            }
+            Box(
+                Modifier.fillMaxWidth().weight(1f).padding(horizontal = 10.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                when {
+                    loading -> Box(Modifier.size(220.dp, 300.dp).clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = 0.08f)))
+                    error != null -> Column(
+                        Modifier.nexoGlassSurface(cornerRadius = 18.dp, elevated = true).padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(error.orEmpty(), style = MiuixTheme.textStyles.body2)
+                        NexoMediaPill("外部打开", {
+                            scope.launch {
+                                runCatching { source.launch(context) }.onFailure {
+                                    Toast.makeText(context, "没有可打开 PDF 的外部应用", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }, icon = Icons.Rounded.OpenInNew, selected = true)
+                    }
+                    pageBitmap != null -> {
+                        val bmp = pageBitmap!!
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .horizontalScroll(rememberScrollState())
+                                .pointerInput(zoom) {
+                                    detectTapGestures(onDoubleTap = { zoom = if (zoom > 1.1f) 1f else 1.8f })
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "PDF 第 ${page + 1} 页",
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp)),
+                                contentScale = ContentScale.FillWidth,
+                            )
+                        }
+                    }
+                }
+            }
+            session?.let { active ->
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+                        .nexoGlassSurface(cornerRadius = 20.dp, elevated = true)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        NexoMediaPill("上一页", { page = (page - 1).coerceAtLeast(0) }, icon = Icons.Rounded.ChevronLeft, iconOnly = true, enabled = page > 0)
+                        Text(
+                            text = "第 ${page + 1} / ${active.pageCount} 页",
+                            style = MiuixTheme.textStyles.footnote1.copy(fontFeatureSettings = "tnum"),
+                            color = colors.onSurface,
+                        )
+                        NexoMediaPill("下一页", { page = (page + 1).coerceAtMost(active.pageCount - 1) }, icon = Icons.Rounded.ChevronRight, iconOnly = true, enabled = page < active.pageCount - 1)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        NexoMediaPill("缩小", { zoom = (zoom - 0.3f).coerceAtLeast(1f) }, icon = Icons.Rounded.ZoomOut, iconOnly = true, enabled = zoom > 1.01f)
+                        Text("${(zoom * 100).toInt()}%", style = MiuixTheme.textStyles.footnote2, color = colors.onSurfaceVariantSummary)
+                        NexoMediaPill("放大", { zoom = (zoom + 0.3f).coerceAtMost(2.5f) }, icon = Icons.Rounded.ZoomIn, iconOnly = true, enabled = zoom < 2.49f)
+                    }
+                }
+            }
+        }
+    }
+}

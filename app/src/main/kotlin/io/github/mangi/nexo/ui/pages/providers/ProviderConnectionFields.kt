@@ -31,6 +31,7 @@ import io.github.mangi.nexo.data.model.usesMagpieGateway
 import io.github.mangi.nexo.data.model.OpenAiEndpointMode
 import io.github.mangi.nexo.data.model.ProviderAuthModes
 import io.github.mangi.nexo.data.model.ProviderSetting
+import io.github.mangi.nexo.data.repository.maskGatewayDisplayUrl
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.Icon
@@ -60,7 +61,8 @@ internal fun ProviderConnectionFields(
     val oauth = ProviderAuthModes.isOAuth(draft.authMode)
     val accountMode = providerAccountAuthMode(provider)
     val vertex = provider is GeminiProviderSetting && GeminiEndpointMode.isVertex(draft.endpointMode)
-    val localService = !vertex && isLocalModelServiceUrl(draft.baseUrl)
+    val isGateway = provider.usesMagpieGateway || draft.endpointMode == EmbeddedMagpieConnection.GATEWAY_MODE
+    val localService = !vertex && !isGateway && isLocalModelServiceUrl(draft.baseUrl)
 
     Column(modifier = Modifier.padding(16.dp)) {
         TextField(
@@ -107,67 +109,88 @@ internal fun ProviderConnectionFields(
             onCancel = onCancel,
         )
     } else {
-        Column(modifier = Modifier.padding(16.dp)) {
-            if (vertex && draft.endpointMode == GeminiEndpointMode.VERTEX_STANDARD) {
-                TextField(value = draft.vertexProject, onValueChange = { onDraftChange(draft.copy(vertexProject = it)) },
-                    label = "Google Cloud 项目 ID", singleLine = true, enabled = enabled, modifier = Modifier.fillMaxWidth())
-                Spacer(modifier = Modifier.height(12.dp))
-                TextField(value = draft.vertexLocation, onValueChange = { onDraftChange(draft.copy(vertexLocation = it)) },
-                    label = "地区（默认 global）", singleLine = true, enabled = enabled, modifier = Modifier.fillMaxWidth())
-                Spacer(modifier = Modifier.height(12.dp))
-            } else if (!vertex) {
+        if (!isGateway) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                if (vertex && draft.endpointMode == GeminiEndpointMode.VERTEX_STANDARD) {
+                    TextField(
+                        value = draft.vertexProject,
+                        onValueChange = { onDraftChange(draft.copy(vertexProject = it)) },
+                        label = "项目 ID",
+                        supportingText = "Google Cloud 项目 ID",
+                        singleLine = true,
+                        enabled = enabled,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    TextField(
+                        value = draft.vertexLocation,
+                        onValueChange = { onDraftChange(draft.copy(vertexLocation = it)) },
+                        label = "地区",
+                        supportingText = "默认 global",
+                        singleLine = true,
+                        enabled = enabled,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                } else if (!vertex) {
+                    TextField(
+                        value = maskGatewayDisplayUrl(draft.baseUrl),
+                        onValueChange = { onDraftChange(draft.copy(baseUrl = it)) },
+                        label = "Base URL",
+                        singleLine = true,
+                        enabled = enabled,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
                 TextField(
-                    value = draft.baseUrl,
-                    onValueChange = { onDraftChange(draft.copy(baseUrl = it)) },
-                    label = "Base URL",
+                    value = draft.apiKey,
+                    onValueChange = { onDraftChange(draft.copy(apiKey = it)) },
+                    label = "API Key",
+                    supportingText = when {
+                        vertex -> "Google Cloud API Key"
+                        localService -> "本地服务通常可留空"
+                        else -> null
+                    },
                     singleLine = true,
                     enabled = enabled,
+                    visualTransformation = if (apiKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { apiKeyVisible = !apiKeyVisible }) {
+                            Icon(
+                                imageVector = if (apiKeyVisible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                                contentDescription = context.getString(if (apiKeyVisible) R.string.page_hide_bb0e7e else R.string.page_show_71b677),
+                            )
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(modifier = Modifier.height(12.dp))
-            }
-            TextField(
-                value = draft.apiKey,
-                onValueChange = { onDraftChange(draft.copy(apiKey = it)) },
-                label = if (vertex) "Google Cloud API Key" else if (localService) "API Key（本地服务通常可留空）" else "API Key",
-                singleLine = true,
-                enabled = enabled,
-                visualTransformation = if (apiKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { apiKeyVisible = !apiKeyVisible }) {
-                        Icon(
-                            imageVector = if (apiKeyVisible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                            contentDescription = context.getString(if (apiKeyVisible) R.string.page_hide_bb0e7e else R.string.page_show_71b677),
-                        )
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (localService) {
-                Text(
-                    text = "手机本机服务使用 127.0.0.1；电脑或局域网服务填写对应 IP。连接失败时先确认服务监听地址与端口。",
-                    style = MiuixTheme.textStyles.footnote2,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
-            }
-            if (provider is AnthropicProviderSetting) {
-                Spacer(modifier = Modifier.height(12.dp))
-                TextField(
-                    value = draft.anthropicVersion,
-                    onValueChange = { onDraftChange(draft.copy(anthropicVersion = it)) },
-                    label = "anthropic-version",
-                    singleLine = true,
-                    enabled = enabled,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                if (localService) {
+                    Text(
+                        text = "手机本机服务使用 127.0.0.1；电脑或局域网服务填写对应 IP。连接失败时先确认服务监听地址与端口。",
+                        style = MiuixTheme.textStyles.footnote2,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+                if (provider is AnthropicProviderSetting) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    TextField(
+                        value = draft.anthropicVersion,
+                        onValueChange = { onDraftChange(draft.copy(anthropicVersion = it)) },
+                        label = "anthropic-version",
+                        singleLine = true,
+                        enabled = enabled,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         }
         if (provider !is AnthropicProviderSetting && provider !is GeminiProviderSetting) {
-            if (provider.usesMagpieGateway || draft.endpointMode == EmbeddedMagpieConnection.GATEWAY_MODE) {
+            if (isGateway) {
                 BasicComponent(
-                    title = "连接模式：内置喜鹊常驻网关",
-                    summary = "由喜鹊守护进程统一托管多平台 OAuth 账号池、Token 自动续签与协议互转；无需手动填写 API 地址或 Key。",
+                    title = "连接地址：本地账号网关",
+                    summary = "连接模式：内置常驻账号网关。由网关守护进程统一托管多平台 OAuth 账号池、Token 自动续签与协议互转；无需手动填写 API 地址或 Key。",
                 )
             } else {
                 // Preserve existing relay accounts; do not offer it as a software sign-in or silently switch connection type.

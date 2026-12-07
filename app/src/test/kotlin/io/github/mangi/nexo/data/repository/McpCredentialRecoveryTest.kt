@@ -57,7 +57,7 @@ class McpCredentialRecoveryTest {
 
     @Before fun reset() {
         NexoDatabase.closeForTests()
-        context.deleteDatabase("nexo.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         prefs.edit().clear().commit()
         context.getSharedPreferences(McpSecretStore.PROTECTED_PREFERENCES_NAME, Context.MODE_PRIVATE).edit().clear().commit()
         resetRepositoryContext()

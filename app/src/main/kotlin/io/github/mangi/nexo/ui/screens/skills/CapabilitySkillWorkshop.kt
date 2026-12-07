@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -63,6 +64,9 @@ import io.github.mangi.nexo.agent.skill.SkillPackageExportService
 import io.github.mangi.nexo.agent.skill.SkillRecipe
 import io.github.mangi.nexo.agent.skill.SkillRecipeVersion
 import io.github.mangi.nexo.agent.skill.SkillRuntime
+import io.github.zhh_lgtm.nexo.kernel.api.SkillEvolutionDiffDraft
+import io.github.zhh_lgtm.nexo.kernel.api.SkillImmutableVersion
+import io.github.zhh_lgtm.nexo.ui.foundation.NexoHairlineDivider
 import io.github.mangi.nexo.ui.app.AgentSkillsStore
 import io.github.mangi.nexo.ui.app.LocalNexoDesignTokens
 import io.github.mangi.nexo.ui.components.DetailListRow
@@ -182,9 +186,28 @@ internal class CapabilitySkillWorkshopState(
     var managingRecipe by mutableStateOf(false)
     var notice by mutableStateOf<Pair<String, String>?>(null)
     var refreshGeneration by mutableIntStateOf(0)
-    val busy: Boolean get() = exporting || managingRecipe || store.skillsState.busySkillId != null || store.skillsState.isImporting
+    var pendingDiffDrafts by mutableStateOf<List<SkillEvolutionDiffDraft>>(emptyList())
+    var diffSheetTarget by mutableStateOf<Pair<String, String>?>(null)
+    var diffSheetDraft by mutableStateOf<SkillEvolutionDiffDraft?>(null)
+    var diffSheetVersions by mutableStateOf<List<SkillImmutableVersion>>(emptyList())
+    var diffBusy by mutableStateOf(false)
+    var diffRefresh by mutableIntStateOf(0)
+    val busy: Boolean get() = exporting || managingRecipe || diffBusy || store.skillsState.busySkillId != null || store.skillsState.isImporting
     val showingPage: Boolean get() = selectedId != null || exportChooser
     val hasNotice: Boolean get() = notice != null || store.skillsState.replacement != null || store.skillsState.notice != null
+
+    fun openEvolutionSheet(skillId: String, skillTitle: String, draft: SkillEvolutionDiffDraft?) {
+        diffSheetTarget = skillId to skillTitle
+        diffSheetDraft = draft
+        diffRefresh++
+    }
+
+    fun closeEvolutionSheet() {
+        if (diffBusy) return
+        diffSheetTarget = null
+        diffSheetDraft = null
+        diffSheetVersions = emptyList()
+    }
 
     fun refresh() {
         if (store.skillsState.notice?.title == context.getString(R.string.state_unable_to_read_skills_599082)) {
@@ -362,6 +385,21 @@ internal fun rememberCapabilitySkillWorkshop(
             state.loadFailed = true
         }
     }
+    LaunchedEffect(active, state.refreshGeneration, state.diffRefresh) {
+        if (!active) return@LaunchedEffect
+        state.pendingDiffDrafts = runCatching {
+            withContext(Dispatchers.IO) { SkillEvolution.pendingDiffDrafts(context) }
+        }.getOrDefault(emptyList())
+    }
+    LaunchedEffect(state.diffSheetTarget?.first, state.diffRefresh) {
+        val targetId = state.diffSheetTarget?.first
+        state.diffSheetVersions = if (targetId == null) {
+            emptyList()
+        } else {
+            runCatching { withContext(Dispatchers.IO) { SkillEvolution.immutableVersions(context, targetId) } }
+                .getOrDefault(emptyList())
+        }
+    }
     return state
 }
 
@@ -422,7 +460,7 @@ internal fun CapabilitySkillWorkshopScreen(
         return
     }
     MiuixScaffoldPage(
-        title = "能力中心",
+        title = "扩展中心",
         compactTitle = true,
         listState = listState,
         onBack = onBack,
@@ -441,7 +479,6 @@ internal fun CapabilitySkillWorkshopActions(
         label = "Skill 管理",
         enabled = !state.busy,
         items = listOf(
-            DropdownItem(text = "查找 Skill", onClick = state.onFind),
             DropdownItem(text = "导入 ZIP", onClick = state.onImport),
             DropdownItem(text = "导出 Skill", enabled = state.rows.orEmpty().isNotEmpty(), onClick = { state.exportChooser = true }),
             DropdownItem(text = "检查更新", onClick = state.onUpdates),
@@ -456,6 +493,10 @@ internal fun LazyListScope.skillWorkshopContent(state: CapabilitySkillWorkshopSt
     if (state.loadFailed) item("skill-workshop:error") {
         ListEmptyState(title = "无法读取 Skill", action = { NexoTextButton("重试", onClick = state::refresh) })
     }
+    skillWorkshopPendingDiffsSection(
+        drafts = state.pendingDiffDrafts,
+        onOpenDraft = { draft -> state.openEvolutionSheet(draft.skillId, draft.title, draft) },
+    )
     if (installed == null) {
         if (!state.loadFailed) item("skill-workshop:loading") { WorkshopProgress() }
         return
@@ -463,11 +504,36 @@ internal fun LazyListScope.skillWorkshopContent(state: CapabilitySkillWorkshopSt
     if (installed.isEmpty()) {
         if (!state.loadFailed) item("skill-workshop:empty") {
             ListEmptyState(title = "还没有安装 Skill", icon = Icons.Rounded.AutoAwesome,
-                action = { NexoTextButton("查找 Skill", enabled = !state.busy, onClick = state.onFind) })
+                action = { NexoTextButton("发现 Skill", enabled = !state.busy, onClick = state.onFind) })
         }
         return
     }
-    item("skill-workshop:header") { NexoSettingsSmallTitle("已安装 · ${installed.size}") }
+    val pendingBySkill = state.pendingDiffDrafts.groupingBy { it.skillId }.eachCount()
+    item("skill-workshop:header") {
+        val pageHorizontal = io.github.zhh_lgtm.nexo.ui.foundation.LocalNexoThemeTokens.current.spacing.pageHorizontal
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = pageHorizontal)
+                .padding(top = 12.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "已安装 · ${installed.size}",
+                style = MiuixTheme.textStyles.footnote1,
+                fontWeight = FontWeight.Medium,
+                color = MiuixTheme.colorScheme.onBackgroundVariant,
+            )
+            NexoCompactAction(
+                text = "发现 Skill",
+                icon = Icons.Rounded.Search,
+                selected = true,
+                enabled = !state.busy,
+                onClick = state.onFind,
+            )
+        }
+    }
     itemsIndexed(installed, key = { _, skill -> "skill-workshop:installed:${skill.id}" }) { index, skill ->
         NexoPreferenceGroupItem(
             isFirst = index == 0,
@@ -475,6 +541,7 @@ internal fun LazyListScope.skillWorkshopContent(state: CapabilitySkillWorkshopSt
         ) {
             InstalledSkillRow(
                 skill = skill,
+                pendingDraftCount = pendingBySkill[skill.id] ?: 0,
                 enabled = !state.busy,
                 toggleEnabled = !state.busy && !state.loadFailed && !state.store.skillsState.isLoading && skill.canToggle,
                 onOpen = { state.selectedId = skill.id },
@@ -487,6 +554,7 @@ internal fun LazyListScope.skillWorkshopContent(state: CapabilitySkillWorkshopSt
 @Composable
 private fun InstalledSkillRow(
     skill: WorkshopSkill,
+    pendingDraftCount: Int = 0,
     enabled: Boolean,
     toggleEnabled: Boolean,
     onOpen: () -> Unit,
@@ -554,6 +622,7 @@ private fun InstalledSkillRow(
                             maxLines = 1,
                         )
                     }
+                    SkillWorkshopPendingDiffBadge(pendingDraftCount)
                 }
                 if (description.isNotBlank()) {
                     Text(description, style = MiuixTheme.textStyles.footnote1,
@@ -700,6 +769,15 @@ private fun WorkshopDetail(state: CapabilitySkillWorkshopState, skill: WorkshopS
     var history by rememberSaveable(skill.id) { mutableStateOf(false) }
     var restoreVersion by remember(skill.id) { mutableStateOf<SkillRecipeVersion?>(null) }
     val generalHistory = if (skill.recipe == null && !skill.detachedRecipe) skill.item.versions else emptyList()
+    var immutableVersions by remember(skill.id) { mutableStateOf<List<SkillImmutableVersion>>(emptyList()) }
+    LaunchedEffect(skill.id, state.refreshGeneration, state.diffRefresh) {
+        immutableVersions = runCatching {
+            withContext(Dispatchers.IO) { SkillEvolution.immutableVersions(state.context, skill.id) }
+        }.getOrDefault(emptyList())
+    }
+    val skillPendingDrafts = remember(state.pendingDiffDrafts, skill.id) {
+        state.pendingDiffDrafts.filter { it.skillId == skill.id }
+    }
     var restoreBackupId by remember(skill.id) { mutableStateOf<String?>(null) }
     var confirmUninstall by remember { mutableStateOf(false) }
     val edit: () -> Unit = {
@@ -830,11 +908,32 @@ private fun WorkshopDetail(state: CapabilitySkillWorkshopState, skill: WorkshopS
                     checked = skill.isEnabled,
                     title = "启用 Skill",
                     summary = skill.item.prerequisiteLabel,
+                    startAction = {
+                        PreferenceIcon(
+                            icon = when (skill.origin) {
+                                WorkshopSkillOrigin.LEARNED -> Icons.Rounded.AutoAwesome
+                                WorkshopSkillOrigin.BUILT_IN, WorkshopSkillOrigin.OFFICIAL -> Icons.Rounded.VerifiedUser
+                                else -> Icons.Rounded.Description
+                            },
+                            tone = skill.origin.tone,
+                        )
+                    },
                     enabled = !state.busy && !state.loadFailed && !state.store.skillsState.isLoading && skill.canToggle,
                     onCheckedChange = { state.store.toggleSkill(skill.id, it) },
                 )
+                if (skill.origin != WorkshopSkillOrigin.BUILT_IN || skillPendingDrafts.isNotEmpty() || immutableVersions.isNotEmpty()) {
+                    NexoHairlineDivider(startInset = 58.dp, endInset = 16.dp)
+                    SkillImmutableHistoryEntryRow(
+                        pendingDraftCount = skillPendingDrafts.size,
+                        versionCount = immutableVersions.size,
+                        onClick = {
+                            state.openEvolutionSheet(skill.id, skill.name, skillPendingDrafts.firstOrNull())
+                        },
+                    )
+                }
                 val recipe = skill.recipe
                 if (recipe != null && recipe.state in setOf("active", "locked")) {
+                    NexoHairlineDivider(startInset = 58.dp, endInset = 16.dp)
                     val locked = recipe.state == "locked"
                     DetailListRow(if (locked) "允许自动更新" else "锁定此版本", icon = Icons.Rounded.Lock,
                         enabled = !state.busy, onClick = {
@@ -844,16 +943,17 @@ private fun WorkshopDetail(state: CapabilitySkillWorkshopState, skill: WorkshopS
                         })
                 }
                 if (generalHistory.isNotEmpty() || loaded?.history?.isNotEmpty() == true) {
+                    NexoHairlineDivider(startInset = 58.dp, endInset = 16.dp)
                     DetailListRow(if (history) "收起版本记录" else "版本记录", icon = Icons.Rounded.History,
                         onClick = { history = !history })
                     if (history) {
                         for (version in loaded?.history.orEmpty()) {
-                            DetailListRow("v${version.version}", dateLabel(version.createdAt), icon = Icons.Rounded.History,
+                            DetailListRow("v${version.version}", workshopDateLabel(version.createdAt), icon = Icons.Rounded.History,
                                 enabled = !state.busy && skill.recipe?.state !in setOf("paused", "conflict"),
                                 onClick = { restoreVersion = version })
                         }
                         for (backup in generalHistory) {
-                            DetailListRow(backup.version?.let(::workshopVersion) ?: "更新前版本", dateLabel(backup.createdAt),
+                            DetailListRow(backup.version?.let(::workshopVersion) ?: "更新前版本", workshopDateLabel(backup.createdAt),
                                 icon = Icons.Rounded.History, enabled = !state.busy, onClick = { restoreBackupId = backup.id })
                         }
                     }
@@ -862,63 +962,3 @@ private fun WorkshopDetail(state: CapabilitySkillWorkshopState, skill: WorkshopS
         }
     }
 }
-
-@Composable
-internal fun CapabilitySkillWorkshopOverlays(state: CapabilitySkillWorkshopState) {
-    val skillState = state.store.skillsState
-    val replacement = skillState.replacement
-    val notice = state.notice
-    val storeNotice = skillState.notice
-    when {
-        replacement != null -> NexoWindowDialog(show = true, title = "替换已安装的 Skill？", summary = replacement.name,
-            onDismissRequest = state.store::cancelSkillZipReplacement) {
-            MiuixDialogActions("替换", confirmEnabled = !state.busy, onCancel = state.store::cancelSkillZipReplacement,
-                onConfirm = state.store::confirmSkillZipReplacement)
-        }
-        notice != null -> NexoWindowDialog(show = true, title = notice.first, summary = notice.second,
-            onDismissRequest = { state.notice = null }) {
-            NexoTextButton("确定", onClick = { state.notice = null })
-        }
-        storeNotice != null -> NexoWindowDialog(show = true, title = storeNotice.title, summary = storeNotice.message,
-            onDismissRequest = state.store::dismissSkillNotice) {
-            NexoTextButton("确定", onClick = state.store::dismissSkillNotice)
-        }
-    }
-}
-
-@Composable
-private fun WorkshopMenu(label: String, enabled: Boolean, items: List<DropdownItem>) {
-    var expanded by remember { mutableStateOf(false) }
-    Box(Modifier.padding(end = 6.dp)) {
-        val content: @Composable () -> Unit = {
-            Icon(Icons.Rounded.MoreHoriz, contentDescription = label, modifier = Modifier.size(22.dp))
-        }
-        if (LocalNexoDesignTokens.current.skin.isGlass) {
-            NexoGlassIconButton(onClick = { expanded = true }, enabled = enabled, selected = expanded, size = 44.dp) { content() }
-        } else {
-            NexoIconButton(onClick = { expanded = true }, enabled = enabled, holdDownState = expanded,
-                minWidth = 44.dp, minHeight = 44.dp, content = content)
-        }
-        val colors = nexoGlassDropdownColors()
-        NexoWindowListPopup(show = expanded, alignment = PopupPositionProvider.Align.End, enableWindowDim = false,
-            onDismissRequest = { expanded = false }) {
-            ListPopupColumn {
-                items.forEachIndexed { index, item ->
-                    DropdownImpl(item = item, optionSize = items.size, isSelected = false, index = index,
-                        dropdownColors = colors, enabled = item.enabled && enabled, onSelectedIndexChange = {
-                            expanded = false
-                            item.onClick?.invoke()
-                        })
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun WorkshopProgress() {
-    Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { InfiniteProgressIndicator() }
-}
-
-private fun dateLabel(timestamp: Long): String = DateFormat.getDateInstance().format(Date(timestamp))
-private fun workshopVersion(value: String): String = if (value.firstOrNull()?.isDigit() == true) "v$value" else value

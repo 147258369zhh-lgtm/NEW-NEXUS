@@ -62,9 +62,10 @@ class RuntimeUi1603PresentationTest {
     fun runtimeComponentsRenderOnPhoneInLightAndDarkThemes() {
         listOf(false, true).forEach { dark ->
             Presentation(dark).use { panel ->
-                assertTrue(panel.texts().containsAll(listOf("语音输入", "模型 Token 分布", "运行活动", "小时视图")))
-                assertTrue(panel.descriptions().contains("聊天时间轴，长按滑动按问题定位"))
-                assertTrue(panel.descriptions().any { it.startsWith("模型 Token 分布，已报告") })
+                assertTrue(panel.texts().containsAll(listOf("语音输入", "模型 Token 分布", "运行活动")))
+                assertTrue(panel.texts().any { it.startsWith("小时视图") })
+                assertTrue(panel.descriptions().contains("聊天时间轴，按住或上下拖动按问题定位"))
+                assertTrue("descriptions=${panel.descriptions()}", panel.descriptions().any { it.startsWith("模型 Token 分布，已报告") })
                 panel.capture(if (dark) "runtime-ui-dark" else "runtime-ui-light")
             }
         }

@@ -3,7 +3,7 @@ package io.github.mangi.nexo.ui.pages.providers
 import android.widget.Toast
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -22,7 +22,7 @@ import kotlinx.coroutines.launch
 /** Defaults are optional. Account connection/model discovery are never done here. */
 @Composable
 internal fun VideoModelPreferences(text: List<ModelSettingsOption>, image: List<ModelSettingsOption>) {
-    val settings by remember { CloudToolsSettingsRepository.settingsFlow() }.collectAsState(initial = null)
+    val settings by remember { CloudToolsSettingsRepository.settingsFlow() }.collectAsStateWithLifecycle(initialValue = null)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var saving by remember { mutableStateOf(false) }
@@ -32,20 +32,16 @@ internal fun VideoModelPreferences(text: List<ModelSettingsOption>, image: List<
             val selected = if (fromImage) settings?.defaultImageToVideo else settings?.defaultVideoGeneration
             val bindings = entries.map { VideoModelBinding(it.providerId, it.modelId) }
             val missing = selected != null && selected !in bindings
-            val labels = listOf("不指定默认") + entries.map { "${it.modelName} · ${it.providerName}" } +
+            val disabledByPolicy = settings != null && settings?.routes?.get("video_generate")?.enabled == false
+            val emptyLabel = if (entries.isEmpty() && !missing) "未配置" else "不指定默认"
+            val labels = listOf(emptyLabel) + entries.map { "${it.modelName} · ${it.providerName}" } +
                 if (missing) listOf("已选模型不可用") else emptyList()
             key(bindings, labels) {
                 NexoSettingsDropdownPreference(
                     items = labels,
                     selectedIndex = if (missing) labels.lastIndex else bindings.indexOf(selected) + 1,
                     title = if (fromImage) "默认图生视频" else "默认文生视频",
-                    summary = when {
-                        settings != null && settings?.routes?.get("video_generate")?.enabled == false ->
-                            "视频能力路由已关闭"
-                        entries.isEmpty() -> "先在对应提供商启用支持此用途的视频模型"
-                        settings?.enabled == false -> "选择默认模型后将自动开启云端视频能力"
-                        else -> "可在会话或会议为本次另选模型"
-                    },
+                    summary = if (disabledByPolicy) "已关闭" else null,
                     enabled = settings != null && !saving && (entries.isNotEmpty() || missing),
                     modifier = Modifier.fillMaxWidth(), maxHeight = 320.dp,
                     onSelectedIndexChange = { index ->

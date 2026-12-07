@@ -17,6 +17,7 @@ internal class ConsoleSessionController(
     private val processSupervisor: ShellProcessSupervisor = ShellProcessSupervisor(),
     private val linuxSharedMountsProvider: () -> List<SharedFolderMount> = { emptyList() },
     private val rootAvailable: () -> Boolean = { TerminalRuntime.rootAvailable },
+    private val linuxBackendProvider: ((TerminalEnvironment) -> LinuxExecutionBackend)? = null,
 ) : AutoCloseable {
 
     private companion object {
@@ -61,6 +62,7 @@ internal class ConsoleSessionController(
         onExit: (sessionId: String) -> Unit,
         identity: String? = null,
         onSessionCreated: (sessionId: String) -> Unit = {},
+        linuxBackend: LinuxExecutionBackend? = null,
     ): OpenResult {
         synchronized(sessionLock) {
             pruneDeadSessionsLocked()
@@ -68,10 +70,13 @@ internal class ConsoleSessionController(
                 return OpenResult.Failed("SESSION_LIMIT_REACHED", "会话数量已达上限")
             }
             val environmentRootfsPath = rootfsPath(environment)
-            val identity = identity ?: if (environment.isLinux) TerminalRuntime.defaultIdentity(environment, environmentRootfsPath) else if (rootAvailable()) "root" else "user"
+            val effectiveBackend = linuxBackend
+                ?: linuxBackendProvider?.invoke(environment)
+                ?: LinuxEnvironmentPaths.backendOf(environmentRootfsPath)
+            val identity = identity ?: if (environment.isLinux) TerminalRuntime.defaultIdentity(environment, environmentRootfsPath, effectiveBackend) else if (rootAvailable()) "root" else "user"
             if (identity !in setOf("root", "user")) return OpenResult.Failed("INVALID_ARGUMENT", "执行身份无效")
-            if (environment.isLinux && identity == "user" && LinuxEnvironmentPaths.backendOf(environmentRootfsPath) != LinuxExecutionBackend.PROOT) return OpenResult.Failed("LINUX_ENVIRONMENT_REQUIRES_ROOT", "所选 Linux 环境需要 Root")
-            if (environment.isLinux && identity == "root" && LinuxEnvironmentPaths.backendOf(environmentRootfsPath) == LinuxExecutionBackend.PROOT) return OpenResult.Failed("INVALID_IDENTITY", "免 Root Linux 使用普通应用身份")
+            if (environment.isLinux && identity == "user" && effectiveBackend != LinuxExecutionBackend.PROOT) return OpenResult.Failed("LINUX_ENVIRONMENT_REQUIRES_ROOT", "所选 Linux 环境需要 Root")
+            if (environment.isLinux && identity == "root" && effectiveBackend == LinuxExecutionBackend.PROOT) return OpenResult.Failed("INVALID_IDENTITY", "免 Root Linux 使用普通应用身份")
             if (identity == "root" && !rootAvailable()) return OpenResult.Failed("ROOT_REQUIRED", "Root 授权不可用")
             if (environment.isLinux &&
                 !LinuxEnvironmentPaths.rootfsReady(environmentRootfsPath)
@@ -92,6 +97,7 @@ internal class ConsoleSessionController(
                 pty = true,
                 ptyCols = cols,
                 ptyRows = rows,
+                linuxBackend = if (environment.isLinux) effectiveBackend else null,
             ) ?: return OpenResult.Failed("PROCESS_START_FAILED", "无法启动控制台进程，请检查所选环境和终端组件")
 
             val sessionId = "c${++nextSessionNumber}"
@@ -116,10 +122,14 @@ internal class ConsoleSessionController(
                 }
             }
             newSession.waiterThread = thread(name = "console-pty-waiter", isDaemon = true) {
-                runCatching { process.waitFor() }
-                newSession.closed = true
-                processSupervisor.retireExitedProcess(process)
-                onExit(sessionId)
+                try {
+                    runCatching { process.waitFor() }
+                } finally {
+                    newSession.closed = true
+                    processSupervisor.fixupWorkspaceOwnershipForProcess(process)
+                    processSupervisor.retireExitedProcess(process)
+                    onExit(sessionId)
+                }
             }
             // 落到环境默认工作目录；clear 清掉这条引导命令本身的回显。
             // 用户工具的安装器常把 PATH 写进 profile；控制台 shell 不是 login shell，这里显式补齐。
@@ -182,11 +192,15 @@ internal class ConsoleSessionController(
     private fun closeSessionLocked(sessionId: String) {
         val current = sessions.remove(sessionId) ?: return
         current.closed = true
-        runCatching { current.process.outputStream.close() }
-        processSupervisor.terminateAndReap(current.process)
-        runCatching { current.readerThread.join(500) }
-        runCatching { current.waiterThread.join(500) }
-        processSupervisor.unregisterProcess(current.process)
+        try {
+            runCatching { current.process.outputStream.close() }
+            processSupervisor.terminateAndReap(current.process)
+            runCatching { current.readerThread.join(500) }
+            runCatching { current.waiterThread.join(500) }
+        } finally {
+            processSupervisor.fixupWorkspaceOwnershipForProcess(current.process)
+            processSupervisor.unregisterProcess(current.process)
+        }
     }
 
     /** 回收已退出的会话槽位，避免死会话占用并发上限。 */

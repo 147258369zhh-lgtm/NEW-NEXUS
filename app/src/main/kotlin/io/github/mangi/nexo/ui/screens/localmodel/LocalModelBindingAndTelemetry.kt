@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,6 +54,7 @@ import io.github.mangi.nexo.data.repository.LocalModelRecord
 import io.github.mangi.nexo.data.repository.LocalModelRuntimeState
 import io.github.mangi.nexo.data.repository.LocalPerformanceWarning
 import io.github.mangi.nexo.ui.components.MiuixScaffoldPage
+import io.github.mangi.nexo.ui.components.NexoCompactAction
 import io.github.mangi.nexo.ui.components.NexoSettingsArrowPreference as ArrowPreference
 import io.github.mangi.nexo.ui.components.NexoSettingsCard as Card
 import io.github.mangi.nexo.ui.components.NexoSettingsSwitchPreference as SwitchPreference
@@ -207,14 +210,9 @@ internal fun LocalModelBindingScreen(
                         formError = null
                     },
                     label = stringResource(R.string.local_models_service_endpoint),
+                    supportingText = stringResource(R.string.local_models_service_endpoint_hint),
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth(),
                     singleLine = true,
-                )
-                Text(
-                    stringResource(R.string.local_models_service_endpoint_hint),
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
                 if (endpointRequiresLocalNetworkPermission(endpoint) &&
                     localNetworkAccess == LocalNetworkPermission.AccessState.DENIED
@@ -295,12 +293,15 @@ internal fun LocalModelBindingScreen(
                 if (discoveredModelIds.isNotEmpty()) {
                     FlowRow(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         discoveredModelIds.forEach { modelId ->
-                            TextButton(
-                                text = if (serverModelId == modelId) "✓ $modelId" else modelId,
+                            val selected = serverModelId == modelId
+                            NexoCompactAction(
+                                text = modelId,
+                                selected = selected,
+                                icon = if (selected) Icons.Rounded.Check else null,
                                 onClick = {
                                     serverModelId = modelId
                                     formError = null
@@ -473,7 +474,7 @@ internal fun LocalRuntimeSignal(state: LocalModelRuntimeState) {
 
         LocalModelRuntimeState.STARTING -> StatusSuccess.copy(alpha = 0.55f)
         LocalModelRuntimeState.FAILED -> MiuixTheme.colorScheme.error
-        LocalModelRuntimeState.STOPPED -> MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.45f)
+        LocalModelRuntimeState.STOPPED -> MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.72f)
     }
     Box(
         modifier = Modifier

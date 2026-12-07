@@ -1,0 +1,1742 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 2,
+    "identityHash": "195c3983fe842faaee2ed8277d1d4aef",
+    "entities": [
+      {
+        "tableName": "metric_runs",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`recordId` TEXT NOT NULL, `runId` TEXT NOT NULL, `ownerSession` TEXT NOT NULL, `source` TEXT NOT NULL, `operation` TEXT NOT NULL, `conversationId` TEXT NOT NULL, `roomId` TEXT NOT NULL, `taskId` TEXT NOT NULL, `projectId` TEXT NOT NULL, `startedAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `completedAt` INTEGER, `durationMs` INTEGER NOT NULL, `status` TEXT NOT NULL, `revision` INTEGER NOT NULL, `omittedTraceSteps` INTEGER NOT NULL, `providerId` TEXT NOT NULL, `modelId` TEXT NOT NULL, `modelName` TEXT NOT NULL, `rolledUp` INTEGER NOT NULL DEFAULT 0, `usage_rounds` INTEGER NOT NULL, `usage_toolCalls` INTEGER NOT NULL, `usage_succeededTools` INTEGER NOT NULL, `usage_failedTools` INTEGER NOT NULL, `usage_unresolvedTools` INTEGER NOT NULL, `usage_inputTokens` INTEGER, `usage_outputTokens` INTEGER, `usage_reasoningTokens` INTEGER, `usage_cachedTokens` INTEGER, `usage_contextTokens` INTEGER, `usage_inputReportedRounds` INTEGER NOT NULL, `usage_outputReportedRounds` INTEGER NOT NULL, `usage_imageBytes` INTEGER NOT NULL, `usage_requestAttempts` INTEGER NOT NULL, `usage_retries` INTEGER NOT NULL, `usage_completedCompactions` INTEGER NOT NULL, `usage_approvalRequests` INTEGER NOT NULL DEFAULT 0, `usage_approvalsApproved` INTEGER NOT NULL DEFAULT 0, `usage_approvalsRejected` INTEGER NOT NULL DEFAULT 0, `usage_approvalsTimedOut` INTEGER NOT NULL DEFAULT 0, `usage_approvalsCancelled` INTEGER NOT NULL DEFAULT 0, `usage_approvalsFailed` INTEGER NOT NULL DEFAULT 0, `usage_uncachedInputTokens` INTEGER, `usage_cacheReadTokens` INTEGER, `usage_cacheWriteTokens` INTEGER, `usage_billableOutputTokens` INTEGER, `usage_billingReportedRounds` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`recordId`))",
+        "fields": [
+          {
+            "fieldPath": "recordId",
+            "columnName": "recordId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "runId",
+            "columnName": "runId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "ownerSession",
+            "columnName": "ownerSession",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "source",
+            "columnName": "source",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "operation",
+            "columnName": "operation",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "conversationId",
+            "columnName": "conversationId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "roomId",
+            "columnName": "roomId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "taskId",
+            "columnName": "taskId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "projectId",
+            "columnName": "projectId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "startedAt",
+            "columnName": "startedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAt",
+            "columnName": "updatedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "completedAt",
+            "columnName": "completedAt",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "durationMs",
+            "columnName": "durationMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "revision",
+            "columnName": "revision",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "omittedTraceSteps",
+            "columnName": "omittedTraceSteps",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "providerId",
+            "columnName": "providerId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "modelId",
+            "columnName": "modelId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "modelName",
+            "columnName": "modelName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rolledUp",
+            "columnName": "rolledUp",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "metrics.rounds",
+            "columnName": "usage_rounds",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.toolCalls",
+            "columnName": "usage_toolCalls",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.succeededTools",
+            "columnName": "usage_succeededTools",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.failedTools",
+            "columnName": "usage_failedTools",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.unresolvedTools",
+            "columnName": "usage_unresolvedTools",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.inputTokens",
+            "columnName": "usage_inputTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.outputTokens",
+            "columnName": "usage_outputTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.reasoningTokens",
+            "columnName": "usage_reasoningTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.cachedTokens",
+            "columnName": "usage_cachedTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.contextTokens",
+            "columnName": "usage_contextTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.inputReportedRounds",
+            "columnName": "usage_inputReportedRounds",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.outputReportedRounds",
+            "columnName": "usage_outputReportedRounds",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.imageBytes",
+            "columnName": "usage_imageBytes",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.requestAttempts",
+            "columnName": "usage_requestAttempts",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.retries",
+            "columnName": "usage_retries",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.completedCompactions",
+            "columnName": "usage_completedCompactions",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.approvalRequests",
+            "columnName": "usage_approvalRequests",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "metrics.approvalsApproved",
+            "columnName": "usage_approvalsApproved",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "metrics.approvalsRejected",
+            "columnName": "usage_approvalsRejected",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "metrics.approvalsTimedOut",
+            "columnName": "usage_approvalsTimedOut",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "metrics.approvalsCancelled",
+            "columnName": "usage_approvalsCancelled",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "metrics.approvalsFailed",
+            "columnName": "usage_approvalsFailed",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "metrics.uncachedInputTokens",
+            "columnName": "usage_uncachedInputTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.cacheReadTokens",
+            "columnName": "usage_cacheReadTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.cacheWriteTokens",
+            "columnName": "usage_cacheWriteTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.billableOutputTokens",
+            "columnName": "usage_billableOutputTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.billingReportedRounds",
+            "columnName": "usage_billingReportedRounds",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "recordId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_metric_runs_updatedAt",
+            "unique": false,
+            "columnNames": [
+              "updatedAt"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_metric_runs_updatedAt` ON `${TABLE_NAME}` (`updatedAt`)"
+          },
+          {
+            "name": "index_metric_runs_source",
+            "unique": false,
+            "columnNames": [
+              "source"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_metric_runs_source` ON `${TABLE_NAME}` (`source`)"
+          },
+          {
+            "name": "index_metric_runs_status",
+            "unique": false,
+            "columnNames": [
+              "status"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_metric_runs_status` ON `${TABLE_NAME}` (`status`)"
+          },
+          {
+            "name": "index_metric_runs_roomId_updatedAt",
+            "unique": false,
+            "columnNames": [
+              "roomId",
+              "updatedAt"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_metric_runs_roomId_updatedAt` ON `${TABLE_NAME}` (`roomId`, `updatedAt`)"
+          },
+          {
+            "name": "index_metric_runs_conversationId_roomId_updatedAt",
+            "unique": false,
+            "columnNames": [
+              "conversationId",
+              "roomId",
+              "updatedAt"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_metric_runs_conversationId_roomId_updatedAt` ON `${TABLE_NAME}` (`conversationId`, `roomId`, `updatedAt`)"
+          },
+          {
+            "name": "index_metric_runs_status_updatedAt",
+            "unique": false,
+            "columnNames": [
+              "status",
+              "updatedAt"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_metric_runs_status_updatedAt` ON `${TABLE_NAME}` (`status`, `updatedAt`)"
+          }
+        ]
+      },
+      {
+        "tableName": "metric_trace",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`recordId` TEXT NOT NULL, `sequence` INTEGER NOT NULL, `elapsedMs` INTEGER NOT NULL, `kind` TEXT NOT NULL, `round` INTEGER, `label` TEXT NOT NULL, `success` INTEGER, PRIMARY KEY(`recordId`, `sequence`), FOREIGN KEY(`recordId`) REFERENCES `metric_runs`(`recordId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "recordId",
+            "columnName": "recordId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sequence",
+            "columnName": "sequence",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "elapsedMs",
+            "columnName": "elapsedMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "kind",
+            "columnName": "kind",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "round",
+            "columnName": "round",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "label",
+            "columnName": "label",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "success",
+            "columnName": "success",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "recordId",
+            "sequence"
+          ]
+        },
+        "foreignKeys": [
+          {
+            "table": "metric_runs",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "recordId"
+            ],
+            "referencedColumns": [
+              "recordId"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "metric_models",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`recordId` TEXT NOT NULL, `index` INTEGER NOT NULL, `providerId` TEXT NOT NULL, `modelId` TEXT NOT NULL, `name` TEXT NOT NULL, `priceCaptured` INTEGER NOT NULL DEFAULT 0, `usage_rounds` INTEGER NOT NULL, `usage_toolCalls` INTEGER NOT NULL, `usage_succeededTools` INTEGER NOT NULL, `usage_failedTools` INTEGER NOT NULL, `usage_unresolvedTools` INTEGER NOT NULL, `usage_inputTokens` INTEGER, `usage_outputTokens` INTEGER, `usage_reasoningTokens` INTEGER, `usage_cachedTokens` INTEGER, `usage_contextTokens` INTEGER, `usage_inputReportedRounds` INTEGER NOT NULL, `usage_outputReportedRounds` INTEGER NOT NULL, `usage_imageBytes` INTEGER NOT NULL, `usage_requestAttempts` INTEGER NOT NULL, `usage_retries` INTEGER NOT NULL, `usage_completedCompactions` INTEGER NOT NULL, `usage_approvalRequests` INTEGER NOT NULL DEFAULT 0, `usage_approvalsApproved` INTEGER NOT NULL DEFAULT 0, `usage_approvalsRejected` INTEGER NOT NULL DEFAULT 0, `usage_approvalsTimedOut` INTEGER NOT NULL DEFAULT 0, `usage_approvalsCancelled` INTEGER NOT NULL DEFAULT 0, `usage_approvalsFailed` INTEGER NOT NULL DEFAULT 0, `usage_uncachedInputTokens` INTEGER, `usage_cacheReadTokens` INTEGER, `usage_cacheWriteTokens` INTEGER, `usage_billableOutputTokens` INTEGER, `usage_billingReportedRounds` INTEGER NOT NULL DEFAULT 0, `price_revision` TEXT, `price_currency` TEXT, `price_input` TEXT, `price_output` TEXT, `price_cacheRead` TEXT, `price_cacheWrite` TEXT, `price_capturedAt` INTEGER, PRIMARY KEY(`recordId`, `index`), FOREIGN KEY(`recordId`) REFERENCES `metric_runs`(`recordId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "recordId",
+            "columnName": "recordId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "index",
+            "columnName": "index",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "providerId",
+            "columnName": "providerId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "modelId",
+            "columnName": "modelId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "priceCaptured",
+            "columnName": "priceCaptured",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "metrics.rounds",
+            "columnName": "usage_rounds",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.toolCalls",
+            "columnName": "usage_toolCalls",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.succeededTools",
+            "columnName": "usage_succeededTools",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.failedTools",
+            "columnName": "usage_failedTools",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.unresolvedTools",
+            "columnName": "usage_unresolvedTools",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.inputTokens",
+            "columnName": "usage_inputTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.outputTokens",
+            "columnName": "usage_outputTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.reasoningTokens",
+            "columnName": "usage_reasoningTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.cachedTokens",
+            "columnName": "usage_cachedTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.contextTokens",
+            "columnName": "usage_contextTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.inputReportedRounds",
+            "columnName": "usage_inputReportedRounds",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.outputReportedRounds",
+            "columnName": "usage_outputReportedRounds",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.imageBytes",
+            "columnName": "usage_imageBytes",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.requestAttempts",
+            "columnName": "usage_requestAttempts",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.retries",
+            "columnName": "usage_retries",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.completedCompactions",
+            "columnName": "usage_completedCompactions",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.approvalRequests",
+            "columnName": "usage_approvalRequests",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "metrics.approvalsApproved",
+            "columnName": "usage_approvalsApproved",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "metrics.approvalsRejected",
+            "columnName": "usage_approvalsRejected",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "metrics.approvalsTimedOut",
+            "columnName": "usage_approvalsTimedOut",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "metrics.approvalsCancelled",
+            "columnName": "usage_approvalsCancelled",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "metrics.approvalsFailed",
+            "columnName": "usage_approvalsFailed",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "metrics.uncachedInputTokens",
+            "columnName": "usage_uncachedInputTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.cacheReadTokens",
+            "columnName": "usage_cacheReadTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.cacheWriteTokens",
+            "columnName": "usage_cacheWriteTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.billableOutputTokens",
+            "columnName": "usage_billableOutputTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.billingReportedRounds",
+            "columnName": "usage_billingReportedRounds",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "price.revision",
+            "columnName": "price_revision",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "price.currency",
+            "columnName": "price_currency",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "price.input",
+            "columnName": "price_input",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "price.output",
+            "columnName": "price_output",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "price.cacheRead",
+            "columnName": "price_cacheRead",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "price.cacheWrite",
+            "columnName": "price_cacheWrite",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "price.capturedAt",
+            "columnName": "price_capturedAt",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "recordId",
+            "index"
+          ]
+        },
+        "foreignKeys": [
+          {
+            "table": "metric_runs",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "recordId"
+            ],
+            "referencedColumns": [
+              "recordId"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "metric_meta",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`key` TEXT NOT NULL, `value` TEXT NOT NULL, PRIMARY KEY(`key`))",
+        "fields": [
+          {
+            "fieldPath": "key",
+            "columnName": "key",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "value",
+            "columnName": "value",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "key"
+          ]
+        }
+      },
+      {
+        "tableName": "metric_prices",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`providerId` TEXT NOT NULL, `modelId` TEXT NOT NULL, `price_revision` TEXT NOT NULL, `price_currency` TEXT NOT NULL, `price_input` TEXT NOT NULL, `price_output` TEXT NOT NULL, `price_cacheRead` TEXT, `price_cacheWrite` TEXT, `price_capturedAt` INTEGER NOT NULL, PRIMARY KEY(`providerId`, `modelId`))",
+        "fields": [
+          {
+            "fieldPath": "providerId",
+            "columnName": "providerId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "modelId",
+            "columnName": "modelId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "price.revision",
+            "columnName": "price_revision",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "price.currency",
+            "columnName": "price_currency",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "price.input",
+            "columnName": "price_input",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "price.output",
+            "columnName": "price_output",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "price.cacheRead",
+            "columnName": "price_cacheRead",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "price.cacheWrite",
+            "columnName": "price_cacheWrite",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "price.capturedAt",
+            "columnName": "price_capturedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "providerId",
+            "modelId"
+          ]
+        }
+      },
+      {
+        "tableName": "metric_children",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`recordId` TEXT NOT NULL, `scopeId` TEXT NOT NULL, `parentScopeId` TEXT NOT NULL, `index` INTEGER NOT NULL, `kind` TEXT NOT NULL, `parentRound` INTEGER, `toolCallId` TEXT NOT NULL, `startedAt` INTEGER NOT NULL, `completedAt` INTEGER, `durationMs` INTEGER NOT NULL, `status` TEXT NOT NULL, `revision` INTEGER NOT NULL, `providerId` TEXT NOT NULL, `modelId` TEXT NOT NULL, `name` TEXT NOT NULL, `priceCaptured` INTEGER NOT NULL, `usage_rounds` INTEGER NOT NULL, `usage_toolCalls` INTEGER NOT NULL, `usage_succeededTools` INTEGER NOT NULL, `usage_failedTools` INTEGER NOT NULL, `usage_unresolvedTools` INTEGER NOT NULL, `usage_inputTokens` INTEGER, `usage_outputTokens` INTEGER, `usage_reasoningTokens` INTEGER, `usage_cachedTokens` INTEGER, `usage_contextTokens` INTEGER, `usage_inputReportedRounds` INTEGER NOT NULL, `usage_outputReportedRounds` INTEGER NOT NULL, `usage_imageBytes` INTEGER NOT NULL, `usage_requestAttempts` INTEGER NOT NULL, `usage_retries` INTEGER NOT NULL, `usage_completedCompactions` INTEGER NOT NULL, `usage_approvalRequests` INTEGER NOT NULL DEFAULT 0, `usage_approvalsApproved` INTEGER NOT NULL DEFAULT 0, `usage_approvalsRejected` INTEGER NOT NULL DEFAULT 0, `usage_approvalsTimedOut` INTEGER NOT NULL DEFAULT 0, `usage_approvalsCancelled` INTEGER NOT NULL DEFAULT 0, `usage_approvalsFailed` INTEGER NOT NULL DEFAULT 0, `usage_uncachedInputTokens` INTEGER, `usage_cacheReadTokens` INTEGER, `usage_cacheWriteTokens` INTEGER, `usage_billableOutputTokens` INTEGER, `usage_billingReportedRounds` INTEGER NOT NULL DEFAULT 0, `price_revision` TEXT, `price_currency` TEXT, `price_input` TEXT, `price_output` TEXT, `price_cacheRead` TEXT, `price_cacheWrite` TEXT, `price_capturedAt` INTEGER, PRIMARY KEY(`recordId`, `scopeId`), FOREIGN KEY(`recordId`) REFERENCES `metric_runs`(`recordId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "recordId",
+            "columnName": "recordId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "scopeId",
+            "columnName": "scopeId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "parentScopeId",
+            "columnName": "parentScopeId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "index",
+            "columnName": "index",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "kind",
+            "columnName": "kind",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "parentRound",
+            "columnName": "parentRound",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "toolCallId",
+            "columnName": "toolCallId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "startedAt",
+            "columnName": "startedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "completedAt",
+            "columnName": "completedAt",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "durationMs",
+            "columnName": "durationMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "revision",
+            "columnName": "revision",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "providerId",
+            "columnName": "providerId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "modelId",
+            "columnName": "modelId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "priceCaptured",
+            "columnName": "priceCaptured",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.rounds",
+            "columnName": "usage_rounds",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.toolCalls",
+            "columnName": "usage_toolCalls",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.succeededTools",
+            "columnName": "usage_succeededTools",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.failedTools",
+            "columnName": "usage_failedTools",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.unresolvedTools",
+            "columnName": "usage_unresolvedTools",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.inputTokens",
+            "columnName": "usage_inputTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.outputTokens",
+            "columnName": "usage_outputTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.reasoningTokens",
+            "columnName": "usage_reasoningTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.cachedTokens",
+            "columnName": "usage_cachedTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.contextTokens",
+            "columnName": "usage_contextTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.inputReportedRounds",
+            "columnName": "usage_inputReportedRounds",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.outputReportedRounds",
+            "columnName": "usage_outputReportedRounds",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.imageBytes",
+            "columnName": "usage_imageBytes",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.requestAttempts",
+            "columnName": "usage_requestAttempts",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.retries",
+            "columnName": "usage_retries",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.completedCompactions",
+            "columnName": "usage_completedCompactions",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metrics.approvalRequests",
+            "columnName": "usage_approvalRequests",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "metrics.approvalsApproved",
+            "columnName": "usage_approvalsApproved",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "metrics.approvalsRejected",
+            "columnName": "usage_approvalsRejected",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "metrics.approvalsTimedOut",
+            "columnName": "usage_approvalsTimedOut",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "metrics.approvalsCancelled",
+            "columnName": "usage_approvalsCancelled",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "metrics.approvalsFailed",
+            "columnName": "usage_approvalsFailed",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "metrics.uncachedInputTokens",
+            "columnName": "usage_uncachedInputTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.cacheReadTokens",
+            "columnName": "usage_cacheReadTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.cacheWriteTokens",
+            "columnName": "usage_cacheWriteTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.billableOutputTokens",
+            "columnName": "usage_billableOutputTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "metrics.billingReportedRounds",
+            "columnName": "usage_billingReportedRounds",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "price.revision",
+            "columnName": "price_revision",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "price.currency",
+            "columnName": "price_currency",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "price.input",
+            "columnName": "price_input",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "price.output",
+            "columnName": "price_output",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "price.cacheRead",
+            "columnName": "price_cacheRead",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "price.cacheWrite",
+            "columnName": "price_cacheWrite",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "price.capturedAt",
+            "columnName": "price_capturedAt",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "recordId",
+            "scopeId"
+          ]
+        },
+        "foreignKeys": [
+          {
+            "table": "metric_runs",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "recordId"
+            ],
+            "referencedColumns": [
+              "recordId"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "metric_requests",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`recordId` TEXT NOT NULL, `requestId` TEXT NOT NULL, `scopeId` TEXT NOT NULL, `requestOrder` INTEGER NOT NULL, `providerId` TEXT NOT NULL, `modelId` TEXT NOT NULL, `name` TEXT NOT NULL, `round` INTEGER, `attempt` INTEGER NOT NULL, `startedAt` INTEGER NOT NULL, `startedElapsedMs` INTEGER NOT NULL, `completedAt` INTEGER, `completedElapsedMs` INTEGER, `status` TEXT NOT NULL, `httpCode` INTEGER, `failureCode` TEXT NOT NULL, `responseMs` INTEGER, `firstTextMs` INTEGER, `totalMs` INTEGER, `priceCaptured` INTEGER NOT NULL, `usage_inputTokens` INTEGER, `usage_outputTokens` INTEGER, `usage_reasoningTokens` INTEGER, `usage_cachedTokens` INTEGER, `usage_contextTokens` INTEGER, `usage_uncachedInputTokens` INTEGER, `usage_cacheReadTokens` INTEGER, `usage_cacheWriteTokens` INTEGER, `usage_billableOutputTokens` INTEGER, `price_revision` TEXT, `price_currency` TEXT, `price_input` TEXT, `price_output` TEXT, `price_cacheRead` TEXT, `price_cacheWrite` TEXT, `price_capturedAt` INTEGER, PRIMARY KEY(`recordId`, `requestId`), FOREIGN KEY(`recordId`) REFERENCES `metric_runs`(`recordId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "recordId",
+            "columnName": "recordId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "requestId",
+            "columnName": "requestId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "scopeId",
+            "columnName": "scopeId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "requestOrder",
+            "columnName": "requestOrder",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "providerId",
+            "columnName": "providerId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "modelId",
+            "columnName": "modelId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "round",
+            "columnName": "round",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "attempt",
+            "columnName": "attempt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "startedAt",
+            "columnName": "startedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "startedElapsedMs",
+            "columnName": "startedElapsedMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "completedAt",
+            "columnName": "completedAt",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "completedElapsedMs",
+            "columnName": "completedElapsedMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "httpCode",
+            "columnName": "httpCode",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "failureCode",
+            "columnName": "failureCode",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "responseMs",
+            "columnName": "responseMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "firstTextMs",
+            "columnName": "firstTextMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "totalMs",
+            "columnName": "totalMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "priceCaptured",
+            "columnName": "priceCaptured",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "usage.inputTokens",
+            "columnName": "usage_inputTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "usage.outputTokens",
+            "columnName": "usage_outputTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "usage.reasoningTokens",
+            "columnName": "usage_reasoningTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "usage.cachedTokens",
+            "columnName": "usage_cachedTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "usage.contextTokens",
+            "columnName": "usage_contextTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "usage.uncachedInputTokens",
+            "columnName": "usage_uncachedInputTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "usage.cacheReadTokens",
+            "columnName": "usage_cacheReadTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "usage.cacheWriteTokens",
+            "columnName": "usage_cacheWriteTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "usage.billableOutputTokens",
+            "columnName": "usage_billableOutputTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "price.revision",
+            "columnName": "price_revision",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "price.currency",
+            "columnName": "price_currency",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "price.input",
+            "columnName": "price_input",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "price.output",
+            "columnName": "price_output",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "price.cacheRead",
+            "columnName": "price_cacheRead",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "price.cacheWrite",
+            "columnName": "price_cacheWrite",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "price.capturedAt",
+            "columnName": "price_capturedAt",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "recordId",
+            "requestId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_metric_requests_recordId",
+            "unique": false,
+            "columnNames": [
+              "recordId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_metric_requests_recordId` ON `${TABLE_NAME}` (`recordId`)"
+          },
+          {
+            "name": "index_metric_requests_scopeId",
+            "unique": false,
+            "columnNames": [
+              "scopeId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_metric_requests_scopeId` ON `${TABLE_NAME}` (`scopeId`)"
+          },
+          {
+            "name": "index_metric_requests_status_startedAt",
+            "unique": false,
+            "columnNames": [
+              "status",
+              "startedAt"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_metric_requests_status_startedAt` ON `${TABLE_NAME}` (`status`, `startedAt`)"
+          },
+          {
+            "name": "index_metric_requests_providerId_modelId_startedAt",
+            "unique": false,
+            "columnNames": [
+              "providerId",
+              "modelId",
+              "startedAt"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_metric_requests_providerId_modelId_startedAt` ON `${TABLE_NAME}` (`providerId`, `modelId`, `startedAt`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "metric_runs",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "recordId"
+            ],
+            "referencedColumns": [
+              "recordId"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "metric_runtime_phases",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `phase` TEXT NOT NULL, `completedAt` INTEGER NOT NULL, `elapsedMs` INTEGER NOT NULL, `outcome` TEXT NOT NULL, `runId` TEXT)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "phase",
+            "columnName": "phase",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "completedAt",
+            "columnName": "completedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "elapsedMs",
+            "columnName": "elapsedMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "outcome",
+            "columnName": "outcome",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "runId",
+            "columnName": "runId",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_metric_runtime_phases_runId",
+            "unique": false,
+            "columnNames": [
+              "runId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_metric_runtime_phases_runId` ON `${TABLE_NAME}` (`runId`)"
+          }
+        ]
+      },
+      {
+        "tableName": "local_model_metric_samples",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sampleId` TEXT NOT NULL, `runId` TEXT NOT NULL, `requestId` TEXT NOT NULL, `providerId` TEXT NOT NULL, `modelId` TEXT NOT NULL, `modelFormat` TEXT NOT NULL, `backend` TEXT NOT NULL, `backendDetail` TEXT, `loadMs` INTEGER, `firstTokenMs` INTEGER, `promptTokens` INTEGER, `generatedTokens` INTEGER, `tokensPerSecond` REAL, `promptCacheHitTokens` INTEGER, `promptCacheReusedTokens` INTEGER, `kvCacheUsedTokens` INTEGER, `kvCacheCapacityTokens` INTEGER, `contextWindow` INTEGER, `prefillMs` INTEGER, `decodeMs` INTEGER, `totalMs` INTEGER, `finishReason` TEXT, `failureCode` TEXT, `startedAt` INTEGER NOT NULL, `completedAt` INTEGER NOT NULL, `observedFirstTokenMs` INTEGER, `engineFirstTokenMs` INTEGER, `decodeRateSource` TEXT, PRIMARY KEY(`sampleId`))",
+        "fields": [
+          {
+            "fieldPath": "sampleId",
+            "columnName": "sampleId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "runId",
+            "columnName": "runId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "requestId",
+            "columnName": "requestId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "providerId",
+            "columnName": "providerId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "modelId",
+            "columnName": "modelId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "modelFormat",
+            "columnName": "modelFormat",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "backend",
+            "columnName": "backend",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "backendDetail",
+            "columnName": "backendDetail",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "loadMs",
+            "columnName": "loadMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "firstTokenMs",
+            "columnName": "firstTokenMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "promptTokens",
+            "columnName": "promptTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "generatedTokens",
+            "columnName": "generatedTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "tokensPerSecond",
+            "columnName": "tokensPerSecond",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "promptCacheHitTokens",
+            "columnName": "promptCacheHitTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "promptCacheReusedTokens",
+            "columnName": "promptCacheReusedTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "kvCacheUsedTokens",
+            "columnName": "kvCacheUsedTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "kvCacheCapacityTokens",
+            "columnName": "kvCacheCapacityTokens",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "contextWindow",
+            "columnName": "contextWindow",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "prefillMs",
+            "columnName": "prefillMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "decodeMs",
+            "columnName": "decodeMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "totalMs",
+            "columnName": "totalMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "finishReason",
+            "columnName": "finishReason",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "failureCode",
+            "columnName": "failureCode",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "startedAt",
+            "columnName": "startedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "completedAt",
+            "columnName": "completedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "observedFirstTokenMs",
+            "columnName": "observedFirstTokenMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "engineFirstTokenMs",
+            "columnName": "engineFirstTokenMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "decodeRateSource",
+            "columnName": "decodeRateSource",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "sampleId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_local_model_metric_samples_modelId_completedAt",
+            "unique": false,
+            "columnNames": [
+              "modelId",
+              "completedAt"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_local_model_metric_samples_modelId_completedAt` ON `${TABLE_NAME}` (`modelId`, `completedAt`)"
+          },
+          {
+            "name": "index_local_model_metric_samples_runId_completedAt",
+            "unique": false,
+            "columnNames": [
+              "runId",
+              "completedAt"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_local_model_metric_samples_runId_completedAt` ON `${TABLE_NAME}` (`runId`, `completedAt`)"
+          },
+          {
+            "name": "index_local_model_metric_samples_completedAt",
+            "unique": false,
+            "columnNames": [
+              "completedAt"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_local_model_metric_samples_completedAt` ON `${TABLE_NAME}` (`completedAt`)"
+          }
+        ]
+      },
+      {
+        "tableName": "metric_daily_rollups",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`dayEpoch` INTEGER NOT NULL, `source` TEXT NOT NULL, `providerId` TEXT NOT NULL, `modelId` TEXT NOT NULL, `modelName` TEXT NOT NULL, `currency` TEXT NOT NULL, `runCount` INTEGER NOT NULL, `succeededCount` INTEGER NOT NULL, `failedCount` INTEGER NOT NULL, `inputTokens` INTEGER NOT NULL, `outputTokens` INTEGER NOT NULL, `reasoningTokens` INTEGER NOT NULL, `cachedTokens` INTEGER NOT NULL, `estimatedCostMicros` INTEGER NOT NULL, `durationMs` INTEGER NOT NULL, `toolCalls` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`dayEpoch`, `source`, `providerId`, `modelId`, `currency`))",
+        "fields": [
+          {
+            "fieldPath": "dayEpoch",
+            "columnName": "dayEpoch",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "source",
+            "columnName": "source",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "providerId",
+            "columnName": "providerId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "modelId",
+            "columnName": "modelId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "modelName",
+            "columnName": "modelName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "currency",
+            "columnName": "currency",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "runCount",
+            "columnName": "runCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "succeededCount",
+            "columnName": "succeededCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "failedCount",
+            "columnName": "failedCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "inputTokens",
+            "columnName": "inputTokens",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "outputTokens",
+            "columnName": "outputTokens",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "reasoningTokens",
+            "columnName": "reasoningTokens",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "cachedTokens",
+            "columnName": "cachedTokens",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "estimatedCostMicros",
+            "columnName": "estimatedCostMicros",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "durationMs",
+            "columnName": "durationMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "toolCalls",
+            "columnName": "toolCalls",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAt",
+            "columnName": "updatedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "dayEpoch",
+            "source",
+            "providerId",
+            "modelId",
+            "currency"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_metric_daily_rollups_dayEpoch",
+            "unique": false,
+            "columnNames": [
+              "dayEpoch"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_metric_daily_rollups_dayEpoch` ON `${TABLE_NAME}` (`dayEpoch`)"
+          },
+          {
+            "name": "index_metric_daily_rollups_providerId_modelId",
+            "unique": false,
+            "columnNames": [
+              "providerId",
+              "modelId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_metric_daily_rollups_providerId_modelId` ON `${TABLE_NAME}` (`providerId`, `modelId`)"
+          }
+        ]
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '195c3983fe842faaee2ed8277d1d4aef')"
+    ]
+  }
+}

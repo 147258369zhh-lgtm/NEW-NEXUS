@@ -59,7 +59,7 @@ open class NexoVoiceInteractionService : VoiceInteractionService() {
         @Volatile
         private var activeService: NexoVoiceInteractionService? = null
 
-        /** Secure 设置中的默认助手才是真实注册状态；仅开启本地唤醒词配置不代表系统会分发唤醒。 */
+        /** Secure 设置中的默认助手才是真实注册状态。 */
         internal fun isDefaultAssistant(context: Context): Boolean {
             val expectedService = ComponentName(context, io.github.mangi.nexo.agent.voice.NexoVoiceInteractionService::class.java)
             val expectedActivity = ComponentName(context, io.github.mangi.nexo.agent.voice.NexoVoiceAssistActivity::class.java)

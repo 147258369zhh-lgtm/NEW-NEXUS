@@ -1,6 +1,7 @@
 package io.github.mangi.nexo.data.repository
 
 import android.content.Context
+import io.github.mangi.nexo.storage.DatabaseRegistry
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -19,13 +20,13 @@ class NotificationHistoryRepositoryTest {
     @Before
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
-        context.deleteDatabase("nexo_notification_history.db")
+        DatabaseRegistry.deleteAllForTests(context)
         repository = NotificationHistoryRepository(context)
     }
 
     @After
     fun tearDown() {
-        context.deleteDatabase("nexo_notification_history.db")
+        DatabaseRegistry.deleteAllForTests(context)
     }
 
     @Test

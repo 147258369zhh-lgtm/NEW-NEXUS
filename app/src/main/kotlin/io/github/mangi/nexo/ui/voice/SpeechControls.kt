@@ -50,7 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -89,8 +89,11 @@ import io.github.mangi.nexo.agent.voice.NexoSpeechPhase
 import io.github.mangi.nexo.agent.voice.ReadAloudPlaybackService
 import io.github.mangi.nexo.agent.voice.SpeechInputController
 import io.github.mangi.nexo.agent.voice.SpeechPlaybackController
+import io.github.mangi.nexo.agent.voice.VoiceSessionEngine
 import io.github.mangi.nexo.data.model.TtsProvider
 import io.github.mangi.nexo.data.repository.SpeechSettingsRepository
+import io.github.zhh_lgtm.nexo.kernel.api.VoiceSessionSurface
+import java.util.UUID
 import io.github.mangi.nexo.ui.MainActivity
 import io.github.mangi.nexo.ui.model.AgentChatMessageUi
 import io.github.mangi.nexo.ui.model.AgentMessageUi
@@ -103,6 +106,7 @@ import io.github.mangi.nexo.ui.components.ComposerActionGlyphSize
 import io.github.mangi.nexo.ui.components.NexoSculptedIcon
 import io.github.mangi.nexo.ui.components.StatusError
 import io.github.mangi.nexo.ui.components.nexoPressScale
+import io.github.mangi.nexo.ui.components.nexoRippleIndication
 import io.github.mangi.nexo.ui.components.nexoControlSurface
 import io.github.mangi.nexo.ui.components.nexoGlassSurface
 import kotlin.math.PI
@@ -141,10 +145,29 @@ internal fun SpeechLifecycle(onStop: () -> Unit) {
 internal fun rememberSpeechInput(onPreview: (String) -> Unit = {}, onResult: (String) -> Unit): SpeechInputController {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val engine = LocalVoiceSessionEngine.current
+    val ownerId = remember { "chat-composer-${UUID.randomUUID()}" }
     val result by rememberUpdatedState(onResult)
     val preview by rememberUpdatedState(onPreview)
-    val controller = remember(context, scope) {
-        SpeechInputController(context, scope, onPreview = { preview(it) }, onResult = { result(it) })
+    val controller = remember(context, scope, engine, ownerId) {
+        SpeechInputController(
+            context = context,
+            scope = scope,
+            onPreview = { preview(it) },
+            sessionEngine = engine,
+            sessionSurface = VoiceSessionSurface.CHAT_COMPOSER,
+            sessionOwnerId = ownerId,
+            onResult = { result(it) },
+        )
+    }
+    DisposableEffect(engine, ownerId, controller) {
+        engine.attachSurface(
+            surface = VoiceSessionSurface.CHAT_COMPOSER,
+            ownerId = ownerId,
+            activateImmediately = false,
+            onPreempted = { controller.cancel() },
+        )
+        onDispose { engine.detachSurface(ownerId) }
     }
     SpeechLifecycle { controller.cancel() }
     return controller
@@ -176,12 +199,11 @@ internal fun SpeechDictationButton(
     onStart: () -> Unit = {},
     onFinish: () -> Unit = controller::finish,
 ) {
-    val context = LocalContext.current
-    val state by controller.state.collectAsState()
+    val state by controller.state.collectAsStateWithLifecycle()
     val request = rememberSpeechPermission { if (enabled) { onStart(); controller.start() } }
     val activeAccent = MiuixTheme.colorScheme.primary
     io.github.mangi.nexo.ui.components.NexoGlassIconButton(
-        onClick = { if (state.active) onFinish() else { io.github.mangi.nexo.agent.dsh.DshMediaController.stopForInput(context); request() } },
+        onClick = { if (state.active) onFinish() else request() },
         enabled = enabled && state.phase != NexoSpeechPhase.RECOGNIZING,
         size = ComposerActionButtonSize,
         accent = activeAccent,
@@ -219,7 +241,7 @@ internal fun SpeechDictationButton(
 /** 输入栏上方的听写状态条：录音中显示电平与完成/取消，错误给出设置或关闭出口。 */
 @Composable
 internal fun SpeechInputFeedback(controller: SpeechInputController, showActiveOverlay: Boolean = true) {
-    val state by controller.state.collectAsState()
+    val state by controller.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     if (state.active && showActiveOverlay) {
         Dialog(
@@ -484,7 +506,7 @@ private fun VoiceOverlayAction(
                 pressed = pressed,
                 shadowElevation = 0.dp,
             )
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .clickable(interactionSource = interaction, indication = nexoRippleIndication(), onClick = onClick)
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -571,6 +593,7 @@ private fun SpeechFeedbackAction(text: String, primary: Boolean = false, onClick
     }
 }
 
+internal val LocalVoiceSessionEngine = staticCompositionLocalOf<VoiceSessionEngine> { VoiceSessionEngine.shared }
 internal val LocalSpeechPlayback = staticCompositionLocalOf<SpeechPlaybackController?> { null }
 internal val LocalSpeechPlaybackEnabled = compositionLocalOf { false }
 private val LocalChatAutoReadEnabled = compositionLocalOf { false }
@@ -622,7 +645,9 @@ internal fun SpeechAutoReadAloud(messages: List<AgentChatMessageUi>, isStreaming
 internal fun SpeechPlaybackHost(content: @Composable () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val controller = remember {
+    val engine = LocalVoiceSessionEngine.current
+    val ownerId = remember { "chat-read-aloud-${UUID.randomUUID()}" }
+    val controller = remember(engine, ownerId) {
         val appContext = context.applicationContext
         lateinit var created: SpeechPlaybackController
         var foreground: java.io.Closeable? = null
@@ -632,13 +657,28 @@ internal fun SpeechPlaybackHost(content: @Composable () -> Unit) {
             beforePlayback = { foreground = ReadAloudPlaybackService.start(appContext) { created.stop() } },
             afterPlayback = { foreground?.close(); foreground = null },
             interruptOnScreenOff = false,
+            sessionEngine = engine,
+            sessionSurface = VoiceSessionSurface.READ_ALOUD,
+            sessionOwnerId = ownerId,
         )
         created
     }
-    val settings by remember { SpeechSettingsRepository.settingsFlow() }.collectAsState(initial = null)
-    DisposableEffect(controller) { onDispose { controller.stop() } }
+    val settings by remember { SpeechSettingsRepository.settingsFlow() }.collectAsStateWithLifecycle(initialValue = null)
+    DisposableEffect(engine, ownerId, controller) {
+        engine.attachSurface(
+            surface = VoiceSessionSurface.READ_ALOUD,
+            ownerId = ownerId,
+            activateImmediately = false,
+            onPreempted = { controller.stop() },
+        )
+        onDispose {
+            controller.stop()
+            engine.detachSurface(ownerId)
+        }
+    }
     SpeechPlaybackErrors(controller)
     CompositionLocalProvider(
+        LocalVoiceSessionEngine provides engine,
         LocalSpeechPlayback provides controller,
         LocalSpeechPlaybackEnabled provides (settings != null && settings?.tts != TtsProvider.NONE),
         LocalChatAutoReadEnabled provides (settings?.let { it.chatAutoSpeak && it.tts != TtsProvider.NONE } == true),
@@ -649,7 +689,7 @@ internal fun SpeechPlaybackHost(content: @Composable () -> Unit) {
 @Composable
 internal fun SpeechPlaybackErrors(controller: SpeechPlaybackController) {
     val context = LocalContext.current
-    val state by controller.state.collectAsState()
+    val state by controller.state.collectAsStateWithLifecycle()
     LaunchedEffect(state.error) {
         state.error?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
     }
@@ -660,23 +700,27 @@ internal fun SpeechPlaybackErrors(controller: SpeechPlaybackController) {
 internal fun SpeechReadAloudButton(messageId: String, text: String) {
     val controller = LocalSpeechPlayback.current ?: return
     if (!LocalSpeechPlaybackEnabled.current) return
-    val state by controller.state.collectAsState()
+    val state by controller.state.collectAsStateWithLifecycle()
     val active = state.messageId == messageId
     IconButton(
         onClick = { if (active) controller.stop() else controller.speak(messageId, text) },
         minWidth = AnswerActionSize,
-        minHeight = AnswerActionSize,
+        minHeight = 34.dp,
     ) {
         Icon(
-            imageVector = if (active) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
+            imageVector = if (active) {
+                io.github.mangi.nexo.ui.components.ChatReplyActionIcons.StopRead
+            } else {
+                io.github.mangi.nexo.ui.components.ChatReplyActionIcons.ReadAloud
+            },
             contentDescription = stringResource(
                 if (active) R.string.speech_read_stop else R.string.speech_read_aloud,
             ),
-            modifier = Modifier.size(if (active) 14.dp else 16.dp),
+            modifier = Modifier.size(if (active) 14.5.dp else 15.5.dp),
             tint = if (active) {
                 MiuixTheme.colorScheme.primary
             } else {
-                MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.75f)
+                MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.78f)
             },
         )
     }

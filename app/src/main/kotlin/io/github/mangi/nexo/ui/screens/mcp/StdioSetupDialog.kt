@@ -5,9 +5,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -21,9 +24,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import io.github.mangi.nexo.agent.mcp.McpExecutionProcess
+import io.github.mangi.nexo.agent.terminal.LinuxEnvironmentSettingsRepository
 import io.github.mangi.nexo.data.model.McpCredential
 import io.github.mangi.nexo.data.repository.McpServerRepository
 import io.github.mangi.nexo.ui.components.MiuixDialogActions
+import io.github.mangi.nexo.ui.components.NexoCompactAction
+import io.github.mangi.nexo.ui.components.NexoFieldCaption
+import io.github.mangi.nexo.ui.components.NexoSettingsCard
+import io.github.mangi.nexo.ui.components.NexoSettingsSwitchPreference
 import io.github.mangi.nexo.ui.components.NexoTextField
 import io.github.mangi.nexo.ui.components.NexoWindowDialog
 import kotlinx.coroutines.CancellationException
@@ -31,7 +40,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -39,8 +47,11 @@ internal fun StdioSetupDialog(entry: ConnectorCatalogEntry, onDismiss: () -> Uni
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var preset by remember(entry.id) { mutableStateOf<StdioPreset?>(null) }
-    var target by remember(entry.id) { mutableStateOf("debian") }
+    val target = "debian"
+    var linuxBackend by remember(entry.id) { mutableStateOf("proot") }
+    var offlineOnly by remember(entry.id) { mutableStateOf(false) }
     var projectId by remember(entry.id) { mutableStateOf("") }
+    var connectionString by remember(entry.id) { mutableStateOf("") }
     var error by remember(entry.id) { mutableStateOf<String?>(null) }
     var saving by remember(entry.id) { mutableStateOf(false) }
     val fields = remember(entry.id) { mutableStateMapOf<String, String>() }
@@ -50,30 +61,71 @@ internal fun StdioSetupDialog(entry: ConnectorCatalogEntry, onDismiss: () -> Uni
                 McpPresetServerIds.installedStdio(McpServerRepository.servers(), entry.id)
             }
             if (existing != null) { onSaved(existing.id); return@LaunchedEffect }
-            preset = withContext(Dispatchers.IO) { requireNotNull(StdioPresets.read(context)[entry.id]) }
+            val (loaded, activeBackend) = withContext(Dispatchers.IO) {
+                val recipe = requireNotNull(StdioPresets.read(context)[entry.id])
+                val backend = runCatching {
+                    LinuxEnvironmentSettingsRepository.executionSelection(context).backend.wireName
+                }.getOrElse { McpExecutionProcess.activeLinuxBackendWireName(context) }
+                recipe to backend
+            }
+            linuxBackend = activeBackend
+            if (loaded.needsConnectionString && connectionString.isBlank()) {
+                connectionString = loaded.defaultConnectionString
+            }
+            preset = loaded
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { error = "无法读取本地连接配置" }
     }
     NexoWindowDialog(show = true, title = entry.name, onDismissRequest = { if (!saving) onDismiss() }) {
         val recipe = preset
-        Column(Modifier.heightIn(max = 390.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (recipe != null) {
                 if (entry.id == "playwright") {
-                    Text("先在 Linux 工具 → 开发中准备 Debian PRoot 的 Playwright。",
+                    Text("使用 ${mcpExecutionLabel(target, linuxBackend)} 中的 Playwright 环境。",
                         style = MiuixTheme.textStyles.body2)
                 } else {
                     val runner = if (recipe.runner == "npx") "Node.js / npm" else "Python / uv"
-                    Text("使用 PRoot Linux。请先在对应实例安装 $runner 并准备下列软件包；添加不会下载或运行。",
+                    Text("在 ${mcpExecutionLabel(target, linuxBackend)} 中运行（需已安装 $runner）。首次运行将按需拉取软件包，也可开启仅离线缓存模式。",
                         style = MiuixTheme.textStyles.body2)
-                    Text((listOf(recipe.runner) + recipe.arguments).joinToString(" "), style = MiuixTheme.textStyles.body2)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("debian" to "Debian", "alpine" to "Alpine").forEach { (id, label) ->
-                            TextButton(text = if (id == target) "✓ $label" else label, enabled = !saving, onClick = { target = id })
-                        }
+                    val previewArgs = runCatching {
+                        recipe.resolvedArguments(projectId, connectionString, offlineOnly)
+                    }.getOrElse { recipe.arguments }
+                    NexoFieldCaption((listOf(recipe.runner) + previewArgs).joinToString(" "))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("chroot" to "Root", "proot" to "PRoot").forEach { (value, label) ->
+                        val selected = linuxBackend == value
+                        NexoCompactAction(
+                            text = label,
+                            selected = selected,
+                            icon = if (selected) Icons.Rounded.Check else null,
+                            enabled = !saving,
+                            onClick = { linuxBackend = value },
+                        )
+                    }
+                }
+                if (entry.id != "playwright") {
+                    NexoSettingsCard(Modifier.fillMaxWidth()) {
+                        NexoSettingsSwitchPreference(
+                            title = "仅离线缓存模式",
+                            summary = if (offlineOnly) "仅使用 Linux 本地缓存，禁止联网拉取软件包" else "默认关闭：首次运行允许联网拉取 MCP 软件包",
+                            checked = offlineOnly,
+                            onCheckedChange = { if (!saving) offlineOnly = it },
+                        )
                     }
                 }
                 if (recipe.needsProjectId) NexoTextField(projectId, { projectId = it.take(80) }, label = "项目 ID",
                     enabled = !saving, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (recipe.needsConnectionString) NexoTextField(
+                    value = connectionString,
+                    onValueChange = { connectionString = it.take(2048) },
+                    label = "MongoDB 连接字符串",
+                    supportingText = "支持 mongodb:// 或 mongodb+srv:// 地址",
+                    enabled = !saving,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 recipe.environmentNames.forEach { name ->
                     val default = recipe.defaults[name]
                     NexoTextField(fields[name] ?: default.orEmpty(), { fields[name] = it.take(8192) },
@@ -85,12 +137,25 @@ internal fun StdioSetupDialog(entry: ConnectorCatalogEntry, onDismiss: () -> Uni
             }
             error?.let { Text(it, color = MiuixTheme.colorScheme.error) }
         }
-        MiuixDialogActions("添加", cancelEnabled = !saving,
+        val connectionValid = recipe == null || !recipe.needsConnectionString ||
+            StdioPreset.isValidMongoConnectionString(connectionString)
+        MiuixDialogActions(
+            modifier = Modifier.padding(top = 12.dp),
+            confirmText = "添加",
+            cancelEnabled = !saving,
             confirmEnabled = recipe != null && !saving && recipe.required.all { !fields[it].isNullOrBlank() } &&
-                (!recipe.needsProjectId || projectId.matches(Regex("[A-Za-z0-9_-]{1,80}"))),
-            onCancel = onDismiss, onConfirm = {
+                (!recipe.needsProjectId || projectId.matches(Regex("[A-Za-z0-9_-]{1,80}"))) && connectionValid,
+            onCancel = onDismiss,
+            onConfirm = {
                 if (recipe != null) {
-                    val draft = recipe.draft(entry, target, projectId)
+                    val draft = recipe.draft(
+                        entry = entry,
+                        target = target,
+                        projectId = projectId,
+                        linuxBackend = linuxBackend,
+                        offlineOnly = offlineOnly,
+                        connectionString = connectionString,
+                    )
                     val values = recipe.environmentNames.associateWith { fields[it] ?: recipe.defaults[it].orEmpty() }
                         .filterValues(String::isNotEmpty)
                     saving = true
@@ -112,7 +177,8 @@ internal fun StdioSetupDialog(entry: ConnectorCatalogEntry, onDismiss: () -> Uni
                         finally { saving = false }
                     }
                 }
-            })
+            },
+        )
     }
 }
 

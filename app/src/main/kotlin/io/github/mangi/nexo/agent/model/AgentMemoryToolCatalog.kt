@@ -12,7 +12,51 @@ internal object AgentMemoryToolCatalog {
             .put("max_chars", JSONObject().put("type", "integer").put("minimum", 1300).put("maximum", 16000))
         tools.put(AgentToolSchema.function("memory_get", "Read active entries from one authorized layer scope. The immutable archive is not searched. Use start_line for the 1-based entry offset.",
             JSONObject().put("type", "object").put("properties", read)))
+        tools.put(AgentToolSchema.function(
+            "knowledge_search",
+            "Search the user's Local Knowledge Base (locally converted Markdown documents & web clips) by hybrid lexical/vector retrieval. Returns only top relevant chunks to save tokens.",
+            JSONObject().put("type", "object").put(
+                "properties",
+                JSONObject()
+                    .put("query", text(500))
+                    .put("limit", JSONObject().put("type", "integer").put("minimum", 1).put("maximum", 15)),
+            ).put("required", JSONArray(listOf("query"))),
+        ))
+        tools.put(AgentToolSchema.function(
+            "knowledge_read_section",
+            "Read consecutive Markdown chunks from a specific Local Knowledge Base document_id returned by knowledge_search.",
+            JSONObject().put("type", "object").put(
+                "properties",
+                JSONObject()
+                    .put("document_id", text(80))
+                    .put("start_chunk", JSONObject().put("type", "integer").put("minimum", 0))
+                    .put("chunk_count", JSONObject().put("type", "integer").put("minimum", 1).put("maximum", 10)),
+            ).put("required", JSONArray(listOf("document_id"))),
+        ))
+        tools.put(AgentToolSchema.function(
+            "knowledge_table_query",
+            "List or query the user's structured Local Knowledge Base micro-tables (omit table to list all tables).",
+            JSONObject().put("type", "object").put(
+                "properties",
+                JSONObject()
+                    .put("table", text(100))
+                    .put("query", text(200))
+                    .put("limit", JSONObject().put("type", "integer").put("minimum", 1).put("maximum", 80)),
+            ),
+        ))
         if (!writable) return
+        tools.put(AgentToolSchema.function(
+            "knowledge_table_upsert",
+            "Insert or update a structured record in a Local Knowledge Base micro-table (auto-creates the table if it does not exist yet).",
+            JSONObject().put("type", "object").put(
+                "properties",
+                JSONObject()
+                    .put("table", text(100))
+                    .put("row_id", text(80))
+                    .put("description", text(240))
+                    .put("values", JSONObject().put("type", "object")),
+            ).put("required", JSONArray(listOf("table", "values"))),
+        ))
         val write = JSONObject().put("scope", scope).put("topic", text(100)).put("content", text(1200))
             .put("layer", JSONObject().put("type", "string").put("enum", JSONArray(listOf("core", "project", "task", "long_term", "working"))))
             .put("kind", JSONObject().put("type", "string").put("enum", JSONArray(listOf("requested", "stated", "inferred")))

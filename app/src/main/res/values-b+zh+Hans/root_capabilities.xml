@@ -41,11 +41,11 @@
     <string name="capability_provider_saved">已保存并设为当前模型服务商</string>
     <string name="capability_linux_backend">运行方式</string>
     <string name="capability_linux_proot">普通模式 · PRoot</string>
-    <string name="capability_linux_proot_summary">无需 Root，使用独立的私有 Linux 环境</string>
-    <string name="capability_linux_proot_requirements">使用独立的 App 私有目录，无需 Root 或 BusyBox</string>
+    <string name="capability_linux_proot_summary">无需 Root，与 chroot 共享同一 Ubuntu 24.04 底座与 /workspace</string>
+    <string name="capability_linux_proot_requirements">共享 App 私有 Ubuntu 24.04 底座与 /workspace，无需 Root 或 BusyBox</string>
     <string name="capability_linux_chroot">Root 模式 · chroot</string>
-    <string name="capability_linux_chroot_summary">使用 Root 与独立挂载空间，保留已有环境</string>
-    <string name="capability_linux_root_lost">当前环境使用 chroot，需要恢复 Root 授权；也可以选择 PRoot 安装独立环境</string>
+    <string name="capability_linux_chroot_summary">使用 Root 原生 chroot，与 PRoot 共享同一 Ubuntu 24.04 底座与已装工具</string>
+    <string name="capability_linux_root_lost">当前环境使用 Root chroot，需要恢复 Root 授权；也可以瞬切至 PRoot 继续共享当前 Ubuntu 底座</string>
     <string name="capability_workspace">工作区与文件</string>
     <string name="capability_workspace_summary">导入、导出与目录访问</string>
     <string name="capability_workspace_private">私有工作区</string>

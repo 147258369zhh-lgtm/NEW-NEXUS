@@ -51,19 +51,25 @@ internal object LinuxFridaClientProbe {
         else -> emptyList()
     }
 
+    @Suppress("DEPRECATION")
     fun supports(distribution: LinuxDistribution, abis: List<String> = Build.SUPPORTED_ABIS.toList()): Boolean =
-        distribution == LinuxDistribution.DEBIAN && abis.any { it == "arm64-v8a" || it == "x86_64" }
+        (distribution == LinuxDistribution.UBUNTU || distribution == LinuxDistribution.DEBIAN) &&
+            abis.any { it == "arm64-v8a" || it == "x86_64" }
 
-    fun profile(backend: LinuxExecutionBackend): LinuxPackageProfile = LinuxPackageProfile(
-        id = PROFILE_ID,
-        markerName = ".nexo-profile-frida-client-ready",
-        revision = 1,
-        specs = mapOf(LinuxDistribution.DEBIAN to LinuxPackageSpec(
+    @Suppress("DEPRECATION")
+    fun profile(backend: LinuxExecutionBackend): LinuxPackageProfile {
+        val spec = LinuxPackageSpec(
             checks = listOf(LinuxPackageCheck("frida", "(\n${linuxFridaClientProbeScript(backend, plainVersion = true)}\n)")),
-        )),
-        displayName = "Frida",
-        isOptional = true,
-    )
+        )
+        return LinuxPackageProfile(
+            id = PROFILE_ID,
+            markerName = ".nexo-profile-frida-client-ready",
+            revision = 1,
+            specs = mapOf(LinuxDistribution.UBUNTU to spec, LinuxDistribution.DEBIAN to spec),
+            displayName = "Frida",
+            isOptional = true,
+        )
+    }
 
     suspend fun install(context: Context, distribution: LinuxDistribution, backend: LinuxExecutionBackend,
         rootfs: File, offlineOnly: Boolean = false, onProgress: suspend (PackageProfileInstallProgress) -> Unit): PackageProfileInstallResult.Failed? {
@@ -79,7 +85,14 @@ internal object LinuxFridaClientProbe {
         val guestWheels = "$staging/wheels"
         val hostWheels = File(rootfs, guestWheels.removePrefix("/"))
         val downloader = VerifiedArtifactDownloader()
-        suspend fun guest(script: String, timeout: Long) = InstallerShellRunner.run(script, timeout, distribution.terminalEnvironment, rootfs.absolutePath)
+        suspend fun guest(script: String, timeout: Long) = InstallerShellRunner.run(
+            command = script,
+            timeoutSeconds = timeout,
+            environment = distribution.terminalEnvironment,
+            linuxRootfsPath = rootfs.absolutePath,
+            identity = if (backend == LinuxExecutionBackend.PROOT) "user" else "root",
+            linuxBackend = backend,
+        )
         fun failure(stage: PackageProfileInstallStage, detail: String, result: InstallerCommandResult? = null) =
             PackageProfileInstallResult.Failed(stage, PROFILE_ID, result?.exitCode,
                 listOfNotNull(detail, result?.let(::linuxPackageFailureReason)?.takeIf(String::isNotBlank)).joinToString(": "))
@@ -163,7 +176,7 @@ internal object LinuxFridaClientProbe {
 
 internal fun linuxFridaClientProbeScript(backend: LinuxExecutionBackend, plainVersion: Boolean = false): String {
     val check = """
-        export LC_ALL=C PYTHONDONTWRITEBYTECODE=1
+        export LANG=C.UTF-8 LC_ALL=C.UTF-8 PYTHONDONTWRITEBYTECODE=1
         case $(getconf GNU_LIBC_VERSION 2>/dev/null) in 'glibc '*) ;; *) exit 70;; esac
         nexo_frida=$(command -v frida) || exit 72
         nexo_output=$("${'$'}nexo_frida" --version 2>&1) || exit 73

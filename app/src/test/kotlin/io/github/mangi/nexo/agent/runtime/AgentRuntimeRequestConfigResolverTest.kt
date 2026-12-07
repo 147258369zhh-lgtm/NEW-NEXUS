@@ -176,6 +176,58 @@ class AgentRuntimeRequestConfigResolverTest {
     }
 
     @Test
+    fun a2aRequestUsesRuntimeModelMergesPromptAndConstrainsToolFlags() {
+        val runtimeConfig = modelConfig("runtime-key", ReasoningEffort.HIGH).copy(
+            systemPrompt = "base-system",
+            supportsTools = true,
+            supportsSearchSuggestions = true,
+            subagentTools = true,
+            autoCompactionEnabled = true,
+        )
+        val entry = AgentModelClient.ModelConfig(
+            baseUrl = "https://nexo-a2a.invalid",
+            apiKey = "",
+            model = "nexo-a2a-deferred",
+            systemPrompt = "a2a-policy-suffix",
+            autoCompactionEnabled = true,
+            terminalTools = true,
+            browserTools = false,
+            deviceDirectTools = true,
+            deviceSensitiveReadTools = false,
+            deviceSensitiveActionTools = true,
+            subagentTools = true,
+            supportsSearchSuggestions = true,
+            supportsTools = true,
+        )
+        val request = request(source = AgentRuntimeWire.A2A_HANDOFF_SOURCE, config = entry)
+
+        assertTrue(AgentRuntimeRequestConfigResolver.usesDefaultRuntimeConfig(request))
+        assertTrue(AgentRuntimeRequestConfigResolver.requiresRuntimeConfig(request))
+        val resolved = AgentRuntimeRequestConfigResolver.applyRuntimeConfig(request, runtimeConfig).config
+        assertEquals("runtime-key", resolved.apiKey)
+        assertEquals("base-system\n\na2a-policy-suffix", resolved.systemPrompt)
+        assertTrue(resolved.supportsTools)
+        assertFalse(resolved.subagentTools)
+        assertFalse(resolved.supportsSearchSuggestions)
+        assertTrue(resolved.terminalTools)
+        assertFalse(resolved.browserTools)
+        assertTrue(resolved.deviceDirectTools)
+        assertFalse(resolved.deviceSensitiveReadTools)
+        assertTrue(resolved.deviceSensitiveActionTools)
+
+        val noTools = AgentRuntimeRequestConfigResolver.applyRuntimeConfig(
+            request.copy(config = entry.copy(supportsTools = false)),
+            runtimeConfig,
+        ).config
+        assertFalse(noTools.supportsTools)
+        val modelWithoutTools = AgentRuntimeRequestConfigResolver.applyRuntimeConfig(
+            request,
+            runtimeConfig.copy(supportsTools = false),
+        ).config
+        assertFalse(modelWithoutTools.supportsTools)
+    }
+
+    @Test
     fun localApiKeyRequestKeepsItsEntryConfig() {
         val entryConfig = modelConfig("entry-key", ReasoningEffort.OFF)
         val request = request(source = AgentRuntimeWire.AGENT_UI_HANDOFF_SOURCE, config = entryConfig)

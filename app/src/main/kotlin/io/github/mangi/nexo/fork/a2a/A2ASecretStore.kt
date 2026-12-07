@@ -12,14 +12,10 @@ import javax.crypto.spec.GCMParameterSpec
 
 /** Stores bearer tokens as AES-GCM ciphertext backed by an Android Keystore key. */
 internal class A2ASecretStore(context: Context, private val keyProvider: ((Boolean) -> SecretKey)? = null) {
-    private val appContext = context.applicationContext
-    @Suppress("DEPRECATION")
-    private val preferences = appContext.getSharedPreferences(
-        PREFERENCES_NAME,
-        // Rotation happens in the UI process; the endpoint process verifies every request
-        // against a reloaded ciphertext snapshot from this multi-process preference file.
-        Context.MODE_PRIVATE or Context.MODE_MULTI_PROCESS,
-    )
+    private val appContext = context.applicationContext ?: context
+    // Rotation and revocation happen in the UI process; the isolated :a2a endpoint process
+    // always reloads fresh ciphertext directly from the cross-process atomic snapshot.
+    private val store = A2ACrossProcessPrefs(appContext, PREFERENCES_NAME)
 
     fun save(alias: String, secret: String): String = saveReplacing(alias, secret, null)
 
@@ -32,17 +28,19 @@ internal class A2ASecretStore(context: Context, private val keyProvider: ((Boole
         cipher.init(Cipher.ENCRYPT_MODE, key(true))
         val encrypted = cipher.doFinal(secret.toByteArray(Charsets.UTF_8))
         val payload = cipher.iv + encrypted
-        check(preferences.edit()
-            .putString(alias, Base64.encodeToString(payload, Base64.NO_WRAP))
-            .apply { retiredAlias?.let { remove(it) } }
-            .commit()) { "连接凭据未保存" }
+        check(
+            store.mutate {
+                putString(alias, Base64.encodeToString(payload, Base64.NO_WRAP))
+                retiredAlias?.let(::remove)
+            },
+        ) { "连接凭据未保存" }
         return alias
     }
 
     fun load(alias: String?): String? {
         if (alias == null) return null
         requireValidAlias(alias)
-        val payload = preferences.getString(alias, null)?.let {
+        val payload = store.getString(alias, null)?.let {
             Base64.decode(it, Base64.NO_WRAP)
         } ?: return null
         require(payload.size > GCM_IV_BYTES) { "Corrupt A2A secret payload" }
@@ -64,13 +62,13 @@ internal class A2ASecretStore(context: Context, private val keyProvider: ((Boole
     /** Remove both aliases together so a revoked credential cannot be restored by fallback. */
     fun deleteAliases(vararg aliases: String) {
         aliases.forEach(::requireValidAlias)
-        check(preferences.edit().apply { aliases.forEach { remove(it) } }.commit()) { "连接凭据未删除" }
+        check(store.mutate { aliases.forEach(::remove) }) { "连接凭据未删除" }
     }
 
-    fun encryptedSnapshot(alias: String): String? { requireValidAlias(alias); return preferences.getString(alias, null) }
+    fun encryptedSnapshot(alias: String): String? { requireValidAlias(alias); return store.getString(alias, null) }
     fun restoreEncryptedSnapshot(alias: String, value: String?) {
         requireValidAlias(alias)
-        check(preferences.edit().putString(alias, value).commit()) { "连接凭据恢复失败" }
+        check(store.mutate { putString(alias, value) }) { "连接凭据恢复失败" }
     }
 
     private fun key(create: Boolean): SecretKey = synchronized(KEY_LOCK) {

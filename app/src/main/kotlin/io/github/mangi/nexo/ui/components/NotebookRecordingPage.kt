@@ -35,9 +35,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -75,17 +75,16 @@ internal fun ColumnScope.NotebookRecordingPage(
         animationSpec = tween(220),
         label = "nb-rec-status-color",
     )
-    val pulseAlpha = if (isRecording) {
+    val pulseAlphaState = if (isRecording && rememberIsForegroundAnimationActive()) {
         val pulse = rememberInfiniteTransition(label = "nb-rec-dot")
-        val a by pulse.animateFloat(
+        pulse.animateFloat(
             initialValue = 0.35f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(tween(750), RepeatMode.Reverse),
             label = "nb-rec-alpha",
         )
-        a
     } else {
-        0.9f
+        null
     }
 
     Row(
@@ -135,7 +134,7 @@ internal fun ColumnScope.NotebookRecordingPage(
             Box(
                 modifier = Modifier
                     .size(7.5.dp)
-                    .alpha(pulseAlpha)
+                    .graphicsLayer { alpha = pulseAlphaState?.value ?: 0.9f }
                     .clip(CircleShape)
                     .background(statusColor),
             )

@@ -50,10 +50,11 @@ import io.github.mangi.nexo.agent.memory.MemoryMaintenanceScheduler
 import io.github.mangi.nexo.ui.screens.memory.rememberMemoryAutomationSettingsPanel
 import io.github.mangi.nexo.ui.components.ListEmptyState
 import io.github.mangi.nexo.ui.components.DetailListRow
+import io.github.mangi.nexo.ui.components.NexoDialogActionSpec
+import io.github.mangi.nexo.ui.components.NexoEqualButtonRow
 import io.github.mangi.nexo.ui.components.NexoIconTile
 import io.github.mangi.nexo.ui.components.NexoIconTone
 import io.github.mangi.nexo.ui.components.KnowledgeMetricsCard
-import io.github.mangi.nexo.ui.components.MiuixDialogActions
 import io.github.mangi.nexo.ui.components.MiuixScaffoldPage
 import io.github.mangi.nexo.ui.components.StatusError
 import io.github.mangi.nexo.ui.components.StatusSuccess
@@ -287,17 +288,29 @@ internal fun LearningSettingsScreen(
                     Text("登记的修改请求：${LearningSettingLock.requests(context).size}", style = MiuixTheme.textStyles.footnote2, modifier = Modifier.padding(horizontal = 14.dp))
                     TextField(value = lockReason, onValueChange = { lockReason = it.take(240) }, label = "操作原因", singleLine = true,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth())
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton("锁定", enabled = !busy, modifier = Modifier.weight(1f), onClick = {
-                            LearningSettingLock.lock(context, lockReason)
-                            lockState = LearningSettingLock.state(context)
-                        })
-                        TextButton("临时解锁 15 分钟", enabled = !busy, modifier = Modifier.weight(1f), onClick = {
-                            runCatching { LearningSettingLock.temporaryUnlock(context, 15 * 60 * 1000L, lockReason) }
-                                .onSuccess { lockState = it }
-                                .onFailure { mutationError = "临时解锁未生效" }
-                        })
-                    }
+                    NexoEqualButtonRow(
+                        actions = listOf(
+                            NexoDialogActionSpec(
+                                text = "锁定",
+                                enabled = !busy,
+                                onClick = {
+                                    LearningSettingLock.lock(context, lockReason)
+                                    lockState = LearningSettingLock.state(context)
+                                },
+                            ),
+                            NexoDialogActionSpec(
+                                text = "临时解锁 15 分钟",
+                                enabled = !busy,
+                                onClick = {
+                                    runCatching { LearningSettingLock.temporaryUnlock(context, 15 * 60 * 1000L, lockReason) }
+                                        .onSuccess { lockState = it }
+                                        .onFailure { mutationError = "临时解锁未生效" }
+                                },
+                            ),
+                        ),
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        buttonHeight = 42.dp,
+                    )
                     SwitchPreference(
                         title = "启用自学习（经验库）",
                         summary = "检索规则并提交候选经验",
@@ -491,30 +504,29 @@ private fun CandidateDetail(
             }
         }
         error?.let { Text(it, color = StatusError, style = MiuixTheme.textStyles.footnote1) }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (candidate.status in setOf(
-                    LearningStatus.BUTLER_APPROVED,
-                    LearningStatus.PENDING,
-                    LearningStatus.CONFLICT,
-                )
-            ) {
-                TextButton(text = "拒绝", onClick = onReject, enabled = !busy, modifier = Modifier.weight(1f))
-                TextButton(
-                    text = if (candidate.conflicts.isNotEmpty()) "替换并启用" else "确认并启用",
-                    onClick = onConfirm,
-                    enabled = !busy && !editing,
-                    modifier = Modifier.weight(1f),
-                )
-            } else if (candidate.status == LearningStatus.CONFIRMED) {
-                TextButton(
-                    text = "启用此经验",
-                    onClick = onPromote,
-                    enabled = !busy,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-        MiuixDialogActions(confirmText = "关闭", onCancel = onClose, onConfirm = onClose)
+        NexoEqualButtonRow(
+            actions = buildList {
+                if (candidate.status in setOf(
+                        LearningStatus.BUTLER_APPROVED,
+                        LearningStatus.PENDING,
+                        LearningStatus.CONFLICT,
+                    )
+                ) {
+                    add(
+                        NexoDialogActionSpec(
+                            text = if (candidate.conflicts.isNotEmpty()) "替换并启用" else "确认并启用",
+                            onClick = onConfirm,
+                            enabled = !busy && !editing,
+                            primary = true,
+                        ),
+                    )
+                    add(NexoDialogActionSpec(text = "拒绝", onClick = onReject, enabled = !busy, destructive = true))
+                } else if (candidate.status == LearningStatus.CONFIRMED) {
+                    add(NexoDialogActionSpec(text = "启用此经验", onClick = onPromote, enabled = !busy, primary = true))
+                }
+                add(NexoDialogActionSpec(text = "关闭", onClick = onClose))
+            },
+        )
     }
 }
 

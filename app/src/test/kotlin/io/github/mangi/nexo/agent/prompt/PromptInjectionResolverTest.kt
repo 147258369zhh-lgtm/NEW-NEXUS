@@ -225,6 +225,85 @@ class PromptInjectionResolverTest {
         assertTrue(text.length <= 64_000)
     }
 
+    @Test
+    fun providerScopeSitsBetweenGlobalAndModelAndBlankModelStillResolvesGlobal() {
+        val global = template("global", "rule-global")
+        val provider = template("provider", "rule-provider")
+        val model = template("model", "rule-model")
+        val config = PromptInjectionConfig(
+            templates = listOf(global, provider, model),
+            bindings = listOf(
+                PromptScopeBinding(global.id, PromptTarget.GLOBAL),
+                PromptScopeBinding(provider.id, PromptTarget.provider("provider-a")),
+                PromptScopeBinding(model.id, PromptTarget.model("provider-a", "deepseek-flash")),
+            ),
+        )
+
+        val full = PromptInjectionResolver.resolve(config, modelConfig(), PromptRunScope())
+        assertEquals(listOf("global", "provider", "model"), full.templateNames)
+        assertTrue(full.prefixText.indexOf("rule-global") < full.prefixText.indexOf("rule-provider"))
+        assertTrue(full.prefixText.indexOf("rule-provider") < full.prefixText.indexOf("rule-model"))
+
+        val blankModel = PromptInjectionResolver.resolve(
+            config,
+            modelConfig(providerId = "", model = ""),
+            PromptRunScope(),
+        )
+        assertTrue(blankModel.prefixText.contains("rule-global"))
+        assertFalse(blankModel.prefixText.contains("rule-provider"))
+    }
+
+    @Test
+    fun literalDoubleBracesArePreservedTimeAndDeviceExpandAndPrefillIsNeverWrapped() {
+        val tpl = PromptTemplate(
+            name = "slots",
+            rawMode = false,
+            blocks = listOf(
+                PromptBlock(
+                    title = "literal",
+                    content = "Keep {{custom_var}} at {{time}} on {{device}}",
+                    position = PromptBlockPosition.DEVELOPER,
+                    order = 10,
+                ),
+                PromptBlock(
+                    title = "depth",
+                    content = "depth-note",
+                    position = PromptBlockPosition.HISTORY_DEPTH,
+                    order = 20,
+                    depth = 3,
+                ),
+                PromptBlock(
+                    title = "userPrefix",
+                    content = "prefix-note",
+                    position = PromptBlockPosition.USER_PREFIX,
+                    order = 30,
+                ),
+                PromptBlock(
+                    title = "prefill",
+                    content = "好的，结论如下：",
+                    position = PromptBlockPosition.ASSISTANT_PREFILL,
+                    order = 40,
+                ),
+            ),
+        )
+        val config = PromptInjectionConfig(
+            templates = listOf(tpl),
+            bindings = listOf(PromptScopeBinding(tpl.id, PromptTarget.GLOBAL)),
+        )
+
+        val resolved = PromptInjectionResolver.resolve(config, modelConfig(), PromptRunScope())
+
+        assertTrue(resolved.developerText.contains("Keep {{custom_var}}"))
+        assertFalse(resolved.developerText.contains("{{time}}"))
+        assertFalse(resolved.developerText.contains("{{device}}"))
+        assertEquals(1, resolved.depthInjections.size)
+        assertEquals(3, resolved.depthInjections.single().depth)
+        assertTrue(resolved.depthInjections.single().content.contains("depth-note"))
+        assertTrue(resolved.userPrefixText.contains("prefix-note"))
+        assertEquals("好的，结论如下：", resolved.assistantPrefillText)
+        assertFalse(resolved.assistantPrefillText.contains("<nexo_prompt_template"))
+    }
+
     private fun template(
         name: String,
         content: String,

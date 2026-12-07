@@ -33,7 +33,7 @@ object AppControlNavigation {
         Page("navigation.metrics", "运行统计", "统计", "查看 Token、工具执行与运行轨迹", "metrics"),
         Page("navigation.permissions", "权限与边界", "系统", "检查无障碍、Root、悬浮窗和工具权限", "permissions"),
         Page("navigation.speech", "语音设置", "语音", "设置语音识别、合成与自动朗读", "speech"),
-        Page("navigation.speech_recognition", "语音识别", "语音", "设置识别模型、唤醒词与声纹", "speech_recognition"),
+        Page("navigation.speech_recognition", "语音识别", "语音", "设置识别服务与模型", "speech_recognition"),
         Page("navigation.speech_synthesis", "语音合成", "语音", "设置合成模型、音色与播放", "speech_synthesis"),
         Page("navigation.system_enhance", "系统增强", "系统", "管理接管、无障碍与系统增强能力", "system_enhance"),
         Page("navigation.characters", "角色", "智能", "管理角色、人设与剧情记忆", "characters"),

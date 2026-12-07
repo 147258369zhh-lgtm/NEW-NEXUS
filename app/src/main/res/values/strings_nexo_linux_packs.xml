@@ -6,4 +6,12 @@
     <string name="linux_toolbox_profile_structured_data">CSV / JSON / SQLite</string>
     <string name="linux_toolbox_profile_excel_workbooks">Excel workbooks (XLSX)</string>
     <string name="linux_toolbox_profile_ocr_chi_tra">OCR add-on: Traditional Chinese</string>
+    <string name="linux_toolbox_profile_office_modern">Modern Office · Typst</string>
+    <string name="linux_toolbox_profile_office_modern_summary">Typst &amp; Office parsing</string>
+    <string name="linux_toolbox_profile_media_pro">Media Pro</string>
+    <string name="linux_toolbox_profile_media_pro_summary">Video &amp; audio tools</string>
+    <string name="linux_toolbox_profile_data_modern">Modern Data</string>
+    <string name="linux_toolbox_profile_data_modern_summary">Polars &amp; headless charts</string>
+    <string name="linux_toolbox_profile_dev_cli">Dev CLI &amp; Knowledge</string>
+    <string name="linux_toolbox_profile_dev_cli_summary">tmux, gh &amp; SQLite search</string>
 </resources>

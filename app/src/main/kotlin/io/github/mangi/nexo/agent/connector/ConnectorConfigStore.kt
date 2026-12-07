@@ -1,6 +1,7 @@
 package io.github.mangi.nexo.agent.connector
 
 import android.content.Context
+import io.github.mangi.nexo.data.repository.CredentialVaultRepository
 import io.github.mangi.nexo.fork.a2a.A2ASecretStore
 import java.util.UUID
 import java.security.MessageDigest
@@ -16,19 +17,20 @@ internal data class SavedConnectorConfig(
     val enabled: Boolean = true,
     val credentialRevision: Long = 0,
     val configurationRevision: Long = 0,
+    val vaultEntryId: String? = null,
 ) {
     fun validate() {
         require(id.length <= 256 && id.none(Char::isISOControl)) { "连接编号无效" }
         require(name.isNotBlank() && name.length <= 80) { "连接名称无效" }
         require(endpoint.length <= 4096 && socketPath.length <= 4096 && credentialRevision >= 0 && configurationRevision >= 0) { "连接配置超出范围" }
+        require(vaultEntryId == null || (vaultEntryId.length <= 128 && vaultEntryId.none(Char::isISOControl))) { "凭证绑定编号无效" }
         require(protocol in SUPPORTED_PROTOCOLS) { "不支持的连接协议" }
         if (protocol in NETWORK_PROTOCOLS) require(endpoint.isNotBlank()) { "请填写连接地址" }
         if (protocol == "unix_socket") require(socketPath.isNotBlank()) { "请填写 Unix Socket 路径" }
-        if (protocol == "dsh") io.github.mangi.nexo.agent.dsh.DshHostClient.normalizeEndpoint(endpoint)
     }
 
     companion object {
-        val NETWORK_PROTOCOLS = setOf("rest", "websocket", "jsonrpc", "graphql", "sse", "dsh")
+        val NETWORK_PROTOCOLS = setOf("rest", "websocket", "jsonrpc", "graphql", "sse")
         val SUPPORTED_PROTOCOLS = NETWORK_PROTOCOLS + setOf(
             "unix_socket", "intent", "broadcast", "mediastore", "sqlite", "shell", "stdio",
         )
@@ -46,20 +48,27 @@ internal class ConnectorConfigStore(context: Context, private val secrets: A2ASe
         require(array.length() <= 256) { "连接配置数量超过限制" }
         buildList {
             for (index in 0 until array.length()) {
-                array.getJSONObject(index).let { item ->
-                    add(
-                        SavedConnectorConfig(
-                            id = item.getString("id").also { require(it.isNotBlank() && it.length <= 256 && it.none(Char::isISOControl)) { "连接编号损坏" } },
-                            name = item.getString("name"),
-                            protocol = item.getString("protocol"),
-                            endpoint = item.optString("endpoint"),
-                            socketPath = item.optString("socketPath"),
-                            enabled = item.optBoolean("enabled", true),
-                            credentialRevision = item.optLong("credentialRevision", 0),
-                            configurationRevision = item.optLong("configurationRevision", 0),
-                        ),
-                    )
+                val item = array.getJSONObject(index)
+                val protocol = item.getString("protocol")
+                if (protocol !in SavedConnectorConfig.SUPPORTED_PROTOCOLS) {
+                    io.github.mangi.nexo.core.AndroidAgentLogger.warnThrottled("connector_skip_unsupported_protocol") {
+                        "Skipped saved connector with unsupported protocol"
+                    }
+                    continue
                 }
+                add(
+                    SavedConnectorConfig(
+                        id = item.getString("id").also { require(it.isNotBlank() && it.length <= 256 && it.none(Char::isISOControl)) { "连接编号损坏" } },
+                        name = item.getString("name"),
+                        protocol = protocol,
+                        endpoint = item.optString("endpoint"),
+                        socketPath = item.optString("socketPath"),
+                        enabled = item.optBoolean("enabled", true),
+                        credentialRevision = item.optLong("credentialRevision", 0),
+                        configurationRevision = item.optLong("configurationRevision", 0),
+                        vaultEntryId = item.optString("vaultEntryId").trim().takeIf { it.isNotEmpty() && it != "null" },
+                    ),
+                )
             }
         }.also { values ->
             values.forEach { it.validate() }
@@ -74,6 +83,7 @@ internal class ConnectorConfigStore(context: Context, private val secrets: A2ASe
             protocol = config.protocol.trim().lowercase(),
             endpoint = config.endpoint.trim(),
             socketPath = config.socketPath.trim(),
+            vaultEntryId = config.vaultEntryId?.trim()?.takeIf(String::isNotBlank),
         )
         normalized.validate()
         val values = load().toMutableList()
@@ -81,7 +91,8 @@ internal class ConnectorConfigStore(context: Context, private val secrets: A2ASe
         val existing = values.getOrNull(index)
         require(existing == null || existing.configurationRevision == normalized.configurationRevision) { "连接配置已变化，请重新打开" }
         val connectionChanged = existing != null && (existing.protocol != normalized.protocol || existing.endpoint != normalized.endpoint || existing.socketPath != normalized.socketPath)
-        val replaceSecret = !bearerToken.isNullOrEmpty() || connectionChanged
+        val vaultChanged = existing != null && existing.vaultEntryId != normalized.vaultEntryId
+        val replaceSecret = !bearerToken.isNullOrEmpty() || connectionChanged || vaultChanged
         normalized = normalized.copy(credentialRevision = Math.addExact(existing?.credentialRevision ?: 0, if (replaceSecret) 1L else 0L),
             configurationRevision = Math.addExact(existing?.configurationRevision ?: 0, 1L))
         if (index >= 0) values[index] = normalized else values += normalized
@@ -133,7 +144,8 @@ internal class ConnectorConfigStore(context: Context, private val secrets: A2ASe
                     .put("socketPath", config.socketPath)
                     .put("enabled", config.enabled)
                     .put("credentialRevision", config.credentialRevision)
-                    .put("configurationRevision", config.configurationRevision),
+                    .put("configurationRevision", config.configurationRevision)
+                    .put("vaultEntryId", config.vaultEntryId ?: JSONObject.NULL),
             )
         }
         val encoded = array.toString()
@@ -178,23 +190,36 @@ internal class ConnectorConfigStore(context: Context, private val secrets: A2ASe
     }
 }
 
+internal fun resolveConnectorVaultHeaders(
+    context: Context,
+    endpoint: String,
+    vaultEntryId: String? = null,
+): Map<String, String> = runCatching {
+    if (endpoint.isBlank()) emptyMap()
+    else CredentialVaultRepository(context.applicationContext).resolveRequestHeadersForUrl(endpoint, vaultEntryId)
+}.getOrDefault(emptyMap())
+
 internal fun createSavedConnector(
     context: Context,
     config: SavedConnectorConfig,
     bearerToken: String?,
     security: ConnectorSecurityManager,
-): ConnectorTransport = ConfiguredConnectorTransport(config, ConnectorConfigStore(context), when (config.protocol) {
-    "dsh" -> io.github.mangi.nexo.agent.dsh.DshConnectorTransport(io.github.mangi.nexo.agent.dsh.DshHostRepository(context).client(config))
-    "rest" -> RestConnectorTransport(config.endpoint, bearerToken, security)
-    "websocket" -> WebSocketConnectorTransport(config.endpoint, security, bearerToken)
-    "jsonrpc" -> JsonRpcConnectorTransport(config.endpoint, bearerToken, security)
-    "graphql" -> GraphQlConnectorTransport(config.endpoint, bearerToken, security)
-    "sse" -> SseConnectorTransport(config.endpoint, bearerToken, security)
-    "unix_socket" -> UnixSocketConnectorTransport(config.socketPath, security)
-    "broadcast" -> BroadcastConnectorTransport(context, security)
-    "mediastore" -> MediaStoreConnectorTransport(context, security)
-    "sqlite" -> SqliteConnectorTransport(context, security)
-    "shell", "stdio" -> ShellConnectorTransport(context, security)
-    "intent" -> AndroidLocalConnectorTransport(context, security)
-    else -> error("不支持的连接协议：${config.protocol}")
-})
+): ConnectorTransport {
+    val vaultHeaders: () -> Map<String, String> = {
+        resolveConnectorVaultHeaders(context, config.endpoint, config.vaultEntryId)
+    }
+    return ConfiguredConnectorTransport(config, ConnectorConfigStore(context), when (config.protocol) {
+        "rest" -> RestConnectorTransport(config.endpoint, bearerToken, security, extraHeadersProvider = vaultHeaders)
+        "websocket" -> WebSocketConnectorTransport(config.endpoint, security, bearerToken, extraHeadersProvider = vaultHeaders)
+        "jsonrpc" -> JsonRpcConnectorTransport(config.endpoint, bearerToken, security, extraHeadersProvider = vaultHeaders)
+        "graphql" -> GraphQlConnectorTransport(config.endpoint, bearerToken, security, extraHeadersProvider = vaultHeaders)
+        "sse" -> SseConnectorTransport(config.endpoint, bearerToken, security, extraHeadersProvider = vaultHeaders)
+        "unix_socket" -> UnixSocketConnectorTransport(config.socketPath, security)
+        "broadcast" -> BroadcastConnectorTransport(context, security)
+        "mediastore" -> MediaStoreConnectorTransport(context, security)
+        "sqlite" -> SqliteConnectorTransport(context, security)
+        "shell", "stdio" -> ShellConnectorTransport(context, security)
+        "intent" -> AndroidLocalConnectorTransport(context, security)
+        else -> error("不支持的连接协议：${config.protocol}")
+    })
+}

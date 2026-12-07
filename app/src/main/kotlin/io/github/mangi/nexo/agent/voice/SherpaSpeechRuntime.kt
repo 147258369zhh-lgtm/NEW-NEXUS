@@ -25,8 +25,12 @@ internal object SherpaSpeechRuntime {
     @Volatile private var tts: Tts? = null
     fun recordId(kind: LocalSpeechKind) = if (kind == LocalSpeechKind.TTS) tts?.id else asr?.id
 
+    private val TRAILING_SILENCE = FloatArray(8_000)
+    private val OFFLINE_PAD_SILENCE = FloatArray(4_800)
+
     fun warmUp(record: LocalModelRecord, spec: SpeechModelSpec) {
-        val threads = record.runtimeSettings.threads.coerceIn(1, 8)
+        // Cap CPU threads at 4 for mobile ONNX ASR/TTS to prevent big/little core thrashing, heat, and battery drain.
+        val threads = record.runtimeSettings.threads.coerceIn(1, 4)
         if (spec.kind == LocalSpeechKind.TTS) {
             if (tts?.id == record.id && tts?.threads == threads) return
             release(LocalSpeechKind.TTS)
@@ -82,7 +86,7 @@ internal object SherpaSpeechRuntime {
         val budget = LocalSpeechInputBudget()
         val online = cached.online
         if (online == null) {
-            val pcm = ByteArrayOutputStream()
+            val pcm = ByteArrayOutputStream(32_768)
             for (frame in frames) {
                 budget.accept(frame)
                 onFrame(frame)
@@ -93,19 +97,25 @@ internal object SherpaSpeechRuntime {
                 if (silenceMs > 0 && endpoint.reachedEndpoint()) break
             }
             currentCoroutineContext().ensureActive()
+            // Avoid SenseVoice/Whisper hallucinations when no voiced energy was captured.
+            if (endpoint.voicedFrameCount == 0L && pcm.size() < SpeechRecorder.RATE) return ""
             val offline = checkNotNull(cached.offline)
             val stream = offline.createStream()
             return try {
-                stream.acceptWaveform(pcm16ToFloat(pcm.toByteArray()), SpeechRecorder.RATE)
+                val rawFloats = pcm16ToFloat(pcm.toByteArray())
+                val padded = FloatArray(rawFloats.size + OFFLINE_PAD_SILENCE.size)
+                System.arraycopy(rawFloats, 0, padded, 0, rawFloats.size)
+                stream.acceptWaveform(padded, SpeechRecorder.RATE)
                 offline.decode(stream)
                 currentCoroutineContext().ensureActive()
-                clean(offline.getResult(stream).text).also(progress)
+                clean(offline.getResult(stream).text).also { if (it.isNotBlank()) progress(it) }
             } finally { stream.release() }
         }
         val stream = online.createStream()
         val completed = mutableListOf<String>()
+        var lastEmitted = ""
         suspend fun decode() { while (online.isReady(stream)) { currentCoroutineContext().ensureActive(); online.decode(stream) } }
-        fun transcript() = (completed + clean(online.getResult(stream).text)).filter(String::isNotBlank).joinToString(" ")
+        fun transcript(): String = joinSmartSegments(completed + clean(online.getResult(stream).text))
         try {
             for (frame in frames) {
                 budget.accept(frame)
@@ -114,7 +124,13 @@ internal object SherpaSpeechRuntime {
                 endpoint.consume(frame)
                 stream.acceptWaveform(pcm16ToFloat(frame), SpeechRecorder.RATE); decode()
                 val text = transcript()
-                if (text.isNotBlank()) { endpoint.markTranscript(); progress(text) }
+                if (text.isNotBlank()) {
+                    endpoint.markTranscript()
+                    if (text != lastEmitted) {
+                        lastEmitted = text
+                        progress(text)
+                    }
+                }
                 if (silenceMs > 0 && endpoint.reachedEndpoint()) break
                 if (online.isEndpoint(stream)) {
                     clean(online.getResult(stream).text).takeIf(String::isNotBlank)?.let(completed::add)
@@ -122,16 +138,27 @@ internal object SherpaSpeechRuntime {
                 }
             }
             currentCoroutineContext().ensureActive()
-            stream.acceptWaveform(FloatArray(8_000), SpeechRecorder.RATE)
+            stream.acceptWaveform(TRAILING_SILENCE, SpeechRecorder.RATE)
             stream.inputFinished(); decode()
-            return transcript().also(progress)
+            return transcript().also { if (it.isNotBlank() && it != lastEmitted) progress(it) }
         } finally { stream.release() }
     }
 
-    internal fun onlineConfig(spec: SpeechModelSpec, threads: Int) = OnlineRecognizerConfig(modelConfig = OnlineModelConfig(
-        transducer = if (spec.architecture == "zipformer-streaming") OnlineTransducerModelConfig(spec.path("encoder"), spec.path("decoder"), spec.path("joiner")) else OnlineTransducerModelConfig(),
-        paraformer = if (spec.architecture == "paraformer-streaming") OnlineParaformerModelConfig(spec.path("encoder"), spec.path("decoder")) else OnlineParaformerModelConfig(),
-        tokens = spec.path("tokens"), numThreads = threads, provider = "cpu"))
+    internal fun onlineConfig(spec: SpeechModelSpec, threads: Int) = OnlineRecognizerConfig(
+        modelConfig = OnlineModelConfig(
+            transducer = if (spec.architecture == "zipformer-streaming") OnlineTransducerModelConfig(spec.path("encoder"), spec.path("decoder"), spec.path("joiner")) else OnlineTransducerModelConfig(),
+            paraformer = if (spec.architecture == "paraformer-streaming") OnlineParaformerModelConfig(spec.path("encoder"), spec.path("decoder")) else OnlineParaformerModelConfig(),
+            tokens = spec.path("tokens"),
+            numThreads = threads,
+            provider = "cpu",
+        ),
+        enableEndpoint = true,
+        endpointConfig = EndpointConfig(
+            rule1 = EndpointRule(mustContainNonSilence = false, minTrailingSilence = 2.4f, minUtteranceLength = 0f),
+            rule2 = EndpointRule(mustContainNonSilence = true, minTrailingSilence = 1.2f, minUtteranceLength = 0f),
+            rule3 = EndpointRule(mustContainNonSilence = false, minTrailingSilence = 0f, minUtteranceLength = 20f),
+        ),
+    )
 
     internal fun offlineConfig(spec: SpeechModelSpec, threads: Int) = OfflineRecognizerConfig(modelConfig = OfflineModelConfig(
         whisper = if (spec.architecture == "whisper") OfflineWhisperModelConfig(spec.path("encoder"), spec.path("decoder"), language = spec.language) else OfflineWhisperModelConfig(),
@@ -145,5 +172,26 @@ internal object SherpaSpeechRuntime {
         matcha = if (spec.architecture == "matcha") OfflineTtsMatchaModelConfig(acousticModel = spec.path("model"), vocoder = spec.path("vocoder"), lexicon = spec.path("lexicon"), tokens = spec.path("tokens"), dataDir = spec.path("data_dir"), dictDir = spec.path("dict_dir")) else OfflineTtsMatchaModelConfig(),
         numThreads = threads, provider = "cpu"), ruleFsts = spec.path("rule_fsts"), ruleFars = spec.path("rule_fars"))
 
-    private fun clean(text: String) = text.replace(Regex("<\\|[^|]+\\|>"), "").trim()
+    private fun joinSmartSegments(parts: List<String>): String {
+        val sb = StringBuilder()
+        for (raw in parts) {
+            val part = raw.trim()
+            if (part.isEmpty()) continue
+            if (sb.isNotEmpty()) {
+                val prev = sb[sb.length - 1]
+                val next = part[0]
+                if (prev.code < 0x2E80 && next.code < 0x2E80 && !prev.isWhitespace() && !next.isWhitespace()) {
+                    sb.append(' ')
+                }
+            }
+            sb.append(part)
+        }
+        return sb.toString()
+    }
+
+    private fun clean(text: String) = text
+        .replace(Regex("<\\|[^|]+\\|>"), "")
+        .replace(Regex("[\\u200B\\uFEFF\\r\\n]+"), " ")
+        .replace(Regex("\\s{2,}"), " ")
+        .trim()
 }

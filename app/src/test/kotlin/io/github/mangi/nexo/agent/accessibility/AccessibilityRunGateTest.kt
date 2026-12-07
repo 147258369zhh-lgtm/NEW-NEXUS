@@ -67,6 +67,26 @@ class AccessibilityRunGateTest {
         gui.close()
     }
 
+    @Test fun tier1RootPrivilegedFallbackSkipsAccessibilityWaitImmediately() {
+        var recoveryCalls = 0
+        val rootGate = AccessibilityRunGate(
+            controller = controller,
+            gui = gui,
+            serviceAvailable = { false },
+            requestRecovery = { recoveryCalls++; AccessibilityEnableResult.available(false) },
+            onEvent = { events += it },
+            privilegedFallbackAvailable = { it in setOf("observe_screen", "tap", "swipe", "press_key") },
+        )
+
+        assertSame(ToolExecutionDecision.Allow, rootGate.prepare("observe_screen"))
+        assertSame(ToolExecutionDecision.Allow, rootGate.prepare("tap"))
+        assertSame(ToolExecutionDecision.Allow, rootGate.prepare("swipe"))
+        assertSame(ToolExecutionDecision.Allow, rootGate.prepare("press_key"))
+        assertEquals(0, recoveryCalls)
+        assertTrue(events.isEmpty())
+        gui.close()
+    }
+
     @Test fun restoredWriteIsNotReplayedAndOldGuiGenerationIsInvalidated() {
         val before = gui.withAction { it }
         val result = gate({ available.set(true) }).prepare("type_text") as ToolExecutionDecision.Reject

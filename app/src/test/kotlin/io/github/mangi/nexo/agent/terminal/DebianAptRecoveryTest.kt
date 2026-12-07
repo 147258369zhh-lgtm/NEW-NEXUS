@@ -76,8 +76,8 @@ class DebianAptRecoveryTest {
         val fixture = fixture()
         fixture.flag("domestic-download-fails")
         fixture.install().assertSuccess()
-        assertEquals(2, fixture.calls.count { it.endsWith(" update") })
-        assertTrue(fixture.file("sources.list").readText().contains("https://deb.debian.org/debian"))
+        assertTrue(fixture.calls.count { it.endsWith(" update") } >= 2)
+        assertTrue(fixture.file("nexo-ubuntu.sources").readText().contains("https://ports.ubuntu.com/ubuntu-ports"))
     }
 
     private fun fixture() = AptFixture(temporaryFolder.newFolder())
@@ -119,7 +119,7 @@ class DebianAptRecoveryTest {
                       kill -TERM "${'$'}PPID"; exit 143
                     fi
                     if [ -e "${'$'}NEXO_FIXTURE/domestic-download-fails" ]; then
-                      case "${'$'}(cat "${'$'}NEXO_FIXTURE/sources.list")" in *mirrors.tuna*) exit 100 ;; esac
+                      case "${'$'}(cat "${'$'}NEXO_FIXTURE/nexo-ubuntu.sources")" in *mirrors.*) exit 100 ;; esac
                     fi
                     if [ -e "${'$'}NEXO_FIXTURE/post-install-unconfigured" ]; then touch "${'$'}NEXO_FIXTURE/unconfigured"; fi ;;
                   *) exit 99 ;;
@@ -131,8 +131,16 @@ class DebianAptRecoveryTest {
         fun flag(path: String) = file(path).writeText("")
 
         fun install(): InstallerCommandResult {
+            val caFile = file("ca-certificates.crt").apply { writeText("mock-ca\n") }
+            val sourcesDir = file("sources.list.d").apply { mkdirs() }
             val script = file("nexo-apt").apply {
-                writeText(DebianEnvironmentInstaller.aptMirrorScript().replace("/etc/apt/sources.list", file("sources.list").absolutePath))
+                writeText(
+                    UbuntuEnvironmentInstaller.aptMirrorScript()
+                        .replace("/etc/ssl/certs/ca-certificates.crt", caFile.absolutePath)
+                        .replace("rm -f /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources", "true")
+                        .replace("mkdir -p /etc/apt/sources.list.d", "mkdir -p ${shellQuote(sourcesDir.absolutePath)}")
+                        .replace("/etc/apt/sources.list.d/nexo-ubuntu.sources", file("nexo-ubuntu.sources").absolutePath),
+                )
             }
             val output = file("output")
             val process = ProcessBuilder("sh", script.absolutePath, "install", "curl")

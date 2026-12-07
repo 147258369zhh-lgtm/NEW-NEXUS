@@ -143,6 +143,91 @@
       },
       stream: function (opts, onChunk) {
         return callNative('models.stream', typeof opts === 'string' ? { prompt: opts } : (opts || {}), onChunk);
+      },
+      embed: function (opts) {
+        return callNative('models.embed', typeof opts === 'string' ? { text: opts } : (opts || {}));
+      }
+    },
+    speech: {
+      asr: function (opts) {
+        return callNative('speech.asr', (opts && typeof opts === 'object') ? opts : {});
+      },
+      tts: function (opts) {
+        return callNative('speech.tts', typeof opts === 'string' ? { text: opts } : (opts || {}));
+      }
+    },
+    workspace: {
+      list: function (path, opts) {
+        var payload = Object.assign({ path: String(path || '') }, (opts && typeof opts === 'object') ? opts : {});
+        return callNative('workspace.list', payload);
+      },
+      readText: function (path, opts) {
+        var payload = Object.assign({ path: String(path || '') }, (opts && typeof opts === 'object') ? opts : {});
+        return callNative('workspace.readText', payload);
+      },
+      readBinary: function (path, opts) {
+        var payload = Object.assign({ path: String(path || '') }, (opts && typeof opts === 'object') ? opts : {});
+        return callNative('workspace.readBinary', payload);
+      },
+      writeText: function (path, content, opts) {
+        var payload = Object.assign(
+          { path: String(path || ''), content: String(content == null ? '' : content) },
+          (opts && typeof opts === 'object') ? opts : {}
+        );
+        return callNative('workspace.writeText', payload);
+      }
+    },
+    artifact: {
+      list: function (opts) {
+        return callNative('artifact.list', (opts && typeof opts === 'object') ? opts : {});
+      },
+      resolve: function (handleId, opts) {
+        var payload = (handleId && typeof handleId === 'object')
+          ? Object.assign({}, handleId)
+          : Object.assign({ handleId: String(handleId || '') }, (opts && typeof opts === 'object') ? opts : {});
+        return callNative('artifact.resolve', payload);
+      }
+    },
+    location: {
+      get: function (opts) {
+        return callNative('location.get', (opts && typeof opts === 'object') ? opts : {});
+      }
+    },
+    maps: {
+      open: function (opts) {
+        return callNative('maps.open', (opts && typeof opts === 'object') ? opts : {});
+      }
+    },
+    media: {
+      pickImage: function (opts) {
+        return callNative('media.pickImage', (opts && typeof opts === 'object') ? opts : {});
+      },
+      readLatestScreenshot: function (opts) {
+        return callNative('media.readLatestScreenshot', (opts && typeof opts === 'object') ? opts : {});
+      }
+    },
+    screen: {
+      capture: function (opts) {
+        return callNative('screen.capture', (opts && typeof opts === 'object') ? opts : {});
+      }
+    },
+    clipboard: {
+      read: function () {
+        return callNative('clipboard.read', {});
+      },
+      write: function (text) {
+        var payload = (text && typeof text === 'object') ? text : { text: String(text == null ? '' : text) };
+        return callNative('clipboard.write', payload);
+      }
+    },
+    notifications: {
+      notify: function (opts) {
+        return callNative('notifications.notify', typeof opts === 'string' ? { body: opts } : (opts || {}));
+      }
+    },
+    share: {
+      send: function (opts) {
+        return callNative('share.send', typeof opts === 'string' ? { text: opts } : (opts || {}));
       }
     },
     tools: {
@@ -157,6 +242,23 @@
           params.contractVersion = contract.contractVersion;
         }
         return callNative('tools.invoke', params);
+      }
+    },
+    network: {
+      fetch: function (url, opts) {
+        var payload = Object.assign({ url: String(url || '') }, (opts && typeof opts === 'object') ? opts : {});
+        return callNative('network.fetch', payload);
+      }
+    },
+    bus: {
+      call: function (target, args, contract) {
+        var payload = { target: String(target || ''), args: args || {} };
+        if (contract && typeof contract === 'object') {
+          if (contract.providerId) payload.providerId = contract.providerId;
+          if (contract.providerVersion) payload.providerVersion = contract.providerVersion;
+          if (contract.contractVersion) payload.contractVersion = contract.contractVersion;
+        }
+        return callNative('bus.call', payload);
       }
     },
     permissions: {

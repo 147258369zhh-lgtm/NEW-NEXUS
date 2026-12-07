@@ -8,6 +8,8 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
+import io.github.mangi.nexo.AppProcessPolicy
+
 @Database(
     entities = [
         A2AAgentEntity::class,
@@ -27,17 +29,44 @@ internal abstract class A2ADatabase : RoomDatabase() {
 
     companion object {
         @Volatile private var instance: A2ADatabase? = null
+        @Volatile private var ownerContext: Context? = null
 
-        fun get(context: Context): A2ADatabase = instance ?: synchronized(this) {
-            instance ?: Room.databaseBuilder(
-                context.applicationContext,
-                A2ADatabase::class.java,
-                "nexo_a2a.db",
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
-                .enableMultiInstanceInvalidation()
-                .build()
-                .also { instance = it }
+        fun get(context: Context): A2ADatabase {
+            AppProcessPolicy.requireDatabaseAccess(context, "nexo_a2a.db")
+            val app = context.applicationContext ?: context
+            val existing = instance
+            if (existing != null && ownerContext === app) return existing
+            return synchronized(this) {
+                val current = instance
+                if (current != null) {
+                    if (ownerContext === app) return@synchronized current
+                    runCatching { current.close() }
+                    instance = null
+                    ownerContext = null
+                }
+                Room.databaseBuilder(
+                    app,
+                    A2ADatabase::class.java,
+                    "nexo_a2a.db",
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addCallback(BUSY_TIMEOUT_CALLBACK)
+                    .enableMultiInstanceInvalidation()
+                    .build()
+                    .also {
+                        instance = it
+                        ownerContext = app
+                    }
+            }
         }
+
+        private val BUSY_TIMEOUT_CALLBACK = object : Callback() {
+            override fun onOpen(db: SupportSQLiteDatabase) {
+                super.onOpen(db)
+                runCatching { db.query("PRAGMA busy_timeout = 5000").use { it.moveToFirst() } }
+            }
+        }
+
+        internal fun isOpen(): Boolean = instance != null
 
         internal val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(database: SupportSQLiteDatabase) {
@@ -165,6 +194,7 @@ internal abstract class A2ADatabase : RoomDatabase() {
             synchronized(this) {
                 instance?.close()
                 instance = null
+                ownerContext = null
             }
         }
     }

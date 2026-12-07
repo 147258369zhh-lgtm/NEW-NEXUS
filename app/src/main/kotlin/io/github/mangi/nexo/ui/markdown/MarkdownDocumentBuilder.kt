@@ -33,7 +33,7 @@ internal class MarkdownDocumentBuilder {
             cacheLinks = links
         }
         val converter = BlockConverter(source, links, style, originalSource)
-        val nextCache = HashMap<Int, CachedBlock>()
+        val nextCache = HashMap<Int, CachedBlock>(root.children.size)
         val blocks = root.children.mapNotNull { node ->
             val slice = source.substring(node.startOffset, node.endOffset)
             val raw = originalSource.substring(node.startOffset.coerceAtMost(originalSource.length), node.endOffset.coerceAtMost(originalSource.length))
@@ -223,6 +223,7 @@ private class BlockConverter(
 
     private fun raw(node: ASTNode): MarkdownBlock? {
         val text = node.text().trim()
+        if (text.startsWith("<details", true)) detailsBlock(node.startOffset, text)?.let { return it }
         if (text.startsWith("<table", true)) mergedTable(node.startOffset, text)?.let { return it }
         if (text.startsWith("<img", true)) htmlImage(node.startOffset, text)?.let { return it }
         if (text.isEmpty()) return null
@@ -236,7 +237,7 @@ private class BlockConverter(
     }
 
     private fun imageBlock(paragraph: ASTNode, image: ASTNode): MarkdownImage? {
-        val link = image.children.firstOrNull { it.type in setOf(MarkdownElementTypes.INLINE_LINK, MarkdownElementTypes.FULL_REFERENCE_LINK, MarkdownElementTypes.SHORT_REFERENCE_LINK) } ?: return null
+        val link = image.children.firstOrNull { it.type in IMAGE_LINK_TYPES } ?: return null
         val label = link.child(MarkdownElementTypes.LINK_TEXT) ?: link.child(MarkdownElementTypes.LINK_LABEL)
         val alt = label?.text()?.removeSurrounding("[", "]").orEmpty()
         val direct = link.child(MarkdownElementTypes.LINK_DESTINATION)?.text()?.removeSurrounding("<", ">")
@@ -253,6 +254,25 @@ private class BlockConverter(
         return MarkdownFootnote(node.startOffset, match.groupValues[1], body)
     }
 
+    private fun detailsBlock(offset: Int, source: String): MarkdownDetails? = runCatching {
+        if (source.length > 128 * 1024) return null
+        val doc = org.jsoup.Jsoup.parseBodyFragment(source)
+        val details = doc.select("details").firstOrNull() ?: return null
+        val summaryEl = details.selectFirst("summary")
+        val summary = summaryEl?.text()?.trim()?.takeIf(String::isNotBlank) ?: "展开详情"
+        val openByDefault = details.hasAttr("open")
+        summaryEl?.remove()
+        val innerText = details.wholeText().trim()
+        val blocks = if (innerText.isBlank()) {
+            emptyList()
+        } else {
+            val innerParser = org.intellij.markdown.parser.MarkdownParser(org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor())
+            val innerRoot = innerParser.buildMarkdownTreeFromString(innerText)
+            MarkdownDocumentBuilder().build(innerRoot, innerText, null, style, innerText).blocks
+        }
+        MarkdownDetails(offset = offset, summary = summary, blocks = blocks, openByDefault = openByDefault)
+    }.getOrNull()
+
     private fun htmlImage(offset: Int, text: String): MarkdownImage? {
         val element = org.jsoup.Jsoup.parseBodyFragment(text).select("img").singleOrNull() ?: return null
         val uri = safeImageUrl(element.attr("src")) ?: return null
@@ -261,7 +281,7 @@ private class BlockConverter(
 
     private fun safeImageUrl(raw: String): String? = raw.trim().takeIf { url ->
         url.length <= 18 * 1024 * 1024 && url.none(Char::isISOControl) &&
-            (url.substringBefore(':').lowercase() in setOf("https", "http", "file", "content") || url.startsWith("data:image/", true))
+            (url.substringBefore(':').lowercase() in SAFE_IMAGE_SCHEMES || url.startsWith("data:image/", true))
     }
 
     private fun mergedTable(offset: Int, source: String): MarkdownMergedTable? = runCatching {
@@ -316,6 +336,12 @@ private class BlockConverter(
     private companion object {
         val FOOTNOTE_DEFINITION = Regex("""\[\^([^\]\s]+)]:\s*(.+)""", RegexOption.DOT_MATCHES_ALL)
         val THEMATIC_BREAK = Regex("""(?m)^\s*(?:\*\s*){3,}$|^\s*(?:-\s*){3,}$|^\s*(?:_\s*){3,}$""")
+        val IMAGE_LINK_TYPES = setOf(
+            MarkdownElementTypes.INLINE_LINK,
+            MarkdownElementTypes.FULL_REFERENCE_LINK,
+            MarkdownElementTypes.SHORT_REFERENCE_LINK,
+        )
+        val SAFE_IMAGE_SCHEMES = setOf("https", "http", "file", "content")
     }
 }
 
@@ -342,6 +368,7 @@ internal fun List<MarkdownBlock>.revealKeys(): Set<RevealBlockKey> = buildSet {
         when (block) {
             is MarkdownTextBlock -> if (block.text.isNotEmpty()) add(block.revealKey)
             is MarkdownFlow -> block.blocks.forEach(::collect)
+            is MarkdownDetails -> block.blocks.forEach(::collect)
             is MarkdownMergedTable -> Unit
             is MarkdownQuote -> block.blocks.forEach(::collect)
             is MarkdownAlert -> block.blocks.forEach(::collect)
@@ -361,6 +388,7 @@ private fun List<MarkdownBlock>.firstRevealKey(): RevealBlockKey? = asSequence()
         when (block) {
             is MarkdownTextBlock -> block.revealKey.takeIf { block.text.isNotEmpty() }
             is MarkdownFlow -> block.blocks.firstRevealKey()
+            is MarkdownDetails -> block.blocks.firstRevealKey()
             is MarkdownMergedTable -> null
             is MarkdownQuote -> block.blocks.firstRevealKey()
             is MarkdownAlert -> block.blocks.firstRevealKey()

@@ -18,12 +18,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,7 +38,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -49,6 +45,8 @@ import io.github.mangi.nexo.R
 import io.github.zhh_lgtm.nexo.ui.capabilities.mcp.McpToolToggle
 import io.github.zhh_lgtm.nexo.ui.capabilities.mcp.mcpDetailTools
 import io.github.mangi.nexo.agent.mcp.McpConnectorAuthorization
+import io.github.mangi.nexo.agent.mcp.McpExecutionProcess
+import io.github.mangi.nexo.agent.mcp.McpProcessManager
 import io.github.mangi.nexo.agent.mcp.McpServerManager
 import io.github.mangi.nexo.agent.mcp.McpServerLifecycleService
 import io.github.mangi.nexo.agent.mcp.validateMcpEndpoint
@@ -64,15 +62,18 @@ import io.github.mangi.nexo.data.repository.McpServerRepository
 import io.github.mangi.nexo.data.repository.McpCredentialStatus
 import io.github.mangi.nexo.ui.components.ListEmptyState
 import io.github.mangi.nexo.ui.components.DetailListRow
+import io.github.mangi.nexo.ui.components.NexoDialogActionSpec
+import io.github.mangi.nexo.ui.components.NexoEqualButtonRow
 import io.github.mangi.nexo.ui.components.NexoIconTile
 import io.github.mangi.nexo.ui.components.NexoIconTone
 import io.github.mangi.nexo.ui.components.NexoUiMetrics
 import io.github.mangi.nexo.ui.components.MiuixDialogActions
 import io.github.mangi.nexo.ui.components.MiuixScaffoldPage
 import io.github.mangi.nexo.ui.components.NexoSettingsTabs
-import io.github.mangi.nexo.ui.components.nexoCardSurface
 import io.github.mangi.nexo.ui.navigation.AppRoute
 import io.github.mangi.nexo.ui.navigation.EntryBackHandler
+import io.github.mangi.nexo.ui.screens.capability.CapabilityCenterOverflowButton
+import io.github.zhh_lgtm.nexo.ui.foundation.NexoHairlineDivider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -112,6 +113,7 @@ internal fun McpWorkshopScreen(
     embedded: Boolean = false,
     onNonMcpPreset: (String) -> Unit = {},
     aboveContent: @Composable () -> Unit = {},
+    centerActions: List<Pair<String, () -> Unit>> = emptyList(),
 ) {
     var serverId by rememberSaveable { mutableStateOf<String?>(null) }
     val selectedServer = serverId
@@ -128,6 +130,7 @@ internal fun McpWorkshopScreen(
                 compactTitle = embedded,
                 onNonMcpPreset = onNonMcpPreset,
                 aboveContent = aboveContent,
+                centerActions = centerActions,
             )
         }
     } else {
@@ -151,6 +154,7 @@ private fun McpServersContent(
     onAuthorizePreset: (String) -> Unit = onOpenServer,
     onNonMcpPreset: (String) -> Unit = {},
     aboveContent: @Composable () -> Unit = {},
+    centerActions: List<Pair<String, () -> Unit>> = emptyList(),
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -177,7 +181,7 @@ private fun McpServersContent(
     var launchCommand by remember { mutableStateOf("") }
     var workingDirectory by remember { mutableStateOf("") }
     var executionTarget by remember { mutableStateOf("android") }
-    var linuxBackend by remember { mutableStateOf("proot") }
+    var linuxBackend by remember { mutableStateOf(McpExecutionProcess.activeLinuxBackendWireName(context)) }
     var working by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val portableService = remember(context.applicationContext) {
@@ -261,8 +265,10 @@ private fun McpServersContent(
                 withContext(Dispatchers.IO) {
                     runCatchingPreservingCancellation {
                         // Recheck current storage; the deterministic ID also protects concurrent preset adds.
+                        // Enable OAuth presets on creation so first-tap authorization binds without BINDING_MISMATCH.
+                        val draft = preset.draft(enabled = preset.opensAuthorization)
                         preset.installedIn(McpServerRepository.servers()) ?: try {
-                            McpServerRepository.addUnconfigured(preset.draft())
+                            McpServerRepository.addUnconfigured(draft)
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (failure: Exception) {
@@ -273,17 +279,25 @@ private fun McpServersContent(
             } finally {
                 addingPreset = null
             }
-            result.onSuccess {
+            result.onSuccess { saved ->
                 showPresets = false
-                if (preset.opensAuthorization && (McpConnectorAuthorization.acceptsOAuthRegistration(it) ||
-                    McpConnectorAuthorization.officialCredentialPage(it) != null)) {
+                if (preset.opensAuthorization && (McpConnectorAuthorization.acceptsOAuthRegistration(saved) ||
+                    McpConnectorAuthorization.officialCredentialPage(saved) != null)) {
                     val existingCredential = withContext(Dispatchers.IO) {
-                        runCatchingPreservingCancellation { McpServerRepository.credentialStatus(it.id) }
+                        runCatchingPreservingCancellation { McpServerRepository.credentialStatus(saved.id) }
                             .getOrDefault(McpCredentialStatus.UNAVAILABLE)
                     }
-                    if (existingCredential == McpCredentialStatus.MISSING) onAuthorizePreset(it.id)
-                    else onOpenServer(it.id)
-                } else onOpenServer(it.id)
+                    if (existingCredential == McpCredentialStatus.MISSING) {
+                        if (!saved.enabled) {
+                            withContext(Dispatchers.IO) {
+                                runCatchingPreservingCancellation {
+                                    McpServerRepository.update(saved, saved.copy(enabled = true))
+                                }
+                            }
+                        }
+                        onAuthorizePreset(saved.id)
+                    } else onOpenServer(saved.id)
+                } else onOpenServer(saved.id)
             }.onFailure {
                 Toast.makeText(context, "未能添加预设，请重试", Toast.LENGTH_SHORT).show()
             }
@@ -310,7 +324,7 @@ private fun McpServersContent(
                 launchCommand = ""
                 workingDirectory = ""
                 executionTarget = "android"
-                linuxBackend = "proot"
+                linuxBackend = McpExecutionProcess.activeLinuxBackendWireName(context)
                 error = null
                 showAdd = true
             },
@@ -356,7 +370,7 @@ private fun McpServersContent(
                 TextButton(
                     text = "添加",
                     enabled = !batchWorking,
-                    modifier = Modifier.padding(end = 8.dp),
+                    modifier = Modifier.padding(end = 4.dp),
                     onClick = ::openAdd,
                 )
             } else {
@@ -364,6 +378,7 @@ private fun McpServersContent(
                     Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.mcp_add_server))
                 }
             }
+            CapabilityCenterOverflowButton(actions = centerActions, enabled = !batchWorking)
         },
     ) {
         if (installedConnections != null) {
@@ -384,16 +399,13 @@ private fun McpServersContent(
             ) {
                 DetailListRow(
                     title = "导入 MCP 连接",
-                    subtitle = "读取 ${io.github.mangi.nexo.agent.capability.McpPortableCodec.SCHEMA} JSON；令牌和本机凭据不会随文件导入",
+                    subtitle = "读取 ${McpPortableCodec.SCHEMA} JSON；令牌和本机凭据不会随文件导入",
                     icon = Icons.Rounded.Upload,
                     value = if (batchWorking) "处理中" else "选择 JSON",
                     enabled = !batchWorking,
-                    onClick = {
-                        importLauncher.launch(
-                            arrayOf("application/json", "text/plain", "application/octet-stream"),
-                        )
-                    },
+                    onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
                 )
+                NexoHairlineDivider(startInset = 16.dp, endInset = 16.dp)
                 DetailListRow(
                     title = "导出 MCP 连接",
                     subtitle = "仅导出名称、地址、协议、认证类型和工具偏好，不导出 Bearer Token",
@@ -436,96 +448,40 @@ private fun McpServersContent(
                     .weight(1f, fill = false)
                     .verticalScroll(rememberScrollState()),
             ) {
-                TextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = stringResource(R.string.mcp_server_name),
-                    singleLine = true,
-                    enabled = !working,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(
-                        text = "HTTP",
-                        onClick = { transportType = McpTransportType.HTTP },
-                        enabled = !working,
-                    )
-                    TextButton(
-                        text = "STDIO",
-                        onClick = { transportType = McpTransportType.STDIO },
-                        enabled = !working,
-                    )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    NexoIconTile(Icons.Rounded.Hub, tone = NexoIconTone.TOOL)
                     Text(
-                        text = if (transportType == McpTransportType.HTTP) "远程或本机 HTTP" else "启动本地子进程",
-                        style = MiuixTheme.textStyles.footnote2,
+                        text = if (transportType == McpTransportType.HTTP) "远程或本机 HTTP / SSE 连接" else "启动本地 STDIO 子进程",
+                        style = MiuixTheme.textStyles.body2,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        modifier = Modifier.align(Alignment.CenterVertically),
                     )
                 }
+                NexoEqualButtonRow(
+                    actions = listOf(
+                        NexoDialogActionSpec("HTTP", { transportType = McpTransportType.HTTP }, enabled = !working, primary = transportType == McpTransportType.HTTP),
+                        NexoDialogActionSpec("STDIO", { transportType = McpTransportType.STDIO }, enabled = !working, primary = transportType == McpTransportType.STDIO),
+                    ),
+                    buttonHeight = 40.dp,
+                )
+                TextField(name, { name = it }, label = stringResource(R.string.mcp_server_name), singleLine = true, enabled = !working, modifier = Modifier.fillMaxWidth())
                 if (transportType == McpTransportType.HTTP) {
-                    TextField(
-                        value = url,
-                        onValueChange = { url = it },
-                        label = stringResource(R.string.mcp_server_url),
-                        singleLine = true,
-                        enabled = !working,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    TextField(
-                        value = token,
-                        onValueChange = { token = it },
-                        label = stringResource(R.string.mcp_bearer_optional),
-                        singleLine = true,
-                        enabled = !working,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    TextField(
-                        value = launchCommand,
-                        onValueChange = { launchCommand = it },
-                        label = "本机服务启动命令（可选）",
-                        singleLine = true,
-                        enabled = !working,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    TextField(url, { url = it }, label = stringResource(R.string.mcp_server_url), singleLine = true, enabled = !working,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
+                    TextField(token, { token = it }, label = stringResource(R.string.mcp_bearer_optional), singleLine = true, enabled = !working,
+                        visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), modifier = Modifier.fillMaxWidth())
+                    TextField(launchCommand, { launchCommand = it }, label = "启动命令（可选）", supportingText = "本机服务启动命令",
+                        singleLine = true, enabled = !working, modifier = Modifier.fillMaxWidth())
                 } else {
-                    TextField(
-                        value = stdioCommand,
-                        onValueChange = { stdioCommand = it },
-                        label = "stdio 命令或可执行文件",
-                        singleLine = true,
-                        enabled = !working,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    TextField(
-                        value = stdioArguments,
-                        onValueChange = { stdioArguments = it },
-                        label = "参数（每行一个）",
-                        enabled = !working,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    TextField(stdioCommand, { stdioCommand = it }, label = "启动命令", supportingText = "stdio 命令或可执行文件",
+                        singleLine = true, enabled = !working, modifier = Modifier.fillMaxWidth())
+                    TextField(stdioArguments, { stdioArguments = it }, label = "参数（每行一个）", enabled = !working, modifier = Modifier.fillMaxWidth())
                 }
                 if (transportType == McpTransportType.STDIO || launchCommand.isNotBlank()) {
                     McpExecutionBindingPicker(executionTarget, linuxBackend, !working,
                         onTarget = { executionTarget = it }, onBackend = { linuxBackend = it })
                 }
-                TextField(
-                    value = workingDirectory,
-                    onValueChange = { workingDirectory = it },
-                    label = "工作目录（可选）",
-                    singleLine = true,
-                    enabled = !working,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                error?.let {
-                    Text(
-                        text = it,
-                        style = MiuixTheme.textStyles.body2,
-                        color = MiuixTheme.colorScheme.error,
-                    )
-                }
+                TextField(workingDirectory, { workingDirectory = it }, label = "工作目录（可选）", singleLine = true, enabled = !working, modifier = Modifier.fillMaxWidth())
+                error?.let { Text(it, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.error) }
             }
             MiuixDialogActions(
                 modifier = Modifier.padding(top = 16.dp),
@@ -587,7 +543,7 @@ private fun McpServersContent(
                             launchCommand = ""
                             workingDirectory = ""
                             executionTarget = "android"
-                            linuxBackend = "proot"
+                            linuxBackend = McpExecutionProcess.activeLinuxBackendWireName(context)
                             error = null
                             Toast.makeText(
                                 context,
@@ -866,11 +822,13 @@ internal fun McpServerDetailScreen(
                         }
                     ),
                     onClick = {
-                        if (!working) {
+                        if (!working) scope.launch {
                             tokenError = null
                             tokenRevisionReady = false
                             if (server.authorizationType == McpAuthorizationType.STDIO_ENV) {
-                                val names = runCatching { StdioPresets.read(context)[presetCatalogId ?: server.id]?.environmentNames }.getOrNull()
+                                val names = withContext(Dispatchers.IO) {
+                                    runCatching { StdioPresets.read(context)[presetCatalogId ?: server.id]?.environmentNames }.getOrNull()
+                                }
                                 protectedInput = names.orEmpty().joinToString("\n") { "$it=" }
                             }
                             val matched = McpWorkshopPresets.byId[presetCatalogId ?: server.id]
@@ -889,29 +847,58 @@ internal fun McpServerDetailScreen(
                         }
                     },
                 )
-                if (workshop && server.transportType == McpTransportType.HTTP &&
-                    server.url.startsWith("https://", ignoreCase = true) && server.launchCommand.isBlank() &&
-                    (officialCredentialPage != null || !McpAuthorizationType.isProtected(server.authorizationType))) {
-                    ArrowPreference(title = if (officialCredentialPage != null) "腾讯会议授权" else "浏览器授权", summary = when (credentialStatus) {
-                        McpCredentialStatus.AVAILABLE -> when {
-                            officialCredentialPage != null -> "凭据已保存"
-                            server.authorizationType == McpAuthorizationType.OAUTH -> "已授权 · 可重新授权"
-                            else -> null
-                        }
-                        McpCredentialStatus.UNAVAILABLE -> "授权不可用"
-                        else -> null
-                    }, onClick = {
-                        if (!working) {
-                            autoLaunchOAuth = officialCredentialPage != null
-                            showOAuth = true
-                        }
-                    })
+                if (mcpShouldShowBrowserAuthorization(server, officialCredentialPage)) {
+                    if (mcpOAuthNeedsReauthorization(server.authorizationType, credentialStatus)) {
+                        McpOAuthReauthWarningBanner(
+                            enabled = !working,
+                            onReauthorize = {
+                                autoLaunchOAuth = officialCredentialPage != null
+                                showOAuth = true
+                            },
+                        )
+                        NexoHairlineDivider(startInset = 16.dp, endInset = 16.dp)
+                    }
+                    ArrowPreference(
+                        title = mcpOAuthActionTitle(officialCredentialPage, server.authorizationType, credentialStatus),
+                        summary = mcpOAuthActionSummary(officialCredentialPage, server.authorizationType, credentialStatus),
+                        onClick = {
+                            if (!working) {
+                                autoLaunchOAuth = officialCredentialPage != null
+                                showOAuth = true
+                            }
+                        },
+                    )
                 }
+                if (server.transportType == McpTransportType.STDIO || server.launchCommand.isNotBlank()) {
+                    NexoHairlineDivider(startInset = 16.dp, endInset = 16.dp)
+                    McpWarmStdioSessionRow(
+                        server = server,
+                        localProcessRunning = McpProcessManager.isRunning(serverId),
+                        working = working,
+                        onRestartSession = {
+                            if (!working) scope.launch {
+                                working = true
+                                try {
+                                    withContext(Dispatchers.IO) { McpServerManager.stopLocal(serverId) }
+                                    val checked = withContext(Dispatchers.IO) { McpServerManager.refresh(serverId) }
+                                    refreshServersKey++
+                                    Toast.makeText(context, "会话已重启，发现 ${checked.tools.size} 个工具", Toast.LENGTH_SHORT).show()
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (failure: Exception) {
+                                    Toast.makeText(context, failure.message ?: "会话重启失败", Toast.LENGTH_SHORT).show()
+                                } finally { working = false }
+                            }
+                        },
+                    )
+                }
+                NexoHairlineDivider(startInset = 16.dp, endInset = 16.dp)
                 ArrowPreference(
                     title = stringResource(R.string.mcp_browse_resources),
                     summary = stringResource(R.string.mcp_catalog_not_loaded),
                     onClick = onOpenCatalog,
                 )
+                NexoHairlineDivider(startInset = 16.dp, endInset = 16.dp)
                 DetailListRow(
                     title = if (workshop) "检测连接" else "连接诊断",
                     subtitle = buildString {
@@ -970,6 +957,7 @@ internal fun McpServerDetailScreen(
                             enabled = row.canDebug,
                             onClick = { debugTool = tool; debugArgs = "{}"; debugResult = null; debugFailed = false },
                         )
+                        NexoHairlineDivider(startInset = 16.dp, endInset = 16.dp)
                         SwitchPreference(
                             title = tool.title.ifBlank { tool.name },
                             summary = if (row.ambiguous) "服务返回同名工具，请修正服务后刷新" else toolSummary(tool),
@@ -1024,92 +1012,36 @@ internal fun McpServerDetailScreen(
     }
 
     debugTool?.let { tool ->
-        WindowDialog(
-            show = true,
-            title = stringResource(R.string.mcp_debug_tool),
-            summary = tool.name,
-            onDismissRequest = { if (!debugWorking) debugTool = null },
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    NexoIconTile(Icons.Rounded.Science, tone = NexoIconTone.TOOL)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("调用参数", style = MiuixTheme.textStyles.body2, fontWeight = FontWeight.Medium)
-                        Text("JSON", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                    }
-                    if (debugWorking) InfiniteProgressIndicator(size = 18.dp)
+        McpToolDebugDialog(
+            tool = tool,
+            serverEnabled = server?.enabled == true,
+            debugArgs = debugArgs,
+            debugWorking = debugWorking,
+            debugResult = debugResult,
+            debugFailed = debugFailed,
+            onArgsChange = { debugArgs = it.take(64_000) },
+            onDismiss = { debugTool = null },
+            onConfirm = {
+                val parsed = runCatching { JSONObject(debugArgs) }.getOrElse {
+                    debugResult = resources.getString(R.string.mcp_debug_invalid_json)
+                    debugFailed = true
+                    return@McpToolDebugDialog
                 }
-                TextField(
-                    value = debugArgs,
-                    onValueChange = { debugArgs = it.take(64_000) },
-                    label = stringResource(R.string.mcp_debug_arguments),
-                    enabled = !debugWorking,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
-                )
-                debugResult?.let { result ->
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 220.dp)
-                                .verticalScroll(rememberScrollState())
-                                .padding(13.dp),
-                            verticalArrangement = Arrangement.spacedBy(9.dp),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                Icon(
-                                    if (debugFailed) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(17.dp),
-                                    tint = if (debugFailed) MiuixTheme.colorScheme.error else NexoIconTone.SYSTEM.accent,
-                                )
-                                Text(
-                                    if (debugFailed) "调用失败" else "调用结果",
-                                    style = MiuixTheme.textStyles.footnote1,
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (debugFailed) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurface,
-                                )
-                            }
-                            Text(
-                                result,
-                                style = MiuixTheme.textStyles.footnote1,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            )
+                scope.launch {
+                    debugWorking = true
+                    try {
+                        val result = runCatchingPreservingCancellation {
+                            withContext(Dispatchers.IO) { McpServerManager.callTool(serverId, tool.name, parsed) }
                         }
-                    }
+                        debugFailed = result.isFailure
+                        debugResult = result.fold(
+                            onSuccess = { it.toString(2).take(8_000) },
+                            onFailure = { it.message ?: resources.getString(R.string.mcp_debug_failed) },
+                        )
+                    } finally { debugWorking = false }
                 }
-                MiuixDialogActions(
-                    confirmText = stringResource(if (debugWorking) R.string.mcp_debug_running else R.string.mcp_debug_call),
-                    confirmEnabled = server?.enabled == true && !debugWorking,
-                    onCancel = { if (!debugWorking) debugTool = null },
-                    onConfirm = {
-                        val current = debugTool ?: return@MiuixDialogActions
-                        val parsed = runCatching { JSONObject(debugArgs) }.getOrElse {
-                            debugResult = resources.getString(R.string.mcp_debug_invalid_json)
-                            debugFailed = true
-                            return@MiuixDialogActions
-                        }
-                        scope.launch {
-                            debugWorking = true
-                            try {
-                                val result = runCatchingPreservingCancellation {
-                                    withContext(Dispatchers.IO) { McpServerManager.callTool(serverId, current.name, parsed) }
-                                }
-                                debugFailed = result.isFailure
-                                debugResult = result.fold(
-                                    onSuccess = { it.toString(2).take(8_000) },
-                                    onFailure = { it.message ?: resources.getString(R.string.mcp_debug_failed) },
-                                )
-                            } finally { debugWorking = false }
-                        }
-                    },
-                )
-            }
-        }
+            },
+        )
     }
 
     if (showOAuth && server != null) McpOAuthSetupDialog(
@@ -1292,27 +1224,4 @@ private suspend inline fun <T> runCatchingPreservingCancellation(block: suspend 
     throw cancelled
 } catch (failure: Throwable) {
     Result.failure(failure)
-}
-
-
-internal fun mcpExecutionLabel(target: String, backend: String): String =
-    if (target == "android") "Android" else "${if (target == "debian") "Debian" else "Alpine"} · ${if (backend == "proot") "PRoot" else "Root"}"
-
-@Composable
-private fun McpExecutionBindingPicker(target: String, backend: String, enabled: Boolean, onTarget: (String) -> Unit, onBackend: (String) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("运行位置", style = MiuixTheme.textStyles.body2)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("android" to "Android", "debian" to "Debian", "alpine" to "Alpine").forEach { (value, label) ->
-                TextButton(text = if (target == value) "✓ $label" else label, enabled = enabled, onClick = { onTarget(value) })
-            }
-        }
-        if (target != "android") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(text = if (backend == "chroot") "✓ Root" else "Root", enabled = enabled, onClick = { onBackend("chroot") })
-                TextButton(text = if (backend == "proot") "✓ PRoot" else "PRoot", enabled = enabled, onClick = { onBackend("proot") })
-            }
-            Text("使用所选 Linux 实例，工作目录填写实例内绝对路径。未安装或不可运行时会报错。", style = MiuixTheme.textStyles.footnote2)
-        }
-    }
 }

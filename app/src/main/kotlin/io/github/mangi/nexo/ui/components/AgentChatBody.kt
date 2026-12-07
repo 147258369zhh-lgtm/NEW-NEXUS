@@ -52,7 +52,7 @@ import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -129,7 +129,6 @@ import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.blur.textureBlur
-import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
@@ -213,6 +212,7 @@ internal fun AgentChatBody(
     onLoadEarlierMessages: () -> Unit = {},
     onHistoryViewportChanged: (Boolean) -> Unit = {},
     isDrawerOpen: Boolean = false,
+    pauseEmptyStage: Boolean = isDrawerOpen,
     modifier: Modifier = Modifier,
 ) {
     val scrollState = rememberLazyListState(initialFirstVisibleItemIndex = messages.size + if (hasEarlierMessages) 1 else 0)
@@ -225,7 +225,7 @@ internal fun AgentChatBody(
             if (!snapshot.available) null
             else snapshot.lastAgentRunId?.let { run -> snapshot.lastAgentToolCallId?.let { run to it } }
         }?.distinctUntilChanged()
-    }?.collectAsState(initial = null)?.value
+    }?.collectAsStateWithLifecycle(initialValue = null)?.value
     val overlay = messages as? TailOverlayList
     val streamedTail = overlay?.tail
     val stablePrefix = overlay?.prefix?.takeIf { streamedTail is AgentMessageUi || streamedTail is ThinkingMessageUi }
@@ -354,7 +354,7 @@ internal fun AgentChatBody(
             historyLoadState = historyLoadState,
             onLoadEarlierMessages = onLoadEarlierMessages,
             onHistoryViewportChanged = onHistoryViewportChanged,
-            isDrawerOpen = isDrawerOpen,
+            pauseEmptyStage = pauseEmptyStage,
             modifier = Modifier.fillMaxSize(),
         )
             if (onOpenNotepad != null && visibleMessages.isNotEmpty()) {
@@ -438,21 +438,19 @@ private fun AgentChatScaffold(
     historyLoadState: ConversationHistoryLoadState,
     onLoadEarlierMessages: () -> Unit,
     onHistoryViewportChanged: (Boolean) -> Unit,
-    isDrawerOpen: Boolean = false,
+    pauseEmptyStage: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val frostEnabled = rememberGlassRenderPolicy().sampleBackdrop
+    val glassSkin = LocalNexoDesignTokens.current.skin.isGlass
+    val appearance = io.github.mangi.nexo.ui.app.LocalAppearanceSettings.current
+    val hasActiveWallpaper = LocalHomeWallpaperHostedInShell.current || hasActiveChatWallpaper(appearance)
+    val frostEnabled = glassSkin && rememberGlassRenderPolicy().sampleBackdrop
     val messageBackdrop: LayerBackdrop? = if (frostEnabled) rememberLayerBackdrop() else null
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = Color.Transparent,
-        contentWindowInsets = WindowInsets(
-            left = 0.dp,
-            top = 0.dp,
-            right = 0.dp,
-            bottom = 0.dp,
-        ),
+        contentWindowInsets = WindowInsets(0.dp, 0.dp, 0.dp, 0.dp),
         bottomBar = {
             AgentChatBottomBar(
                 messageBackdrop = messageBackdrop.takeIf { frostEnabled },
@@ -510,49 +508,46 @@ private fun AgentChatScaffold(
         },
     ) { innerPadding ->
         val bottomPadding = innerPadding.calculateBottomPadding()
-        val glassBackdropCanvas = io.github.mangi.nexo.ui.app.LocalNexoDesignTokens.current.skin.isGlass
-        if (!hasMessages) {
-            EmptyChatState(
-                active = !isDrawerOpen,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(if (frostEnabled && messageBackdrop != null) Modifier.layerBackdrop(messageBackdrop) else Modifier)
-                    .then(if (glassBackdropCanvas) Modifier.nexoPageAtmosphere() else Modifier)
-                    .padding(bottom = bottomPadding),
-            )
-        } else {
-            AgentConversationMessages(
-                visibleMessages = visibleMessages,
-                scrollState = scrollState,
-                isStreaming = isStreaming,
-                bottomInset = bottomPadding,
-                keepBottomAnchored = keepBottomAnchored,
-                onBottomAnchorChanged = onBottomAnchorChanged,
-                onSuggestionClick = onSuggestionClick,
-                onRunTraceClick = onRunTraceClick,
-                onOpenPermissions = onOpenPermissions,
-                onStopWaiting = onStop,
-                onOpenBrowser = onOpenBrowser,
-                hasNotepadHandle = onOpenNotepad != null && visibleMessages.isNotEmpty(),
-                onEditMessage = onEditMessage,
-                onDeleteMessage = onDeleteMessage,
-                onRegenerateMessage = onRegenerateMessage,
-                onForkMessage = onForkMessage,
-                onCreateTaskFromMessage = onCreateTaskFromMessage,
-                onSelectReplyCandidate = onSelectReplyCandidate,
-                messageActionsEnabled = !isStreaming && messageEdit == null,
-                editTargetMessageId = messageEdit?.targetMessageId,
-                currentBrowserMessageId = currentBrowserMessageId,
-                hasEarlierMessages = hasEarlierMessages,
-                messageStartIndex = messageStartIndex,
-                historyLoadState = historyLoadState,
-                onLoadEarlierMessages = onLoadEarlierMessages,
-                onHistoryViewportChanged = onHistoryViewportChanged,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(if (frostEnabled && messageBackdrop != null) Modifier.layerBackdrop(messageBackdrop) else Modifier)
-                    .then(if (glassBackdropCanvas) Modifier.nexoPageAtmosphere() else Modifier),
-            )
+        Box(
+            modifier = Modifier.fillMaxSize()
+                .then(if (frostEnabled && messageBackdrop != null) Modifier.layerBackdrop(messageBackdrop) else Modifier)
+                .then(if (glassSkin && !hasActiveWallpaper) Modifier.nexoPageAtmosphere() else Modifier),
+        ) {
+            if (frostEnabled && hasActiveWallpaper) ChatWallpaperLayer(!hasMessages, Modifier.matchParentSize(), renderClock = false, appearanceOverride = appearance)
+            ChatWallpaperLayer(isConversationEmpty = !hasMessages, modifier = Modifier.matchParentSize())
+            if (!hasMessages) {
+                EmptyChatState(active = !pauseEmptyStage, modifier = Modifier.fillMaxSize().padding(bottom = bottomPadding))
+            } else {
+                AgentConversationMessages(
+                    visibleMessages = visibleMessages,
+                    scrollState = scrollState,
+                    isStreaming = isStreaming,
+                    bottomInset = bottomPadding,
+                    keepBottomAnchored = keepBottomAnchored,
+                    onBottomAnchorChanged = onBottomAnchorChanged,
+                    onSuggestionClick = onSuggestionClick,
+                    onRunTraceClick = onRunTraceClick,
+                    onOpenPermissions = onOpenPermissions,
+                    onStopWaiting = onStop,
+                    onOpenBrowser = onOpenBrowser,
+                    hasNotepadHandle = onOpenNotepad != null && visibleMessages.isNotEmpty(),
+                    onEditMessage = onEditMessage,
+                    onDeleteMessage = onDeleteMessage,
+                    onRegenerateMessage = onRegenerateMessage,
+                    onForkMessage = onForkMessage,
+                    onCreateTaskFromMessage = onCreateTaskFromMessage,
+                    onSelectReplyCandidate = onSelectReplyCandidate,
+                    messageActionsEnabled = !isStreaming && messageEdit == null,
+                    editTargetMessageId = messageEdit?.targetMessageId,
+                    currentBrowserMessageId = currentBrowserMessageId,
+                    hasEarlierMessages = hasEarlierMessages,
+                    messageStartIndex = messageStartIndex,
+                    historyLoadState = historyLoadState,
+                    onLoadEarlierMessages = onLoadEarlierMessages,
+                    onHistoryViewportChanged = onHistoryViewportChanged,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
     }
 }
@@ -672,7 +667,7 @@ internal fun AgentConversationMessages(
         timelineShape.mapIndexedNotNull { index, entry -> ranks[entry.key]?.let { index to it } }
     }
     val previewQuestionIndex = remember(questionNodes, previewNode) { questionNodes.indexOfFirst { it.id == previewNode }.coerceAtLeast(0) }
-    val currentQuestionIndex by remember(scrollState, questionPositions, earlierMessagesItemCount, previewQuestionIndex) {
+    val currentQuestionIndexState = remember(scrollState, questionPositions, earlierMessagesItemCount, previewQuestionIndex) {
         derivedStateOf {
             val target = scrollState.firstVisibleItemIndex - earlierMessagesItemCount
             val found = questionPositions.binarySearchBy(target) { it.first }
@@ -729,7 +724,7 @@ internal fun AgentConversationMessages(
             entries = timelineEntries,
             scrollState = scrollState,
             scrollConnection = readingPosition.scrollConnection,
-            topPadding = if (hasNotepadHandle) NexoNotepadHandleTouchHeight else 16.dp,
+            topPadding = if (hasNotepadHandle) NexoNotepadHandleTouchHeight else 8.dp,
             bottomInset = bottomInset,
             scrollEndFeedback = { scrollEndHaptic() },
             overscroll = { overScrollVertical() },
@@ -741,6 +736,13 @@ internal fun AgentConversationMessages(
                 )
             }) else null,
             messageItem = { message, itemModifier ->
+                val canCreateTask = if (!assistantOverlay && message is UserMessageUi) {
+                    remember(message.content) {
+                        io.github.mangi.nexo.agent.model.AgentFileReferencePromptCodec.parse(message.content).request.isNotBlank()
+                    }
+                } else {
+                    false
+                }
                 ChatMessageItem(
                     message = message,
                     assistantOverlay = assistantOverlay,
@@ -771,10 +773,7 @@ internal fun AgentConversationMessages(
                     onForkMessage = onForkMessage?.takeIf {
                         !assistantOverlay && (message is UserMessageUi || message.id in finalResultMessageIds)
                     },
-                    onCreateTaskFromMessage = onCreateTaskFromMessage?.takeIf {
-                        !assistantOverlay && message is UserMessageUi &&
-                            io.github.mangi.nexo.agent.model.AgentFileReferencePromptCodec.parse(message.content).request.isNotBlank()
-                    },
+                    onCreateTaskFromMessage = if (canCreateTask) onCreateTaskFromMessage else null,
                     onSelectReplyCandidate = onSelectReplyCandidate,
                     allowMessageChanges = allowMessageChanges,
                     identity = messageIdentities[message.id],
@@ -824,64 +823,39 @@ internal fun AgentConversationMessages(
                 previewError?.let { Text(it, style = MiuixTheme.textStyles.footnote2, color = MiuixTheme.colorScheme.error) }
             }
         }
-        if (questionNavigation?.enabled != false && editTargetMessageId == null) ConversationQuestionRail(
-            nodes = questionNodes,
-            currentIndex = currentQuestionIndex,
-            onSelect = { node ->
-                onBottomAnchorChanged(false)
-                previewError = null
-                if (visibleMessages.any { it.id == node.id }) {
-                    previewGeneration++
-                    previewLoading = false
-                    historyPreview = null
-                    previewNode = null; previewPage = 0; previewHasMore = false
-                    pendingQuestion = node.id
-                } else if (questionNavigation != null) {
-                    loadQuestionPage(node.id, 0)
-                } else pendingQuestion = node.id
+        if (questionNavigation?.enabled != false && editTargetMessageId == null) {
+            ChatQuestionRailOverlay(
+                nodes = questionNodes,
+                currentIndexState = currentQuestionIndexState,
+                onSelect = { node ->
+                    onBottomAnchorChanged(false)
+                    previewError = null
+                    if (visibleMessages.any { it.id == node.id }) {
+                        previewGeneration++
+                        previewLoading = false
+                        historyPreview = null
+                        previewNode = null; previewPage = 0; previewHasMore = false
+                        pendingQuestion = node.id
+                    } else if (questionNavigation != null) {
+                        loadQuestionPage(node.id, 0)
+                    } else pendingQuestion = node.id
+                },
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 2.dp),
+            )
+        }
+        ChatBackToBottomButton(
+            canShow = historyPreview == null && !displayAnchored,
+            isAtBottomState = readingPosition.isAtBottomState,
+            onClick = {
+                onBottomAnchorChanged(true)
+                coroutineScope.launch {
+                    scrollState.animateScrollToItem(readingPosition.bottomItemIndex)
+                }
             },
-            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 2.dp),
-        )
-        AnimatedVisibility(
-            visible = historyPreview == null && !displayAnchored && !readingPosition.isAtBottom,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = bottomInset + 12.dp),
-            enter = fadeIn(tween(160)) + scaleIn(NexoMotion.overlaySpring(), initialScale = 0.80f),
-            exit = fadeOut(tween(100)) + scaleOut(tween(120), targetScale = 0.86f),
-        ) {
-            val backToBottomInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-            val backPressed by backToBottomInteraction.collectIsPressedAsState()
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .nexoPressScale(backToBottomInteraction, enabled = true, pressedScale = 0.91f, label = "back-to-bottom")
-                    .nexoControlSurface(
-                        cornerRadius = 21.dp,
-                        elevated = true,
-                        pressed = backPressed,
-                        shadowElevation = 2.dp,
-                    )
-                    .clickable(
-                        interactionSource = backToBottomInteraction,
-                        indication = null,
-                        onClick = {
-                            onBottomAnchorChanged(true)
-                            coroutineScope.launch {
-                                scrollState.animateScrollToItem(readingPosition.bottomItemIndex)
-                            }
-                        },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.ArrowDownward,
-                    contentDescription = stringResource(R.string.ui_back_to_bottom_32282e),
-                    modifier = Modifier.size(18.dp),
-                    tint = MiuixTheme.colorScheme.onSurface,
-                )
-            }
-        }
+        )
     }
 }
 
@@ -956,8 +930,8 @@ private fun AgentChatBottomBar(
                         snapshot = snapshot,
                         selectedMode = workflowMode,
                         running = isStreaming,
-                        onResumeGoal = { onSubmit("继续这个持久目标。以当前保存的目标和验收条件为准；若没有关联计划，先创建。先核对实际结果，不重复已完成的动作。") },
-                        onResumeChecklist = { onSubmit("继续当前清单。保留已完成的步骤，先核对上次未结算的操作，再做剩余步骤。") },
+                        onResumeGoal = { onSubmit("继续这个持久目标。以当前保存的目标和验收条件为准；如已有计划先用 plan_manage adopt 接管检查点，若没有关联计划先创建。先核对实际结果，不重复已完成的动作。") },
+                        onResumeChecklist = { onSubmit("继续当前清单，按此计划执行。使用 plan_manage adopt 接管清单并保留已完成的步骤，先核对上次未结算的操作，再按步骤执行剩余步骤。") },
                         modifier = Modifier.padding(bottom = 8.dp),
                     )
                 }
@@ -1025,10 +999,9 @@ private fun AgentNewConversationPill(
     modifier: Modifier = Modifier,
 ) {
     val colors = MiuixTheme.colorScheme
-    val glass = LocalNexoDesignTokens.current.skin.isGlass
+    val themeTokens = io.github.mangi.nexo.ui.app.LocalNexoThemeTokens.current
     val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val pillPressed by interaction.collectIsPressedAsState()
-    val pillShape = remember { smoothShape(20.dp) }
     Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Box(
             modifier = Modifier
@@ -1038,7 +1011,7 @@ private fun AgentNewConversationPill(
                     accent = colors.primary,
                     elevated = true,
                     pressed = pillPressed,
-                    shadowElevation = 2.dp,
+                    shadowElevation = themeTokens.elevation.cardShadow,
                 ),
             contentAlignment = Alignment.Center,
         ) {

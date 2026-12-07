@@ -44,7 +44,7 @@ class CharacterWorldbookTest {
     }
 
     @Test
-    fun ordinaryWordsRemainLiteralEvenWithRegexFlagAndAliasesAreRead() {
+    fun ordinaryWordsRemainLiteralWhileSafeRegexMatchesAndInvalidRegexDoesNotCrash() {
         val card = card(""""entries":[
           {"keys":["A.B"],"use_regex":true,"content":"字面词","enabled":true,"extensions":{"position":0,"case_sensitive":true}},
           {"keys":["/hello/i"],"content":"表达式","enabled":true},
@@ -52,25 +52,50 @@ class CharacterWorldbookTest {
         ]""")
         val result = CharacterWorldbook.resolve(card, listOf("A.B HELLO"), 100) { it.length }
         assertEquals("字面词", result.beforeCharacter)
-        assertEquals("", result.afterCharacter)
-        assertEquals(listOf(1, 2), CharacterWorldbook.unsupportedEntries(card).map { it.index })
+        assertEquals("表达式", result.afterCharacter)
+        assertEquals(listOf(2), CharacterWorldbook.unsupportedEntries(card).map { it.index })
         assertTrue(CharacterWorldbook.resolve(card, listOf("a.b"), 100) { it.length }.beforeCharacter.isEmpty())
     }
 
     @Test
-    fun unsupportedConditionsPreventEvenConstantEntriesFromFiring() {
-        val card = card(""""entries":[
-          {"constant":true,"content":"特殊位置","enabled":true,"extensions":{"position":4}},
-          {"constant":true,"content":"条件逻辑","enabled":true,"extensions":{"selectiveLogic":2}},
-          {"constant":true,"content":"概率","enabled":true,"extensions":{"useProbability":true,"probability":30}},
-          {"constant":true,"content":"分组","enabled":true,"extensions":{"group":"some-group"}},
-          {"constant":true,"content":"冷却","enabled":true,"extensions":{"cooldown":2}},
-          {"constant":true,"keys":["/(a+)+$/"],"content":"表达式","enabled":true},
-          {"constant":true,"content":"正文","enabled":true,"extensions":{"position":1,"selectiveLogic":0,"probability":100,"group":"","cooldown":null}}
-        ]""")
-        val result = CharacterWorldbook.resolve(card, listOf("a".repeat(10_000) + "!"), 1000) { it.length }
-        assertEquals("正文", result.afterCharacter)
-        assertEquals(6, CharacterWorldbook.unsupportedEntries(card).size)
+    fun sillyTavernObjectMapAtDepthSelectiveLogicWholeWordsProbabilityAndDecorativeFlagsWork() {
+        val card = card(""""entries":{
+          "0":{"key":["cat"],"content":"整词猫","disable":false,"order":1,"matchWholeWords":true,"position":0},
+          "1":{"key":["/dragon|wyrm/i"],"content":"深度龙设定","disable":false,"order":2,"position":4,"depth":2,"role":1},
+          "2":{"key":["森林"],"keysecondary":["雨","雪"],"selective":true,"selectiveLogic":2,"content":"晴朗森林","order":3},
+          "3":{"key":["森林"],"keysecondary":["雾","风"],"selective":true,"selectiveLogic":3,"content":"风雨迷雾","order":4},
+          "4":{"key":["概率"],"content":"命中概率","order":5,"probability":40,"useProbability":true},
+          "5":{"constant":true,"content":"@@depth 2\n装饰正文","extensions":{"group":"g1","cooldown":2}},
+          "6":{"keys":["/(a+)+$/"],"content":"灾难正则","enabled":true}
+        }""")
+
+        val hit = CharacterWorldbook.resolve(
+            card = card,
+            messages = listOf("a cat saw a DRAGON in 森林 with 雾 and 风 and 概率 " + "a".repeat(10_000) + "!"),
+            inputTokenBudget = 1000,
+            estimateTokens = { it.length },
+            random = { 25.0 },
+        )
+        assertEquals("整词猫", hit.beforeCharacter)
+        assertEquals(listOf(WorldbookDepthEntry("深度龙设定", depth = 2, role = "user", order = 2)), hit.atDepth)
+        assertTrue(hit.afterCharacter.contains("晴朗森林"))
+        assertTrue(hit.afterCharacter.contains("风雨迷雾"))
+        assertTrue(hit.afterCharacter.contains("命中概率"))
+        assertTrue(hit.afterCharacter.contains("装饰正文"))
+        assertFalse(hit.afterCharacter.contains("@@depth"))
+        assertFalse(hit.afterCharacter.contains("灾难正则"))
+
+        // Whole-word check: "scatter" must NOT trigger "cat", and probability 40 with roll 80 must NOT trigger.
+        val miss = CharacterWorldbook.resolve(
+            card = card,
+            messages = listOf("scatter 森林 雨 概率"),
+            inputTokenBudget = 1000,
+            estimateTokens = { it.length },
+            random = { 80.0 },
+        )
+        assertEquals("", miss.beforeCharacter)
+        assertFalse(miss.afterCharacter.contains("晴朗森林"))
+        assertFalse(miss.afterCharacter.contains("命中概率"))
     }
 
     private fun card(book: String) = CharacterCardCodec.decodeJson(

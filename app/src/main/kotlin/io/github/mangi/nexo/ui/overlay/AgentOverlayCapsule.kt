@@ -22,7 +22,9 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -36,13 +38,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -50,17 +51,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -75,6 +77,10 @@ import androidx.compose.ui.unit.sp
 import io.github.mangi.nexo.R
 import io.github.mangi.nexo.agent.overlay.AgentOverlayPhase
 import io.github.mangi.nexo.agent.overlay.AgentOverlayState
+import io.github.mangi.nexo.agent.overlay.AgentOverlayStatus
+import io.github.mangi.nexo.ui.components.NexoPetAvatarBadge
+import io.github.mangi.nexo.ui.components.NexoPetMood
+import io.github.mangi.nexo.ui.components.NexoPetPreferencesBridge
 import io.github.mangi.nexo.ui.components.localizedText
 import io.github.mangi.nexo.agent.virtualdisplay.VirtualDisplaySnapshot
 import io.github.mangi.nexo.agent.virtualdisplay.VirtualDisplayGestureTarget
@@ -84,8 +90,6 @@ import io.github.mangi.nexo.ui.components.nexoControlSurface
 import io.github.mangi.nexo.ui.components.nexoGlassSurface
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import top.yukonga.miuix.kmp.basic.Icon
-import io.github.mangi.nexo.ui.components.NexoIconButton as IconButton
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.animation.core.spring
@@ -108,10 +112,6 @@ internal fun AgentOverlayCapsule(
     onStop: () -> Unit,
     onSupplementModeChange: (Boolean) -> Unit,
     onSupplement: (String) -> Unit,
-    voice: io.github.mangi.nexo.agent.voice.RunVoiceSupplementState = io.github.mangi.nexo.agent.voice.RunVoiceSupplementState(),
-    onVoiceStart: () -> Unit = {},
-    onVoiceFinish: () -> Unit = {},
-    onVoiceCancel: () -> Unit = {},
     virtualDisplay: VirtualDisplaySnapshot = VirtualDisplaySnapshot.Inactive,
     onTakeOverVirtualDisplay: () -> Unit = {},
     onResumeVirtualDisplay: () -> Unit = {},
@@ -119,12 +119,16 @@ internal fun AgentOverlayCapsule(
     onMoveVirtualDisplay: () -> Unit = {},
     onRetryVirtualDisplay: () -> Unit = {},
     onVirtualDisplayGesture: (VirtualDisplayGestureTarget, Float, Float, Float, Float, Int?, Boolean) -> Unit = { _, _, _, _, _, _, _ -> },
+    onReturnToBackgroundVirtualDisplay: () -> Unit = {},
+    onCompleteVirtualDisplayIntervention: () -> Unit = {},
     virtualDisplayPreview: io.github.mangi.nexo.agent.virtualdisplay.VirtualDisplayPreviewSource? = null,
     virtualDisplayPaused: Boolean = false,
     virtualDisplayTakeoverPending: Boolean = false,
     canPauseVirtualDisplay: Boolean = false,
     virtualDisplaySessions: List<VirtualDisplaySnapshot> = emptyList(),
     onSelectVirtualDisplay: (String) -> Unit = {},
+    onDragBy: (Float, Float) -> Unit = { _, _ -> },
+    onDragEnd: () -> Unit = {},
 ) {
     var visible by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { visible = true }
@@ -157,7 +161,7 @@ internal fun AgentOverlayCapsule(
     }
 
     // 为 Agent 手势让路：离开时快速上移收小淡出，回来时用弹簧落回，只改绘制层不触发重排。
-    val clearance by animateFloatAsState(
+    val clearanceState = animateFloatAsState(
         targetValue = if (yielded) 1f else 0f,
         animationSpec = if (yielded) {
             tween(durationMillis = 180, easing = FastOutLinearInEasing)
@@ -167,14 +171,10 @@ internal fun AgentOverlayCapsule(
         label = "capsule_clearance",
     )
     val accent by animateColorAsState(overlayPhaseAccent(state.phase), tween(240), label = "capsule_accent")
-    val statusText = if (!virtualDisplay.visible && voice.active) when (voice.phase) {
-        io.github.mangi.nexo.agent.voice.NexoSpeechPhase.STARTING -> "正在连接语音"
-        io.github.mangi.nexo.agent.voice.NexoSpeechPhase.RECOGNIZING -> "正在识别补充"
-        else -> "正在聆听补充"
-    } else state.status.localizedText()
+    val statusText = state.status.localizedText()
     val expandDescription = stringResource(R.string.overlay_capsule_toggle, statusText)
     // 展开进度只驱动绘制层的透明度与位移，不参与测量；控制区用 AnimatedVisibility 只在两端各测一次。
-    val expansion by animateFloatAsState(
+    val expansionState = animateFloatAsState(
         targetValue = if (expanded) 1f else 0f,
         animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow),
         label = "capsule_expansion",
@@ -183,7 +183,7 @@ internal fun AgentOverlayCapsule(
 
     if (virtualDisplay.visible && expanded && !supplementMode) {
         if (virtualDisplay.materializingToMain && virtualDisplay.frame != null) return
-        // This surface has its own toolbar and material; never compose the generic voice row behind it.
+        // This surface has its own toolbar and material; never compose the generic action row behind it.
         VirtualDisplayStageSection(
             snapshot = virtualDisplay,
             sessions = virtualDisplaySessions,
@@ -200,19 +200,30 @@ internal fun AgentOverlayCapsule(
             onMove = onMoveVirtualDisplay,
             onRetry = onRetryVirtualDisplay,
             onGesture = onVirtualDisplayGesture,
+            onReturnToBackground = onReturnToBackgroundVirtualDisplay,
+            onCompleteIntervention = onCompleteVirtualDisplayIntervention,
             onSelectSession = onSelectVirtualDisplay,
             onCollapse = onToggleExpanded,
             onSupplement = { setSupplementMode(true) },
             onStop = onStop,
             canPause = canPauseVirtualDisplay,
-            modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 4.dp)
+            onDragBy = onDragBy,
+            onDragEnd = onDragEnd,
+            modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 6.dp)
                 .graphicsLayer {
                     // Hide only while yielding to the Agent, not over the user's background.
+                    val clearance = clearanceState.value
                     alpha = 1f - clearance
                     translationY = -12.dp.toPx() * clearance
                 },
         )
         return
+    }
+
+    val petPrefs = NexoPetPreferencesBridge.current()
+    val showPetInCapsule = petPrefs.showInCapsule
+    val petMood = remember(state.phase, state.status, virtualDisplay.needsIntervention) {
+        capsulePetMood(state, virtualDisplay)
     }
 
     val targetCapsuleWidth by animateDpAsState(
@@ -233,10 +244,12 @@ internal fun AgentOverlayCapsule(
         Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             Column(
                 modifier = Modifier
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
                     .width(targetCapsuleWidth)
                     .nexoPressScale(headerInteraction, enabled = true, pressedScale = 0.975f, label = "capsule-press")
                     .graphicsLayer {
+                        val expansion = expansionState.value
+                        val clearance = clearanceState.value
                         val press = 1f - 0.025f * (1f - expansion) * expansion * 4f
                         val shrink = 1f - 0.08f * clearance
                         scaleX = press * shrink
@@ -249,12 +262,21 @@ internal fun AgentOverlayCapsule(
                         cornerRadius = CapsuleCorner,
                         accent = accent,
                         elevated = true,
-                        shadowElevation = 10.dp,
+                        shadowElevation = 6.dp,
                     ),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .pointerInput(Unit) {
+                            detectDragGestures(
+                                onDragEnd = { onDragEnd() },
+                                onDragCancel = { onDragEnd() },
+                            ) { change, dragAmount ->
+                                change.consume()
+                                onDragBy(dragAmount.x, dragAmount.y)
+                            }
+                        }
                         .clickable(
                             interactionSource = headerInteraction,
                             indication = null,
@@ -265,15 +287,40 @@ internal fun AgentOverlayCapsule(
                         )
                         .semantics { contentDescription = expandDescription }
                         .padding(
-                            start = 12.dp,
-                            end = if (virtualDisplay.visible && !expanded) 10.dp else 16.dp,
-                            top = 9.dp,
-                            bottom = 9.dp,
+                            start = if (showPetInCapsule) 8.dp else 12.dp,
+                            end = if (virtualDisplay.visible && !expanded) 10.dp else 14.dp,
+                            top = if (showPetInCapsule) 6.dp else 9.dp,
+                            bottom = if (showPetInCapsule) 6.dp else 9.dp,
                         ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    PhaseIndicator(phase = state.phase, accent = accent)
-                    Spacer(Modifier.width(9.dp))
+                    if (showPetInCapsule) {
+                        Box(
+                            modifier = Modifier.size(42.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            NexoPetAvatarBadge(
+                                mood = petMood,
+                                size = 42.dp,
+                                contentDescription = statusText,
+                                alwaysAnimateWhenAttached = true,
+                                accentOverride = accent,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(1.5.dp)
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(accent)
+                                    .border(1.4.dp, MiuixTheme.colorScheme.surface, CircleShape),
+                            )
+                        }
+                        Spacer(Modifier.width(9.dp))
+                    } else {
+                        PhaseIndicator(phase = state.phase, accent = accent)
+                        Spacer(Modifier.width(9.dp))
+                    }
                     Column(modifier = Modifier.weight(1f)) {
                         AnimatedContent(
                             targetState = statusText,
@@ -318,20 +365,9 @@ internal fun AgentOverlayCapsule(
                     Column(
                         modifier = Modifier
                             .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
-                            .graphicsLayer { translationY = (1f - expansion) * -6.dp.toPx() },
+                            .graphicsLayer { translationY = (1f - expansionState.value) * -6.dp.toPx() },
                     ) {
-                        if (!virtualDisplay.visible && (voice.preview.isNotBlank() || voice.message != null)) {
-                            Text(voice.message ?: voice.preview, style = MiuixTheme.textStyles.footnote1,
-                                maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.padding(bottom = 8.dp))
-                        }
-                        if (!virtualDisplay.visible && voice.active) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)) {
-                                io.github.mangi.nexo.ui.components.NexoTextButton("取消", onClick = onVoiceCancel)
-                                io.github.mangi.nexo.ui.components.NexoTextButton("发送", onClick = onVoiceFinish,
-                                    enabled = voice.phase == io.github.mangi.nexo.agent.voice.NexoSpeechPhase.LISTENING)
-                            }
-                        } else if (supplementMode) {
+                        if (supplementMode) {
                             OverlaySupplementInput(
                                 value = supplementText,
                                 onValueChange = { supplementText = it },
@@ -344,22 +380,21 @@ internal fun AgentOverlayCapsule(
                         } else {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                             ) {
                                 CapsuleAction(
                                     icon = Icons.Rounded.Edit,
                                     label = stringResource(R.string.overlay_supplement),
                                     tint = MiuixTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
                                     onClick = { setSupplementMode(true) },
                                 )
-                                if (!virtualDisplay.visible && state.phase in setOf(AgentOverlayPhase.RUNNING, AgentOverlayPhase.PAUSED)) {
-                                    CapsuleAction(Icons.Rounded.Mic, "语音补充", MiuixTheme.colorScheme.primary, onVoiceStart)
-                                }
                                 if (state.phase == AgentOverlayPhase.RUNNING) {
                                     CapsuleAction(
                                         icon = Icons.Rounded.Pause,
                                         label = stringResource(R.string.overlay_pause),
                                         tint = MiuixTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f),
                                         onClick = onPause,
                                     )
                                 } else if (state.phase == AgentOverlayPhase.PAUSED) {
@@ -367,6 +402,7 @@ internal fun AgentOverlayCapsule(
                                         icon = Icons.Rounded.PlayArrow,
                                         label = stringResource(R.string.overlay_resume),
                                         tint = MiuixTheme.colorScheme.primary,
+                                        modifier = Modifier.weight(1f),
                                         onClick = onResume,
                                     )
                                 }
@@ -374,6 +410,7 @@ internal fun AgentOverlayCapsule(
                                     icon = Icons.Rounded.Stop,
                                     label = stringResource(R.string.action_stop),
                                     tint = MiuixTheme.colorScheme.error,
+                                    modifier = Modifier.weight(1f),
                                     onClick = onStop,
                                 )
                             }
@@ -405,13 +442,13 @@ private fun PhaseIndicator(phase: AgentOverlayPhase, accent: Color) {
         return
     }
     val transition = rememberInfiniteTransition(label = "capsule_indicator")
-    val rotation by transition.animateFloat(
+    val rotationState = transition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(tween(1100, easing = androidx.compose.animation.core.LinearEasing)),
         label = "capsule_indicator_rotation",
     )
-    val breathe by transition.animateFloat(
+    val breatheState = transition.animateFloat(
         initialValue = 0.55f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
@@ -420,19 +457,27 @@ private fun PhaseIndicator(phase: AgentOverlayPhase, accent: Color) {
     Box(
         modifier = Modifier
             .size(size)
-            .graphicsLayer { rotationZ = rotation }
-            .drawBehind {
+            .graphicsLayer { rotationZ = rotationState.value }
+            .drawWithCache {
                 val radius = this.size.minDimension / 2f
                 val center = Offset(radius, radius)
-                drawCircle(accent.copy(alpha = 0.18f), radius)
-                drawArc(
-                    brush = Brush.sweepGradient(listOf(Color.Transparent, accent), center),
-                    startAngle = 0f,
-                    sweepAngle = 300f,
-                    useCenter = false,
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(radius * 0.34f, cap = androidx.compose.ui.graphics.StrokeCap.Round),
+                val sweepBrush = Brush.sweepGradient(listOf(Color.Transparent, accent), center)
+                val stroke = androidx.compose.ui.graphics.drawscope.Stroke(
+                    radius * 0.34f,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
                 )
-                drawCircle(accent.copy(alpha = breathe), radius * 0.26f, center)
+                val bgTint = accent.copy(alpha = 0.18f)
+                onDrawBehind {
+                    drawCircle(bgTint, radius)
+                    drawArc(
+                        brush = sweepBrush,
+                        startAngle = 0f,
+                        sweepAngle = 300f,
+                        useCenter = false,
+                        style = stroke,
+                    )
+                    drawCircle(accent.copy(alpha = breatheState.value), radius * 0.26f, center)
+                }
             },
     )
 }
@@ -444,7 +489,7 @@ private fun PhaseIndicator(phase: AgentOverlayPhase, accent: Color) {
 @Composable
 private fun ThoughtLine(thought: String) {
     val shown = thought.isNotBlank()
-    val alpha by animateFloatAsState(if (shown) 1f else 0f, tween(220), label = "thought_alpha")
+    val alphaState = animateFloatAsState(if (shown) 1f else 0f, tween(220), label = "thought_alpha")
     var lastThought by remember { mutableStateOf("") }
     if (shown) lastThought = thought
     Text(
@@ -457,20 +502,26 @@ private fun ThoughtLine(thought: String) {
         overflow = TextOverflow.StartEllipsis,
         modifier = Modifier
             .padding(top = 1.dp)
-            .graphicsLayer { this.alpha = alpha },
+            .graphicsLayer { alpha = alphaState.value },
     )
 }
 
 @Composable
-private fun CapsuleAction(icon: ImageVector, label: String, tint: Color, onClick: () -> Unit) {
+private fun CapsuleAction(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    Box(
-        modifier = Modifier
-            .size(width = 46.dp, height = 38.dp)
-            .nexoPressScale(interaction, enabled = true, pressedScale = 0.92f, label = "capsule-act-$label")
+    Row(
+        modifier = modifier
+            .height(36.dp)
+            .nexoPressScale(interaction, enabled = true, pressedScale = 0.94f, label = "capsule-act-$label")
             .nexoControlSurface(
-                cornerRadius = 19.dp,
+                cornerRadius = 14.dp,
                 accent = tint,
                 elevated = false,
                 pressed = pressed,
@@ -481,16 +532,43 @@ private fun CapsuleAction(icon: ImageVector, label: String, tint: Color, onClick
                 indication = null,
                 onClick = onClick,
             )
+            .padding(horizontal = 8.dp)
             .semantics { contentDescription = label },
-        contentAlignment = Alignment.Center,
+        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         io.github.mangi.nexo.ui.components.NexoSculptedIcon(
             icon = icon,
-            contentDescription = label,
-            size = 18.dp,
+            contentDescription = null,
+            size = 15.dp,
             tint = tint,
+        )
+        Text(
+            text = label,
+            color = tint,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
-private val CapsuleCorner = 22.dp
+private fun capsulePetMood(
+    state: AgentOverlayState,
+    virtualDisplay: VirtualDisplaySnapshot,
+): NexoPetMood = when {
+    virtualDisplay.needsIntervention -> NexoPetMood.APPROVAL
+    state.phase == AgentOverlayPhase.FAILED -> NexoPetMood.ERROR
+    state.phase == AgentOverlayPhase.FINISHED -> NexoPetMood.SUCCESS
+    state.phase == AgentOverlayPhase.PAUSED -> NexoPetMood.SLEEPING
+    state.status == AgentOverlayStatus.WaitingAccessibility -> NexoPetMood.APPROVAL
+    state.status == AgentOverlayStatus.SupplementReceived -> NexoPetMood.LISTENING
+    state.status is AgentOverlayStatus.RunningTool ||
+        state.status is AgentOverlayStatus.HostedToolRunning ||
+        state.status == AgentOverlayStatus.GeneratingAnswer -> NexoPetMood.WORKING
+    state.status == AgentOverlayStatus.Reasoning -> NexoPetMood.THINKING
+    else -> NexoPetMood.IDLE
+}
+
+private val CapsuleCorner = 24.dp

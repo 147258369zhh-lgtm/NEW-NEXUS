@@ -27,7 +27,7 @@ internal data class DebVerifyReport(
 
 /**
  * 持久化本地校验包仓（位于 App 私有目录 filesDir/linux-environment/store，始终保持 App UID 属主）：
- * - rootfs/: 经 SHA-256 校验后的 Debian 13 ARM64 / Alpine rootfs 归档
+ * - rootfs/: 经 SHA-256 校验后的 Debian 13 ARM64 rootfs 归档
  * - tools/: 经 SHA-256 校验后的 Nexo 托管 SDK、JDK、Maven、Gradle、Rust、APK/Frida 归档
  * - apt/<distro>/debs/: 保留的已下载 .deb 软件包 + 离线 APT Packages 索引 + SHA-256 清单
  * - cache/{uv,npm,pip}: Python/Node 工具离线缓存
@@ -68,6 +68,7 @@ internal object LinuxOfflinePackageStore {
     fun snapshotsShaFile(context: Context): File =
         File(stateDir(context), "snapshots-sha256.json")
 
+    @Suppress("DEPRECATION")
     fun prepareStoreLayout(context: Context): File {
         val root = storeDir(context)
         listOf(
@@ -75,8 +76,8 @@ internal object LinuxOfflinePackageStore {
             rootfsDir(context),
             toolsDir(context),
             fridaDir(context),
+            aptDebsDir(context, LinuxDistribution.UBUNTU),
             aptDebsDir(context, LinuxDistribution.DEBIAN),
-            aptDebsDir(context, LinuxDistribution.ALPINE),
             uvCacheDir(context),
             npmCacheDir(context),
             pipCacheDir(context),
@@ -100,16 +101,19 @@ internal object LinuxOfflinePackageStore {
         if (!TerminalRuntime.rootAvailable) return
         val owner = appOwnerSpec(context) ?: return
         val store = shellQuote(storeDir(context).absolutePath)
+        val parentQuoted = shellQuote(context.applicationContext.filesDir.absolutePath)
         val script = """
             ${AndroidBusyBox.discoveryScript()}
             if [ -n "${'$'}nexo_busybox" ]; then
-              "${'$'}nexo_busybox" find $store -user 0 -exec "${'$'}nexo_busybox" chown $owner {} + 2>/dev/null || true
+              "${'$'}nexo_busybox" find $store -user 0 -exec "${'$'}nexo_busybox" chown -h $owner {} + 2>/dev/null || true
               "${'$'}nexo_busybox" find $store -type d -exec "${'$'}nexo_busybox" chmod 0755 {} + 2>/dev/null || true
               "${'$'}nexo_busybox" find $store -type f -exec "${'$'}nexo_busybox" chmod 0644 {} + 2>/dev/null || true
             else
-              chown -R $owner $store 2>/dev/null || true
+              chown -hR $owner $store 2>/dev/null || true
               chmod -R a+rX $store 2>/dev/null || true
             fi
+            ${AndroidBusyBox.readSelinuxContextScript(parentQuoted, variable = "nexo_ctx")}
+            ${AndroidBusyBox.applySelinuxContextScript(store, variable = "nexo_ctx")}
         """.trimIndent()
         InstallerShellRunner.run(script, 30, TerminalEnvironment.ANDROID, identity = "root")
     }
@@ -120,11 +124,19 @@ internal object LinuxOfflinePackageStore {
         if (owner == "0:0") return
         val uid = owner.substringBefore(':')
         val quoted = shellQuote(workspacePath)
+        val parentQuoted = shellQuote(context.applicationContext.filesDir.absolutePath)
         val script = """
             ${AndroidBusyBox.discoveryScript()}
-            if [ -n "${'$'}nexo_busybox" ] && [ -d $quoted ]; then
-              "${'$'}nexo_busybox" find $quoted -user 0 -exec "${'$'}nexo_busybox" chown $owner {} + 2>/dev/null || true
-              "${'$'}nexo_busybox" find $quoted -user $uid -type d ! -perm -0700 -exec "${'$'}nexo_busybox" chmod u+rwx {} + 2>/dev/null || true
+            if [ -d $quoted ]; then
+              if [ -n "${'$'}nexo_busybox" ]; then
+                "${'$'}nexo_busybox" find $quoted -user 0 -exec "${'$'}nexo_busybox" chown -h $owner {} + 2>/dev/null || true
+                "${'$'}nexo_busybox" find $quoted -user $uid -type d ! -perm -0700 -exec "${'$'}nexo_busybox" chmod u+rwx {} + 2>/dev/null || true
+              else
+                chown -hR $owner $quoted 2>/dev/null || true
+                chmod -R u+rwX $quoted 2>/dev/null || true
+              fi
+              ${AndroidBusyBox.readSelinuxContextScript(parentQuoted, variable = "nexo_ctx")}
+              ${AndroidBusyBox.applySelinuxContextScript(quoted, variable = "nexo_ctx")}
             fi
         """.trimIndent()
         InstallerShellRunner.run(script, 30, TerminalEnvironment.ANDROID, identity = "root")
@@ -228,12 +240,9 @@ internal object LinuxOfflinePackageStore {
         val current = readManifest(context, distribution)
         if (!LinuxEnvironmentPaths.rootfsReady(rootfs.absolutePath)) return current
 
-        val version = runCatching {
-            File(rootfs, if (distribution == LinuxDistribution.DEBIAN) "etc/debian_version" else "etc/alpine-release")
-                .readText().trim().takeIf(String::isNotBlank)
-        }.getOrNull() ?: current.baseVersion
+        val version = UbuntuEnvironmentInstaller.readInstalledVersion(rootfs) ?: current.baseVersion
 
-        val commonMarker = File(rootfs, AlpineEnvironmentPaths.COMMON_TOOLS_MARKER)
+        val commonMarker = File(rootfs, LinuxEnvironmentPaths.COMMON_TOOLS_MARKER)
         val commonReady = current.commonToolsReady || commonMarker.isFile
         val commonRevision = maxOf(
             current.commonToolsRevision,
@@ -254,14 +263,21 @@ internal object LinuxOfflinePackageStore {
                 discoveredProfiles += profile.id
             }
         }
-        val apkReady = current.apkAnalysisInstalled || File(rootfs, AlpineEnvironmentPaths.APK_ANALYSIS_MARKER).isFile
+        val apkReady = current.apkAnalysisInstalled || File(rootfs, LinuxEnvironmentPaths.APK_ANALYSIS_MARKER).isFile
 
         // 从已有 rootfs 回收 /var/cache/apt/archives 中的完整 .deb 包（不改动原 rootfs）
-        if (distribution == LinuxDistribution.DEBIAN) {
+        run {
             val debTarget = aptDebsDir(context, distribution)
             val cacheDir = File(rootfs, "var/cache/apt/archives")
-            val isRootfs = LinuxEnvironmentPaths.backendOf(rootfs.absolutePath) == LinuxExecutionBackend.CHROOT
-            if (isRootfs && TerminalRuntime.rootAvailable) {
+            val canReadDirectly = cacheDir.isDirectory && cacheDir.canRead()
+            if (canReadDirectly) {
+                cacheDir.listFiles { f -> f.isFile && f.name.endsWith(".deb") && f.length() > 0 }?.forEach { deb ->
+                    val dest = File(debTarget, deb.name)
+                    if (!dest.exists() || dest.length() != deb.length()) {
+                        runCatching { deb.copyTo(dest, overwrite = true) }
+                    }
+                }
+            } else if (TerminalRuntime.rootAvailable) {
                 val owner = appOwnerSpec(context)
                 val copyScript = """
                     ${AndroidBusyBox.discoveryScript()}
@@ -278,13 +294,6 @@ internal object LinuxOfflinePackageStore {
                     fi
                 """.trimIndent()
                 InstallerShellRunner.run(copyScript, 60, TerminalEnvironment.ANDROID, identity = "root")
-            } else if (!isRootfs && cacheDir.isDirectory) {
-                cacheDir.listFiles { f -> f.isFile && f.name.endsWith(".deb") && f.length() > 0 }?.forEach { deb ->
-                    val dest = File(debTarget, deb.name)
-                    if (!dest.exists() || dest.length() != deb.length()) {
-                        runCatching { deb.copyTo(dest, overwrite = true) }
-                    }
-                }
             }
             sealDebStore(context, distribution)
         }
@@ -386,8 +395,11 @@ internal object LinuxOfflinePackageStore {
      * 在 guest 内执行的 POSIX 脚本：将 /var/cache/apt/archives 中的 .deb 汇入本地仓并用 dpkg-deb 生成 Packages 索引。
      * 不依赖 dpkg-dev（dpkg-scanpackages），只用基础 Debian 自带工具即可工作。
      */
-    fun exportGuestDebsAndIndexScript(storeGuestRoot: String = GUEST_STORE_PATH): String = """
-        nexo_deb_dir=${shellQuote("$storeGuestRoot/apt/debian/debs")}
+    fun exportGuestDebsAndIndexScript(
+        storeGuestRoot: String = GUEST_STORE_PATH,
+        distribution: LinuxDistribution = LinuxDistribution.UBUNTU,
+    ): String = """
+        nexo_deb_dir=${shellQuote("$storeGuestRoot/apt/${distribution.wireName}/debs")}
         mkdir -p "${'$'}nexo_deb_dir" 2>/dev/null || true
         if [ -d "${'$'}nexo_deb_dir" ]; then
           for nexo_deb in /var/cache/apt/archives/*.deb; do
@@ -397,12 +409,15 @@ internal object LinuxOfflinePackageStore {
               cp -p "${'$'}nexo_deb" "${'$'}nexo_deb_dir/${'$'}nexo_base.tmp" 2>/dev/null && mv -f "${'$'}nexo_deb_dir/${'$'}nexo_base.tmp" "${'$'}nexo_deb_dir/${'$'}nexo_base" || rm -f "${'$'}nexo_deb_dir/${'$'}nexo_base.tmp"
             fi
           done
-          ${rebuildAptPackagesIndexScript(storeGuestRoot)}
+          ${rebuildAptPackagesIndexScript(storeGuestRoot, distribution)}
         fi
     """.trimIndent()
 
-    fun rebuildAptPackagesIndexScript(storeGuestRoot: String = GUEST_STORE_PATH): String = """
-        nexo_deb_dir=${shellQuote("$storeGuestRoot/apt/debian/debs")}
+    fun rebuildAptPackagesIndexScript(
+        storeGuestRoot: String = GUEST_STORE_PATH,
+        distribution: LinuxDistribution = LinuxDistribution.UBUNTU,
+    ): String = """
+        nexo_deb_dir=${shellQuote("$storeGuestRoot/apt/${distribution.wireName}/debs")}
         if [ -d "${'$'}nexo_deb_dir" ]; then
           nexo_pkg_tmp="${'$'}nexo_deb_dir/Packages.tmp.$$"
           : > "${'$'}nexo_pkg_tmp"

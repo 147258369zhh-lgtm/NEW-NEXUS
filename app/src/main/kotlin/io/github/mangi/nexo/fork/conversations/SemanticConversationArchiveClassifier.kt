@@ -7,14 +7,18 @@ import io.github.mangi.nexo.agent.model.AssistantStopReason
 import io.github.mangi.nexo.agent.model.ConversationArchiveClassification
 import io.github.mangi.nexo.agent.model.ConversationArchiveDecision
 import io.github.mangi.nexo.agent.model.ProviderClientFactory
+import io.github.mangi.nexo.agent.model.ProviderEvent
 import io.github.mangi.nexo.agent.model.ProviderRequest
 import io.github.mangi.nexo.agent.model.ProviderRequestPurpose
 import io.github.mangi.nexo.agent.model.SemanticArchiveCategory
-import io.github.mangi.nexo.agent.packages.PackageAiRegistry
 import io.github.mangi.nexo.agent.runtime.AgentRunController
+import io.github.mangi.nexo.agent.runtime.AgentRunMetricsStore
+import io.github.mangi.nexo.agent.runtime.AgentTokenUsage
+import io.github.mangi.nexo.agent.runtime.mergeCumulative
+import io.github.mangi.nexo.application.model.BackgroundLightSubtask
+import io.github.mangi.nexo.application.model.NexoModelCatalog
 import io.github.mangi.nexo.data.model.EmbeddedMagpieConnection
 import io.github.mangi.nexo.data.model.ReasoningEffort
-import io.github.mangi.nexo.data.repository.RuntimeConfigRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -46,10 +50,10 @@ internal class SemanticConversationArchiveClassifier(
         readCache(context, conversationId, lastActiveAt, messageCount)?.let { return it }
 
         val config = withContext(Dispatchers.IO) {
-            RuntimeConfigRepository.currentRuntimeConfig()
+            NexoModelCatalog.resolveBackgroundLightConfig(BackgroundLightSubtask.ARCHIVE_CLASSIFICATION)
         }
         val modelDecision = if (config != null && isEligibleModel(config)) {
-            classifyWithModel(config, title, messageCount, ageDays, excerpts)
+            classifyWithModel(context, conversationId, config, title, messageCount, ageDays, excerpts)
         } else {
             null
         }
@@ -62,10 +66,11 @@ internal class SemanticConversationArchiveClassifier(
     private fun isEligibleModel(config: AgentModelClient.ModelConfig): Boolean =
         !config.isEmbeddedLocalTextModel() &&
             config.openAiEndpointMode != EmbeddedMagpieConnection.MODE &&
-            config.openAiEndpointMode != EmbeddedMagpieConnection.GATEWAY_MODE &&
-            !PackageAiRegistry.isPackageProvider(config.providerId)
+            config.openAiEndpointMode != EmbeddedMagpieConnection.GATEWAY_MODE
 
     private suspend fun classifyWithModel(
+        context: Context,
+        conversationId: String,
         config: AgentModelClient.ModelConfig,
         title: String,
         messageCount: Int,
@@ -75,7 +80,7 @@ internal class SemanticConversationArchiveClassifier(
         if (!requestSlots.tryAcquire()) return null
         return try {
             withTimeoutOrNull(timeoutMs) {
-                complete(config, title, messageCount, ageDays, excerpts)
+                complete(context, conversationId, config, title, messageCount, ageDays, excerpts)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -87,6 +92,8 @@ internal class SemanticConversationArchiveClassifier(
     }
 
     private suspend fun complete(
+        context: Context,
+        conversationId: String,
         config: AgentModelClient.ModelConfig,
         title: String,
         messageCount: Int,
@@ -129,6 +136,8 @@ internal class SemanticConversationArchiveClassifier(
         }
         val controller = AgentRunController()
         val work = async(Dispatchers.IO) {
+            val startedNs = System.nanoTime()
+            var usage: AgentTokenUsage? = null
             val response = providerFor(restricted).complete(
                 ProviderRequest(
                     config = restricted,
@@ -138,6 +147,22 @@ internal class SemanticConversationArchiveClassifier(
                     contextOutputTokenCeiling = 160,
                 ),
                 controller,
+            ) { event ->
+                if (event is ProviderEvent.Usage) {
+                    usage = usage?.mergeCumulative(event.usage) ?: event.usage
+                }
+            }
+            val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
+            AgentRunMetricsStore.recordUtilityModelUsage(
+                operation = "archive_classification",
+                providerId = config.providerId,
+                modelId = config.model,
+                modelName = config.modelDisplayName.ifBlank { config.model },
+                usage = usage,
+                durationMs = elapsedMs,
+                succeeded = response.stopReason == AssistantStopReason.END_TURN,
+                context = context,
+                conversationId = conversationId,
             )
             val message = response.assistantMessage
             if (response.stopReason != AssistantStopReason.END_TURN) return@async null

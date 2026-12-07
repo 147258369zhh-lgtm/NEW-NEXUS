@@ -26,14 +26,28 @@ internal class StreamingGfmParserSession {
             isComplete = isComplete,
         )
         val root = parser.buildMarkdownTreeFromString(renderedSource)
-        // 引用式链接的定义可能出现在文末，只在终态整体解析一次；流式期间引用暂按原文显示。
-        val links = if (isComplete) LinkMap.buildLinkMap(root, renderedSource) else null
+        // Only build LinkMap on completion when reference link definitions actually exist;
+        // otherwise keep `null` so MarkdownDocumentBuilder preserves 100% of its block cache with zero completion hitch.
+        val links = if (isComplete && root.hasLinkDefinition()) {
+            LinkMap.buildLinkMap(root, renderedSource)
+        } else {
+            null
+        }
         return StreamingGfmSnapshot(
             originalSource = source,
             renderedSource = renderedSource,
             isComplete = isComplete,
             document = documentBuilder.build(root, renderedSource, links, style, source),
         )
+    }
+
+    private fun org.intellij.markdown.ast.ASTNode.hasLinkDefinition(): Boolean {
+        if (type == org.intellij.markdown.MarkdownElementTypes.LINK_DEFINITION) return true
+        for (child in children) {
+            if (child.type == org.intellij.markdown.MarkdownElementTypes.LINK_DEFINITION) return true
+            if (child.children.isNotEmpty() && child.hasLinkDefinition()) return true
+        }
+        return false
     }
 }
 
@@ -79,12 +93,9 @@ internal object StreamingGfmProjection {
     }
 
     private fun ambiguousTableStart(source: String): Int? {
-        val lines = source.toLineSlices()
-        if (lines.isEmpty()) return null
-
-        val blockStart = lines.indexOfLast { it.text.isBlank() }
-            .let { blankIndex -> if (blankIndex == -1) 0 else blankIndex + 1 }
-        val blockLines = lines.subList(blockStart, lines.size)
+        if (source.isEmpty()) return null
+        // 只需扫描最后一个空行之后的尾部段落，避免把整篇长文切分成数百个 LineSlice 对象。
+        val blockLines = trailingBlockLines(source)
         if (blockLines.isEmpty()) return null
 
         val confirmedTable = (1 until blockLines.size).any { index ->
@@ -110,22 +121,72 @@ internal object StreamingGfmProjection {
         }
     }
 
+    private fun trailingBlockLines(source: String): List<LineSlice> {
+        val reversed = ArrayList<LineSlice>(8)
+        var lineEnd = source.length
+        while (true) {
+            val nl = if (lineEnd > 0) source.lastIndexOf('\n', lineEnd - 1) else -1
+            val lineStart = if (nl < 0) 0 else nl + 1
+            val trimmedEnd = if (lineEnd > lineStart && source[lineEnd - 1] == '\r') lineEnd - 1 else lineEnd
+            if (isRangeBlank(source, lineStart, trimmedEnd)) break
+            reversed += LineSlice(start = lineStart, text = source.substring(lineStart, trimmedEnd))
+            if (nl < 0) break
+            lineEnd = nl
+        }
+        reversed.reverse()
+        return reversed
+    }
+
+    private fun isRangeBlank(source: String, start: Int, end: Int): Boolean {
+        for (i in start until end) {
+            if (!source[i].isWhitespace()) return false
+        }
+        return true
+    }
+
     private fun findOpenFence(source: String): Fence? {
         var openFence: Fence? = null
-        source.toLineSlices().forEach { line ->
-            val marker = line.fenceMarker() ?: return@forEach
-            val current = openFence
-            if (current == null) {
-                openFence = marker
-            } else if (
-                marker.marker == current.marker &&
-                marker.length >= current.length &&
-                marker.isClosing
-            ) {
-                openFence = null
+        var start = 0
+        val len = source.length
+        while (start <= len) {
+            val nl = source.indexOf('\n', start)
+            val rawEnd = if (nl < 0) len else nl
+            val end = if (rawEnd > start && source[rawEnd - 1] == '\r') rawEnd - 1 else rawEnd
+            val marker = fenceMarkerInRange(source, start, end)
+            if (marker != null) {
+                val current = openFence
+                if (current == null) {
+                    openFence = marker
+                } else if (
+                    marker.marker == current.marker &&
+                    marker.length >= current.length &&
+                    marker.isClosing
+                ) {
+                    openFence = null
+                }
             }
+            if (nl < 0) break
+            start = nl + 1
         }
         return openFence
+    }
+
+    private fun fenceMarkerInRange(source: String, start: Int, end: Int): Fence? {
+        var index = start
+        val maxIndent = (start + 4).coerceAtMost(end)
+        while (index < maxIndent && source[index] == ' ') index += 1
+        if (index - start > 3 || index >= end) return null
+        val marker = source[index]
+        if (marker != '`' && marker != '~') return null
+        var runEnd = index
+        while (runEnd < end && source[runEnd] == marker) runEnd += 1
+        val runLength = runEnd - index
+        if (runLength < 3) return null
+        return Fence(
+            marker = marker,
+            length = runLength,
+            isClosing = isRangeBlank(source, runEnd, end),
+        )
     }
 
     private fun findPendingLinkStart(source: String): Int? {
@@ -287,34 +348,6 @@ internal object StreamingGfmProjection {
             val withoutColons = cell.removePrefix(":").removeSuffix(":")
             withoutColons.length >= 3 && withoutColons.all { it == '-' }
         }
-    }
-
-    private fun String.toLineSlices(): List<LineSlice> {
-        val result = mutableListOf<LineSlice>()
-        var start = 0
-        for (index in indices) {
-            if (this[index] != '\n') continue
-            val end = if (index > start && this[index - 1] == '\r') index - 1 else index
-            result += LineSlice(start = start, text = substring(start, end))
-            start = index + 1
-        }
-        result += LineSlice(start = start, text = substring(start))
-        return result
-    }
-
-    private fun LineSlice.fenceMarker(): Fence? {
-        var index = 0
-        while (index < text.length && index < 4 && text[index] == ' ') index += 1
-        if (index > 3) return null
-        val marker = text.getOrNull(index)?.takeIf { it == '`' || it == '~' } ?: return null
-        val runLength = text.runLengthAt(index, marker)
-        if (runLength < 3) return null
-        val suffix = text.substring(index + runLength)
-        return Fence(
-            marker = marker,
-            length = runLength,
-            isClosing = suffix.isBlank(),
-        )
     }
 
     private data class LineSlice(

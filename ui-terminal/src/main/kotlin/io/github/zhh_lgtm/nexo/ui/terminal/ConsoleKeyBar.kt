@@ -51,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.zhh_lgtm.nexo.application.api.TerminalKey
 import io.github.zhh_lgtm.nexo.application.api.TerminalModifiers
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalNexoThemeTokens
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Icon
@@ -101,18 +102,33 @@ internal class ConsoleModifierKeys {
 }
 
 private sealed interface BarKey {
+    val stableKey: String
+
     data class Special(
         val key: TerminalKey,
         val label: String? = null,
         val icon: ImageVector? = null,
         val iconRotation: Float = 0f,
         val repeatable: Boolean = false,
-    ) : BarKey
+    ) : BarKey {
+        override val stableKey: String get() = "special:${key.name}"
+    }
 
-    data class Symbol(val text: String) : BarKey
-    data object Ctrl : BarKey
-    data object Alt : BarKey
-    data object Paste : BarKey
+    data class Symbol(val text: String) : BarKey {
+        override val stableKey: String get() = "symbol:$text"
+    }
+
+    data object Ctrl : BarKey {
+        override val stableKey: String get() = "ctrl"
+    }
+
+    data object Alt : BarKey {
+        override val stableKey: String get() = "alt"
+    }
+
+    data object Paste : BarKey {
+        override val stableKey: String get() = "paste"
+    }
 }
 
 /** 常用键在前，首屏覆盖 TUI 导航所需的 Esc、Tab、修饰键、方向键与回车。 */
@@ -139,7 +155,6 @@ private val BAR_KEYS: List<BarKey> = listOf(
 
 private val KEY_HEIGHT = 36.dp
 private val KEY_MIN_WIDTH = 40.dp
-private val KEY_CORNER = 10.dp
 private const val REPEAT_DELAY_MS = 380L
 private const val REPEAT_INTERVAL_MS = 55L
 
@@ -168,7 +183,8 @@ internal fun ConsoleKeyBar(
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
-    val fadeColor = MiuixTheme.colorScheme.surface
+    val themeTokens = LocalNexoThemeTokens.current
+    val fadeColor = themeTokens.surface.canvas
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -183,7 +199,7 @@ internal fun ConsoleKeyBar(
             contentPadding = PaddingValues(horizontal = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            items(BAR_KEYS) { key ->
+            items(items = BAR_KEYS, key = { it.stableKey }) { key ->
                 when (key) {
                     is BarKey.Special -> KeyCap(
                         label = key.label,
@@ -224,9 +240,9 @@ internal fun ConsoleKeyBar(
         Box(
             modifier = Modifier
                 .padding(horizontal = 2.dp)
-                .width(0.5.dp)
+                .width(themeTokens.border.dividerThickness)
                 .height(20.dp)
-                .background(MiuixTheme.colorScheme.dividerLine),
+                .background(themeTokens.border.dividerColor),
         )
         KeyCap(
             icon = if (keyboardVisible) Icons.Rounded.KeyboardHide else Icons.Rounded.Keyboard,
@@ -253,13 +269,14 @@ private fun KeyCap(
     onLongPress: (() -> Unit)? = null,
 ) {
     val colors = MiuixTheme.colorScheme
+    val themeTokens = LocalNexoThemeTokens.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val currentOnPress by rememberUpdatedState(onPress)
     val currentOnLongPress by rememberUpdatedState(onLongPress)
     var pressed by remember { mutableStateOf(false) }
 
-    val idle = if (subtle) Color.Transparent else colors.surfaceContainer
+    val idle = if (subtle) Color.Transparent else themeTokens.surface.control
     val background by animateColorAsState(
         targetValue = when {
             sticky == StickyModifier.LOCKED -> colors.primary
@@ -279,7 +296,7 @@ private fun KeyCap(
         modifier = modifier
             .height(KEY_HEIGHT)
             .widthIn(min = KEY_MIN_WIDTH)
-            .squircleBackground(background, KEY_CORNER)
+            .squircleBackground(background, themeTokens.radius.xs)
             .semantics {
                 role = Role.Button
                 this.contentDescription = contentDescription

@@ -18,22 +18,24 @@ internal object AgentTokenPriceStore {
         emitAll(AgentMetricsDatabase.get(context).dao().pricesFlow())
     }.flowOn(Dispatchers.IO)
 
-    /** Called on the execution worker before the model attempt, never by a Service constructor. */
-    fun resolve(context: Context, providerId: String, modelId: String): AgentTokenPrice? =
-        kotlinx.coroutines.runBlocking(Dispatchers.IO) {
-            ensureOfficialSeeds(context)
-            val stored = AgentMetricsDatabase.get(context).dao().price(providerId, modelId)?.price
-            if (stored != null && !stored.revision.startsWith("official:")) return@runBlocking stored
-            if (isTombstoned(context, providerId, modelId)) return@runBlocking null
-            AgentDeepSeekPriceSchedule.currentPrice(context, providerId, modelId) ?: stored ?: run {
-                val repository = io.github.mangi.nexo.data.repository.ProviderRepository
-                if (!repository.isInitialized()) return@run null
-                val provider = repository.providerById(providerId) ?: return@run null
-                if (!io.github.mangi.nexo.data.repository.RelayAccountInfo.supports(provider)) return@run null
-                val wireId = provider.models.firstOrNull { it.id == modelId }?.modelId ?: modelId
-                io.github.mangi.nexo.data.repository.CommunityCatalogRepository.referencePrice(context, wireId)
+    /** Called on the execution worker / IO dispatcher before the model attempt, never on Main. */
+    fun resolve(context: Context, providerId: String, modelId: String): AgentTokenPrice? {
+        ensureOfficialSeeds(context)
+        CustomPriceScheduleStore.resolveNow(context, providerId, modelId)?.let { return it }
+        val stored = AgentMetricsDatabase.get(context).dao().price(providerId, modelId)?.price
+        if (stored != null && !stored.revision.startsWith("official:")) return stored
+        if (isTombstoned(context, providerId, modelId)) return null
+        return AgentDeepSeekPriceSchedule.currentPrice(context, providerId, modelId) ?: stored ?: run {
+            val repository = io.github.mangi.nexo.data.repository.ProviderRepository
+            val wireId = if (repository.isInitialized()) {
+                val provider = repository.providerByIdSync(providerId)
+                provider?.models?.firstOrNull { it.id == modelId || it.modelId == modelId }?.modelId ?: modelId
+            } else {
+                modelId
             }
+            io.github.mangi.nexo.data.repository.CommunityCatalogRepository.referencePrice(context, wireId)
         }
+    }
 
     suspend fun save(context: Context, providerId: String, modelId: String, price: AgentTokenPrice) = withContext(Dispatchers.IO) {
         require(providerId.isNotBlank() && providerId.length <= 128 && modelId.isNotBlank() && modelId.length <= 128)
@@ -45,27 +47,23 @@ internal object AgentTokenPriceStore {
         check(tombstones(context).edit().putBoolean(tombstoneKey(providerId, modelId), true).commit()) {
             "PRICE_TOMBSTONE_UNAVAILABLE"
         }
+        CustomPriceScheduleStore.remove(context, providerId, modelId)
         AgentMetricsDatabase.get(context).dao().deletePrice(providerId, modelId)
     }
 
     @Synchronized private fun ensureOfficialSeeds(context: Context) {
         if (!seeded.compareAndSet(false, true)) return
         try {
-            val seed = {
-                val dao = AgentMetricsDatabase.get(context).dao()
-                val removed = tombstones(context)
-                AgentOfficialPriceCatalog.entries.forEach { entry ->
-                    if (removed.getBoolean(tombstoneKey(entry.providerId, entry.modelId), false)) return@forEach
-                    val existing = dao.price(entry.providerId, entry.modelId)?.price
-                    val official = AgentOfficialPriceCatalog.asTokenPrice(entry)
-                    if (existing == null || existing.revision.startsWith("official:") && existing != official) {
-                        dao.putPrice(AgentTokenPriceEntity(entry.providerId, entry.modelId, official))
-                    }
+            val dao = AgentMetricsDatabase.get(context).dao()
+            val removed = tombstones(context)
+            AgentOfficialPriceCatalog.entries.forEach { entry ->
+                if (removed.getBoolean(tombstoneKey(entry.providerId, entry.modelId), false)) return@forEach
+                val existing = dao.price(entry.providerId, entry.modelId)?.price
+                val official = AgentOfficialPriceCatalog.asTokenPrice(entry)
+                if (existing == null || existing.revision.startsWith("official:") && existing != official) {
+                    dao.putPrice(AgentTokenPriceEntity(entry.providerId, entry.modelId, official))
                 }
             }
-            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
-                kotlinx.coroutines.runBlocking(Dispatchers.IO) { seed() }
-            } else seed()
         } catch (failure: Throwable) {
             seeded.set(false)
             throw failure

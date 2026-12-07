@@ -16,6 +16,8 @@ import android.os.Build
 import android.os.Parcelable
 import android.os.SystemClock
 import io.github.mangi.nexo.config.Prefs
+import io.github.mangi.nexo.hook.HookCircuitGuards
+import io.github.zhh_lgtm.nexo.kernel.api.HookModuleId
 import io.github.libxposed.api.XposedModule
 import org.json.JSONObject
 import java.io.File
@@ -86,19 +88,21 @@ internal object ColorDirectHooks {
             return
         }
 
-        hooks.intercept(
+        hooks.interceptGuarded(
+            moduleId = HookModuleId.BREENO_TAKEOVER,
             id = "colordirect.collect-info",
             executable = method,
-            description = "CollectInfoActivity Intent 处理入口"
+            description = "CollectInfoActivity Intent 处理入口",
+            guard = HookCircuitGuards.colorDirect,
         ) { chain ->
             // 开关关闭则走原双指识屏逻辑。
             if (!Prefs.isEnabled(Prefs.Keys.DOUBLE_FINGER_CIRCLE_TO_SEARCH)) {
-                return@intercept chain.proceed()
+                return@interceptGuarded chain.proceed()
             }
             val activity = chain.getThisObject() as? Activity
             val intent = chain.getArg(0) as? Intent
             if (activity == null || !isDoubleFingerCollectIntent(intent, startInfoClass)) {
-                return@intercept chain.proceed()
+                return@interceptGuarded chain.proceed()
             }
 
             if (tryStartNexoAssistant(activity, logger)) {

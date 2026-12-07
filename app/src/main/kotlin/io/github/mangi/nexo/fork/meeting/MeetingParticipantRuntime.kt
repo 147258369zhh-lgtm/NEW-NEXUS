@@ -10,6 +10,9 @@ import io.github.mangi.nexo.data.model.ModelCandidatePurpose
 import io.github.mangi.nexo.data.repository.ResolvedSubagentConfig
 import io.github.mangi.nexo.data.repository.RuntimeConfigRepository
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
+
 /** Meeting orchestration shapes tasks; this port resolves models and uses the shared Runtime. */
 internal interface MeetingParticipantRuntime {
     suspend fun configuration(
@@ -21,6 +24,14 @@ internal interface MeetingParticipantRuntime {
         estimatedInputTokens: Int = 0,
     ): ResolvedSubagentConfig
     fun execute(context: Context, request: AgentRuntimeWire.RunRequest, onEvent: (AgentEvent) -> Unit): AgentRuntimeWire.RunResult
+    suspend fun executeSuspend(
+        context: Context,
+        request: AgentRuntimeWire.RunRequest,
+        onEvent: (AgentEvent) -> Unit,
+    ): AgentRuntimeWire.RunResult = runInterruptible(Dispatchers.IO) { execute(context, request, onEvent) }
+    suspend fun cancel(context: Context, runId: String) {
+        AgentRuntimeClient(context.applicationContext, AndroidAgentLogger).cancelRunSuspend(runId)
+    }
     fun acknowledge(context: Context, runId: String): Boolean = false
 }
 
@@ -32,7 +43,7 @@ internal object DefaultMeetingParticipantRuntime : MeetingParticipantRuntime {
         requiresVision: Boolean,
         estimatedInputTokens: Int,
     ): ResolvedSubagentConfig {
-        val primary = RuntimeConfigRepository.currentRuntimeConfig()
+        val primary = io.github.mangi.nexo.application.model.NexoModelCatalog.currentPrimaryRuntimeConfig()
             ?: io.github.mangi.nexo.agent.model.AgentModelClient.loadConfig()
         return RuntimeConfigRepository.subagentRuntimeConfig(
             primaryConfig = primary,
@@ -49,6 +60,17 @@ internal object DefaultMeetingParticipantRuntime : MeetingParticipantRuntime {
 
     override fun execute(context: Context, request: AgentRuntimeWire.RunRequest, onEvent: (AgentEvent) -> Unit) =
         AgentExecutionPort.run(context.applicationContext, request, onEvent)
+
+    override suspend fun executeSuspend(
+        context: Context,
+        request: AgentRuntimeWire.RunRequest,
+        onEvent: (AgentEvent) -> Unit,
+    ): AgentRuntimeWire.RunResult =
+        AgentExecutionPort.runSuspend(context.applicationContext, request, onEvent)
+
+    override suspend fun cancel(context: Context, runId: String) {
+        AgentRuntimeClient(context.applicationContext, AndroidAgentLogger).cancelRunSuspend(runId)
+    }
 
     override fun acknowledge(context: Context, runId: String): Boolean =
         AgentRuntimeClient(context.applicationContext, AndroidAgentLogger).ackResult(runId)

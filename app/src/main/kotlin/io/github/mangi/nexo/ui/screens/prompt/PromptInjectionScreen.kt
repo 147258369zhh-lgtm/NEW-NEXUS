@@ -4,23 +4,30 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Face
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SupportAgent
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
@@ -57,12 +64,13 @@ import io.github.mangi.nexo.ui.components.NexoStatusTone
 import io.github.mangi.nexo.ui.components.MiuixDialogActions
 import io.github.mangi.nexo.ui.components.MiuixScaffoldPage
 import io.github.mangi.nexo.ui.components.NexoSettingsTabs
-import io.github.mangi.nexo.ui.components.nexoCardSurface
+import io.github.mangi.nexo.ui.navigation.EntryBackHandler
 import io.github.mangi.nexo.ui.pages.providers.TagChip
 import io.github.mangi.nexo.ui.screens.skills.BoundaryToolsScreen
+import io.github.zhh_lgtm.nexo.ui.foundation.LocalNexoThemeTokens
+import io.github.zhh_lgtm.nexo.ui.foundation.NexoHairlineDivider
 import kotlinx.coroutines.launch
 import io.github.mangi.nexo.ui.components.NexoSettingsCard as Card
-import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import io.github.mangi.nexo.ui.components.NexoIconButton as IconButton
 import io.github.mangi.nexo.ui.components.NexoSettingsSmallTitle as SmallTitle
@@ -70,7 +78,6 @@ import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import io.github.mangi.nexo.ui.components.NexoTextButton as TextButton
 import io.github.mangi.nexo.ui.components.NexoTextField as TextField
-import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import io.github.mangi.nexo.ui.components.NexoWindowDialog as WindowDialog
 import org.json.JSONObject
@@ -203,6 +210,19 @@ internal fun PromptInjectionScreen(
         }
     }
 
+    EntryBackHandler(enabled = page != PromptPage.Library) {
+        page = when (val current = page) {
+            is PromptPage.Editor -> if (current.fromAudit) PromptPage.Audit else PromptPage.Library
+            is PromptPage.Picker -> if (current.target.type == PromptScopeType.GLOBAL) {
+                tab = TAB_BINDINGS
+                PromptPage.Library
+            } else {
+                PromptPage.Targets(current.target.type)
+            }
+            else -> PromptPage.Library
+        }
+    }
+
     when (val current = page) {
         PromptPage.Library -> libraryStateHolder.SaveableStateProvider("prompt-library") { PromptLibraryScaffold(
             store = store,
@@ -331,25 +351,46 @@ private fun PromptLibraryScaffold(
         },
     ) {
         if (tab == TAB_GOVERNANCE) item(key = "behavior_modules") {
-            Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-                DetailListRow(title = "真实工具边界", subtitle = "在此编辑全局结构化权限；与本轮、Agent 及审批策略取交集",
-                    icon = Icons.Rounded.Public, onClick = onOpenBoundary)
-                DetailListRow(title = "本轮生效记录", subtitle = "查看实际请求的来源、阶段、位置、继承、预算省略与公开工具",
-                    icon = Icons.Rounded.Description, onClick = onOpenAudit)
-                DetailListRow(title = "组装预览", subtitle = "选择模型、范围对象与阶段，查看完整片段及省略原因，不调用模型",
-                    icon = Icons.Rounded.Description, onClick = onOpenPreview)
+            val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
+            Card(Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 6.dp)) {
+                DetailListRow(
+                    title = "真实工具边界",
+                    subtitle = "编辑全局结构化权限（亦可在「安全、权限与设备」直接进入）；与本轮、Agent 及审批策略取交集",
+                    icon = Icons.Rounded.Shield,
+                    tone = NexoIconTone.RISK,
+                    onClick = onOpenBoundary,
+                )
+                NexoHairlineDivider(startInset = 56.dp, endInset = 14.dp)
+                DetailListRow(
+                    title = "本轮生效记录",
+                    subtitle = "查看实际请求的来源、阶段、位置、继承、预算省略与公开工具",
+                    icon = Icons.Rounded.History,
+                    tone = NexoIconTone.SYSTEM,
+                    onClick = onOpenAudit,
+                )
+                NexoHairlineDivider(startInset = 56.dp, endInset = 14.dp)
+                DetailListRow(
+                    title = "组装预览",
+                    subtitle = "选择模型、范围对象与阶段，查看完整片段及省略原因，不调用模型",
+                    icon = Icons.Rounded.Visibility,
+                    tone = NexoIconTone.TOOL,
+                    onClick = onOpenPreview,
+                )
             }
         }
         if (store.status != null) {
             item(key = "prompt_status") {
                 PromptInlineStatus(
                     text = store.status.orEmpty(),
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(
+                        horizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal,
+                        vertical = 4.dp,
+                    ),
                 )
             }
         }
         if (tab == TAB_TEMPLATES) item(key = "prompt_library_hero") {
-            PromptLibraryHero(store = store, onCreate = onCreate)
+            PromptLibraryHero(store = store)
         }
         when (tab) {
             TAB_TEMPLATES -> templateLibraryItems(
@@ -436,13 +477,14 @@ private fun LazyListScope.templateLibraryItems(
 
     if (store.config.templates.isNotEmpty() || query.isNotBlank()) {
         item(key = "prompt_search") {
+            val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
             TextField(
                 value = query,
                 onValueChange = { onQueryChange(it.take(120)) },
                 label = stringResource(R.string.prompt_injection_search_templates),
                 useLabelAsPlaceholder = true,
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 4.dp),
             )
         }
     }
@@ -465,7 +507,10 @@ private fun LazyListScope.templateLibraryItems(
         item(key = "prompt_loading") {
             PromptInlineStatus(
                 text = stringResource(R.string.prompt_injection_loading),
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.padding(
+                    horizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal,
+                    vertical = 8.dp,
+                ),
             )
         }
     } else {
@@ -477,7 +522,7 @@ private fun LazyListScope.templateLibraryItems(
                     stringResource(R.string.prompt_injection_search_empty)
                 },
                 summary = stringResource(R.string.prompt_injection_empty_summary),
-                icon = Icons.Rounded.Description,
+                icon = Icons.Rounded.Tune,
                 action = if (query.isBlank()) {
                     {
                         TextButton(
@@ -494,19 +539,15 @@ private fun LazyListScope.templateLibraryItems(
 }
 
 @Composable
-private fun PromptLibraryHero(store: PromptInjectionUiStore, onCreate: () -> Unit) {
+private fun PromptLibraryHero(store: PromptInjectionUiStore) {
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
     val report = store.analyzeLibrary()
     val enabled = store.config.templates.count { it.enabled }
     val issues = report.errors.size + report.warnings.size
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
-            ,
-        colors = CardDefaults.defaultColors(
-            color = MiuixTheme.colorScheme.surfaceContainer,
-            contentColor = MiuixTheme.colorScheme.onSurface,
-        ),
+            .padding(horizontal = pageHorizontal, vertical = 6.dp),
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 15.dp),
@@ -517,19 +558,19 @@ private fun PromptLibraryHero(store: PromptInjectionUiStore, onCreate: () -> Uni
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 NexoIconTile(
-                    icon = Icons.Rounded.Description,
+                    icon = Icons.Rounded.Tune,
                     tone = NexoIconTone.AUTOMATION,
                     size = 42.dp,
                     glyphSize = 22.dp,
                 )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
-                        "行为方案",
+                        "指令模板",
                         style = MiuixTheme.textStyles.title3,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        "集中配置身份、职责与规则，按范围和阶段应用",
+                        "集中配置系统、Developer、历史深度与前后置指令，按范围和阶段应用",
                         style = MiuixTheme.textStyles.footnote1,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
@@ -555,85 +596,7 @@ private fun PromptLibraryHero(store: PromptInjectionUiStore, onCreate: () -> Uni
                 TagChip("${store.boundScopeCount()} 个作用域")
                 TagChip(if (issues == 0) "结构检查通过" else "$issues 项检查")
             }
-            if (store.config.templates.isEmpty()) {
-                TextButton(text = "新建第一条指令", onClick = onCreate)
-            }
         }
-    }
-}
-
-@Composable
-private fun PromptOverviewCard(store: PromptInjectionUiStore) {
-    val colors = MiuixTheme.colorScheme
-    Card(
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-        colors = CardDefaults.defaultColors(
-            color = colors.secondaryContainer.copy(alpha = 0.32f),
-            contentColor = colors.onSurface,
-        ),
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                PromptIconBadge(Icons.Rounded.Description)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = stringResource(R.string.prompt_injection_overview_title),
-                        style = MiuixTheme.textStyles.body1,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = stringResource(R.string.prompt_injection_overview_note),
-                        style = MiuixTheme.textStyles.body2,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
-                }
-            }
-            FlowRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .squircleSurface(colors.surfaceContainer.copy(alpha = 0.7f), 12.dp)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                PromptStat(
-                    value = store.config.templates.size.toString(),
-                    label = stringResource(R.string.prompt_injection_stat_templates),
-                )
-                PromptStat(
-                    value = store.config.templates.count(PromptTemplate::enabled).toString(),
-                    label = stringResource(R.string.prompt_injection_stat_enabled),
-                )
-                PromptStat(
-                    value = store.boundScopeCount().toString(),
-                    label = stringResource(R.string.prompt_injection_stat_scopes),
-                )
-                PromptStat(
-                    value = promptCount(store.enabledCharacterCount()),
-                    label = stringResource(R.string.prompt_injection_stat_chars),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun PromptStat(value: String, label: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-        Text(
-            text = value,
-            style = MiuixTheme.textStyles.title3,
-            fontWeight = FontWeight.SemiBold,
-            color = MiuixTheme.colorScheme.onSurface,
-        )
-        Text(
-            text = label,
-            style = MiuixTheme.textStyles.footnote2,
-            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-        )
     }
 }
 
@@ -647,26 +610,22 @@ private fun PromptTemplateCard(
     onDelete: () -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
     Card(
         modifier = Modifier
-            .padding(horizontal = 16.dp, vertical = 4.dp)
-            ,
-        colors = CardDefaults.defaultColors(
-            color = if (template.enabled) {
-                colors.secondaryContainer.copy(alpha = 0.42f)
-            } else {
-                colors.surfaceContainer.copy(alpha = 0.74f)
-            },
-            contentColor = colors.onSurface,
-        ),
+            .fillMaxWidth()
+            .padding(horizontal = pageHorizontal, vertical = 4.dp),
         onClick = onEdit,
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                PromptIconBadge(Icons.Rounded.Description)
+                PromptIconBadge(
+                    icon = Icons.Rounded.Layers,
+                    tone = if (template.enabled) NexoIconTone.MODEL else NexoIconTone.DATA,
+                )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
                         text = template.name.ifBlank {
@@ -696,17 +655,19 @@ private fun PromptTemplateCard(
                 else if (enabled.any { it.stages.isEmpty() }) "所有阶段"
                 else enabled.flatMap { it.stages }.distinct().joinToString(" · ") { it.title }
             }
-            Text("$stages · ${template.blocks.size} 条指令 · ${boundLabels.size} 处应用",
-                style = MiuixTheme.textStyles.footnote2, color = colors.onSurfaceVariantSummary,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                IconButton(onClick = onEdit) {
-                    Icon(Icons.Rounded.Edit, contentDescription = stringResource(R.string.prompt_injection_edit))
-                }
+                Text(
+                    "$stages · ${template.blocks.size} 条指令 · ${boundLabels.size} 处应用",
+                    style = MiuixTheme.textStyles.footnote2,
+                    color = colors.onSurfaceVariantSummary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
                 IconButton(onClick = onDuplicate) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = stringResource(R.string.prompt_injection_duplicate))
                 }
@@ -738,23 +699,22 @@ private fun LazyListScope.governanceItems(store: PromptInjectionUiStore) {
         )
     }
     item(key = "prompt_governance_issues") {
+        val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
         SmallTitle("检查结果")
-        Card(
-            Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
-                ,
-            colors = CardDefaults.defaultColors(MiuixTheme.colorScheme.surfaceContainer, MiuixTheme.colorScheme.onSurface),
-        ) {
+        Card(Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 4.dp)) {
             val visible = report.issues
                 .sortedBy { it.level.ordinal }
                 .take(8)
             if (visible.isEmpty()) {
                 DetailListRow(
                     title = "未发现结构问题",
-                    subtitle = "指令将按全局、模型、角色、会话和子 Agent 等作用域逐层装配。",
-                    icon = Icons.Rounded.Description,
+                    subtitle = "指令将按全局、服务商、模型、项目、角色、会话和子 Agent 等作用域逐层装配。",
+                    icon = Icons.Rounded.CheckCircle,
+                    tone = NexoIconTone.SYSTEM,
                 )
             } else {
-                visible.forEach { issue ->
+                visible.forEachIndexed { idx, issue ->
+                    if (idx > 0) NexoHairlineDivider(startInset = 56.dp, endInset = 14.dp)
                     DetailListRow(
                         title = when (issue.level) {
                             PromptIssueLevel.ERROR -> "阻断"
@@ -763,9 +723,14 @@ private fun LazyListScope.governanceItems(store: PromptInjectionUiStore) {
                         },
                         subtitle = issue.message,
                         icon = when (issue.level) {
-                            PromptIssueLevel.ERROR -> Icons.Rounded.DeleteOutline
-                            PromptIssueLevel.WARNING -> Icons.Rounded.Public
-                            PromptIssueLevel.INFO -> Icons.Rounded.Description
+                            PromptIssueLevel.ERROR -> Icons.Rounded.ErrorOutline
+                            PromptIssueLevel.WARNING -> Icons.Rounded.WarningAmber
+                            PromptIssueLevel.INFO -> Icons.Rounded.Info
+                        },
+                        tone = when (issue.level) {
+                            PromptIssueLevel.ERROR -> NexoIconTone.RISK
+                            PromptIssueLevel.WARNING -> NexoIconTone.AUTOMATION
+                            PromptIssueLevel.INFO -> NexoIconTone.MODEL
                         },
                     )
                 }
@@ -775,28 +740,28 @@ private fun LazyListScope.governanceItems(store: PromptInjectionUiStore) {
     item(key = "prompt_governance_pipeline") {
         SmallTitle("装配顺序")
         PromptSectionNote(
-            "固定安全与工具合同 → 全局 → 模型 → 会议室 → 角色 → 子 Agent → 自动化 → 会话 → 参与者 → 当前用户输入。" +
+            "固定安全与工具合同 → 全局 → 服务商 → 模型 → 项目 → 会议室 → 角色 → 子 Agent → 自动化 → 会话 → 参与者 → 当前用户输入。" +
                 "越具体的范围只能调整表达和工作重点，不能增加 Root、文件、网络或工具权限。",
         )
     }
     item(key = "prompt_governance_channels") {
+        val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
         SmallTitle("覆盖通道")
-        Card(
-            Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
-                ,
-            colors = CardDefaults.defaultColors(MiuixTheme.colorScheme.surfaceContainer, MiuixTheme.colorScheme.onSurface),
-        ) {
-            listOf(
-                "普通对话" to "会话级指令、角色指令和模型指令共同生效",
-                "会议室" to "主持人与参与者可分别绑定，不混用身份",
-                "子 Agent" to "按 Profile 继承并可追加独立指令",
-                "角色与剧情" to "角色卡主指令、后置规则和世界书分开记录",
-                "自动任务" to "任务触发时只加载该自动化作用域指令",
-            ).forEach { (title, summary) ->
+        Card(Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 4.dp)) {
+            val channels = listOf(
+                Triple("普通对话", "会话级指令、角色指令、服务商与模型指令共同生效", Icons.Rounded.Forum to NexoIconTone.MODEL),
+                Triple("会议室", "主持人与参与者可分别绑定，不混用身份", Icons.Rounded.Groups to NexoIconTone.SYSTEM),
+                Triple("子 Agent", "按 Profile 继承并可追加独立指令", Icons.Rounded.SupportAgent to NexoIconTone.TOOL),
+                Triple("角色与剧情", "角色卡主指令、后置规则和世界书分开记录", Icons.Rounded.Face to NexoIconTone.MEMORY),
+                Triple("自动任务", "任务触发时只加载该自动化作用域指令", Icons.Rounded.Schedule to NexoIconTone.AUTOMATION),
+            )
+            channels.forEachIndexed { idx, (title, summary, iconPair) ->
+                if (idx > 0) NexoHairlineDivider(startInset = 56.dp, endInset = 14.dp)
                 DetailListRow(
                     title = title,
                     subtitle = summary,
-                    icon = Icons.Rounded.Description,
+                    icon = iconPair.first,
+                    tone = iconPair.second,
                 )
             }
         }
@@ -806,14 +771,9 @@ private fun LazyListScope.governanceItems(store: PromptInjectionUiStore) {
 @Composable
 private fun CardMaterialMetric(title: String, value: String, summary: String, warning: Boolean) {
     val colors = MiuixTheme.colorScheme
+    val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
     Card(
-        modifier = Modifier
-            .padding(horizontal = 16.dp, vertical = 6.dp)
-            ,
-        colors = CardDefaults.defaultColors(
-            color = (if (warning) colors.secondaryContainer else colors.surfaceContainer).copy(alpha = 0.42f),
-            contentColor = colors.onSurface,
-        ),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 6.dp),
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -837,14 +797,9 @@ private fun LazyListScope.bindingOverviewItems(
     onOpenGlobal: () -> Unit,
 ) {
     item(key = "binding_overview") {
-        val colors = MiuixTheme.colorScheme
+        val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
         Card(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                ,
-            colors = CardDefaults.defaultColors(
-                color = colors.secondaryContainer.copy(alpha = 0.28f),
-                contentColor = colors.onSurface,
-            ),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 6.dp),
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -866,22 +821,19 @@ private fun LazyListScope.bindingOverviewItems(
     item(key = "binding_priority") {
         Column {
             SmallTitle(stringResource(R.string.prompt_injection_priority_title))
-            PromptSectionNote("全局 → 模型 → 会议 → 角色 → 子 Agent → 自动任务 → 会话 → 成员/主持。相同方案仅注入一次；具体范围优先分配完整指令块预算。明确替换或停用仅控制模板继承，当前用户要求和运行时合同仍优先；结构检查不能裁决自由文本的语义冲突。")
+            PromptSectionNote("全局 → 服务商 → 模型 → 项目 → 会议 → 角色 → 子 Agent → 自动任务 → 会话 → 成员/主持。相同指令模板仅注入一次；具体范围优先分配完整指令块预算。明确替换或停用仅控制模板继承，当前用户要求和运行时合同仍优先；结构检查不能裁决自由文本的语义冲突。")
         }
     }
     item(key = "binding_global") {
+        val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
         Column {
             SmallTitle(stringResource(R.string.prompt_injection_global))
-            Card(
-                Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
-                    ,
-                colors = CardDefaults.defaultColors(MiuixTheme.colorScheme.surfaceContainer, MiuixTheme.colorScheme.onSurface),
-                onClick = onOpenGlobal,
-            ) {
+            Card(Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 4.dp)) {
                 DetailListRow(
                     title = stringResource(R.string.prompt_injection_global),
                     subtitle = stringResource(R.string.prompt_injection_global_summary),
                     icon = Icons.Rounded.Public,
+                    tone = NexoIconTone.SYSTEM,
                     value = store.bindingFor(PromptTarget.GLOBAL)?.let { binding ->
                         store.template(binding.templateId)?.name
                             ?: stringResource(R.string.prompt_injection_missing_template)
@@ -892,7 +844,9 @@ private fun LazyListScope.bindingOverviewItems(
         }
     }
     val editableScopes = listOf(
+        PromptScopeType.PROVIDER,
         PromptScopeType.MODEL,
+        PromptScopeType.PROJECT,
         PromptScopeType.CONVERSATION,
         PromptScopeType.SUBAGENT,
         PromptScopeType.MEETING,
@@ -901,21 +855,20 @@ private fun LazyListScope.bindingOverviewItems(
         PromptScopeType.AUTOMATION,
     )
     item(key = "binding_scopes") {
+        val pageHorizontal = LocalNexoThemeTokens.current.spacing.pageHorizontal
         Column {
             SmallTitle(stringResource(R.string.prompt_injection_scope_targets))
-            Card(
-                Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
-                    ,
-                colors = CardDefaults.defaultColors(MiuixTheme.colorScheme.surfaceContainer, MiuixTheme.colorScheme.onSurface),
-            ) {
-                editableScopes.forEach { type ->
+            Card(Modifier.fillMaxWidth().padding(horizontal = pageHorizontal, vertical = 4.dp)) {
+                editableScopes.forEachIndexed { idx, type ->
+                    if (idx > 0) NexoHairlineDivider(startInset = 56.dp, endInset = 14.dp)
                     val targets = store.targets(type)
                     val bound = targets.count { store.bindingFor(it.target) != null }
                     DetailListRow(
-                        title = stringResource(type.titleRes()),
+                        title = type.titleText(),
                         subtitle = when (type) {
+                            PromptScopeType.PROVIDER -> "作用于该服务商下的全部模型，优先级介于全局与单模型之间。"
                             PromptScopeType.MODEL -> stringResource(R.string.prompt_injection_scope_model_summary)
-                            PromptScopeType.PROJECT -> "旧归档范围，不参与新的运行"
+                            PromptScopeType.PROJECT -> "绑定一个项目空间，对该项目下的请求生效。"
                             PromptScopeType.CONVERSATION -> stringResource(R.string.prompt_injection_scope_conversation_summary)
                             PromptScopeType.SUBAGENT -> stringResource(R.string.prompt_injection_scope_subagent_summary)
                             PromptScopeType.MEETING -> stringResource(R.string.prompt_injection_scope_meeting_summary)
@@ -925,6 +878,7 @@ private fun LazyListScope.bindingOverviewItems(
                             else -> ""
                         },
                         icon = type.icon(),
+                        tone = type.iconTone(),
                         value = stringResource(R.string.prompt_injection_scope_count, targets.size, bound),
                         onClick = { onOpenTargets(type) },
                     )

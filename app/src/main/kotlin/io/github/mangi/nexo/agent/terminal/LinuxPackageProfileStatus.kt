@@ -26,23 +26,14 @@ internal fun linuxProfileChecks(profile: LinuxPackageProfile, distribution: Linu
     val declared = profile.spec(distribution).checks
     if (declared.isNotEmpty()) return declared
     return when (profile.id) {
-        "python" -> if (distribution == LinuxDistribution.DEBIAN) {
-            listOf(
-                LinuxPackageCheck("uv", "uv --version"),
-                LinuxPackageCheck("python3", linuxPythonNativeProbe()),
-            )
-        } else {
-            listOf(LinuxPackageCheck("uv", "uv --version"), LinuxPackageCheck("python3", "python3 --version"))
-        }
-        "node" -> if (distribution == LinuxDistribution.DEBIAN) {
-            listOf(
-                LinuxPackageCheck("node", "node --version"),
-                LinuxPackageCheck("npm", "npm --version"),
-                LinuxPackageCheck("g++", linuxNodeNativeToolchainProbe()),
-            )
-        } else {
-            listOf(LinuxPackageCheck("node", "node --version"), LinuxPackageCheck("npm", "npm --version"))
-        }
+        "python" -> listOf(
+            LinuxPackageCheck("uv", "uv --version"),
+            LinuxPackageCheck("python3", "python3 --version"),
+        )
+        "node" -> listOf(
+            LinuxPackageCheck("node", "node --version"),
+            LinuxPackageCheck("npm", "npm --version"),
+        )
         "ssh" -> listOf(LinuxPackageCheck("ssh", "ssh -V"), LinuxPackageCheck("sshd", "sshd -V"))
         "kimi" -> listOf(LinuxPackageCheck("kimi", "kimi --version"), LinuxPackageCheck("kimi", "kimi web --help"))
         else -> emptyList()
@@ -62,7 +53,7 @@ internal fun linuxProfileProbeScript(
     writeMarker: Boolean = false,
     markerPath: String = "/${profile.markerName}",
 ): String = buildString {
-    append("set -e\nexport LC_ALL=C\n")
+    append("set -e\nexport LANG=C.UTF-8 LC_ALL=C.UTF-8\n")
     val checks = linuxProfileChecks(profile, distribution)
     if (checks.isEmpty()) { append("exit 64\n"); return@buildString }
     append("nexo_versions=\n")

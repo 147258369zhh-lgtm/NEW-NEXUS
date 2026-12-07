@@ -3,6 +3,7 @@ package io.github.mangi.nexo.agent.runtime
 import io.github.mangi.nexo.agent.model.AgentContextSnapshot
 import io.github.mangi.nexo.agent.model.AgentModelClient
 import io.github.mangi.nexo.agent.model.AgentToolBatchRecovery
+import io.github.zhh_lgtm.nexo.kernel.api.PendingApprovalRequest
 import io.github.zhh_lgtm.nexo.kernel.api.RunBudget
 import io.github.zhh_lgtm.nexo.kernel.api.RunRequest
 import io.github.zhh_lgtm.nexo.run.RunSession
@@ -23,6 +24,7 @@ internal class AgentRuntimeSession(
     private val childExecutionFactory: ((String, String, RunBudget, AgentRunController) -> NexoExecutionRecorder)? = null,
     private val inputRecorder: (List<AgentModelClient.ConversationMessage>, String, Int) -> Unit = { _, _, _ -> },
     val executionRequest: RunRequest? = null,
+    private val approvalSuspensionRecorder: ((PendingApprovalRequest, List<AgentModelClient.ConversationMessage>, AgentContextSnapshot?) -> Unit)? = null,
 ) {
     private val searchSuggestionsBudget = SearchSuggestionsBudget()
     private val session = RunSession<AgentEvent, AgentRuntimeWire.RunResult, List<AgentModelClient.ConversationMessage>, AgentContextSnapshot>(
@@ -34,7 +36,7 @@ internal class AgentRuntimeSession(
             (event as? AgentEvent.SubagentProgress)?.let { it.round to it.toolCallId }
         },
         mergeAdjacent = ::mergeAdjacentDeltas,
-        isLiveOnly = { it is AgentEvent.PluginUiFrame },
+        isLiveOnly = { false },
         admitEvent = {
             it !is AgentEvent.SearchSuggestions || searchSuggestionsBudget.accept(it.round, it.index, it.html)
         },
@@ -109,6 +111,48 @@ internal class AgentRuntimeSession(
         finish = { telemetry?.finish(it.ok, controller.isUserCancelled) },
         stopObserving = approvalObserver::close,
     )
+
+    suspend fun completeSuspend(
+        result: AgentRuntimeWire.RunResult,
+        beforePublish: suspend (AgentRuntimeWire.RunResult) -> Unit = {},
+    ): Boolean = session.completeSuspend(
+        result = result,
+        persistResult = beforePublish,
+        finish = { telemetry?.finish(it.ok, controller.isUserCancelled) },
+        stopObserving = approvalObserver::close,
+    )
+
+    suspend fun suspendForApproval(
+        pending: PendingApprovalRequest,
+        beforePublish: suspend (AgentRuntimeWire.RunResult) -> Unit = {},
+    ): AgentRuntimeWire.RunResult {
+        val suspendedResult = AgentRuntimeWire.RunResult(
+            runId = runId,
+            ok = false,
+            content = "",
+            error = "操作已转入待审批收件箱，任务已挂起等待确认",
+            failureCode = "WAITING_FOR_APPROVAL",
+            transcript = transcript,
+            contextSnapshot = contextSnapshot,
+            operation = operation,
+            pause = AgentRuntimeWire.RunPause(
+                kind = AgentRuntimeWire.RunPause.KIND_APPROVAL_SUSPENDED,
+                reason = "操作已转入待审批收件箱，等待确认后恢复执行",
+                pendingCallId = pending.approvalId,
+                pendingTool = pending.toolName,
+                pendingArgumentsDigest = pending.argumentsDigest,
+            ),
+        )
+        session.suspendForApproval(
+            suspendedResult = suspendedResult,
+            recordSuspension = { savedTranscript, savedContext ->
+                approvalSuspensionRecorder?.invoke(pending, savedTranscript, savedContext)
+            },
+            beforePublish = beforePublish,
+            stopObserving = approvalObserver::close,
+        )
+        return suspendedResult
+    }
 
     fun cancel(reason: String): Boolean = session.cancel(
         createResult = { transcript, context ->

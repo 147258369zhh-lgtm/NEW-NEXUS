@@ -4,8 +4,18 @@ internal const val SELECTED_LINUX_WIRE_NAME = "linux"
 
 /** Nexo 支持的 Linux 用户态发行版。内核仍由 Android 提供，发行版只替换 rootfs。 */
 internal enum class LinuxDistribution(val wireName: String) {
-    ALPINE("alpine"),
+    UBUNTU("ubuntu"),
+    @Deprecated("Legacy Debian fallback; primary distribution is UBUNTU")
     DEBIAN("debian"),
+    ;
+
+    companion object {
+        /** UI 下拉与主配置只展示单一主发行版 Ubuntu 24.04 LTS。 */
+        val primaryEntries: List<LinuxDistribution> = listOf(UBUNTU)
+
+        fun fromWireName(raw: String?): LinuxDistribution? =
+            entries.firstOrNull { it.wireName.equals(raw?.trim(), ignoreCase = true) }
+    }
 }
 
 internal enum class TerminalEnvironment(
@@ -13,15 +23,17 @@ internal enum class TerminalEnvironment(
     val linuxDistribution: LinuxDistribution? = null,
 ) {
     ANDROID("android"),
-    ALPINE("alpine", LinuxDistribution.ALPINE),
+    UBUNTU("ubuntu", LinuxDistribution.UBUNTU),
+    @Deprecated("Legacy Debian fallback; primary environment is UBUNTU")
     DEBIAN("debian", LinuxDistribution.DEBIAN),
 }
 
 internal val TerminalEnvironment.isLinux: Boolean
     get() = linuxDistribution != null
 
+@Suppress("DEPRECATION")
 internal val LinuxDistribution.terminalEnvironment: TerminalEnvironment
     get() = when (this) {
-        LinuxDistribution.ALPINE -> TerminalEnvironment.ALPINE
+        LinuxDistribution.UBUNTU -> TerminalEnvironment.UBUNTU
         LinuxDistribution.DEBIAN -> TerminalEnvironment.DEBIAN
     }

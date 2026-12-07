@@ -29,7 +29,7 @@ class ConversationQuestionWindowTest {
     @Before fun setUp() {
         context = RuntimeEnvironment.getApplication()
         NexoDatabase.closeForTests()
-        context.deleteDatabase("nexo.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
     }
 
     @After fun close() = NexoDatabase.closeForTests()

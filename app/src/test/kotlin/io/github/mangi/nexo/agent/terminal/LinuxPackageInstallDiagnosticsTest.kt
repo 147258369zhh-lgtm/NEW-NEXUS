@@ -1,15 +1,9 @@
 package io.github.mangi.nexo.agent.terminal
 
-import java.io.File
-import java.io.IOException
 import org.junit.Assert.*
-import org.junit.Assume.assumeNoException
-import org.junit.Rule
-import org.junit.rules.TemporaryFolder
 import org.junit.Test
 
 class LinuxPackageInstallDiagnosticsTest {
-    @get:Rule val temporaryFolder = TemporaryFolder()
 
     @Test fun aptReportsRealDownloadAndInstallationPercentagesWithoutInventedBytes() {
         val parser = LinuxPackageProgressParser("tex")
@@ -44,57 +38,13 @@ class LinuxPackageInstallDiagnosticsTest {
     }
 
     @Test fun upgradeAndRepairStayInTheObservedMirrorTransaction() {
-        val alpine = linuxPackageInstallScript(LinuxDistribution.ALPINE, listOf("qpdf"), true, "#!/bin/sh\nexit 0")
-        assertTrue(alpine.contains("NEXO_STAGE=DOWNLOADING"))
-        assertTrue(alpine.contains("/usr/local/bin/nexo-apk install --upgrade --progress-fd 2 'qpdf'"))
-        assertFalse(alpine.contains("apk add --no-cache --upgrade"))
-        assertFalse(alpine.contains("apk fix"))
-        val repair = linuxPackageInstallScript(LinuxDistribution.ALPINE, listOf("qpdf"), true, "#!/bin/sh\nexit 0", repair = true)
-        assertTrue(repair.indexOf("nexo_before=") < repair.indexOf("install --upgrade"))
-        assertTrue(repair.indexOf("nexo_after=") > repair.indexOf("install --upgrade"))
-        assertTrue(repair.contains("for nexo_package in 'qpdf'; do"))
-        assertTrue(repair.contains("apk fix --reinstall --progress-fd 2 \"${'$'}@\""))
         val repairOnly = linuxPackageInstallScript(LinuxDistribution.DEBIAN, listOf("qpdf"), false, "#!/bin/sh\nexit 0", repair = true)
+        assertTrue(repairOnly.contains("NEXO_STAGE=DOWNLOADING"))
         assertTrue(repairOnly.contains("/usr/local/bin/nexo-apt install --reinstall"))
         val debian = linuxPackageInstallScript(LinuxDistribution.DEBIAN, listOf("qpdf"), true, "#!/bin/sh\nexit 0")
         assertTrue(debian.contains("/usr/local/bin/nexo-apt install --reinstall -o Dpkg::Use-Pty=0 -o APT::Status-Fd=2 'qpdf'"))
         assertFalse(debian.contains("apt-get install -y --reinstall"))
         assertTrue(debian.contains("policy-rc.d"))
-    }
-
-    @Test fun alpineRepairOnlyReinstallsUnchangedPreviouslyInstalledPackages() {
-        val directory = temporaryFolder.newFolder()
-        val installer = """
-            #!/bin/sh
-            printf '%s\n' 'upgraded 2-r0' 'remaining 1-r0' 'newly-installed 1-r0' > manifest
-        """.trimIndent() + "\n"
-        val script = linuxPackageInstallScript(
-            LinuxDistribution.ALPINE, listOf("upgraded", "remaining", "newly-installed"),
-            force = true, mirrorScript = installer, repair = true,
-        ).replace("/usr/local/bin/nexo-apk", "./fixture-installer")
-        File(directory, "fixture.sh").writeText("""
-            cd "${'$'}NEXO_APK_REPAIR_FIXTURE" || exit 91
-            printf '%s\n' 'upgraded 1-r0' 'remaining 1-r0' > manifest
-            apk() {
-              case "${'$'}1" in
-                list) [ "${'$'}2" = '--manifest' ] && cat manifest;;
-                fix) printf '%s\n' "${'$'}@" > fixed;;
-                *) exit 99;;
-              esac
-            }
-            $script
-        """.trimIndent())
-        val builder = ProcessBuilder("sh", "fixture.sh").directory(directory).redirectErrorStream(true)
-        builder.environment()["NEXO_APK_REPAIR_FIXTURE"] = directory.invariantSeparatorsPath
-        val process = try {
-            builder.start()
-        } catch (error: IOException) {
-            assumeNoException("POSIX sh is not available", error)
-            throw error
-        }
-        val output = process.inputStream.bufferedReader().use { it.readText() }
-        assertEquals(output, 0, process.waitFor())
-        assertEquals(listOf("fix", "--reinstall", "--progress-fd", "2", "remaining"), File(directory, "fixed").readLines())
     }
 
     @Test fun longOutputRetainsTheRealTailAndSplitsCarriageReturnProgress() {

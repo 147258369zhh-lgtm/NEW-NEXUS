@@ -1,33 +1,55 @@
 package io.github.mangi.nexo.agent.connector
 
 import android.content.Context
-import io.github.mangi.nexo.agent.control.NexoAppControlConfirmation
-import io.github.mangi.nexo.agent.control.NexoControlCapabilityInfo
-import io.github.mangi.nexo.agent.control.NexoControlDanger
+import io.github.mangi.nexo.agent.capability.UnifiedSecretCustodian
+import io.github.mangi.nexo.agent.control.NexoControlPolicyAdapter
+import io.github.mangi.nexo.agent.permission.AgentPermissionPolicy
 import io.github.mangi.nexo.agent.runtime.RuntimeInvocationScope
-import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 
 internal object ConnectorTool {
-    fun execute(context: Context, raw: JSONObject): JSONObject = runBlocking(RuntimeInvocationScope.coroutineContext()) {
-        val configStore = ConnectorConfigStore(context)
+    suspend fun execute(
+        context: Context,
+        raw: JSONObject,
+        custodian: UnifiedSecretCustodian = UnifiedSecretCustodian(context),
+    ): JSONObject {
+        val configStore = custodian.connectorConfigStore()
         val saved = raw.optString("connection_id").takeIf(String::isNotBlank)?.let { id ->
             configStore.load().firstOrNull { it.id == id && it.enabled } ?: error("连接配置不存在或已停用：$id")
         }
         val protocol = (saved?.protocol ?: raw.optString("protocol")).lowercase()
         val security = ConnectorSecurityManager()
-        val savedToken = saved?.let(configStore::tokenOrThrow)
+        val savedToken = saved?.let(custodian::readConnectorToken)
+        val requestedVaultId = raw.optString("vault_entry_id").takeIf(String::isNotBlank)
+        val adHocVaultHeaders: (String) -> () -> Map<String, String> = { url ->
+            { resolveConnectorVaultHeaders(context, url, requestedVaultId) }
+        }
         val transport = if (saved != null) createSavedConnector(context, saved, savedToken, security) else when (protocol) {
-            "dsh" -> io.github.mangi.nexo.agent.dsh.DshConnectorTransport(io.github.mangi.nexo.agent.dsh.DshHostRepository(context).client(requireNotNull(saved) { "请先添加 DSH 主机" }))
-            "rest" -> RestConnectorTransport(saved?.endpoint ?: required(raw, "endpoint"), savedToken, security)
-            "websocket" -> WebSocketConnectorTransport(
-                saved?.endpoint ?: required(raw, "endpoint"),
-                security,
-                raw.optString("token").takeIf(String::isNotBlank) ?: savedToken,
-            )
-            "jsonrpc" -> JsonRpcConnectorTransport(saved?.endpoint ?: required(raw, "endpoint"), raw.optString("token").takeIf(String::isNotBlank) ?: savedToken, security)
-            "graphql" -> GraphQlConnectorTransport(saved?.endpoint ?: required(raw, "endpoint"), raw.optString("token").takeIf(String::isNotBlank) ?: savedToken, security)
-            "sse" -> SseConnectorTransport(saved?.endpoint ?: required(raw, "endpoint"), raw.optString("token").takeIf(String::isNotBlank) ?: savedToken, security)
+            "rest" -> {
+                val url = required(raw, "endpoint")
+                RestConnectorTransport(url, savedToken, security, extraHeadersProvider = adHocVaultHeaders(url))
+            }
+            "websocket" -> {
+                val url = required(raw, "endpoint")
+                WebSocketConnectorTransport(
+                    url,
+                    security,
+                    raw.optString("token").takeIf(String::isNotBlank) ?: savedToken,
+                    extraHeadersProvider = adHocVaultHeaders(url),
+                )
+            }
+            "jsonrpc" -> {
+                val url = required(raw, "endpoint")
+                JsonRpcConnectorTransport(url, raw.optString("token").takeIf(String::isNotBlank) ?: savedToken, security, extraHeadersProvider = adHocVaultHeaders(url))
+            }
+            "graphql" -> {
+                val url = required(raw, "endpoint")
+                GraphQlConnectorTransport(url, raw.optString("token").takeIf(String::isNotBlank) ?: savedToken, security, extraHeadersProvider = adHocVaultHeaders(url))
+            }
+            "sse" -> {
+                val url = required(raw, "endpoint")
+                SseConnectorTransport(url, raw.optString("token").takeIf(String::isNotBlank) ?: savedToken, security, extraHeadersProvider = adHocVaultHeaders(url))
+            }
             "unix_socket" -> UnixSocketConnectorTransport(saved?.socketPath ?: required(raw, "socket_path"), security)
             "shell", "stdio" -> ShellConnectorTransport(context, security)
             "broadcast" -> BroadcastConnectorTransport(context, security)
@@ -36,7 +58,7 @@ internal object ConnectorTool {
             "intent", "deep_link", "content_provider", "saf", "package" -> AndroidLocalConnectorTransport(context, security)
             else -> throw IllegalArgumentException("不支持的连接协议：$protocol")
         }
-        transport.use { active ->
+        return transport.use { active ->
             val controller = RuntimeInvocationScope.controller
             val cancellation = controller?.register(active::close)
             try {
@@ -54,21 +76,14 @@ internal object ConnectorTool {
                 }
             }
             val capabilityId = mapCapability(protocol, raw.optString("capability"))
-            if (requiresConfirmation(protocol, capabilityId)) {
-                val approved = NexoAppControlConfirmation.awaitApproval(
-                    NexoControlCapabilityInfo(
-                        id = "connector_call:$protocol",
-                        title = "执行外部连接操作",
-                        category = "connections",
-                        summary = "将通过 $protocol 执行 $capabilityId；请确认目标与参数。",
-                        danger = NexoControlDanger.CONFIRM,
-                        parameters = raw,
-                        canRead = false,
-                    ),
-                    raw,
-                )
-                require(approved) { "用户未批准连接操作" }
-            }
+            val approved = NexoControlPolicyAdapter.authorizeConnector(
+                context = context,
+                protocol = protocol,
+                capabilityId = capabilityId,
+                rawArguments = raw,
+                permissionMode = AgentPermissionPolicy.effectiveMode(controller),
+            )
+            require(approved) { "用户未批准连接操作" }
             val arguments = raw.optJSONObject("arguments") ?: JSONObject().also { args ->
                 raw.keys().forEach { key ->
                     if (key !in CONNECTOR_FIELDS) args.put(key, raw.opt(key))
@@ -101,7 +116,6 @@ internal object ConnectorTool {
     private fun mapCapability(protocol: String, requested: String): String {
         if (requested.isNotBlank()) return requested
         return when (protocol) {
-            "dsh" -> "catalog"
             "rest" -> "request"
             "websocket", "unix_socket", "broadcast" -> "send"
             "jsonrpc" -> "call"
@@ -127,7 +141,7 @@ internal object ConnectorTool {
 
     private val CONNECTOR_FIELDS = setOf(
         "protocol", "endpoint", "token", "socket_path", "capability", "action", "arguments",
-        "connection_id",
+        "connection_id", "vault_entry_id",
     )
 }
 
@@ -136,7 +150,7 @@ internal object ConnectorToolCatalog {
         tools.put(
             io.github.mangi.nexo.agent.model.AgentToolSchema.function(
                 name = "connector_call",
-                description = "Connect to and call Nexo Connector SDK transports: configured DSH hosts (read-only), REST, WebSocket, JSON-RPC, GraphQL, SSE, Unix Socket, " +
+                description = "Connect to and call Nexo Connector SDK transports: REST, WebSocket, JSON-RPC, GraphQL, SSE, Unix Socket, " +
                     "Shell/STDIO, Android Broadcast, MediaStore, read-only SQLite, Intent/Deep Link, SAF and ContentProvider. " +
                     "Connection setup is performed where required; action=probe explicitly tests health. Risky operations require local user confirmation; model arguments cannot approve them.",
                 parameters = JSONObject()

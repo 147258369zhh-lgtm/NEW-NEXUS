@@ -25,4 +25,10 @@
     <string name="vd_wait_for_window">Waiting for the app window…</string>
     <string name="vd_paused">Paused</string>
     <string name="vd_launch_unknown">Launch not confirmed</string>
+    <string name="vd_return_to_background">Return to background</string>
+    <string name="vd_needs_intervention">Needs your action</string>
+    <string name="vd_intervention_done">Done, continue</string>
+    <string name="vd_intervention_captcha">Verification needed</string>
+    <string name="vd_intervention_payment">Payment confirmation</string>
+    <string name="vd_intervention_login">Sign-in required</string>
 </resources>

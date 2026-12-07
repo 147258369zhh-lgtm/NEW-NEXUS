@@ -35,6 +35,20 @@ internal data class NativeMemoryPlan(
     val reducedContextWindow: Boolean,
 )
 
+internal data class NativeCrashGuardStatus(
+    val recordId: String,
+    val activeFailureCount: Int,
+    val gpuForcedCpuFallback: Boolean,
+    val automaticStartBlocked: Boolean,
+    val remainingCooldownMs: Long,
+    val lastBackend: String,
+    val lastPhase: String,
+    val lastDescription: String,
+) {
+    val hasActiveProtection: Boolean
+        get() = activeFailureCount > 0 || gpuForcedCpuFallback || automaticStartBlocked
+}
+
 /**
  * Persists the narrow window in which a native model load can terminate the process. Java
  * exceptions cannot contain a native signal or a GPU driver's SIGKILL, so the next process start reconciles this journal
@@ -52,6 +66,10 @@ internal object LocalModelNativeCrashGuard {
     private const val MAX_FAILURE_RECORDS = 16
     private const val DEFAULT_RESERVE_BYTES = 512L * 1024 * 1024
     private const val MIN_CONTEXT_WINDOW = 2_048
+    internal const val FAILURE_COOLDOWN_MS = 24L * 60L * 60L * 1_000L
+
+    @VisibleForTesting
+    internal var nowMs: () -> Long = System::currentTimeMillis
 
     @Volatile private var appContext: Context? = null
     private val reconciled = AtomicBoolean(false)
@@ -88,15 +106,16 @@ internal object LocalModelNativeCrashGuard {
             engine = engine,
             backend = normalizedBackend,
             phase = phase.take(80),
-            startedAt = System.currentTimeMillis(),
+            startedAt = nowMs(),
             processId = processId,
             processName = processName,
             attemptId = UUID.randomUUID().toString(),
         )
         if (launchKind == NativeLaunchKind.AUTOMATIC) {
+            val now = nowMs()
             val failures = consecutiveFailures()
             val repeated = failures.firstOrNull {
-                it.matches(attempt, includeBackend = true) && it.consecutiveCount >= 2
+                it.matches(attempt, includeBackend = true) && it.isWithinCooldown(now) && it.consecutiveCount >= 2
             }
             check(repeated == null) {
                 "上次自动启动在此模型、${attempt.backendLabel()}和当前运行库版本上连续崩溃两次；请手动选择 CPU、缩短上下文或更换模型后再试"
@@ -127,7 +146,7 @@ internal object LocalModelNativeCrashGuard {
             engine = engine,
             backend = normalizedBackend,
             phase = phase.take(80),
-            startedAt = System.currentTimeMillis(),
+            startedAt = nowMs(),
             processId = processId,
             processName = processName,
             attemptId = UUID.randomUUID().toString(),
@@ -163,6 +182,64 @@ internal object LocalModelNativeCrashGuard {
         prefs.edit().remove(KEY_ATTEMPT).commit()
         reconcileHostDisconnects(context, healthy = attempt.snapshot)
         clearConsecutiveFailure(context, attempt.snapshot)
+    }
+
+    /**
+     * Completes a load attempt whose token warm-up was skipped: clears the in-flight breadcrumb
+     * without marking the host hot-verified, without superseding unresolved disconnects, and
+     * without resetting prior failure history.
+     */
+    @Synchronized
+    fun finishWarmupSkipped(attempt: NativeAttemptLease) {
+        if (attempt.state != NativeAttemptLease.State.ACTIVE) return
+        attempt.state = NativeAttemptLease.State.COMPLETED
+        if (!attempt.persistent) return
+        val context = appContext ?: return
+        val prefs = preferences(context)
+        if (readAttempt(prefs)?.attemptId == attempt.snapshot.attemptId) {
+            prefs.edit().remove(KEY_ATTEMPT).commit()
+        }
+    }
+
+    /**
+     * Returns true when a prior native crash (within cooldown) or an unresolved remote-host
+     * disconnect exists for this model, engine, and backend.
+     */
+    @Synchronized
+    fun hasUnresolvedCrashOrDisconnect(
+        record: LocalModelRecord,
+        engine: NativeModelEngine,
+        backend: String,
+    ): Boolean {
+        val context = appContext ?: return false
+        reconcileHostDisconnects(context)
+        val probe = NativeAttempt(
+            recordId = record.id,
+            modelSha256 = record.sha256,
+            engine = engine,
+            backend = normalizeBackend(backend),
+            phase = "probe",
+            startedAt = 0L,
+        )
+        val now = nowMs()
+        val hasRecentFailure = readFailures(preferences(context)).any {
+            it.matches(probe, includeBackend = true) && it.isWithinCooldown(now)
+        }
+        if (hasRecentFailure) return true
+        val raw = preferences(context).getString(KEY_DISCONNECTS, null) ?: return false
+        val rows = runCatching { JSONArray(raw) }.getOrNull() ?: return false
+        for (index in 0 until rows.length()) {
+            val row = rows.optJSONObject(index) ?: continue
+            if (row.optBoolean("resolved") || row.optBoolean("superseded")) continue
+            val attempt = decodeAttempt(row) ?: continue
+            if (attempt.modelSha256 == probe.modelSha256 &&
+                attempt.engine == probe.engine &&
+                attempt.backend == probe.backend
+            ) {
+                return true
+            }
+        }
+        return false
     }
 
     /** A managed Kotlin failure is not a native process crash and must not permanently quarantine. */
@@ -201,10 +278,11 @@ internal object LocalModelNativeCrashGuard {
             phase = "probe",
             startedAt = 0L,
         )
+        val now = nowMs()
         return consecutiveFailures().any {
             // A UI/app update does not replace the native engine or repair a GPU driver.
-            // Keep this fallback until the actual native runtime changes.
-            it.matches(attempt, includeBackend = true, sameNativeRuntime = true) && it.consecutiveCount > 0
+            // Keep this fallback until the native runtime changes or the 24h cooldown decays.
+            it.matches(attempt, includeBackend = true, sameNativeRuntime = true) && it.isWithinCooldown(now)
         }
     }
 
@@ -217,8 +295,9 @@ internal object LocalModelNativeCrashGuard {
             phase = "probe",
             startedAt = 0L,
         )
+        val now = nowMs()
         return consecutiveFailures()
-            .filter { it.matches(prefix, includeBackend = false) && it.consecutiveCount >= 2 }
+            .filter { it.matches(prefix, includeBackend = false) && it.isWithinCooldown(now) && it.consecutiveCount >= 2 }
             .maxByOrNull { it.lastCrashAt }
             ?.let {
                 "上次自动启动在${it.backendLabel()}上连续发生原生崩溃；已停止自动重试，请改为手动启动或更换模型"
@@ -238,9 +317,131 @@ internal object LocalModelNativeCrashGuard {
             phase = "probe",
             startedAt = 0L,
         )
+        val now = nowMs()
         return consecutiveFailures().any {
-            it.matches(probe, includeBackend = true) && it.consecutiveCount >= 2
+            it.matches(probe, includeBackend = true) && it.isWithinCooldown(now) && it.consecutiveCount >= 2
         }
+    }
+
+    /**
+     * Reads active crash-guard protection status (within 24h decay cooldown) for a single model.
+     */
+    @Synchronized
+    fun statusForModel(context: Context, record: LocalModelRecord): NativeCrashGuardStatus? {
+        initialize(context)
+        val now = nowMs()
+        val failures = readFailures(preferences(context))
+        return buildModelGuardStatus(record, failures, now)
+    }
+
+    /**
+     * Reads active crash-guard protection statuses for all provided models in one preferences read.
+     */
+    @Synchronized
+    fun activeStatuses(context: Context, models: List<LocalModelRecord>): Map<String, NativeCrashGuardStatus> {
+        if (models.isEmpty()) return emptyMap()
+        initialize(context)
+        val now = nowMs()
+        val failures = readFailures(preferences(context))
+        if (failures.isEmpty()) return emptyMap()
+        return buildMap {
+            models.forEach { record ->
+                buildModelGuardStatus(record, failures, now)?.let { status ->
+                    put(record.id, status)
+                }
+            }
+        }
+    }
+
+    /**
+     * Manually clears crash-guard quarantine, GPU->CPU fallback markers, and unresolved disconnect
+     * entries for [modelId] (matching by recordId or modelSha256) so the user can retry immediately.
+     */
+    @Synchronized
+    fun resetCrashGuard(context: Context, modelId: String, modelSha256: String? = null): Boolean {
+        val appCtx = context.applicationContext
+        appContext = appCtx
+        val prefs = preferences(appCtx)
+        val edit = prefs.edit()
+        var cleared = false
+
+        val failures = readFailures(prefs)
+        val remainingFailures = failures.filterNot { failure ->
+            failure.recordId == modelId || (!modelSha256.isNullOrBlank() && failure.modelSha256 == modelSha256)
+        }
+        if (remainingFailures.size != failures.size) {
+            writeFailures(edit, remainingFailures)
+            cleared = true
+        }
+
+        val activeAttempt = readAttempt(prefs)
+        if (activeAttempt != null && (activeAttempt.recordId == modelId ||
+                (!modelSha256.isNullOrBlank() && activeAttempt.modelSha256 == modelSha256))
+        ) {
+            edit.remove(KEY_ATTEMPT)
+            cleared = true
+        }
+
+        val rawDisconnects = prefs.getString(KEY_DISCONNECTS, null)
+        if (rawDisconnects != null) {
+            val rows = runCatching { JSONArray(rawDisconnects) }.getOrNull()
+            if (rows != null) {
+                val kept = JSONArray()
+                var dropped = false
+                for (index in 0 until rows.length()) {
+                    val row = rows.optJSONObject(index) ?: continue
+                    val matchesId = row.optString("recordId") == modelId
+                    val matchesSha = !modelSha256.isNullOrBlank() && row.optString("modelSha256") == modelSha256
+                    if (matchesId || matchesSha) {
+                        dropped = true
+                    } else {
+                        kept.put(row)
+                    }
+                }
+                if (dropped) {
+                    if (kept.length() == 0) edit.remove(KEY_DISCONNECTS)
+                    else edit.putString(KEY_DISCONNECTS, kept.toString())
+                    cleared = true
+                }
+            }
+        }
+
+        if (!modelSha256.isNullOrBlank()) {
+            hotVerifiedTurns.keys.removeAll { it.startsWith("$modelSha256|") }
+        }
+        if (cleared) edit.commit()
+        return cleared
+    }
+
+    private fun buildModelGuardStatus(
+        record: LocalModelRecord,
+        failures: List<NativeFailure>,
+        now: Long,
+    ): NativeCrashGuardStatus? {
+        val matching = failures.filter { failure ->
+            val matchesModel = failure.recordId == record.id ||
+                (record.sha256.isNotBlank() && failure.modelSha256 == record.sha256)
+            matchesModel && failure.isWithinCooldown(now)
+        }
+        if (matching.isEmpty()) return null
+        val latest = matching.maxByOrNull { it.lastCrashAt } ?: matching.first()
+        val maxCount = matching.maxOf { it.consecutiveCount }
+        val gpuFallback = matching.any { it.backend == "gpu" }
+        val autoBlocked = matching.any { it.consecutiveCount >= 2 }
+        val remainingMs = matching.maxOf { failure ->
+            val ref = failure.recordedAt.takeIf { it > 0L } ?: failure.lastCrashAt
+            if (ref <= 0L) FAILURE_COOLDOWN_MS else (FAILURE_COOLDOWN_MS - (now - ref)).coerceAtLeast(0L)
+        }
+        return NativeCrashGuardStatus(
+            recordId = record.id,
+            activeFailureCount = maxCount,
+            gpuForcedCpuFallback = gpuFallback,
+            automaticStartBlocked = autoBlocked,
+            remainingCooldownMs = remainingMs,
+            lastBackend = latest.backend,
+            lastPhase = latest.lastPhase,
+            lastDescription = latest.lastDescription,
+        )
     }
 
     /**
@@ -263,6 +464,16 @@ internal object LocalModelNativeCrashGuard {
         val maxContext = supportedContext(record.format, settings.contextWindow)
         var effective = settings.copy(contextWindow = maxContext)
         var estimate = weights + fixed + effective.contextWindow.coerceAtLeast(1) * perTokenKvBytes
+        // Unpopulated test shadows leave totalMem == 0 && availMem == 0 && !lowMemory; real devices always report totalMem > 0.
+        if (memory.totalMem <= 0L && available <= 0L && !memory.lowMemory) {
+            return NativeMemoryPlan(
+                settings = effective,
+                estimatedWorkingSetBytes = estimate,
+                availableRamBytes = available,
+                reserveBytes = reserve,
+                reducedContextWindow = effective.contextWindow < settings.contextWindow,
+            )
+        }
         val fits = { current: LocalModelRuntimeSettings ->
             weights + fixed + current.contextWindow.coerceAtLeast(1) * perTokenKvBytes + reserve <= available
         }
@@ -300,10 +511,13 @@ internal object LocalModelNativeCrashGuard {
         reconcileHostDisconnects(context)
         val prefs = preferences(context)
         val active = readAttempt(prefs) ?: return
+        val isRemoteHost = active.processName != null && active.processName != Application.getProcessName()
         val exit = findExit(context, active)
-        if (exit != null && active.processName != null && active.processName != Application.getProcessName()) {
-            // The app can restart between journalling the remote call and observing Binder death.
-            reconcileHostDisconnects(context, lost = active, observedAt = exit.timestamp)
+        if (isRemoteHost) {
+            // The app can restart between journalling the remote call and observing Binder death,
+            // or before Android flushes ApplicationExitInfo. Always migrate remote attempts into
+            // KEY_DISCONNECTS so delayed exit evidence is preserved even when findExit() is null.
+            reconcileHostDisconnects(context, lost = active, observedAt = exit?.timestamp ?: nowMs())
             return
         }
         val edit = prefs.edit().remove(KEY_ATTEMPT)
@@ -317,7 +531,7 @@ internal object LocalModelNativeCrashGuard {
 
     // Exit history can appear after Binder death. Bound its event timestamp, not the time of lookup.
     private fun reconcileHostDisconnects(context: Context, lost: NativeAttempt? = null,
-        healthy: NativeAttempt? = null, observedAt: Long = System.currentTimeMillis()) {
+        healthy: NativeAttempt? = null, observedAt: Long = nowMs()) {
         val prefs = preferences(context)
         val raw = prefs.getString(KEY_DISCONNECTS, null)
         if (raw == null && lost == null) return
@@ -407,18 +621,21 @@ internal object LocalModelNativeCrashGuard {
         attempt: NativeAttempt,
         exit: ApplicationExitInfo,
     ) {
+        val now = nowMs()
         val index = records.indexOfFirst { it.matches(attempt, includeBackend = true) }
         val previous = records.getOrNull(index)
+        val previousCount = if (previous != null && previous.isWithinCooldown(now)) previous.consecutiveCount else 0
         val updated = NativeFailure(
             recordId = attempt.recordId,
             modelSha256 = attempt.modelSha256,
             engine = attempt.engine,
             backend = attempt.backend,
             runtimeId = attempt.runtimeId,
-            consecutiveCount = ((previous?.consecutiveCount ?: 0) + 1).coerceAtMost(99),
+            consecutiveCount = (previousCount + 1).coerceAtMost(99),
             lastPhase = attempt.phase,
             lastCrashAt = exit.timestamp,
             lastDescription = exit.description?.take(180) ?: exitReasonLabel(exit),
+            recordedAt = now,
         )
         if (index >= 0) records[index] = updated else records += updated
     }
@@ -583,7 +800,15 @@ private data class NativeFailure(
     val lastPhase: String,
     val lastCrashAt: Long,
     val lastDescription: String,
+    val recordedAt: Long = lastCrashAt,
 ) {
+    fun isWithinCooldown(now: Long): Boolean {
+        if (consecutiveCount <= 0) return false
+        val referenceAt = recordedAt.takeIf { it > 0L } ?: lastCrashAt
+        if (referenceAt <= 0L) return true
+        return (now - referenceAt) < LocalModelNativeCrashGuard.FAILURE_COOLDOWN_MS
+    }
+
     fun matches(attempt: NativeAttempt, includeBackend: Boolean, sameNativeRuntime: Boolean = false): Boolean =
         modelSha256 == attempt.modelSha256 &&
             engine == attempt.engine &&
@@ -607,6 +832,7 @@ private data class NativeFailure(
         .put("lastPhase", lastPhase)
         .put("lastCrashAt", lastCrashAt)
         .put("lastDescription", lastDescription)
+        .put("recordedAt", recordedAt)
 }
 
 private fun decodeAttempt(json: JSONObject): NativeAttempt? = runCatching {
@@ -625,6 +851,7 @@ private fun decodeAttempt(json: JSONObject): NativeAttempt? = runCatching {
 }.getOrNull()
 
 private fun decodeFailure(json: JSONObject): NativeFailure? = runCatching {
+    val lastCrashAt = json.optLong("lastCrashAt")
     NativeFailure(
         recordId = json.getString("recordId"),
         modelSha256 = json.getString("modelSha256"),
@@ -633,7 +860,8 @@ private fun decodeFailure(json: JSONObject): NativeFailure? = runCatching {
         runtimeId = json.getString("runtimeId"),
         consecutiveCount = json.optInt("consecutiveCount"),
         lastPhase = json.optString("lastPhase"),
-        lastCrashAt = json.optLong("lastCrashAt"),
+        lastCrashAt = lastCrashAt,
         lastDescription = json.optString("lastDescription"),
+        recordedAt = if (json.has("recordedAt")) json.optLong("recordedAt") else lastCrashAt,
     )
 }.getOrNull()

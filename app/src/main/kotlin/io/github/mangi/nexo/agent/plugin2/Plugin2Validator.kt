@@ -1,8 +1,12 @@
 package io.github.mangi.nexo.agent.plugin2
 
+import io.github.mangi.nexo.agent.terminal.LinuxPackageProfiles
+import io.github.zhh_lgtm.nexo.kernel.api.PluginRuntimeFence
+import io.github.zhh_lgtm.nexo.kernel.api.PluginTrustTier
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import java.io.File
+import java.net.URI
 import java.nio.file.Files
 import java.nio.file.LinkOption
 
@@ -30,8 +34,9 @@ internal data class Plugin2ValidationReport(
  */
 internal object Plugin2Validator {
     private val BANNED_EXTENSIONS = setOf("so", "dex", "apk", "jar", "wasm", "class", "exe", "dll")
-    private val SDK_ASSETS = setOf("nexo.js", "aicode.js", "nexo-ui.js", "theme.css", "ui.css")
+    private val SDK_ASSETS = setOf("nexo.js", "aicode.js", "nexo-ui.js", "nexo-map.js", "nexo-map.css", "theme.css", "ui.css")
     private val NON_LOCAL_REFERENCE = Regex("^(?:[A-Za-z][A-Za-z0-9+.-]*:|//)")
+    private val EXTERNAL_HTTP_REFERENCE = Regex("^(?:https?://|//)", RegexOption.IGNORE_CASE)
     private val UNSAFE_FOLDER_CHAR = Regex("[^A-Za-z0-9._-]")
     private const val MAX_FILE_COUNT = 500
     private const val MAX_TOTAL_BYTES = 24L * 1024L * 1024L
@@ -126,15 +131,47 @@ internal object Plugin2Validator {
 
         val needsRuntime = manifest.contributes.tools.isNotEmpty() ||
             manifest.contributes.hooks.isNotEmpty() ||
+            manifest.triggers.isNotEmpty() ||
+            manifest.watchers.isNotEmpty() ||
             manifest.contributes.screens.any { it.handler != null } ||
             manifest.contributes.uiEntries.any { it.handler != null } ||
             manifest.contributes.commands.any { it.handler != null }
 
         if (needsRuntime && manifest.runtime == null) {
-            errors += "声明了 tools / hooks / handler，但未配置 runtime"
+            errors += "声明了 tools / hooks / triggers / watchers / handler，但未配置 runtime"
         }
         if (manifest.contributes.providers.isNotEmpty() && manifest.runtime?.resident != true) {
             warnings += "contributes.providers 建议设置 runtime.resident=true，否则后台服务可能被回收导致模型接口断连"
+        }
+        if (manifest.runtime?.resident == true && manifest.runtime.type == Plugin2RuntimeTypes.QUICKJS) {
+            warnings += "QuickJS 沙箱按次隔离运行，runtime.resident=true 仅对 Python/Node 后端生效"
+        }
+        val rawWatchers = root.optJSONArray("watchers") ?: root.optJSONObject("contributes")?.optJSONArray("watchers")
+        if (rawWatchers != null) {
+            for (i in 0 until rawWatchers.length()) {
+                val obj = rawWatchers.optJSONObject(i) ?: continue
+                if (obj.has("intervalMinutes") && !obj.isNull("intervalMinutes")) {
+                    val requested = obj.optInt("intervalMinutes", Plugin2WatcherRef.DEFAULT_INTERVAL_MINUTES)
+                    if (requested < Plugin2WatcherRef.MIN_INTERVAL_MINUTES) {
+                        val wid = obj.optString("id", "watcher_$i").ifBlank { "watcher_$i" }
+                        warnings += "watchers[$wid].intervalMinutes=$requested 小于 15 分钟，已钳位为 15 分钟"
+                    }
+                }
+            }
+        }
+        if (manifest.requires.linuxProfiles.isNotEmpty()) {
+            val knownProfiles = LinuxPackageProfiles.ALL.map { it.id }.toSet()
+            manifest.requires.linuxProfiles.filterNot(knownProfiles::contains).forEach { unknown ->
+                warnings += "requires.linuxProfiles 包含未知环境包：$unknown"
+            }
+        }
+        manifest.permissions.forEach { perm ->
+            when {
+                perm in MiniAppPermissions.FORBIDDEN_HOST_PRIVILEGES ->
+                    errors += "插件禁止申请宿主高危权限：$perm"
+                perm !in MiniAppPermissions.ALL ->
+                    errors += "未知插件权限：$perm"
+            }
         }
 
         manifest.contributes.tools.forEach { t ->
@@ -148,9 +185,35 @@ internal object Plugin2Validator {
             }
         }
 
+        val htmlDomainFence = PluginRuntimeFence(
+            trustTier = PluginTrustTier.THIRD_PARTY_IMPORTED,
+            allowedDomains = manifest.network.allowedDomains.toSet(),
+        )
+
         fun checkHtmlBridge(file: File, rel: String) {
-            val references = Jsoup.parse(file, Charsets.UTF_8.name()).select("script[src], link[href]")
-            for (reference in references.map { it.attr(if (it.normalName() == "script") "src" else "href").trim() }.distinct()) {
+            val elements = Jsoup.parse(file, Charsets.UTF_8.name()).select("script[src], link[href]")
+            val seen = mutableSetOf<String>()
+            for (el in elements) {
+                val tag = el.normalName()
+                val reference = el.attr(if (tag == "script") "src" else "href").trim()
+                if (reference.isEmpty() || !seen.add("$tag:$reference")) continue
+                if (EXTERNAL_HTTP_REFERENCE.containsMatchIn(reference)) {
+                    val normalizedUrl = if (reference.startsWith("//")) "https:$reference" else reference
+                    val host = runCatching { URI(normalizedUrl).host }.getOrNull()
+                        ?.let(PluginRuntimeFence::normalizeHost)
+                        .orEmpty()
+                    val declared = host.isNotEmpty() && htmlDomainFence.isDomainAllowed(host)
+                    if (tag == "script") {
+                        warnings += if (!declared) {
+                            "$rel 中的外部脚本 $reference（域名 ${host.ifEmpty { "unknown" }}）未在 network.allowedDomains 声明，且页面 CSP 禁止外部脚本，请改为本地脚本或 /__nexo/nexo-map.js"
+                        } else {
+                            "$rel 中的外部脚本 $reference 将被页面 CSP（script-src 'self'）拦截，请打包至插件本地或使用 /__nexo/nexo-map.js"
+                        }
+                    } else if (!declared) {
+                        warnings += "$rel 中的外部资源 $reference（域名 ${host.ifEmpty { "unknown" }}）未在 network.allowedDomains 声明，运行时将被拦截"
+                    }
+                    continue
+                }
                 if (NON_LOCAL_REFERENCE.containsMatchIn(reference)) continue
                 val path = reference.substringBefore('?').substringBefore('#')
                 val asset = path.substringAfterLast('/')

@@ -4,7 +4,7 @@ Nexo 发行构建会从固定上游编译真正的 Magpie 网关。Android ARM64
 
 ## 构建
 
-- 上游：`yetone/magpie` `v0.1.4745`，归档 SHA-256 `4AFF73825D34F7F9F787E7E1CE4F6ADDFC0DB82212CED8B22725A94FB1E489EC`。Go 工具链固定为 `1.26.8`，依赖由上游 `go.sum` 校验。
+- 上游：`yetone/magpie` `v0.1.5803`，归档 SHA-256 `5874C58A4C9AA2D525059A821A95926218FA7C6BC5F68F2C3BED37ABED11A385`。Go 工具链固定为 `1.26.8`，依赖由上游 `go.sum` 校验。
 - `:app:buildEmbeddedMagpie` 调用 `scripts/build_embedded_magpie.py`，把入口及最小桥接代码应用到已校验的上游快照。Gradle 把 worker 放入 `lib/arm64-v8a/libnexo_magpie_exec.so`，许可和 notices 放入 `assets/licenses/embedded-magpie/`。`.so` 是为了沿用 Android 原生库打包，实为独立 ARM64 PIE，不通过 JNI 执行。
 - 首次构建需取得固定源码、编译器和 Go 模块；可设置 `NEXO_MAGPIE_GO` 指向已验证的工具链，`NEXO_MAGPIE_BUILD_CACHE` 指向缓存。Gradle 的 `--offline` 不约束 Go 下载行为。
 - 独立开发验证可在仓库根目录运行：
@@ -23,4 +23,4 @@ Nexo 发行构建会从固定上游编译真正的 Magpie 网关。Android ARM64
 
 ## 验证
 
-主机回归覆盖真实网关的目录、普通和流式对话、上游用量、取消、入口凭据与模型限制、子进程握手和父管道关闭后退出。Android 打包检查已确认 worker `70,779,176` 字节（压缩 `29,069,912` 字节），四个 LOAD 段 `0x10000` 对齐，APK 中包含上游许可和依赖 notices。没有真机启动或真实供应商账号验收；完整交接与剩余测试见 `docs/MODEL_SERVICES_INTEGRATION_2026-11-24.md`。
+主机回归覆盖真实网关的目录、普通和流式对话、上游用量、取消、入口凭据与模型限制、子进程握手和父管道关闭后退出，以及守护进程控制接口、中国区预设与 7 个 CN 账号桥接测试。Android ARM64 交叉编译检查已确认 worker `71,041,320` 字节（压缩约 `27,080,022` 字节），四个 `PT_LOAD` 段均 `0x10000` 对齐（满足 16KiB 页面对齐要求），依赖 notices 与上游许可随构建生成（守护进程模式已接入上游 `internal/androiddns` 以兼容 Android `netd` 解析）。没有真机启动或真实供应商账号验收；完整交接与剩余测试见 `docs/MODEL_SERVICES_INTEGRATION_2026-11-24.md`。

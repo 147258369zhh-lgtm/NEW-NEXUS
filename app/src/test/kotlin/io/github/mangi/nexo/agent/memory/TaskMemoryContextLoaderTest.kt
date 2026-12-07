@@ -133,7 +133,10 @@ class TaskMemoryContextLoaderTest {
         val edited = reopened.active(listOf(chat)).single { it.supersedes == first.id }
         assertNotEquals(first.id, edited.id)
         assertEquals("juniper finish", edited.content)
-        assertEquals(listOf(first.copy(status = "superseded")), reopened.versions(edited.id))
+        assertEquals(
+            listOf(first.copy(status = "superseded", validTo = edited.createdAt, updatedAt = edited.createdAt)),
+            reopened.versions(edited.id),
+        )
         assertEquals(meetingEntry, reopened.entry(meetingEntry.id))
         expectOnly(chat, "juniper", edited)
         assertTrue(build(chat, "cedar").coreContent.isBlank())
@@ -176,5 +179,103 @@ class TaskMemoryContextLoaderTest {
         assertFalse(child.learnedContent.contains("Gradle"))
         assertTrue(TaskMemoryContextLoader.build(context, scopes, "", 128000).learnedContent.isBlank())
         assertTrue(child.selectedEntries.sumOf { it.length + 2 } <= TaskMemorySelector.budget(128000))
+    }
+
+    @Test fun graphOnlyNonResidentL1L2EntryRecallsWithZeroLexicalOverlap() = runBlocking(Dispatchers.IO) {
+        SettingsDataStore.init(context)
+        AgentMemoryRepository.resetForTests(context)
+        SettingsDataStore.updateSettings { it.copy(memoryEnabled = true) }
+        val db = LearningDatabase.get(context)
+        val now = System.currentTimeMillis()
+        val repo = MemoryReviewRepository(db) { now }
+        val chatScope = AgentMemoryScope.conversation("graph-zero-lexical")
+
+        // Non-resident long_term conversation entry with ZERO lexical overlap with "Apollo"
+        val hiddenCoolant = requireNotNull(
+            repo.writeActive(
+                scope = chatScope,
+                layer = "long_term",
+                topic = "低温配比",
+                content = "乙二醇占比保持在百分之四十防止结冰",
+                evidence = "乙二醇占比保持在百分之四十防止结冰",
+                source = "${chatScope.key}/msg:1",
+                origin = MemoryWriteOrigin.USER,
+                extraTriples = listOf(
+                    io.github.zhh_lgtm.nexo.memory.MemoryGraphTriple("Apollo", "依赖", "低温配比", weight = 1.2),
+                ),
+            ),
+        )
+
+        // Confirm lexical/resident forPrompt misses it completely
+        assertTrue(repo.forPrompt(listOf(chatScope), "Apollo").none { it.id == hiddenCoolant.id })
+
+        // TaskMemoryContextLoader fetches the graph-boosted non-resident entry by ID and injects it!
+        val loaded = TaskMemoryContextLoader.build(context, listOf(chatScope), "Apollo", 32_000)
+        assertTrue("Expected zero-lexical-overlap graph entry in coreContent: ${loaded.coreContent}", loaded.coreContent.contains("乙二醇"))
+        assertTrue(loaded.selectedTrace.any { it.id == hiddenCoolant.id })
+    }
+
+    @Test fun findCrossProjectNeighborsUsesQueryTokensToPrioritizeAndFilter() = runBlocking(Dispatchers.IO) {
+        SettingsDataStore.init(context)
+        AgentMemoryRepository.resetForTests(context)
+        SettingsDataStore.updateSettings { it.copy(memoryEnabled = true) }
+        val db = LearningDatabase.get(context)
+        var now = 1_760_000_000_000L
+        val repo = MemoryReviewRepository(db) { now }
+        val graph = MemoryGraphRepository(db) { now }
+        val alpha = AgentMemoryScope.project("alpha")
+        val beta = AgentMemoryScope.project("beta-gradle")
+        val gamma = AgentMemoryScope.project("gamma-strata")
+
+        repo.writeActive(
+            scope = alpha,
+            layer = "project",
+            topic = "主项目组件",
+            content = "Alpha -> 构建依赖 -> Gradle；Alpha -> 推理引擎 -> Strata",
+            evidence = "Alpha -> 构建依赖 -> Gradle；Alpha -> 推理引擎 -> Strata",
+            source = "project:alpha/msg:1",
+            origin = MemoryWriteOrigin.USER,
+        )
+        now += 1_000L
+        val gammaEntry = requireNotNull(
+            repo.writeActive(
+                scope = gamma,
+                layer = "project",
+                topic = "Strata 调优笔记",
+                content = "Strata -> 开启 kv-cache 量化显著提速",
+                evidence = "Strata -> 开启 kv-cache 量化显著提速",
+                source = "project:gamma-strata/msg:1",
+                origin = MemoryWriteOrigin.USER,
+                importance = 0.60,
+            ),
+        )
+        now += 10_000L
+        // Higher importance & newer timestamp, bridged via Gradle (NOT Strata)
+        repo.writeActive(
+            scope = beta,
+            layer = "project",
+            topic = "Gradle 缓存配置",
+            content = "Gradle -> 启用构建缓存与并行编译",
+            evidence = "Gradle -> 启用构建缓存与并行编译",
+            source = "project:beta-gradle/msg:1",
+            origin = MemoryWriteOrigin.USER,
+            importance = 0.98,
+        )
+
+        val strataNeighbors = graph.findCrossProjectNeighbors(
+            query = "Strata 提速方案",
+            primaryScopes = setOf(alpha.key),
+            limit = 2,
+        )
+        assertEquals(1, strataNeighbors.size)
+        assertEquals(gammaEntry.id, strataNeighbors.single().entry.id)
+        assertTrue(strataNeighbors.single().bridgeEntities.any { it.equals("Strata", ignoreCase = true) })
+
+        val unrelatedNeighbors = graph.findCrossProjectNeighbors(
+            query = "Kubernetes 集群监控",
+            primaryScopes = setOf(alpha.key),
+            limit = 2,
+        )
+        assertTrue("Unrelated query should not surface irrelevant cross-project neighbors", unrelatedNeighbors.isEmpty())
     }
 }

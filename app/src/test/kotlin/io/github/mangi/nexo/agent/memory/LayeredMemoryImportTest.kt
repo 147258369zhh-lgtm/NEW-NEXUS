@@ -23,7 +23,7 @@ class LayeredMemoryImportTest {
         SettingsDataStore.init(context)
         AgentMemoryRepository.resetForTests(context)
         LearningDatabase.closeForTests()
-        context.deleteDatabase("nexo_learning.db")
+        io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
         try {
             val global = AgentMemoryScope.GLOBAL
             AgentMemoryRepository.setEnabled(true)
@@ -54,7 +54,7 @@ class LayeredMemoryImportTest {
             assertFalse(TaskMemoryContextLoader.build(context, listOf(global), "图表", 32_000).coreContent.contains("优先使用图表"))
         } finally {
             LearningDatabase.closeForTests()
-            context.deleteDatabase("nexo_learning.db")
+            io.github.mangi.nexo.storage.DatabaseRegistry.deleteAllForTests(context)
             AgentMemoryRepository.replaceAll("")
             AgentMemoryRepository.resetForTests(context)
         }

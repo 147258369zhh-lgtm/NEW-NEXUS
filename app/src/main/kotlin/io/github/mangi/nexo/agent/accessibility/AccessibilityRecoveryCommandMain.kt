@@ -55,6 +55,7 @@ internal object AccessibilityRecoveryCommandMain {
                     completeMutation = { control("complete").getBoolean("completed") },
                     pause = { SystemClock.sleep(500L) },
                     restoreAllowed = { control("restore").getBoolean("allowed") },
+                    userAuthorized = { control("check").getBoolean("user_authorized") },
                 ).execute()
                 val targetPackage = requireNotNull(android.content.ComponentName.unflattenFromString(component)).packageName
                 HelperResult(rebind, settings.ensureVendorRiskCloseExemption(targetPackage))
@@ -91,6 +92,7 @@ internal enum class VendorRiskCloseExemptionOutcome {
 internal class RootAccessibilitySettingsAccess(
     private val access: PhoneProviderAccess,
     private val userId: Int,
+    private val isColorOs: () -> Boolean = { detectColorOsRom() },
 ) : AccessibilitySettingsAccess {
     private val uri = "content://settings".toUri()
 
@@ -109,15 +111,25 @@ internal class RootAccessibilitySettingsAccess(
         check(readValue("enabled_accessibility_services").orEmpty() == value)
     }
 
+    override fun writeMasterEnabled(enabled: Boolean) {
+        val raw = if (enabled) "1" else "0"
+        writeValue("accessibility_enabled", raw)
+        check(readValue("accessibility_enabled") == raw)
+    }
+
     /**
      * ColorOS 会在解锁后关闭未列入厂商白名单的第三方无障碍服务。
-     * 仅在厂商键真实存在时追加当前包；其他 ROM 返回 UNSUPPORTED，不创建无关设置。
+     * 若厂商键已存在则追加当前包；若在 ColorOS 设备上键尚未初始化（null/缺失），则直接初始化为当前包名；
+     * 非 ColorOS 且键不存在时返回 UNSUPPORTED，不创建无关设置。
      */
     fun ensureVendorRiskCloseExemption(packageName: String): VendorRiskCloseExemptionOutcome {
         require(packageName.isNotBlank())
         return try {
-            val current = readOptionalValue(VENDOR_RISK_SKIP_PACKAGE) ?: return VendorRiskCloseExemptionOutcome.UNSUPPORTED
-            val packages = current.split(':').map(String::trim).filter(String::isNotEmpty)
+            val current = readOptionalValue(VENDOR_RISK_SKIP_PACKAGE)
+            if (current == null && !isColorOs()) {
+                return VendorRiskCloseExemptionOutcome.UNSUPPORTED
+            }
+            val packages = current.orEmpty().split(':').map(String::trim).filter(String::isNotEmpty)
             if (packageName in packages) return VendorRiskCloseExemptionOutcome.ALREADY_EXEMPT
             val updated = (packages + packageName).joinToString(":")
             writeValue(VENDOR_RISK_SKIP_PACKAGE, updated)
@@ -144,8 +156,8 @@ internal class RootAccessibilitySettingsAccess(
 
     private fun readOptionalValue(key: String): String? {
         val result = access.call(uri, "GET_secure", key, Bundle().apply { putInt("_user", userId) })
-        check(result != null && result.containsKey("value"))
-        return result.getString("value")
+        check(result != null)
+        return if (result.containsKey("value")) result.getString("value") else null
     }
 
     private fun writeValue(key: String, value: String) {
@@ -156,7 +168,21 @@ internal class RootAccessibilitySettingsAccess(
         })
     }
 
-    private companion object {
+    internal companion object {
         const val VENDOR_RISK_SKIP_PACKAGE = "accessibility_turn_off_skip_package"
+        private val COLOROS_BRANDS = setOf("oppo", "oneplus", "realme", "oplus")
+
+        fun detectColorOsRom(): Boolean {
+            val brand = (android.os.Build.BRAND ?: "").lowercase()
+            val manufacturer = (android.os.Build.MANUFACTURER ?: "").lowercase()
+            if (brand in COLOROS_BRANDS || manufacturer in COLOROS_BRANDS) return true
+            return runCatching {
+                val cls = Class.forName("android.os.SystemProperties")
+                val get = cls.getMethod("get", String::class.java, String::class.java)
+                val oplus = (get.invoke(null, "ro.build.version.oplusrom", "") as? String).orEmpty()
+                val oppo = (get.invoke(null, "ro.build.version.opporom", "") as? String).orEmpty()
+                oplus.isNotBlank() || oppo.isNotBlank()
+            }.getOrDefault(false)
+        }
     }
 }

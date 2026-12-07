@@ -16,6 +16,7 @@ internal object ColorOsMemoryBridgeProtocol {
     const val OPERATION_SEARCH = "search"
     const val OPERATION_ORDERS = "orders"
     const val OPERATION_PLACES = "places"
+    const val OPERATION_SYNC_INCREMENTAL = "sync_incremental"
 
     private const val VERSION = 1
     private const val MAX_REQUEST_BYTES = 8 * 1024
@@ -89,5 +90,10 @@ internal object ColorOsMemoryBridgeProtocol {
 
     private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
 
-    private val OPERATIONS = setOf(OPERATION_SEARCH, OPERATION_ORDERS, OPERATION_PLACES)
+    private val OPERATIONS = setOf(
+        OPERATION_SEARCH,
+        OPERATION_ORDERS,
+        OPERATION_PLACES,
+        OPERATION_SYNC_INCREMENTAL,
+    )
 }

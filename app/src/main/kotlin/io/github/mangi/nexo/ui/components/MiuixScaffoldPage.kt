@@ -16,6 +16,9 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.Dp
@@ -50,21 +53,31 @@ fun MiuixScaffoldPage(
 ) {
     val scrollBehavior = MiuixScrollBehavior()
     val glass = LocalNexoDesignTokens.current.skin.isGlass
-    val backdrop = rememberTopBarBackdrop()
-    val topBarColor = topBarContainerColor(backdrop)
+    val backdrop = rememberTopBarBackdrop(skipCapture = staticTopBarBackdrop)
+    // 经典皮肤永不捕获 backdrop，不在 Scaffold 根级订阅 listState.canScrollBackward，彻底消除滚动越界重组。
+    val hasScrolledContentState = remember(listState, glass, staticTopBarBackdrop) {
+        if (glass && !staticTopBarBackdrop) {
+            derivedStateOf { listState.canScrollBackward }
+        } else {
+            null
+        }
+    }
+    val activeGlassBackdrop = if (glass && !staticTopBarBackdrop && hasScrolledContentState?.value == true) backdrop else null
+    val topBarColor = topBarContainerColor(activeGlassBackdrop)
+    val scrolledProvider = remember(listState) { { listState.canScrollBackward } }
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = if (glass) androidx.compose.ui.graphics.Color.Transparent else MiuixTheme.colorScheme.background,
         popupHost = {
-            CompositionLocalProvider(LocalNexoBackdrop provides (LocalNexoRootBackdrop.current ?: backdrop)) {
+            CompositionLocalProvider(LocalNexoBackdrop provides (LocalNexoRootBackdrop.current ?: activeGlassBackdrop)) {
                 top.yukonga.miuix.kmp.utils.MiuixPopupUtils.Companion.MiuixPopupHost()
             }
         },
         topBar = {
-            TopBarBackdrop(backdrop) {
+            TopBarBackdrop(activeGlassBackdrop, scrolledProvider = scrolledProvider) {
                 Column(Modifier.fillMaxWidth()) {
-                    // 页面自带主视觉（如角色详情）时用紧凑标题，避免大标题与主视觉重复。
-                    if (compactTitle || io.github.mangi.nexo.ui.app.LocalNexoPresentationProfile.current.id in setOf("omni", "aurora", "frost_glass", "liquid_glass")) {
+                    // 顶栏结构仅由页面内容决定，不随皮肤切换跳变。
+                    if (compactTitle) {
                         SmallTopAppBar(
                             title = title,
                             color = topBarColor,
@@ -88,12 +101,11 @@ fun MiuixScaffoldPage(
             }
         },
     ) { innerPadding ->
-        // captureForTopBar 必须在 nexoPageAtmosphere 外侧包裹，确保 backdrop 采集到的卡片阴影下有实色底图，
-        // 避免 Miuix BLUR_SHADER 对透明投影做 unpremul 后把卡片滑入顶栏边缘染黑。
+        // captureForTopBar 必须在 nexoPageAtmosphere 外侧包裹，且玻璃皮肤仅在列表滚入顶栏下方时开启录制。
         Box(
             Modifier
                 .fillMaxSize()
-                .captureForTopBar(if (staticTopBarBackdrop) null else backdrop)
+                .captureForTopBar(activeGlassBackdrop)
                 .nexoPageAtmosphere(),
         ) {
             WidePageContent(modifier = Modifier.fillMaxSize()) { sidePadding ->
@@ -112,13 +124,13 @@ fun MiuixScaffoldPage(
                     ),
                 ) {
                     content()
-                    item(key = "bottom_spacer") {
+                    item(key = "bottom_spacer", contentType = "bottom_spacer") {
                         MiuixPageBottomSpacer()
                     }
                 }
             }
         }
-        CompositionLocalProvider(LocalNexoBackdrop provides (LocalNexoRootBackdrop.current ?: backdrop)) {
+        CompositionLocalProvider(LocalNexoBackdrop provides (LocalNexoRootBackdrop.current ?: activeGlassBackdrop)) {
             overlay()
         }
     }
@@ -156,7 +168,7 @@ fun MiuixScaffold(
         },
         topBar = {
             TopBarBackdrop(backdrop) {
-                if (compactTitle || io.github.mangi.nexo.ui.app.LocalNexoPresentationProfile.current.id in setOf("omni", "aurora", "frost_glass", "liquid_glass")) {
+                if (compactTitle) {
                     SmallTopAppBar(
                         title = title,
                         color = topBarColor,

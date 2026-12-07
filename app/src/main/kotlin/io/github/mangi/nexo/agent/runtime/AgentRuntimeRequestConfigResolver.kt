@@ -23,7 +23,8 @@ internal object AgentRuntimeRequestConfigResolver {
             (!isNexoProcess || usesDefaultRuntimeConfig(request) || ProviderAuthModes.isOAuth(request.config.authMode))
 
     fun usesDefaultRuntimeConfig(request: AgentRuntimeWire.RunRequest): Boolean =
-        request.handoff?.source == AgentRuntimeWire.NEXO_VOICE_HANDOFF_SOURCE
+        request.handoff?.source == AgentRuntimeWire.NEXO_VOICE_HANDOFF_SOURCE ||
+            request.handoff?.source == AgentRuntimeWire.A2A_HANDOFF_SOURCE
 
     /**
      * 只用 Runtime 侧的模型与凭据替换入口配置；工具开关保留入口请求的值，
@@ -48,20 +49,31 @@ internal object AgentRuntimeRequestConfigResolver {
             runtimeConfig.reasoningCapabilities?.normalize(entry.effectiveReasoningEffort)
                 ?: runtimeConfig.effectiveReasoningEffort
         } else runtimeConfig.effectiveReasoningEffort
+        val isA2A = isNexoProcess && request.handoff?.source == AgentRuntimeWire.A2A_HANDOFF_SOURCE
+        val resolvedSystemPrompt = when {
+            isA2A -> if (entry.systemPrompt.isBlank()) {
+                runtimeConfig.systemPrompt
+            } else {
+                runtimeConfig.systemPrompt + "\n\n" + entry.systemPrompt
+            }
+            isNexoProcess && request.handoff?.source == AgentRuntimeWire.MEETING_HANDOFF_SOURCE ->
+                entry.systemPrompt
+            else -> runtimeConfig.systemPrompt
+        }
         val resolved = runtimeConfig.copy(
             // Refresh the connection without replacing the saved meeting persona.
-            systemPrompt = if (isNexoProcess && request.handoff?.source == AgentRuntimeWire.MEETING_HANDOFF_SOURCE)
-                entry.systemPrompt else runtimeConfig.systemPrompt,
+            systemPrompt = resolvedSystemPrompt,
             terminalTools = entry.terminalTools,
             browserTools = entry.browserTools,
             deviceDirectTools = entry.deviceDirectTools,
             deviceSensitiveReadTools = entry.deviceSensitiveReadTools,
             deviceSensitiveActionTools = entry.deviceSensitiveActionTools,
-            subagentTools = entry.subagentTools,
+            subagentTools = if (isA2A) false else entry.subagentTools,
             thinkingEnabled = effort.enablesReasoning,
             reasoningEffort = effort,
             autoCompactionEnabled = runtimeConfig.autoCompactionEnabled && entry.autoCompactionEnabled,
-            supportsSearchSuggestions = entry.supportsSearchSuggestions,
+            supportsSearchSuggestions = if (isA2A) false else entry.supportsSearchSuggestions,
+            supportsTools = if (isA2A) runtimeConfig.supportsTools && entry.supportsTools else runtimeConfig.supportsTools,
         )
         val config = if (request.operation == AgentRuntimeWire.OP_MODEL_TASK) {
             RuntimeModelTasks.kind(request)

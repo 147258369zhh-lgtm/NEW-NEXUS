@@ -21,7 +21,6 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import io.github.mangi.nexo.R
-import io.github.mangi.nexo.agent.voice.BackgroundWakeWordRuntime
 import io.github.mangi.nexo.agent.voice.SpeechAudioLease
 import io.github.mangi.nexo.agent.voice.SpeechRecorder
 import io.github.mangi.nexo.core.NexoUiContract
@@ -72,6 +71,10 @@ internal object NotebookRecording {
         val id = UUID.randomUUID().toString()
         if (!mutable.compareAndSet(previous, NotebookRecordingState(NotebookRecordingPhase.STARTING,
                 sessionId = id, noteId = noteId))) return
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            update(id) { it.copy(phase = NotebookRecordingPhase.ERROR, message = "无法使用麦克风，请检查录音权限后重试") }
+            return
+        }
         try {
             ContextCompat.startForegroundService(context, NotebookRecordingService.startIntent(context, id, folderId))
         } catch (_: RuntimeException) {
@@ -92,11 +95,12 @@ internal object NotebookRecording {
     }
 }
 
-internal class NotebookRecordingService : Service() {
+internal open class NotebookRecordingService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var sessionId: String? = null
     private var control: NotebookCaptureControl? = null
     private var job: Job? = null
+    private var foregroundActive = false
     private var destroyed = false
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -107,19 +111,37 @@ internal class NotebookRecordingService : Service() {
             if (job?.isActive != true) stopSelfResult(startId)
             return START_NOT_STICKY
         }
+        // Any START launch arrives via startForegroundService(); satisfy Android's
+        // foreground promotion contract before any early exit or stopSelfResult().
+        if (!foregroundActive) {
+            try {
+                promoteRecording(id.orEmpty())
+                foregroundActive = true
+            } catch (_: RuntimeException) {
+                if (id != null) {
+                    NotebookRecording.update(id) {
+                        it.copy(phase = NotebookRecordingPhase.ERROR, message = "无法使用麦克风，请检查录音权限后重试")
+                    }
+                }
+                stopSelfResult(startId)
+                return START_NOT_STICKY
+            }
+        }
         if (job?.isActive == true) return START_NOT_STICKY
         val request = NotebookRecording.state.value
-        if (intent?.action != START || id == null || request.sessionId != id || request.phase != NotebookRecordingPhase.STARTING) {
-            stopSelfResult(startId)
-            return START_NOT_STICKY
-        }
-        try {
-            check(ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
-            val notification = notification(id, false)
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-        } catch (_: RuntimeException) {
-            NotebookRecording.update(id) { it.copy(phase = NotebookRecordingPhase.ERROR, message = "无法使用麦克风，请检查录音权限后重试") }
-            stopSelfResult(startId)
+        val hasAudioPermission = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (intent?.action != START || id == null || request.sessionId != id ||
+            request.phase != NotebookRecordingPhase.STARTING || !hasAudioPermission
+        ) {
+            if (id != null && request.sessionId == id && request.phase == NotebookRecordingPhase.STARTING && !hasAudioPermission) {
+                NotebookRecording.update(id) {
+                    it.copy(phase = NotebookRecordingPhase.ERROR, message = "无法使用麦克风，请检查录音权限后重试")
+                }
+            }
+            foregroundActive = false
+            demoteRecording()
+            stopRecordingSelfResult(startId)
             return START_NOT_STICKY
         }
         owner = this
@@ -175,7 +197,8 @@ internal class NotebookRecordingService : Service() {
                 control = null
                 if (owner === this@NotebookRecordingService) owner = null
                 if (!destroyed) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    foregroundActive = false
+                    runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
                     stopSelf()
                 } else scope.cancel()
             }
@@ -186,12 +209,15 @@ internal class NotebookRecordingService : Service() {
     @SuppressLint("MissingPermission")
     private suspend fun capture(id: String, control: NotebookCaptureControl, files: NotebookRecordingFiles,
         draft: NotebookRecordingDraft) = withContext(Dispatchers.IO) {
-        val lease = SpeechAudioLease(this@NotebookRecordingService, interruptOnScreenOff = false) {
+        val lease = SpeechAudioLease(
+            context = this@NotebookRecordingService,
+            interruptOnScreenOff = false,
+            interruptOnBecomingNoisy = false,
+        ) {
             control.request(NotebookCaptureCommand.INTERRUPTED)
         }
         lease.use {
-            it.acquire(playback = true)
-            BackgroundWakeWordRuntime.yieldMicrophone()
+            it.acquire(playback = false, requestFocus = true)
             val minimum = AudioRecord.getMinBufferSize(SpeechRecorder.RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
             check(minimum > 0) { "设备不支持录音格式" }
             val frame = ByteArray(SpeechRecorder.FRAME_BYTES)
@@ -283,8 +309,31 @@ internal class NotebookRecordingService : Service() {
             .addAction(Notification.Action.Builder(null, "完成并保存", stop).build()).build()
     }
 
+    internal open fun promoteRecording(sessionId: String) {
+        startForeground(NOTIFICATION_ID, notification(sessionId, false), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+    }
+
+    internal open fun demoteRecording() {
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+    }
+
+    internal open fun stopRecordingSelf(startId: Int) {
+        stopSelf(startId)
+    }
+
+    internal open fun stopRecordingSelfResult(startId: Int): Boolean = stopSelfResult(startId)
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        control?.request(NotebookCaptureCommand.INTERRUPTED)
+        foregroundActive = false
+        demoteRecording()
+        stopRecordingSelf(startId)
+        super.onTimeout(startId, fgsType)
+    }
+
     override fun onDestroy() {
         destroyed = true
+        foregroundActive = false
         control?.request(NotebookCaptureCommand.INTERRUPTED)
         // Let the audio worker close the journaled file and commit any captured samples.
         if (job?.isActive != true) scope.cancel()

@@ -12,7 +12,7 @@ import org.json.JSONObject
 import java.io.File
 
 internal object Plugin2AgentTool {
-    val READ_ONLY_ACTIONS = setOf("list", "validate", "logs", "permissions", "inspect")
+    val READ_ONLY_ACTIONS = setOf("list", "validate", "logs", "permissions", "inspect", "audit")
 
     suspend fun executeResult(
         context: Context,
@@ -107,6 +107,19 @@ internal object Plugin2AgentTool {
                     .put("verification", "static_validation_only")
                     .put("starter_only", report.ok && Plugin2Scaffold.isStarterOnly(dir))
                     .toString(2)
+            }
+
+            "audit" -> {
+                val existing = pluginId.takeIf(String::isNotBlank)?.let(store::findRecord)
+                val dir = if (existing != null && args.optString("path").isBlank()) {
+                    File(existing.installDir)
+                } else {
+                    resolveSourceDir(store, args.optString("path").trim(), pluginId)
+                }
+                val sourceKind = args.optString("source_kind").trim()
+                    .ifBlank { existing?.sourceKind ?: "dev" }
+                val audit = Plugin2SecurityAuditor.auditDirectory(dir, sourceKind, existing?.manifest)
+                Plugin2SecurityAuditor.toJson(audit).put("ok", true).toString(2)
             }
 
             "install" -> {
@@ -354,6 +367,7 @@ internal object Plugin2AgentTool {
 
     internal fun JSONObject.withInstallationStatus(record: Plugin2Record, safeMode: Boolean): JSONObject =
         put("enabled", record.enabled).put("approved", record.approved).put("operational", record.isOperational(safeMode))
+            .put("trust_tier", record.trustTier.wireValue)
             .put("status", when {
                 record.isOperational(safeMode) -> "installed_operational"
                 !record.approved -> "installed_pending_approval"
