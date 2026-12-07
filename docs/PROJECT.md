@@ -1,6 +1,6 @@
 # Nexo 项目说明
 
-[中文首页](../README.md) · [English](../README_EN.md) · [发布记录](https://github.com/147258369zhh-lgtm/NEW-NEXUS/releases)
+[中文首页](../README.md) · [English](../README_EN.md) · [发布记录](https://github.com/147258369zhh-lgtm/Nexo/releases)
 
 Nexo 把模型对话、文件、工具和 Android 设备操作放在同一个工作环境里。对话由用户选择的模型提供推理，任务需要的文件和工具则由对应的 Android 组件或外部服务提供。
 
@@ -28,7 +28,7 @@ Nexo 把模型对话、文件、工具和 Android 设备操作放在同一个工
 
 ## 分发与设备验证
 
-正式安装包通过 GitHub Releases 分发。当前正式发布版本为 `v1.0.0`，Release 资产名为 `Nexo-v1.0.0.apk`，适用于 Android 13（API 33）起的 ARM64 手机。Android 覆盖升级需要包名、签名匹配且版本码允许升级。安装包与各版本的说明放在对应发行页面。[GitHub Releases](https://github.com/147258369zhh-lgtm/NEW-NEXUS/releases)
+正式安装包通过 GitHub Releases 分发。当前正式发布版本为 `v1.0.0`，Release 资产名为 `Nexo-v1.0.0.apk`，适用于 Android 13（API 33）起的 ARM64 手机。Android 覆盖升级需要包名、签名匹配且版本码允许升级。安装包与各版本的说明放在对应发行页面。[GitHub Releases](https://github.com/147258369zhh-lgtm/Nexo/releases)
 
 首页截图取自本次开发验证使用的 OPPO PHY110。在实际“外观与主题”页将色差从约 +22% 调至 +60%，同一位置的卡片间底色由 `#F0F1F3` 变为 `#E8E9EA`。开关圆心和红色按钮保持原有采样值，半透明卡片在该采样点有一个色阶的变化。此项验证覆盖该机型当时的浅色玻璃配置。
 

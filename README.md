@@ -4,7 +4,7 @@
 
 Nexo（应用包名：`io.github.zhh_lgtm.nexo`）将 **单智能体长程任务执行**、**多智能体会议室协作**、**云端多渠道路由 + 喜鹊（Magpie）账号桥接 + 本地 GGUF/MNN 离线大模型**、**五层分级记忆与本地知识库**、**隔离进程 Plugin 2.0 微应用与 MCP/Skill 扩展生态**、**统一四红线安全审批引擎**、**免 Root Ubuntu Linux 终端**、**内置无线 ADB 与无障碍设备自动化**、**嵌入式 Tailscale 组网** 以及 **Liquid Glass 液态玻璃自适应视觉引擎** 深度整合在一款独立原生 Android 应用中。
 
-[简体中文](README.md) · [English](README_EN.md) · [最新版本下载（v1.0.0）](https://github.com/147258369zhh-lgtm/NEW-NEXUS/releases/latest) · [项目架构说明](docs/PROJECT.md) · [致谢与参考来源](#致谢与参考项目) · [第三方开源声明](docs/THIRD_PARTY_NOTICES.md)
+[简体中文](README.md) · [English](README_EN.md) · [最新版本下载（v1.0.0）](https://github.com/147258369zhh-lgtm/Nexo/releases/latest) · [项目架构说明](docs/PROJECT.md) · [致谢与参考来源](#致谢与参考项目) · [第三方开源声明](docs/THIRD_PARTY_NOTICES.md)
 
 ---
 
@@ -56,7 +56,7 @@ Nexo（应用包名：`io.github.zhh_lgtm.nexo`）将 **单智能体长程任务
 - **当前正式版本**：`v1.0.0`（`versionCode = 2026120703`）
 - **应用包名**：`io.github.zhh_lgtm.nexo`（独立包名、权限与数据目录，可与历史 Eta 等应用并存安装，互不覆盖）
 - **系统与硬件要求**：Android 13（API 33）及以上，`arm64-v8a` 设备（全量 23 个原生库均满足 Android 15+ `16 KiB` 页对齐标准）
-- **下载正式签名安装包**：前往 **[GitHub Releases](https://github.com/147258369zhh-lgtm/NEW-NEXUS/releases/latest)** 下载 `Nexo-v1.0.0.apk`
+- **下载正式签名安装包**：前往 **[GitHub Releases](https://github.com/147258369zhh-lgtm/Nexo/releases/latest)** 下载 `Nexo-v1.0.0.apk`
 - **应用内一键检查更新**：打开 **设置 → 关于、更新与诊断 → 检查更新**，Nexo 会自动查询官方 GitHub Releases 最新正式版（自动过滤草稿与预发布版本），校验 `Nexo-vX.Y.Z.apk` 资产并引导平滑覆盖升级。
 
 ---

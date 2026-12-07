@@ -4,7 +4,7 @@
 
 Nexo (`io.github.zhh_lgtm.nexo`) unifies **long-horizon single-agent execution**, **structured multi-agent meeting rooms**, **multi-provider cloud routing + Magpie (喜鹊) account bridging + on-device GGUF/MNN LLMs**, **5-layer structured memory & local Markdown knowledge base**, **process-isolated Plugin 2.0 micro-apps + MCP/Skills**, **a unified 4-red-line safety & approval engine**, **a rootless Ubuntu PRoot Linux environment**, **built-in wireless ADB & isolated accessibility automation**, **embedded Tailscale (`tsnet`) mesh networking**, and **an adaptive Liquid Glass visual engine** inside a single standalone Android application.
 
-[简体中文](README.md) · [English](README_EN.md) · [Download Latest Release (`v1.0.0`)](https://github.com/147258369zhh-lgtm/NEW-NEXUS/releases/latest) · [Project Architecture](docs/PROJECT.md) · [Acknowledgements & References](#acknowledgements--references) · [Third-Party Notices](docs/THIRD_PARTY_NOTICES.md)
+[简体中文](README.md) · [English](README_EN.md) · [Download Latest Release (`v1.0.0`)](https://github.com/147258369zhh-lgtm/Nexo/releases/latest) · [Project Architecture](docs/PROJECT.md) · [Acknowledgements & References](#acknowledgements--references) · [Third-Party Notices](docs/THIRD_PARTY_NOTICES.md)
 
 ---
 
@@ -56,7 +56,7 @@ Nexo (`io.github.zhh_lgtm.nexo`) unifies **long-horizon single-agent execution**
 - **Latest Stable Release**: `v1.0.0` (`versionCode = 2026120703`)
 - **Application ID**: `io.github.zhh_lgtm.nexo` (completely independent identity, installable alongside legacy Eta without overwriting)
 - **System Requirements**: Android 13 (API 33)+ on `arm64-v8a` (all 23 bundled native libraries are `16 KiB` page-aligned)
-- **Official Signed APK**: Download `Nexo-v1.0.0.apk` from **[GitHub Releases](https://github.com/147258369zhh-lgtm/NEW-NEXUS/releases/latest)**
+- **Official Signed APK**: Download `Nexo-v1.0.0.apk` from **[GitHub Releases](https://github.com/147258369zhh-lgtm/Nexo/releases/latest)**
 - **In-App Auto Updater**: Go to **Settings → About, Updates & Diagnostics → Check for updates** to query the latest non-draft GitHub Release and upgrade seamlessly in place.
 
 ---

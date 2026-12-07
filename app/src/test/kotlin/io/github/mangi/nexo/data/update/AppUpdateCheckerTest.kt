@@ -15,12 +15,12 @@ import java.io.IOException
 @Config(sdk = [36], application = android.app.Application::class)
 class AppUpdateCheckerTest {
 
-    private val stable = """{"tag_name":"v0.1.1","assets":[{"name":"Nexo-v0.1.1.apk","size":123,"state":"uploaded","browser_download_url":"https://github.com/147258369zhh-lgtm/NEW-NEXUS/releases/download/v0.1.1/Nexo-v0.1.1.apk"}]}"""
+    private val stable = """{"tag_name":"v0.1.1","assets":[{"name":"Nexo-v0.1.1.apk","size":123,"state":"uploaded","browser_download_url":"https://github.com/147258369zhh-lgtm/Nexo/releases/download/v0.1.1/Nexo-v0.1.1.apk"}]}"""
 
     @Test fun publicReleaseOpensItsSignedApkAsset() {
         val release = AppUpdateChecker.parseRelease(JSONObject(stable))
         assertEquals("0.1.1", release.version)
-        assertEquals("https://github.com/147258369zhh-lgtm/NEW-NEXUS/releases/download/v0.1.1/Nexo-v0.1.1.apk", release.url)
+        assertEquals("https://github.com/147258369zhh-lgtm/Nexo/releases/download/v0.1.1/Nexo-v0.1.1.apk", release.url)
         assertTrue(AppUpdateChecker.isNewer(release.version, "0.1.0"))
         assertFalse(AppUpdateChecker.isNewer(release.version, "0.1.1"))
     }
@@ -28,6 +28,7 @@ class AppUpdateCheckerTest {
     @Test fun rejectsMissingOrUntrustedAssetsAndDrafts() {
         for (response in listOf(
             JSONObject(stable.replace("https://github.com/", "https://example.com/")),
+            JSONObject(stable.replace("/147258369zhh-lgtm/Nexo/", "/147258369zhh-lgtm/other-repo/")),
             JSONObject(stable.replace("/download/v0.1.1/", "/download/v9.9.9/")),
             JSONObject(stable).put("draft", true),
             JSONObject(stable).put("prerelease", true),

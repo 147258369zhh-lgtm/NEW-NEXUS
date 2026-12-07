@@ -53,7 +53,10 @@ internal object AppUpdateChecker {
             val url = asset.optString("browser_download_url").toHttpUrlOrNull() ?: continue
             if (url.isHttps && url.host == "github.com" && url.port == 443 && url.username.isEmpty() &&
                 url.password.isEmpty() && url.query == null && url.fragment == null &&
-                url.pathSegments == listOf("147258369zhh-lgtm", "NEW-NEXUS", "releases", "download", tag, fileName)) {
+                url.pathSegments.size == 6 &&
+                url.pathSegments[0] == "147258369zhh-lgtm" &&
+                url.pathSegments[1].equals("Nexo", ignoreCase = true) &&
+                url.pathSegments.subList(2, 6) == listOf("releases", "download", tag, fileName)) {
                 return AppLatestRelease(version = tag.removePrefix("v"), url = url.toString())
             }
         }

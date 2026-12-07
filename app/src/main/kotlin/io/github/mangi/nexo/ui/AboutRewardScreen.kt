@@ -163,7 +163,7 @@ internal fun AboutRouteScreen(onBack: () -> Unit) {
         version = appVersionSummary,
         checkingUpdate = checkingUpdate,
         onCheckUpdate = checkForUpdate,
-        onFeedback = { openUrl("https://github.com/147258369zhh-lgtm/NEW-NEXUS/issues") },
+        onFeedback = { openUrl("https://github.com/147258369zhh-lgtm/Nexo/issues") },
         onQqGroup = openQqGroup,
         onBack = onBack,
         runtimeInfo = runtimeInfo,
