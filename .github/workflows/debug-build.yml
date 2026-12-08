@@ -32,10 +32,12 @@ jobs:
       - name: 编译 Debug APK
         env:
           HEAD_SHA: ${{ github.sha }}
-        run: >-
-          ./gradlew --no-daemon --no-configuration-cache --stacktrace
-          "-Pnexo.buildMetadata=${HEAD_SHA::7}"
-          :app:assembleDebug
+        run: |
+          # 仓库里的 gradlew 是 100644，没有执行位，必须先补上
+          chmod +x gradlew
+          ./gradlew --no-daemon --no-configuration-cache --stacktrace \
+            "-Pnexo.buildMetadata=${HEAD_SHA::7}" \
+            :app:assembleDebug
 
       - name: 收集 APK 信息
         id: apk
