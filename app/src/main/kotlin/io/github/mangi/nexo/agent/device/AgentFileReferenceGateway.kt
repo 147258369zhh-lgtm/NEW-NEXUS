@@ -202,7 +202,9 @@ internal class AgentFileReferenceGateway(
         private val PLATFORM_PATH_AUTHORITIES = setOf(
             EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY, MEDIA_DOCUMENTS_AUTHORITY, MediaStore.AUTHORITY,
         )
-        internal const val MAX_IMPORT_BYTES = 64L * 1024 * 1024
+        // 单文件导入不再设大小上限：拷贝是流式的，真正的边界只剩设备剩余空间。
+        // 取 Long.MAX_VALUE 即表示不设限，BoundedFileCopy 仍按块写入、不会整体读入内存。
+        internal const val MAX_IMPORT_BYTES = Long.MAX_VALUE
 
         private fun isSharedStoragePath(path: String): Boolean =
             path.startsWith("/storage/") && path.split('/').none { it == "." || it == ".." } &&
