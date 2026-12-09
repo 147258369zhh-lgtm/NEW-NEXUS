@@ -1,0 +1,264 @@
+name: Nexo Build
+
+on:
+  push:
+    branches:
+      - ci-tempkey
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  identity:
+    name: Nexo 源码身份与输出门禁
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: 验证 Nexo 安装身份
+        run: |
+          python3 -B -m unittest discover -s scripts -p 'test_nexo_identity.py'
+          python3 scripts/verify_nexo_identity.py
+          python3 -B -m unittest discover -s scripts -p 'test_*apk_brand*.py'
+
+  # 与打包并行且不接触签名 Secrets；失败不影响 APK 上传，但会阻止发版草稿
+  verify:
+    name: Lint 与单元测试
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: 配置构建环境
+        uses: ./.github/actions/setup-build
+
+      - name: Lint 与单元测试
+        run: >-
+          ./gradlew --no-daemon --no-configuration-cache --continue
+          checkNexoBaseline :app:lintDebug :app:lintRelease
+
+      - name: 上传检查报告
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: verify-reports
+          path: |
+            app/build/reports/
+            app/build/test-results/
+            kernel-api/build/test-results/
+            application-api/build/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  build-apks:
+    needs: identity
+    name: 构建 Debug 与 Release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    outputs:
+      signed: ${{ steps.signing.outputs.signed }}
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: 配置构建环境
+        uses: ./.github/actions/setup-build
+
+      - name: 准备 Release 签名
+        id: signing
+        env:
+          NEXO_RELEASE_KEYSTORE_BASE64: ${{ secrets.NEXO_RELEASE_KEYSTORE_BASE64 }}
+          NEXO_RELEASE_STORE_PASSWORD: ${{ secrets.NEXO_RELEASE_STORE_PASSWORD }}
+          NEXO_RELEASE_KEY_ALIAS: ${{ secrets.NEXO_RELEASE_KEY_ALIAS }}
+          NEXO_RELEASE_KEY_PASSWORD: ${{ secrets.NEXO_RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          keystore="$RUNNER_TEMP/nexo-release.jks"
+          if [[ -n "${NEXO_RELEASE_KEYSTORE_BASE64:-}" &&
+                -n "${NEXO_RELEASE_STORE_PASSWORD:-}" &&
+                -n "${NEXO_RELEASE_KEY_ALIAS:-}" &&
+                -n "${NEXO_RELEASE_KEY_PASSWORD:-}" ]]; then
+            printf '%s' "$NEXO_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+            echo "::notice::使用仓库配置的正式签名证书。"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            store_password="$NEXO_RELEASE_STORE_PASSWORD"
+            key_alias="$NEXO_RELEASE_KEY_ALIAS"
+            key_password="$NEXO_RELEASE_KEY_PASSWORD"
+          else
+            # 没有 Secrets 就用本次运行现生成的临时证书，保证 release 打包能走完；
+            # 这样出的包只能自测，不能覆盖安装正式签名版本。
+            echo "::warning::未配置 Release 签名 Secrets，本次使用临时生成的证书（不能覆盖安装正式版）。"
+            temp_password="nexo-ci-temp"
+            keytool -genkeypair -noprompt \
+              -keystore "$keystore" \
+              -storetype PKCS12 \
+              -alias "$temp_password" \
+              -keyalg RSA -keysize 4096 -validity 10000 \
+              -storepass "$temp_password" -keypass "$temp_password" \
+              -dname "CN=Nexo CI Temp, OU=CI, O=Nexo, L=NA, ST=NA, C=CN"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            store_password="$temp_password"
+            key_alias="$temp_password"
+            key_password="$temp_password"
+          fi
+          {
+            echo "NEXO_RELEASE_STORE_FILE=$keystore"
+            echo "NEXO_RELEASE_STORE_PASSWORD=$store_password"
+            echo "NEXO_RELEASE_KEY_ALIAS=$key_alias"
+            echo "NEXO_RELEASE_KEY_PASSWORD=$key_password"
+          } >> "$GITHUB_ENV"
+
+      - name: 构建 Debug 与 Release APK
+        # 发版标签保持纯净版本名；其余构建追加 +<短提交号>，与已发布版本区分
+        run: |
+          metadata_arg=()
+          if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then
+            metadata_arg=("-Pnexo.buildMetadata=${GITHUB_SHA::7}")
+          fi
+          ./gradlew --no-daemon --no-configuration-cache "${metadata_arg[@]}" \
+            :app:assembleDebug :app:assembleRelease
+
+      - name: 验证并整理 APK
+        id: apk
+        run: |
+          # 文件名由 Gradle 按 versionName 生成，例如 Nexo-vX.Y.Z.apk、Nexo-vX.Y.Z-debug+<sha>.apk
+          shopt -s nullglob
+          debug_apks=(app/build/outputs/apk/debug/Nexo-v*.apk)
+          release_apks=(app/build/outputs/apk/release/Nexo-v*.apk)
+          apksigner_path="$(find "$ANDROID_HOME/build-tools" \
+            -type f -name apksigner | sort -V | tail -n 1)"
+
+          if [[ ${#debug_apks[@]} -ne 1 ]]; then
+            echo "::error::Debug APK 数量异常（${#debug_apks[@]}）。"
+            exit 1
+          fi
+          if [[ ${#release_apks[@]} -ne 1 ]]; then
+            echo "::error::Release APK 数量异常（${#release_apks[@]}）。"
+            exit 1
+          fi
+          if [[ -z "$apksigner_path" ]]; then
+            echo "::error::未找到 apksigner。"
+            exit 1
+          fi
+
+          report_root="$RUNNER_TEMP/nexo-apk-verification"
+          mkdir -p "$report_root"
+          aapt2_path="$(dirname "$apksigner_path")/aapt2"
+          audit_failed=0
+          for variant in debug release; do
+            if [[ "$variant" == "debug" ]]; then apk="${debug_apks[0]}"; else apk="${release_apks[0]}"; fi
+            sha=$(sha256sum -- "$apk")
+            sha=${sha%% *}
+            report_dir="$report_root/$variant/$sha"
+            mkdir -p "$report_dir"
+            apkanalyzer manifest print "$apk" > "$report_dir/AndroidManifest.xml"
+            "$aapt2_path" dump badging "$apk" > "$report_dir/badging.txt"
+            python3 scripts/verify_nexo_identity.py --apk "$apk" "$report_dir/AndroidManifest.xml" "$report_dir/badging.txt"
+            if [[ "$variant" == "release" ]]; then
+              "$apksigner_path" verify "$apk" > "$report_dir/signature.txt"
+            fi
+            if ! python3 scripts/verify_apk_brand.py "$apk" --aapt2 "$aapt2_path" \
+                --expected-sha256 "$sha" --report "$report_dir/brand.json"; then
+              audit_failed=1
+            fi
+          done
+          if [[ "$audit_failed" != "0" ]]; then exit 1; fi
+
+          # 发版标签必须与 versionName 一致，避免标签与安装包版本错位
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            version_name="$(jq -r '.elements[0].versionName' \
+              app/build/outputs/apk/release/output-metadata.json)"
+            if [[ "$GITHUB_REF_NAME" != "v$version_name" ]]; then
+              echo "::error::标签 $GITHUB_REF_NAME 与 versionName $version_name 不一致。"
+              exit 1
+            fi
+          fi
+          echo "debug_path=${debug_apks[0]}" >> "$GITHUB_OUTPUT"
+          echo "release_path=${release_apks[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: 保留 APK 验证报告
+        if: always() && steps.apk.outcome != 'skipped'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: apk-verification-reports
+          path: ${{ runner.temp }}/nexo-apk-verification/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: 上传 Debug APK
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          path: ${{ steps.apk.outputs.debug_path }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: 上传 Release APK
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          path: ${{ steps.apk.outputs.release_path }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+  # 构建 job 持有签名 Secrets，写 Release 的权限单独放在这里，且只在发版标签上运行
+  draft-release:
+    name: 创建 Release 草稿
+    needs: [verify, build-apks]
+    # 未签名（无 Secrets）时不产出 Release 草稿，避免把 Debug 签名的包当成正式版发出去
+    if: github.ref_type == 'tag' && needs.build-apks.outputs.signed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      # 未压缩上传的 Artifact 以文件名命名。文件名不经 job outputs 传递：
+      # 输出值只要包含任一 Secret 的子串就会被 Actions 整体丢弃，下载步骤随之退化为下载全部产物。
+      # 标签已在构建 job 中校验等于 v<versionName>，Gradle 产物名为 Nexo-v<versionName>.apk，可直接由标签推导。
+      - name: 下载 Release APK
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: Nexo-${{ github.ref_name }}.apk
+          path: ${{ runner.temp }}/release
+
+      - name: 下载 APK 验证报告
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: apk-verification-reports
+          path: ${{ runner.temp }}/nexo-apk-verification
+
+      - name: 核对待交付 Release APK
+        env:
+          APK_PATH: ${{ runner.temp }}/release/Nexo-${{ github.ref_name }}.apk
+        run: |
+          sha=$(sha256sum -- "$APK_PATH")
+          sha=${sha%% *}
+          jq -e --arg sha "$sha" '.sha256 == $sha and .expected_sha256 == $sha and .audit.status == "passed"' \
+            "$RUNNER_TEMP/nexo-apk-verification/release/$sha/brand.json" >/dev/null
+
+      # 只建草稿：草稿不会出现在 releases/latest，App 内更新检查要等维护者手动发布后才可见
+      - name: 创建 Release 草稿
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK_PATH: ${{ runner.temp }}/release/Nexo-${{ github.ref_name }}.apk
+        run: >-
+          gh release create "$GITHUB_REF_NAME" "$APK_PATH"
+          --repo "$GITHUB_REPOSITORY"
+          --draft
+          --verify-tag
+          --title "$GITHUB_REF_NAME"
+          --generate-notes

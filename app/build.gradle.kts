@@ -175,7 +175,13 @@ android {
         }
         release {
             versionNameSuffix = buildMetadataSuffix
-            signingConfig = signingConfigs.findByName("release")
+            // 缺发布证书时退回 Debug 签名：CI 仍能产出可侧载的 Release 包，
+            // 而不是在打包阶段因签名配置为空直接失败（安装时需先卸载官方签名版本）。
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             // ColorOS 会依据 pkgFlags 中的 DEBUGGABLE 将侧载无障碍服务判为风险。
             // release 必须始终关闭调试标志，不能依赖 AGP 的默认值。
             isDebuggable = false

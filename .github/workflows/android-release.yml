@@ -69,6 +69,8 @@ jobs:
     name: 构建 Debug 与 Release APK
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    outputs:
+      signed: ${{ steps.signing.outputs.signed }}
 
     steps:
       - name: 检出代码
@@ -77,30 +79,51 @@ jobs:
       - name: 配置构建环境
         uses: ./.github/actions/setup-build
 
-      - name: 还原发布证书
+      - name: 准备 Release 签名
+        id: signing
         env:
           NEXO_RELEASE_KEYSTORE_BASE64: ${{ secrets.NEXO_RELEASE_KEYSTORE_BASE64 }}
           NEXO_RELEASE_STORE_PASSWORD: ${{ secrets.NEXO_RELEASE_STORE_PASSWORD }}
           NEXO_RELEASE_KEY_ALIAS: ${{ secrets.NEXO_RELEASE_KEY_ALIAS }}
           NEXO_RELEASE_KEY_PASSWORD: ${{ secrets.NEXO_RELEASE_KEY_PASSWORD }}
         run: |
-          if [[ -z "$NEXO_RELEASE_KEYSTORE_BASE64" ||
-                -z "$NEXO_RELEASE_STORE_PASSWORD" ||
-                -z "$NEXO_RELEASE_KEY_ALIAS" ||
-                -z "$NEXO_RELEASE_KEY_PASSWORD" ]]; then
-            echo "::error::缺少 Release 签名 Secrets，请检查仓库的 Actions Secrets。"
-            exit 1
+          set -euo pipefail
+          keystore="$RUNNER_TEMP/nexo-release.jks"
+          if [[ -n "${NEXO_RELEASE_KEYSTORE_BASE64:-}" &&
+                -n "${NEXO_RELEASE_STORE_PASSWORD:-}" &&
+                -n "${NEXO_RELEASE_KEY_ALIAS:-}" &&
+                -n "${NEXO_RELEASE_KEY_PASSWORD:-}" ]]; then
+            printf '%s' "$NEXO_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+            echo "::notice::使用仓库配置的正式签名证书。"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            store_password="$NEXO_RELEASE_STORE_PASSWORD"
+            key_alias="$NEXO_RELEASE_KEY_ALIAS"
+            key_password="$NEXO_RELEASE_KEY_PASSWORD"
+          else
+            # 没有 Secrets 就用本次运行现生成的临时证书，保证 release 打包能走完；
+            # 这样出的包只能自测，不能覆盖安装正式签名版本。
+            echo "::warning::未配置 Release 签名 Secrets，本次使用临时生成的证书（不能覆盖安装正式版）。"
+            temp_password="nexo-ci-temp"
+            keytool -genkeypair -noprompt \
+              -keystore "$keystore" \
+              -storetype PKCS12 \
+              -alias "$temp_password" \
+              -keyalg RSA -keysize 4096 -validity 10000 \
+              -storepass "$temp_password" -keypass "$temp_password" \
+              -dname "CN=Nexo CI Temp, OU=CI, O=Nexo, L=NA, ST=NA, C=CN"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            store_password="$temp_password"
+            key_alias="$temp_password"
+            key_password="$temp_password"
           fi
-          printf '%s' "$NEXO_RELEASE_KEYSTORE_BASE64" \
-            | base64 --decode \
-            > "$RUNNER_TEMP/nexo-release.jks"
+          {
+            echo "NEXO_RELEASE_STORE_FILE=$keystore"
+            echo "NEXO_RELEASE_STORE_PASSWORD=$store_password"
+            echo "NEXO_RELEASE_KEY_ALIAS=$key_alias"
+            echo "NEXO_RELEASE_KEY_PASSWORD=$key_password"
+          } >> "$GITHUB_ENV"
 
       - name: 构建 Debug 与 Release APK
-        env:
-          NEXO_RELEASE_STORE_FILE: ${{ runner.temp }}/nexo-release.jks
-          NEXO_RELEASE_STORE_PASSWORD: ${{ secrets.NEXO_RELEASE_STORE_PASSWORD }}
-          NEXO_RELEASE_KEY_ALIAS: ${{ secrets.NEXO_RELEASE_KEY_ALIAS }}
-          NEXO_RELEASE_KEY_PASSWORD: ${{ secrets.NEXO_RELEASE_KEY_PASSWORD }}
         # 发版标签保持纯净版本名；其余构建追加 +<短提交号>，与已发布版本区分
         run: |
           metadata_arg=()
@@ -197,7 +220,8 @@ jobs:
   draft-release:
     name: 创建 Release 草稿
     needs: [verify, build-apks]
-    if: github.ref_type == 'tag'
+    # 未签名（无 Secrets）时不产出 Release 草稿，避免把 Debug 签名的包当成正式版发出去
+    if: github.ref_type == 'tag' && needs.build-apks.outputs.signed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
