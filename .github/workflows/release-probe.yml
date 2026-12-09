@@ -45,8 +45,11 @@ jobs:
         uses: ./.github/actions/setup-build
 
       - name: Lint 与单元测试
+        # 这套检查要同时编译 debug/release 并跑全模块单测，4g 堆同样会 OOM
         run: >-
-          ./gradlew --no-daemon --no-configuration-cache --continue
+          ./gradlew --no-daemon --no-configuration-cache --continue --max-workers=2
+          "-Dorg.gradle.jvmargs=-Xmx8g -XX:MaxMetaspaceSize=2g -Dfile.encoding=UTF-8"
+          "-Dkotlin.daemon.jvmargs=-Xmx6g"
           checkNexoBaseline :app:lintDebug :app:lintRelease
 
       - name: 上传检查报告
@@ -115,13 +118,19 @@ jobs:
 
       - name: 构建 Debug 与 Release APK
         # 发版标签保持纯净版本名；其余构建追加 +<短提交号>，与已发布版本区分
+        # Debug 与 Release 分两次调用：一次同时编译两个变体会把 Kotlin 编译堆挤爆
+        # （gradle.properties 里的 4g 在 GitHub Runner 上不够，实测 OutOfMemoryError）
         run: |
           metadata_arg=()
           if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then
             metadata_arg=("-Pnexo.buildMetadata=${GITHUB_SHA::7}")
           fi
-          ./gradlew --no-daemon --no-configuration-cache "${metadata_arg[@]}" \
-            :app:assembleDebug :app:assembleRelease
+          jvm_args='-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=2g -Dfile.encoding=UTF-8'
+          kotlin_args='-Dkotlin.daemon.jvmargs=-Xmx6g'
+          ./gradlew --no-daemon --no-configuration-cache "$jvm_args" "$kotlin_args" \
+            "${metadata_arg[@]}" :app:assembleDebug
+          ./gradlew --no-daemon --no-configuration-cache "$jvm_args" "$kotlin_args" \
+            "${metadata_arg[@]}" :app:assembleRelease
 
       - name: 验证并整理 APK
         id: apk
