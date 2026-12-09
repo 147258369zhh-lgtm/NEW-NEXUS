@@ -1,0 +1,74 @@
+name: Nexo Debug Build
+
+# 分支专用：仅构建未签名的 Debug APK，不依赖任何发布证书 Secrets
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - remove-voice-orb
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nexo-debug-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: 构建 Debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: 配置构建环境
+        uses: ./.github/actions/setup-build
+
+      - name: 编译 Debug APK
+        env:
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          # 仓库里的 gradlew 是 100644，没有执行位，必须先补上
+          chmod +x gradlew
+          ./gradlew --no-daemon --no-configuration-cache --stacktrace \
+            "-Pnexo.buildMetadata=${HEAD_SHA::7}" \
+            :app:assembleDebug
+
+      - name: 收集 APK 信息
+        id: apk
+        shell: bash
+        run: |
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/debug/Nexo-v*.apk)
+          if [[ ${#apks[@]} -ne 1 ]]; then
+            echo "::error::Debug APK 数量异常（${#apks[@]}）"
+            exit 1
+          fi
+          sha=$(sha256sum -- "${apks[0]}")
+          echo "path=${apks[0]}" >> "$GITHUB_OUTPUT"
+          echo "sha=${sha%% *}" >> "$GITHUB_OUTPUT"
+          ls -lh "${apks[0]}"
+
+      - name: 上传 Debug APK
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          path: ${{ steps.apk.outputs.path }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 失败时上传报告
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: build-reports
+          path: |
+            app/build/reports/
+            **/build/reports/
+          if-no-files-found: ignore
+          retention-days: 7

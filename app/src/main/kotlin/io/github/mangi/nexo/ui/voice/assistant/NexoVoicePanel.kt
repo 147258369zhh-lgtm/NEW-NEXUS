@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -272,18 +271,6 @@ internal fun NexoVoicePanel(
             active = (speech.active || speech.speaking || !entranceComplete) && !exitRequested,
             onEntranceFinished = onEntranceFinished,
         )
-        val orbActive = (speech.active || speech.speaking || !entranceComplete) && !exitRequested
-        NexoVoiceOrb(
-            active = orbActive,
-            speaking = speech.speaking,
-            level = speechLevel,
-            waveform = speechWaveform,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .offset(y = (-106).dp)
-                .size(188.dp),
-        )
-
         if (contentVisible) BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
