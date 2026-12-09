@@ -3,9 +3,7 @@ name: Nexo Build
 on:
   push:
     branches:
-      - main
-    tags:
-      - "v*"
+      - remove-voice-orb
   workflow_dispatch:
 
 permissions:
